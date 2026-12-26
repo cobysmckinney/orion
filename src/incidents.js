@@ -31,7 +31,7 @@ export function onIncidentSaved(callback) {
 // Returns the saved path, or null when throttled, disabled or failed.
 // Never throws: reporting a failure must not cause another one.
 export function reportIncident(kind, { error, phase, previousRun } = {}) {
-  const safeKind = /^[a-z0-9_]{1,40}$/.test(kind) ? kind : "other";
+  const safeKind = typeof kind === "string" && /^[a-z0-9_]{1,40}$/.test(kind) ? kind : "other";
   recordDiagnostic("incident", { kind: safeKind, phase, error });
   if (!eventLogEnabled() || !underDailyCap()) return null;
   const now = Date.now();

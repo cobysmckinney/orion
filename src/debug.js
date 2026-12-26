@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, lstatSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { release, totalmem, freemem, cpus } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { diagnosticEvents, failureKind, errorFingerprint, recordDiagnostic, RUN_ID, NAME_FIELDS, NUMBER_FIELDS, ERROR_FIELDS } from "./diagnostics.js";
+import { diagnosticEvents, failureKind, errorFingerprint, recordDiagnostic, loggedDiagnostic, RUN_ID, NAME_FIELDS, NUMBER_FIELDS, ERROR_FIELDS } from "./diagnostics.js";
 import { readRecentEvents, eventLogSummary, eventLogWriting, eventLogHealth } from "./event-log.js";
 import { stallSummary } from "./watchdog-state.js";
 import { CONFIG_DIR, DEBUG_DIR, POWERSHELL_HOST } from "./constants.js";
@@ -56,7 +56,8 @@ export function safeConfig(text, env = {}, stored = []) {
   let endpoint;
   try {
     const url = new URL(env.API_URL || config.API_URL);
-    endpoint = { protocol: url.protocol, loopback: ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname),
+    endpoint = !["http:", "https:"].includes(url.protocol) ? { valid: false }
+      : { protocol: url.protocol, loopback: ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname),
       openai: url.hostname === "api.openai.com" };
   } catch { endpoint = { valid: false }; }
   const result = { endpoint, api_key_present: Boolean(env.API_KEY || config.API_KEY || stored.includes("config:API_KEY")), model_configured: Boolean(env.MODEL || config.MODEL),
@@ -127,14 +128,24 @@ function hashSources() {
 // Stack frames without the message line: function names and Orion-relative
 // source locations. Frames outside Orion keep only their module kind.
 export function safeStackFrames(error) {
-  const stack = typeof error?.stack === "string" ? error.stack : "";
+  let stack, message;
+  try { stack = error?.stack; message = error?.message; } catch { return []; }
+  if (typeof stack !== "string") return [];
   // Frames are the indented "at" lines that end the stack. A multi-line
-  // message can contain a line starting with "at" too; it is never a frame.
+  // message can itself end with a complete-looking frame. Strip it first.
+  const start = typeof message === "string" && message ? stack.indexOf(message) : -1;
+  if (start >= 0 && start <= stack.indexOf("\n")) stack = stack.slice(start + message.length);
   const lines = stack.split("\n").slice(1).filter((line) => line.trim());
   const lastMessageLine = lines.findLastIndex((line) => !/^\s+at /.test(line));
-  return lines.slice(lastMessageLine + 1).map((line) => line.trim()).slice(0, 25).map((line) => {
-    // The whole path, including folders with spaces or parentheses.
-    return line.replace(/(file:\/\/[^\s()]+?|(?:[A-Za-z]:)?[\\/][^:]+)(?=:\d+:\d+)/g, (path) => safeFramePath(path)).slice(0, 200);
+  return lines.slice(lastMessageLine + 1, lastMessageLine + 26).flatMap((line) => {
+    // Rebuild each frame from the recognized parts only. Paths may include
+    // spaces and parentheses. Never fall back to displaying a raw line.
+    const match = /^at (?:async )?(?:(?:new )?([\w.$<>]+)(?: \[as [\w$]+\])? \()?((?:file:\/\/|node:|(?:[A-Za-z]:)?[\\/]).+):(\d+):(\d+)\)?$/.exec(line.trim());
+    if (!match) return [];
+    const [, name, path, row, column] = match;
+    const source = /^node:[\w/.-]+$/.test(path) ? path : safeFramePath(path);
+    const location = source + ":" + row + ":" + column;
+    return [(name ? "at " + name + " (" + location + ")" : "at " + location).slice(0, 200)];
   });
 }
 
@@ -155,7 +166,7 @@ function safeFramePath(path) {
 function describeError(error) {
   if (!error) return undefined;
   return {
-    name: /^[A-Za-z]{1,40}$/.test(error?.name ?? "") ? error.name : "Error",
+    name: typeof error.name === "string" && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : "Error",
     failure: failureKind(error),
     fingerprint: errorFingerprint(error),
     status: Number.isInteger(error?.status) ? error.status : undefined,
@@ -213,12 +224,12 @@ export function buildDebugPack({ incident = null } = {}) {
   catch (error) { recordDiagnostic("manifest_probe_failure", { error }); }
   // Reading the log flushes pending lines. Include a failure of that very
   // write in this pack's health counters and in-memory fallback.
-  const recentLog = readRecentEvents(400);
+  const recentLog = readRecentEvents(400).map(loggedDiagnostic);
   const memory = process.memoryUsage();
   return {
     schema: PACK_SCHEMA_WRITTEN, created_at: new Date().toISOString(), version: manifest.version ?? "unknown", run: RUN_ID,
     trigger: incident ? "incident" : "manual",
-    incident: incident ? { kind: /^[a-z0-9_]{1,40}$/.test(incident.kind) ? incident.kind : 'other',
+    incident: incident ? { kind: typeof incident.kind === "string" && /^[a-z0-9_]{1,40}$/.test(incident.kind) ? incident.kind : 'other',
       phase: ['scheduler', 'terminal', 'run-job', 'checkpoint', 'turn', 'desktop', 'process'].includes(incident.phase)
         ? incident.phase : undefined,
       error: describeError(incident.error) } : null,
@@ -272,7 +283,11 @@ export async function collectDebugPack(options = {}) {
   return pack;
 }
 
-export function encodeDebugPack(pack) { return gzipSync(Buffer.from(JSON.stringify(pack))).toString("base64"); }
+export function encodeDebugPack(pack) {
+  const bytes = Buffer.from(JSON.stringify(pack));
+  if (bytes.length > MAX_PACK_BYTES) throw new Error("The debug pack is too large.");
+  return gzipSync(bytes).toString("base64");
+}
 export function decodeDebugPack(encoded) {
   return JSON.parse(gunzipSync(Buffer.from(String(encoded).replace(/\s+/g, ""), "base64"), { maxOutputLength: MAX_PACK_BYTES }).toString("utf8"));
 }
@@ -306,18 +321,19 @@ export function parseDebugPackFile(text) {
 
 export function listDebugPacks() {
   let names;
-  try { names = readdirSync(DEBUG_DIR).filter((name) => PACK_FILE.test(name)); } catch { return []; }
+  try { names = readdirSync(DEBUG_DIR).filter((name) => SAVED_PACK_NAME.test(name)); } catch { return []; }
   return names.map((name) => {
     const path = join(DEBUG_DIR, name);
     let stats;
-    try { stats = statSync(path); } catch { return null; }
+    try { stats = lstatSync(path); } catch { return null; }
+    if (!stats.isFile() || stats.nlink !== 1) return null;
     const match = PACK_FILE_PARTS.exec(name);
     return { name, path, size: stats.size, modified: stats.mtime.toISOString(), trigger: match?.[2]?.startsWith("incident") ? "incident" : "manual", kind: match?.[3] ?? null };
   }).filter(Boolean).sort((a, b) => b.modified.localeCompare(a.modified) || b.name.localeCompare(a.name));
 }
 
 function pruneDebugPacks() {
-  for (const pack of listDebugPacks().slice(MAX_SAVED_PACKS)) {
+  for (const pack of listDebugPacks().filter(pack => PACK_FILE_PARTS.test(pack.name)).slice(MAX_SAVED_PACKS)) {
     try { rmSync(pack.path, { force: true }); } catch {}
   }
 }
@@ -523,8 +539,10 @@ export function savedDebugPackText(name, view = "contents") {
   if (view === "contents") return describeDebugPack(readDebugPackFile(pack.path));
   if (pack.size > MAX_PACK_FILE_BYTES) throw userError("That file is too large to be a debug pack.");
   const text = readFileSync(pack.path, "utf8");
-  if (!packBlock(text)) throw userError("That file does not hold a readable Orion debug pack.");
-  return text;
+  try {
+    if (PACK_SCHEMA.test(parseDebugPackFile(text)?.schema ?? "")) return text;
+  } catch { /* report an invalid pack without exposing its contents */ }
+  throw userError("That file does not hold a readable Orion debug pack.");
 }
 
 // --- The debug command ---------------------------------------------------------
@@ -566,8 +584,8 @@ function checkDebugArguments(args) {
 
 function readCommand(args, write) {
   const file = valueAfter(args, "--read");
-  const events = args.includes("--events") ? Number(valueAfter(args, "--events")) : DEFAULT_READ_EVENTS;
-  if (!Number.isInteger(events) || events < 0) throw Object.assign(userError(`--events needs a number from 0 to ${MAX_READ_EVENTS}.`), { usage: true });
+  const events = args.includes("--events") ? Number(valueAfter(args, "--events") ?? NaN) : DEFAULT_READ_EVENTS;
+  if (!Number.isInteger(events) || events < 0 || events > MAX_READ_EVENTS) throw Object.assign(userError(`--events needs a number from 0 to ${MAX_READ_EVENTS}.`), { usage: true });
   const path = file ?? newestPack().path;
   write(`${path}\n${describeDebugPack(readDebugPackFile(path), { events })}`);
 }
@@ -581,7 +599,7 @@ export async function runDebugCli(args = process.argv.slice(2), { write = (text)
     write(`${packs.length ? packs.map((pack) => `${pack.modified}  ${pack.trigger}${pack.kind ? `:${pack.kind}` : ""}  ${pack.path}`).join("\n") : `No debug packs in ${DEBUG_DIR}.`}\n`);
     return;
   }
-  if (args.includes("--latest")) { write(readFileSync(newestPack().path, "utf8")); return; }
+  if (args.includes("--latest")) { write(savedDebugPackText(newestPack().name, "file")); return; }
   if (args.includes("--read")) { readCommand(args, write); return; }
   if (args.includes("--run")) {
     note("Debug capture active. Reproduce the problem, then /exit. No conversation content is captured.");
