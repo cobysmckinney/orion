@@ -373,7 +373,7 @@ test("asking for a chat or a place brings it in front of the panel, which stays 
   assert.deepEqual(backToChat(wide, true), { ...wide, wide: false });
   assert.equal(backToChat(wide, false).open, false);
   const layout = (await import("node:fs")).readFileSync(new URL("../src/desktop/renderer/workspace-layout.js", import.meta.url), "utf8");
-  assert.match(layout, /if \(!layout\.solo\) return;\s+updatePanel\(state => backToChat\(state, fitsBesideChat\(window\.innerWidth, true\)\)\);/);
+  assert.match(layout, /if \(layoutNow\(null\)\.solo\) \{\s+updatePanel\(state => backToChat\(state, fitsBesideChat\(window\.innerWidth, true\)\)\);/);
   assert.match(layout, /sidebarForPanel\(\{ wantsBeside, collapsed, compact, hiddenForPanel, windowWidth: window\.innerWidth \}\)/);
   assert.match(layout, /useStoredFlag\(SIDEBAR_FOR_PANEL_KEY, false\)/, "the reason for hiding the sidebar survives a restart");
   assert.match(layout, /const layout = panelLayout\(panel, \{ windowWidth, collapsed, compact, place \}\);/);
@@ -476,7 +476,7 @@ test("a chat hidden behind an artifact that waits on the user is named there, an
   // Showing the chat brings it into view, and the panel that had the whole place goes beside it.
   const layout = await rendererSource("workspace-layout.js");
   assert.match(app, /const \{ [^}]*showChatInView[^}]*\} = layout;/);
-  assert.match(layout, /const showChatInView = useStableCallback\(chatId => \{\s+if \(chatId\) showChat\(chatId\);\s+if \(!layout\.solo\) return;\s+updatePanel/);
+  assert.match(layout, /const showChatInView = useStableCallback\(chatId => \{\s+showChat\(chatId\);\s+closeSidebarIfNarrow\(\);\s+if \(layoutNow\(null\)\.solo\)/);
 });
 
 test("a loader shows only the newest request's reply", async () => {

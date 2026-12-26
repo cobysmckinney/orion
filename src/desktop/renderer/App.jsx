@@ -280,7 +280,7 @@ export function App() {
         break;
       }
       case 'close-tab': layout.closeFront(); break;
-      case 'focus-composer': layout.back(); break;
+      case 'focus-composer': layout.showChatInView(null); break;
       case 'stop': { const shown = storeRef.current.chats[storeRef.current.selectedChatId]; if (shown?.busy) handlers.chatActions.stop(shown.id); break; }
       case 'toggle-sidebar': layout.toggleSidebar(); break;
       case 'toggle-browser': layout.toggleBrowser(); break;
@@ -345,13 +345,16 @@ export function App() {
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
   if (firstRun.shown) {
-    return <FirstRunWindow firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
+    return <FirstRunWindow key={store.setupRequest} firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
       launched={launched} version={store.updateStatus?.current?.version} onSplashGone={setSplashGone} />;
   }
+  const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
+    : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
   return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
     <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
-    {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href="#input" onClick={event => { event.preventDefault(); document.getElementById('input')?.focus(); }}>Skip to message box</a>}
+    {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
+      onClick={event => { event.preventDefault(); showChatInView(null); }}>{skipText}</a>}
     <Announcer list={list} selectedChatId={selectedId} />
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">

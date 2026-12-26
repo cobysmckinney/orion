@@ -264,6 +264,11 @@ async function checkNewChat() {
     await shortcut('K', true);
     await until("document.activeElement.id === 'sidebar-search' && document.querySelector('.workspace').inert", 'the search shortcut opens the overlay');
     await check('Find a bot at 200%', { keys: false });
+    await shortcut('j');
+    await until("document.activeElement.id === 'input' && !document.querySelector('.workspace').inert", 'Ctrl+J leaves the sidebar overlay');
+    await js("document.querySelector('.show-sidebar').focus()");
+    await shortcut('K', true);
+    await until("document.activeElement.id === 'sidebar-search'", 'the search shortcut reopens the overlay');
     await press('ArrowDown', 40);
     await until("document.activeElement.matches('[data-bot-id=main] .chat-open')", 'Down moves to the first match');
     await press('Escape', 27);
@@ -371,6 +376,28 @@ async function checkNewChat() {
   const field = "document.getElementById('input')";
   await until(`${field}.value === ${JSON.stringify(draft)} && ${field}.clientHeight < ${compactHeight} && ${field}.scrollHeight <= ${field}.clientHeight + 1`,
     'the same draft shrinks to fit a wider message box');
+  await click('#browser-toggle');
+  const reached = `document.activeElement === ${field} && ${field}?.offsetHeight && ${field}.value === ${JSON.stringify(draft)} && !!document.getElementById('browser-panel')`;
+  await click('#panel-wide');
+  await until(`!${field}.offsetHeight`, 'the expanded browser covers the draft');
+  await shortcut(',');
+  await until("!!document.getElementById('settings-search')", 'Settings covers the expanded browser');
+  await shortcut('j');
+  await until(reached, 'Ctrl+J reveals the same draft beside the browser');
+  await click('#panel-wide');
+  await until(`!${field}.offsetHeight`, 'the browser expands again');
+  await js("orion.chats.list().then(({ activeChatId }) => a11yDemo.deliver({ type: 'show-chat', id: activeChatId }))");
+  await until(reached, 'opening a chat notification uncovers the chat');
+  await click('#panel-close');
+  await js(`orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view,
+    chats: view.chats.map(chat => chat.id === view.activeChatId ? { ...chat, background: true, status: 'working' } : chat) }))`);
+  await until(`${field}.disabled && !!document.querySelector('.skip-link[href="#conversation"]')`, 'the background task has a disabled message box');
+  await js("document.querySelector('.skip-link').focus()");
+  await press('Enter', 13);
+  await until("document.activeElement.id === 'conversation' && getComputedStyle(document.activeElement).outlineStyle !== 'none'",
+    'the skip link focuses the conversation during background work');
+  await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+  await until(`!${field}.disabled`, 'the message box is available again');
   await js(`${field}.focus(); ${field}.select()`);
   await press('Backspace', 8);
   await until(`!${field}.value`, 'clear the draft');
@@ -548,6 +575,25 @@ async function checkAttachments() {
     document.getElementById('invite-scope')?.textContent.includes('attachments')`, 'the chosen bot and sharing scope are explicit');
   await js("document.querySelector('.invited-bots button').click(); a11yDemo.deliver({ type: 'schedule-changed' })");
   await until(`${chips} === 1 && !document.getElementById('input').value`, 'removing the invitation leaves the file');
+  await js("document.getElementById('input').focus()");
+  await compose('/');
+  await until("!!document.getElementById('suggestions')", 'the command list is open');
+  await press('Tab', 9, 2); // Ctrl+Tab switches bots even with suggestions open.
+  await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${other}'`, 'Ctrl+Tab switches bots');
+  await select(original);
+  await until(`${chips} === 1 && document.getElementById('input').value === '/'`, 'switching bots did not insert a suggestion');
+  await js("a11yDemo.holdRequests('side')");
+  try {
+    await send('/btw Is the agenda ready?');
+    await until(`a11yDemo.calls.length === 1 && ${chips} === 1 && !document.getElementById('input').value`, 'the side question leaves the file staged');
+    await select(other);
+    await js("a11yDemo.calls[0]()");
+    await until("document.querySelector('.toast[role=alert]')?.textContent.includes('Sample refusal')", 'the side question failed in the other chat');
+    await click('.toast [aria-label=Dismiss]');
+    assert.ok(await js("document.getElementById('input').value.startsWith('Unfinished note') && !document.querySelector('.attachment-chip')"));
+    await select(original);
+    await until(`${chips} === 1 && document.getElementById('input').value === '/btw Is the agenda ready?'`, 'the unsent question returns to its own draft');
+  } finally { await js('a11yDemo.calls.restore()'); }
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
   await check('chat: staged attachment', { keys: false });
@@ -1035,6 +1081,17 @@ async function checkProviderEdit() {
     await until("!!document.querySelector('input#provider-model') && document.querySelector('.editor .check-result')?.textContent === 'No models'",
       'manual model entry is available for an empty list');
     await check('provider manual model ID', { from: 'place-back', required: ['input#provider-model'] });
+    // A new connection schedules discovery again. Check a known ID first.
+    await selectOption('provider-service', 'other');
+    await selectOption('provider-service', 'ollama');
+    await js("document.getElementById('provider-model').focus()");
+    await window.webContents.insertText('typed-model');
+    await click('.editor .check-row button');
+    await until(`${calls}.last.model === 'typed-model'`, 'Settings checks the typed model immediately');
+    await pause(850);
+    assert.equal(await js(`${calls}.length`), 5, 'discovery did not interrupt the manual check in Settings');
+    await js(`${calls}[4]({ message: 'Model available', reachable: true })`);
+    await until("document.querySelector('.editor .check-result')?.textContent === 'Model available'", 'Settings shows the manual result');
   } finally { await js(`${calls}.restore()`); }
 }
 
@@ -1251,6 +1308,19 @@ async function run() {
   const size = window.getContentSize();
   await js("document.getElementById('browser-toggle').click()");
   await until("!!document.getElementById('panel-close')", 'Browser beside the approval');
+  await click('#panel-wide');
+  await until("!!document.querySelector('.browser-solo .browser-waiting-bar')", 'the browser covers the pending request');
+  await shortcut(',');
+  await until("!!document.getElementById('settings-search')", 'Settings covers the request');
+  await shortcut('j');
+  await until("document.activeElement.id === 'prompt' && !!document.getElementById('browser-panel')", 'Ctrl+J focuses the remounted request');
+  await nextPaint();
+  assert.equal(await js("document.activeElement.id"), 'prompt', 'the request stays focused without selecting an answer');
+  await click('#panel-wide');
+  await until("!!document.querySelector('.browser-solo .skip-link[href=\"#prompt\"]')", 'the skip link names the hidden request');
+  await js("document.querySelector('.skip-link').focus()");
+  await press('Enter', 13);
+  await until("document.activeElement.id === 'prompt' && !!document.getElementById('prompt').offsetHeight", 'the skip link reveals the question without choosing an answer');
   window.setContentSize(1010, 760);
   const split = "!!document.querySelector('#prompt')?.offsetHeight && !!document.getElementById('panel-close') && !!document.querySelector('#sidebar.collapsed')";
   await until(`innerWidth < 1180 && ${split}`, 'the sidebar makes room when an open panel gets narrower');
@@ -1360,6 +1430,22 @@ async function run() {
   await js("document.getElementById('first-run-start').click()");
   await until("document.querySelector('.first-run')?.dataset.screen === 'connect'", 'the Connect screen');
   await check('first run: connect');
+  // Continue immediately after typing a model. Automatic discovery must
+  // leave this check alone, even when the service takes longer to answer.
+  await js("a11yDemo.holdRequests('provider')");
+  try {
+    await selectOption('first-run-service', 'ollama');
+    await js("document.getElementById('first-run-model').focus()");
+    await window.webContents.insertText('typed-model');
+    await click('#first-run-continue');
+    await until("a11yDemo.calls.last?.model === 'typed-model'", 'Continue checks the typed model');
+    assert.ok(await js("document.getElementById('first-run-model').matches(':disabled') && [...document.querySelectorAll('.first-run button')].every(button => button.matches(':disabled'))"),
+      'the connection and navigation stay put until the save finishes');
+    await pause(850);
+    assert.equal(await js("a11yDemo.calls.length"), 1, 'a delayed listing did not replace the model check');
+    await js('a11yDemo.calls[0]()');
+    await until("document.querySelector('.first-run .check-result')?.textContent === 'Sample refusal'", 'the check result reaches setup');
+  } finally { await js('a11yDemo.calls.restore()'); }
   await js("document.getElementById('first-run-no-key')?.click(); true");
   await until("document.querySelector('.first-run')?.dataset.screen === 'no-key'", 'the no-key screen');
   await check('first run: no key');
@@ -1381,6 +1467,16 @@ async function run() {
     await until("document.querySelector('.first-run')?.dataset.screen === 'ready'", 'the last screen');
     await check('first run: ready', { required: ['#first-run-finish'] });
   } finally { await js(`${calls}.restore()`); }
+  await js("a11yDemo.holdRequests('ready')");
+  try {
+    await click('#first-run-finish');
+    await until(`${calls}.length === 1 && document.getElementById('first-run-finish')?.disabled`, 'setup waits for chat startup');
+    await js(`${calls}[0]()`);
+    await until("document.querySelector('.first-run .form-error')?.textContent === 'Sample refusal' && !document.getElementById('first-run-finish').disabled",
+      'a startup error leaves the final screen open for retry');
+  } finally { await js(`${calls}.restore()`); }
+  await click('#first-run-finish');
+  await until("!document.querySelector('.first-run') && !!document.getElementById('input')", 'retry starts the chat');
 }
 
 runDemo(async view => {

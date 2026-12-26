@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { latestOnly } from './latest-only.js';
 import { EditorForm, inputsFor, useFields, useSubmission } from './EditorForm.jsx';
 import { Button, FormError, Field, ConfirmButton, Toggle, SettingsGroup, SettingRow, MODE_LABEL, providerOff, offUntilLabel, savedWindow } from './ui.jsx';
@@ -108,14 +108,17 @@ export function CheckResult({ check }) {
 
 // Lists the models on its own once the connection is complete (ready), and
 // again whenever it changes (signature), after a short pause in typing.
-// query: the listing check; it is not run for a connection that changed
-// before the pause ended.
+// A manual check during that pause takes priority. Otherwise a delayed
+// listing would supersede it and discard the manual check's result.
 export function useModelQuery(ready, signature, query) {
+  const timer = useRef(null);
+  const cancel = () => clearTimeout(timer.current);
   useEffect(() => {
     if (!ready) return undefined;
-    const timer = setTimeout(query, QUERY_DELAY_MS);
-    return () => clearTimeout(timer);
+    timer.current = setTimeout(query, QUERY_DELAY_MS);
+    return cancel;
   }, [ready, signature]);
+  return cancel;
 }
 
 // The model: a dropdown of the listed models once a query found some, with
@@ -226,7 +229,7 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
   const [savedService] = useState(() => provider && (provider.kind ?? 'api') === 'api' ? presetForProvider(provider) : '');
   const keySaved = Boolean(provider?.keyConfigured) && sameAddress(provider.apiUrl, values.apiUrl);
   const queryReady = values.kind !== 'api' || canQueryModels({ preset, apiUrl: values.apiUrl, apiKey: values.apiKey, keySaved });
-  useModelQuery(queryReady, JSON.stringify([values.kind, values.service, values.apiUrl, values.apiKey]),
+  const cancelListing = useModelQuery(queryReady, JSON.stringify([values.kind, values.service, values.apiUrl, values.apiKey]),
     () => testConnection(connectionFields(''), 'Listing the models…'));
   const chooseKind = kind => {
     resetCheck();
@@ -244,6 +247,7 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
     return fields;
   };
   const runCheck = async (model = values.model.trim(), capabilities = false) => {
+    cancelListing();
     const fields = connectionFields(model);
     if (capabilities) fields.probe = 'capabilities';
     const running = capabilities ? 'Testing system instructions and a simulated tool exchange…'

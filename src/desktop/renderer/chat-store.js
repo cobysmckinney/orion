@@ -60,7 +60,7 @@ export function createStore() {
     draftRevision: 0,     // unsent input can arrive after switching bots
     selectedChatId: null, // the chat this window shows
     serverActiveId: null, // the main process's activeChatId, last seen
-    setupRequired: false, scheduleVersion: 0, runsFinished: 0, updateStatus: null,
+    setupRequired: false, setupRequest: 0, scheduleVersion: 0, runsFinished: 0, updateStatus: null,
     globalActivity: [], drawerOpen: false, activitySerial: 0,
     showChatRequest: 0,   // counts 'show-chat' events: the window shows the chat page
     doneByOrion: null,  // { chatId, title, serial }: Orion marked that chat Done (offer Undo)
@@ -68,7 +68,7 @@ export function createStore() {
 }
 
 // A snapshot and queued events build a private chat in hydrateChat. Until
-// it is published, no view can read its groups or share its turn index.
+// it is published, no view shares its entries or its turn index.
 const BUILDING = Symbol('building history');
 const withGroups = (chat, entries) => ({ ...chat, entries,
   groups: chat.groups === BUILDING ? BUILDING : groupByTurn(entries, chat.groups) });
@@ -85,10 +85,30 @@ function entryIndex(entries, id) {
   return entries.findLastIndex(entry => entry.id === id);
 }
 
+function appendEntry(chat, entry) {
+  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry]);
+  // Replaying thousands of saved messages must not copy the growing list
+  // for every message. hydrateChat groups the private list once at the end.
+  chat.entries.push(entry);
+  return chat;
+}
+
+function replacing(items, index, value) {
+  const copy = items.slice();
+  copy[index] = value;
+  return copy;
+}
+
 function replaceEntry(chat, index, entry) {
-  const entries = chat.entries.slice();
-  entries[index] = entry;
-  return withGroups(chat, entries);
+  if (chat.groups === BUILDING) { chat.entries[index] = entry; return chat; }
+  const entries = replacing(chat.entries, index, entry);
+  // Streaming text and progress change a row, never which turn it belongs
+  // to. Reuse all earlier groups, including while parallel steps update.
+  const last = chat.groups.at(-1);
+  const start = entries.length - (last?.entries?.length ?? 1);
+  if (!last || index < start) return withGroups(chat, entries);
+  const updated = last.entries ? { ...last, entries: replacing(last.entries, index - start, entry) } : { entry };
+  return { ...chat, entries, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
 }
 
 function addActivity(chat, entry) {
@@ -105,7 +125,7 @@ const stepRunning = (chat) => Boolean(chat.currentTurn) &&
 // leave the steps a subagent takes next without the row they nest under.
 function addOutsideRun(chat, entry) {
   if (stepRunning(chat)) return { ...chat, held: [...chat.held, entry] };
-  return withGroups(chat, [...chat.entries, entry]);
+  return appendEntry(chat, entry);
 }
 
 // The messages that waited for the running steps, once none is running.
@@ -145,7 +165,7 @@ function addMessage(chat, event, now) {
   if (chat.currentTurn && entry.role === 'YOU' && !chat.turns[chat.currentTurn]?.request) {
     chat = { ...chat, turns: withTurn(chat, chat.currentTurn, { ...chat.turns[chat.currentTurn], request: entry }) };
   }
-  if (chat.currentTurn && TURN_ROLES.has(entry.role)) return withGroups(chat, [...chat.entries, { ...entry, turnId: chat.currentTurn }]);
+  if (chat.currentTurn && TURN_ROLES.has(entry.role)) return appendEntry(chat, { ...entry, turnId: chat.currentTurn });
   if (/THINKING|TOOL/.test(entry.role)) return addActivity(chat, entry);
   return addOutsideRun(chat, entry);
 }
@@ -181,7 +201,7 @@ function addArtifact(chat, event, now, replay) {
   let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact] };
   const entryId = `artifact-${artifact.id}-v${artifact.version}`;
   if (event.card !== false && chat.currentTurn && entryIndex(chat.entries, entryId) === -1) {
-    next = withGroups(next, [...next.entries, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact }]);
+    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact });
   }
   if (event.show === true && !replay) next = { ...next, artifactRequest: { id: artifact.id, nonce: event.seq ?? now } };
   return next;
@@ -224,7 +244,7 @@ function startStep(chat, event, now) {
     // The whole path or address, when the row shows only its file name (#742).
     ...(typeof event.target === 'string' && event.target ? { target: event.target.slice(0, 2000) } : {}),
     ...(typeof event.agent === 'string' ? { agent: event.agent.slice(0, 40) } : {}) };
-  return withGroups(chat, [...chat.entries, step]);
+  return appendEntry(chat, step);
 }
 
 // Output of a running step so far: a bounded plain-text tail, shown while it
@@ -245,7 +265,7 @@ function finishStep(chat, event, now) {
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : undefined };
   const index = entryIndex(chat.entries, id);
   if (index !== -1) return releaseHeld(replaceEntry(chat, index, { ...chat.entries[index], ...done }));
-  return withGroups(chat, [...chat.entries, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done }]);
+  return appendEntry(chat, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done });
 }
 
 function startTurn(chat, event, now, replay) {
@@ -272,7 +292,7 @@ function finishTurn(chat, event, now) {
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : { ...next, restoreInput: { text: chat.followUp.text, nonce, ifEmpty: true } };
+  return replay ? next : { ...next, restoreInput: withStagedFiles(chat.restoreInput, { text: chat.followUp.text, nonce, ifEmpty: true }) };
 }
 
 // 'queued': waiting for Orion to read it. 'applied': it was read and follows
@@ -370,7 +390,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'reset': return resetChat(chat);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
-    case 'restore-input': return { ...chat, restoreInput: { text: String(event.text ?? ''), nonce: event.seq ?? now } };
+    case 'restore-input': return { ...chat, restoreInput: withStagedFiles(chat.restoreInput, { text: String(event.text ?? ''), nonce: event.seq ?? now }) };
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;
@@ -420,7 +440,7 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
   next.groups = groupByTurn(next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
-  if (chat.restoreInput && !next.restoreInput) next = { ...next, restoreInput: chat.restoreInput };
+  if (chat.restoreInput) next.restoreInput = next.restoreInput ? withStagedFiles(chat.restoreInput, next.restoreInput) : chat.restoreInput;
   return next;
 }
 
@@ -476,7 +496,7 @@ export function receiveEvent(store, event, now = Date.now()) {
   }
   switch (event.type) {
     case 'chats:status': return applyStatus(store, event);
-    case 'setup-required': return { ...store, setupRequired: true };
+    case 'setup-required': return { ...store, setupRequired: true, setupRequest: store.setupRequest + 1 };
     case 'schedule-changed': return { ...store, scheduleVersion: store.scheduleVersion + 1 };
     case 'update-status': return event.view && typeof event.view === 'object' ? { ...store, updateStatus: event.view } : store;
     case 'activity': return addGlobalActivity(store, event, now);
@@ -518,7 +538,7 @@ export function localError(store, chatId, text, now = Date.now()) {
   const id = `local-error-${serial}`;
   return updateChat({ ...store, activitySerial: serial }, chatId, (chat) => (runInProgress(chat)
     ? addActivity(chat, activityEntry(id, { text: String(text), level: 'error' }, now))
-    : withGroups(chat, [...chat.entries, { id, role: 'ERROR', text: String(text), at: now }])));
+    : appendEntry(chat, { id, role: 'ERROR', text: String(text), at: now })));
 }
 
 // Whether a problem reported for a chat is also raised as a toast: when its
@@ -543,6 +563,14 @@ export function pendingRestore(chat) {
   return chat?.restoreInput ? { ...chat.restoreInput, ifEmpty: true } : null;
 }
 
+// While the box is unmounted, files may finish staging before or after a
+// refused message or cancelled follow-up returns to the same draft.
+function withStagedFiles(pending, draft, attachments = draft.attachments ?? []) {
+  if (!pending?.attachments?.length && !attachments.length) return draft;
+  const files = mergeAttachments(pending?.attachments ?? [], attachments);
+  return { ...draft, attachments: files };
+}
+
 // A message the window could not send, handed back to its chat's message
 // box after that box went away (the user switched chats). Like a released
 // follow-up it only fills an empty box: what was typed there since stays.
@@ -550,9 +578,8 @@ export function unsentInput(store, chatId, text, nonce, attachments = []) {
   if (!store.chats[chatId] || (!text && !attachments.length)) return store;
   return updateChat(store, chatId, chat => {
     const pending = chat.restoreInput;
-    const files = mergeAttachments(pending?.attachments ?? [], attachments);
-    return { ...chat, restoreInput: { text: String(text || pending?.text || ''), nonce, ifEmpty: true,
-      ...(files.length ? { attachments: files } : {}) } };
+    const draft = { text: String(text || pending?.text || ''), nonce, ifEmpty: true };
+    return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
   });
 }
 

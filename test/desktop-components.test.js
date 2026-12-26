@@ -162,6 +162,7 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(done, /placeholder="Message Orion to continue…"/);
 
   const busy = markup(Composer, { ...base, busy: true, waiting: false, mode: "auto" });
+  assert.match(busy, /class="composer-actions hstack has-follow-up"/);
   assert.match(busy, /aria-label="Follow up on the running task"/);
   assert.match(busy, /placeholder="Send a follow-up, or \/btw to ask a side question"/);
   assert.match(busy, /<button id="send"[^>]* hidden=""/);
@@ -175,6 +176,7 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
 
   // A card waits (#742, board M3): no Send and no Follow up, and the box says where to answer.
   const asking = markup(Composer, { ...base, busy: true, waiting: true, answering: true });
+  assert.doesNotMatch(asking, /has-follow-up/);
   assert.match(asking, new RegExp(`<textarea id="input"[^>]* placeholder="${ANSWER_PLACEHOLDER}" disabled=""`));
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
@@ -247,15 +249,23 @@ test("the welcome screen and roster use the same current task results even when 
 
 // #752: a failed request says what to do next.
 const { Message } = await import("../src/desktop/renderer/Message.jsx");
-const { toastTimesOut } = await import("../src/desktop/renderer/window-store.js");
+const { storeReducer, toastTimesOut } = await import("../src/desktop/renderer/window-store.js");
 const { createStore: newStore, receiveEvent: storeEvent, hydrate: hydrateChat } = await import("../src/desktop/renderer/chat-store.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { problemText, RETRY_HINT } = await import("../src/terminal-ui-shared.js");
 
+test("finishing setup does not dismiss a new setup request from the starting chat", () => {
+  const first = storeEvent(newStore(), { type: "setup-required" });
+  const again = storeEvent(first, { type: "setup-required" });
+  assert.equal(storeReducer(again, { type: "setup-done", request: first.setupRequest }), again);
+  assert.equal(again.setupRequired, true);
+  assert.equal(storeReducer(again, { type: "setup-done", request: again.setupRequest }).setupRequired, false);
+});
+
 test("a failed task offers Try again and the troubleshooting topic; other problems only the topic", () => {
   const failed = { id: 7, role: "ERROR", text: "The model did not answer in time.", retry: true };
   const html = markup(Message, { entry: failed, onRetry: NOOP, onHelp: NOOP });
-  assert.match(html, /role="alert"/);
+  assert.match(html, /^<div [^>]*role="alert"/, "an alert cannot be an article");
   assert.match(html, /<button type="button" class="outline-button small-button problem-retry">Try again<\/button>/);
   assert.match(html, /<button type="button" class="text-button small-button problem-help">Troubleshooting<\/button>/);
   // Not the last message, or the chat is busy: no Try again (onRetry null).

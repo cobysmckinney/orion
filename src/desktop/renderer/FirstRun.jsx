@@ -83,7 +83,7 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
     setError('');
   };
   // The models are listed as soon as the connection is complete.
-  useModelQuery(modelQueryReady(values), JSON.stringify([values.service, connectionAddress(values), values.apiKey]),
+  const cancelListing = useModelQuery(modelQueryReady(values), JSON.stringify([values.service, connectionAddress(values), values.apiKey]),
     () => testConnection(checkFields(values, ''), 'Listing the models…'));
   const changeField = (key, value) => {
     resetCheck(key);
@@ -93,8 +93,10 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
   const changeModel = model => changeField('model', model);
 
   // Google and services with a fixed list test the given model directly.
-  const runCheck = (model = preset?.models || preset?.dialect === 'google' ? values.model.trim() : '') =>
-    testConnection(checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
+  const runCheck = (model = preset?.models || preset?.dialect === 'google' ? values.model.trim() : '') => {
+    cancelListing();
+    return testConnection(checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
+  };
   const pickModel = model => {
     setValues(previous => ({ ...previous, model }));
     if (service.kind === 'api' && model) runCheck(model);
@@ -117,44 +119,46 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
     onConnected(await api.useModel(provider.id, model));
   });
 
-  return <form onSubmit={submit} aria-labelledby="first-run-title">
+  return <form onSubmit={submit} aria-labelledby="first-run-title" aria-busy={saving}>
     <Heading>Connect a model</Heading>
-    <FirstRunService service={values.service} hint={preset?.keyHint} onChoose={chooseService} />
-    {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Orion uses that sign-in. Test lists the available models.</p>}
-    {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
-    <div className="first-run-fields">
-      {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
-        <input id="first-run-resource" {...connection('resource')} placeholder="my-resource" autoComplete="off" spellCheck={false} />
-      </Field>}
-      {service.kind === 'api' && <ProviderAddress setup preset={preset} id="first-run-url" {...connection('apiUrl')} />}
-      {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint="Kept on this computer, readable only by you. Sent only to this service.">
-        <input id="first-run-key" type="password" {...connection('apiKey')} autoComplete="off" placeholder={foundry ? 'Paste the token' : 'Paste the key'} />
-      </Field>}
-    </div>
-    <div className="check-row wrap-row first-run-check">
-      <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : 'Test'}</Button>
-      <CheckResult check={check} />
-    </div>
-    <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
-      {preset?.models ? <>
-        <select id="first-run-model" {...connection('model')}>
-          {preset.models.map(model => <option key={model}>{model}</option>)}
-        </select>
-        <small>Text only. Tools use the text bridge. Test sends “Reply with OK” to this model.</small>
-      </> : <>
-      <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
-        placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
-      <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.' : models?.length ? 'Choose a model; Orion then checks that it can use tools.'
-        : modelQueryReady(values) ? 'Orion lists the models when the service answers. If it lists none, enter a model ID.'
-        : 'Orion lists the models once the key is entered, or enter a model ID.'}</small></>}
-    </div>
-    <FormError>{error}</FormError>
-    <div className="first-run-actions">
-      <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking}>{saving ? 'Connecting…' : 'Continue'}</Button>
-      <Button onClick={onBack}>Back</Button>
-      {service.kind === 'api' && <Button id="first-run-no-key" variant="text" onClick={onNoKey}>I don't have a key</Button>}
-    </div>
-    <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
+    <fieldset disabled={saving}>
+      <FirstRunService service={values.service} hint={preset?.keyHint} onChoose={chooseService} />
+      {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Orion uses that sign-in. Test lists the available models.</p>}
+      {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
+      <div className="first-run-fields">
+        {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
+          <input id="first-run-resource" {...connection('resource')} placeholder="my-resource" autoComplete="off" spellCheck={false} />
+        </Field>}
+        {service.kind === 'api' && <ProviderAddress setup preset={preset} id="first-run-url" {...connection('apiUrl')} />}
+        {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint="Kept on this computer, readable only by you. Sent only to this service.">
+          <input id="first-run-key" type="password" {...connection('apiKey')} autoComplete="off" placeholder={foundry ? 'Paste the token' : 'Paste the key'} />
+        </Field>}
+      </div>
+      <div className="check-row wrap-row first-run-check">
+        <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : 'Test'}</Button>
+        <CheckResult check={check} />
+      </div>
+      <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
+        {preset?.models ? <>
+          <select id="first-run-model" {...connection('model')}>
+            {preset.models.map(model => <option key={model}>{model}</option>)}
+          </select>
+          <small>Text only. Tools use the text bridge. Test sends “Reply with OK” to this model.</small>
+        </> : <>
+        <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
+          placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
+        <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.' : models?.length ? 'Choose a model; Orion then checks that it can use tools.'
+          : modelQueryReady(values) ? 'Orion lists the models when the service answers. If it lists none, enter a model ID.'
+          : 'Orion lists the models once the key is entered, or enter a model ID.'}</small></>}
+      </div>
+      <FormError>{error}</FormError>
+      <div className="first-run-actions">
+        <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking}>{saving ? 'Connecting…' : 'Continue'}</Button>
+        <Button onClick={onBack}>Back</Button>
+        {service.kind === 'api' && <Button id="first-run-no-key" variant="text" onClick={onNoKey}>I don't have a key</Button>}
+      </div>
+      <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
+    </fieldset>
   </form>;
 }
 

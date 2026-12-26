@@ -250,7 +250,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
    A side answer shares that row and scrolls within the available space. */
 .chat-body { --gutter: 32px; overflow: auto; }
 .chat-body:not(.landing) { display: grid; grid-template: minmax(var(--transcript-min, min(100px, 25vh)), 1fr) auto / minmax(0, 1fr); }
-.chat-body:has(.side-panel, .prompt-card) { --transcript-min: min(196px, 100%); }
+/* Read the current layout from the chat. Searching its entire transcript
+   with :has() on every streamed update gets expensive in long chats. */
+.chat-body[data-side], .chat-body[data-prompt] { --transcript-min: min(196px, 100%); }
 .chat-loading { display: grid; place-items: center; }
 .chat-header { flex: none; gap: 10px; min-height: 63px; padding: 8px 16px 8px 24px; border-bottom: 1px solid var(--line); }
 .chat-heading { flex: 1; min-width: 0; gap: 10px; }
@@ -299,7 +301,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .stop-button:hover { outline: 1px solid var(--danger); }
 
 #conversation { grid-area: 1 / 1; overflow: auto; padding: 36px var(--gutter) 24px; }
-#conversation:focus { outline: 0; }
+#conversation:focus:not(:focus-visible) { outline: 0; }
+#conversation:focus-visible { outline-offset: -2px; }
 .conversation-inner { max-width: var(--column); margin: 0 auto; }
 #messages { --row-estimate: 240px; display: flex; flex-direction: column; gap: 24px; }
 .earlier-message { height: var(--row-estimate); }
@@ -661,7 +664,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .composer-tools .icon-button[aria-expanded=true] { background: var(--raised); color: var(--ink); }
 #attach { border-radius: 50%; border: 1px solid var(--line); }
 .composer-actions { flex: 1 1 152px; min-width: 0; gap: 6px; justify-content: flex-end; }
-.composer-actions:has(.update-button:not([hidden])) { flex-basis: 212px; }
+.composer-actions.has-follow-up { flex-basis: 212px; }
 .composer-actions > .model-trigger { overflow: hidden; text-align: left; }
 .mode-chip { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: var(--radius); font-size: var(--t-ui); white-space: nowrap; }
 .mode-chip svg { color: var(--faint); }
@@ -740,9 +743,9 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .side-panel.closing { animation: side-fall .16s ease-in forwards; pointer-events: none; }
 /* A new chat has no transcript to cover. Put a side answer in the
    greeting's space so the question and Close stay in reach. */
-.landing:has(.side-panel) .welcome { display: none; }
+.landing[data-side] .welcome { display: none; }
 .landing .side-panel { flex: none; align-self: center; }
-.chat-body:has(.side-panel) #input { max-height: min(200px, 20vh); }
+.chat-body[data-side] #input { max-height: min(200px, 20vh); }
 @keyframes side-rise { from { opacity: 0; transform: translateY(28px) scale(.985); } to { opacity: 1; transform: none; } }
 @keyframes side-fall { to { opacity: 0; transform: translateY(28px) scale(.985); } }
 .side-head { gap: 10px; padding: 8px 8px 0 16px; }
@@ -935,7 +938,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .empty strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: var(--t-body); }
 
 .editor { margin-bottom: 26px; padding: 22px; border-radius: var(--radius); background: var(--panel); }
-.editor > fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.editor > fieldset, .first-run fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .editor h2 { margin-bottom: 14px; font-size: var(--t-title); font-weight: 600; }
 .editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .editor-grid .wide { grid-column: 1 / -1; }

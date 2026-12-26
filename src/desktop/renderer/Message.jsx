@@ -97,10 +97,12 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
   // A reply outside a run is one from a resumed conversation: it reads like
   // a reply, not like a notice.
   const reply = isReplyRole(entry.role);
-  return <article className={`message ${reply ? 'message-reply' : 'message-notice'}${error ? ' message-error' : ''}`} role={error ? 'alert' : undefined}>
+  // The alert role isn't allowed on an article.
+  const Container = error ? 'div' : 'article';
+  return <Container className={`message ${reply ? 'message-reply' : 'message-notice'}${error ? ' message-error' : ''}`} role={error ? 'alert' : undefined}>
     <Author error={error} label={reply ? author || BRAND : ROLE_LABELS[entry.role] || entry.role} />
     {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} /> : <Markdown text={entry.text} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}
     {(reply || entry.role === 'RUN REPORT') && <MessageActions text={entry.text} request={reply && request} />}
-  </article>;
+  </Container>;
 });
