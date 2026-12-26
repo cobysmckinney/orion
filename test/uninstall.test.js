@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { removeLink, settleDataFolderAtStart } from "../src/data-folder-move.js";
 import { planUninstall, removePlanned, runsElevated, runUninstall, runsThisCopy, scannedEdithProcesses, sharedElectronProfile, sizeLabel } from "../src/update/uninstall.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
+import { folderId, runningDir } from "../src/update/versions.js";
+import { runningPointerText } from "../src/update/running-folder.js";
 
 const fixtures = [];
 test.after(() => { for (const path of fixtures) removeTreeSync(path); });
@@ -308,6 +310,64 @@ function programFilesCopy() {
   return { ...fixture, root, programFiles, programData, systemFolders: { programFiles, programData } };
 }
 
+test("uninstall checks live shared records even when Windows omits another user's command line", async t => {
+  const fixture = programFilesCopy();
+  const { programData, root } = fixture;
+  const shared = join(programData, "running");
+  mkdirSync(shared);
+  mkdirSync(join(root, "versions"));
+  writeFileSync(runningDir(root), runningPointerText({ folder: shared, id: folderId(shared) }));
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  t.after(() => child.kill());
+  const record = join(shared, `${child.pid}.json`);
+  const options = { platform: "win32", ask: async () => false, processes: [{ pid: child.pid, command: "" }] };
+  writeFileSync(record, JSON.stringify({ pid: child.pid, install: root, commit: "abcdef1" }));
+  const busy = await run(fixture, [], options);
+  assert.match(busy.output, /still running.*Nothing was removed/);
+  assert.ok(busy.output.includes(`pid ${child.pid}`));
+  writeFileSync(record, JSON.stringify({ pid: child.pid, install: join(root, "other"), commit: "abcdef1" }));
+  assert.doesNotMatch((await run(fixture, [], options)).output, /still running/);
+  renameSync(shared, shared + "-old");
+  mkdirSync(shared);
+  assert.match((await run(fixture, [], options)).output, /cannot check.*Nothing was removed/i);
+  assert.ok(existsSync(fixture.root));
+});
+
+test("only a confirmed elevated process scan can replace missing shared records", async () => {
+  const fixture = programFilesCopy();
+  mkdirSync(join(fixture.root, "versions"));
+  writeFileSync(runningDir(fixture.root), runningPointerText(null));
+  let asked = 0;
+  const options = { platform: "win32", ask: async () => { asked++; return false; }, processes: [{ pid: 4242, command: "other.exe" }] };
+  for (const elevated of [false, null]) {
+    const blocked = await run(fixture, [], { ...options, elevated });
+    assert.match(blocked.output, /cannot check.*Nothing was removed/);
+  }
+  const empty = await run(fixture, [], { ...options, elevated: true, processes: [{ pid: 4242, command: " " }] });
+  assert.match(empty.output, /cannot check.*Nothing was removed/);
+  assert.equal(asked, 0);
+  const declined = await run(fixture, [], { ...options, elevated: true });
+  assert.equal(asked, 1, declined.output);
+  assert.ok(existsSync(fixture.root));
+});
+
+test("uninstall checks the machine runtime, including when processes start while the user confirms", async () => {
+  const fixture = programFilesCopy();
+  const runtime = join(fixture.programFiles, "Wingman", "electron");
+  const processes = [{ pid: 4242, command: join(runtime + "-other", "electron.exe") }];
+  let asked = false;
+  const result = await run(fixture, [], { platform: "win32", processes, later: () => {},
+    ask: async () => {
+      asked = true;
+      processes.push({ pid: 4343, command: join(runtime, "win32-x64-v1", "electron.exe") });
+      return true;
+    } });
+  assert.equal(asked, true);
+  assert.match(result.output, /still running.*pid 4343.*Nothing was removed/);
+  assert.ok(existsSync(fixture.root));
+  assert.ok(existsSync(fixture.runtime));
+});
+
 test("an install under Program Files is removed as an administrator once the uninstall ends", async () => {
   const fixture = programFilesCopy();
   const asked = [];
@@ -502,6 +562,7 @@ test("an uninstall knows it runs as an administrator or SYSTEM by its integrity 
   assert.equal(runsElevated({ platform: "win32", run: whoami(line("S-1-16-12288")) }), true, "high: elevated");
   assert.equal(runsElevated({ platform: "win32", run: whoami(line("S-1-16-16384")) }), true, "system");
   assert.equal(runsElevated({ platform: "win32", run: whoami("", 1) }), true, "unknown");
+  assert.equal(runsElevated({ platform: "win32", run: whoami("", 1), unknown: null }), null, "cannot confirm elevation");
   assert.equal(runsElevated({ platform: "win32", run: whoami("\"Everyone\",\"Well-known group\",\"S-1-1-0\",\"\"\r\n") }), true, "no label: unknown");
   assert.equal(runsElevated({ platform: "linux", run: () => { throw new Error("not run"); } }), false);
 });

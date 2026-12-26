@@ -11,9 +11,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join, resolve, win32 } from "node:path";
 import { lockOldRecords, lockRunningFolder, moveRunningRecords, OLD_RUNNING_PREFIX, runningPointerText, underProgramFiles } from "../src/update/running-folder.js";
 import { inboxRecordPath, verifiedRunningFolder } from "../src/update/update-inbox.js";
-import { folderId, homeTag, readRunningPointer, recordedCommits, registerRunningVersion, runningCommits, runningDir } from "../src/update/versions.js";
+import { folderId, homeTag, liveRunningRecords, readRunningPointer, recordedCommits, registerRunningVersion, runningCommits, runningDir } from "../src/update/versions.js";
 import { windowsSystemTool } from "../src/windows-system.js";
-import { removeTree, temporaryFolder } from "./helpers/fixture-home.js";
+import { removeTree, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 
 const windowsOnly = { skip: process.platform !== "win32" && "Windows paths, junctions and icacls" };
 const LINK = process.platform === "win32" ? "junction" : "dir";
@@ -40,6 +40,29 @@ function pointed(t) {
 
 // --- The pointer, as every process reads it -------------------------------------
 
+test("repeated launches share one exit cleanup and leave a replacement record alone", (t) => {
+  const root = folder(t);
+  const alternate = join(root, "other");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { registerRunningVersion, runningDir } from ${JSON.stringify(new URL("../src/update/versions.js", import.meta.url).href)};
+    import { renameSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    const root = ${JSON.stringify(root)}, alternate = ${JSON.stringify(alternate)};
+    const before = process.listenerCount("exit");
+    for (let n = 0; n < 12; n++) registerRunningVersion(root, "abcdef123456");
+    registerRunningVersion(alternate, "abcdef123456");
+    const path = join(runningDir(alternate), process.pid + ".json");
+    renameSync(path, path + ".old");
+    writeFileSync(path, "replacement");
+    console.log(JSON.stringify({ pid: process.pid, listeners: process.listenerCount("exit") - before }));
+  `], { encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+  const { pid, listeners } = JSON.parse(child.stdout);
+  assert.equal(listeners, 1);
+  assert.deepEqual(readdirSync(runningDir(root)), []);
+  assert.equal(readFileSync(join(runningDir(alternate), `${pid}.json`), "utf8"), "replacement");
+});
+
 test("a process records the release it runs in the folder the running pointer names, with its install folder", (t) => {
   const { root, shared } = pointed(t);
   assert.deepEqual(readRunningPointer(root), { folder: shared, id: folderId(shared) });
@@ -54,6 +77,24 @@ test("a process records the release it runs in the folder the running pointer na
   // A record of a process that has exited is removed.
   assert.deepEqual([...runningCommits(root, { isAlive: (pid) => pid === 5151 })], []);
   assert.equal(existsSync(join(shared, "4242.json")), false);
+});
+
+test("a live process can own a shared record this account can list but cannot read", (t) => {
+  const { root, shared } = pointed(t);
+  const path = join(shared, "2121.json");
+  writeFileSync(path, "{}");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      return read(file, ...args);
+    });
+    assert.deepEqual(liveRunningRecords(root, { isAlive: pid => pid === 2121 }), [{ pid: 2121, home: null }]);
+    assert.deepEqual(liveRunningRecords(root, { isAlive: () => false }), []);
+    assert.deepEqual([...recordedCommits(shared, { isAlive: () => false })], []);
+    assert.ok(existsSync(path));
+  } finally { restore(); }
 });
 
 test("a pointer that names no folder, another folder, or a folder that is not there keeps no records, and makes no folder", (t) => {

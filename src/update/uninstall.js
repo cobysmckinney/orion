@@ -28,12 +28,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { installRoot, isInstalledCopy, versionsDir } from "./versions.js";
+import { installRoot, isInstalledCopy, liveRunningRecords, versionsDir } from "./versions.js";
 import { removeTreeSync } from "../core/remove-tree.js";
 import { DATA_DIR_LABEL, dataDir, dataDirCandidates, chosenDataVariable } from "../data-dir.js";
 import { processAlive } from "../process-owner.js";
 import { entryKind, removeLink } from "../data-folder-move.js";
-import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, windowsSystemTool } from "../windows-system.js";
+import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, runsElevated, windowsSystemTool } from "../windows-system.js";
 import { ENTRY_NAME, MACHINE_RUN_KEY, removeUserSignInEntry } from "../desktop/autostart.js";
 import { commandRunsInstall, terminalCommandPaths, WINDOWS_LAUNCHERS } from "../desktop/app-identity.js";
 import { readEnv } from "../env-names.js";
@@ -156,14 +156,17 @@ function jsonRecords(directory) {
   catch { return []; }
 }
 
-// Processes that Orion's own records say are running: [{ pid, what }].
-export function recordedEdithProcesses({ root, home, env = process.env, selfPids, alive = processAlive }) {
+// A machine install can keep its records in a separate, shared folder.
+// Only an administrator's process scan can stand in for missing records
+// there. Ordinary users cannot see other users' command lines.
+export function recordedEdithProcesses({ root, home, env = process.env, selfPids, alive = processAlive, allowMissing = false }) {
+  const records = liveRunningRecords(root, { isAlive: alive });
+  if (records === null && !allowMissing) return null;
   const edith = dataDir({ home, env });
-  const found = [];
+  const found = (records ?? []).filter(({ pid }) => !selfPids.has(pid)).map(({ pid }) => ({ pid, what: "an Orion window or command" }));
   const add = (pid, startedAt, what) => {
     if (Number.isSafeInteger(pid) && !selfPids.has(pid) && alive(pid, startedAt) && !found.some((entry) => entry.pid === pid)) found.push({ pid, what });
   };
-  for (const record of jsonRecords(join(versionsDir(root), "running"))) add(record.pid, undefined, "an Orion window or command");
   for (const record of jsonRecords(join(edith, "background"))) add(record.pid, record.startedAt, "chats finishing in the background");
   const lock = readJson(join(edith, "scheduler.lock"));
   if (lock) add(lock.pid, Number.isFinite(lock.process_started) ? lock.process_started : Date.parse(lock.started), "the scheduler");
@@ -186,13 +189,16 @@ export function listProcesses(env = process.env, platform = process.platform) {
 }
 
 // Processes started from this copy or its desktop runtime: [{ pid, what }].
-export function scannedEdithProcesses(processes, { root, runtimeDirectory, selfPids, platform = process.platform }) {
+export function scannedEdithProcesses(processes, { root, runtimeDirectory, machineRuntime, selfPids, platform = process.platform }) {
   const normal = sameText(platform);
-  const markers = [join(root, "src", "main.js"), join(root, "src", "desktop", "main.js"), join(versionsDir(root), "")]
-    .map(normal);
-  const runtime = runtimeDirectory ? normal(join(runtimeDirectory, "")) : null;
-  return (processes ?? []).filter(({ pid, command }) => !selfPids.has(pid) &&
-    (markers.some((marker) => normal(command).includes(marker)) || (runtime && normal(command).includes(runtime))))
+  const directories = [versionsDir(root), runtimeDirectory, machineRuntime].filter(Boolean);
+  const markers = [join(root, "src", "main.js"), join(root, "src", "desktop", "main.js"),
+    ...directories.map(path => path + "/")].map(normal);
+  return (processes ?? []).filter(({ pid, command }) => {
+    if (selfPids.has(pid)) return false;
+    const text = normal(command);
+    return markers.some(marker => text.includes(marker));
+  })
     .map(({ pid }) => ({ pid, what: "an Orion process" }));
 }
 
@@ -446,16 +452,7 @@ function removeAfterExit(path) {
 
 // --- Run as an administrator or SYSTEM (#974) ---------------------------------
 
-// Whether this process runs elevated or as SYSTEM: its integrity level, which
-// whoami lists by SID (S-1-16-<level>, the same in every language), is High
-// (12288) or above. When it cannot tell, it says it is, so less is removed.
-export function runsElevated({ run = spawnSync, platform = process.platform } = {}) {
-  if (platform !== "win32") return false;
-  const result = run(windowsSystemTool("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
-  const levels = [...String(result?.stdout ?? "").matchAll(/"S-1-16-(\d+)"/g)].map((match) => Number(match[1]));
-  if (result?.error || result?.status !== 0 || !levels.length) return true;
-  return Math.max(...levels) >= 12288;
-}
+export { runsElevated };
 
 // A folder of its own, not a link or junction (those are removed as links).
 function realFolder(path) {
@@ -574,20 +571,35 @@ export async function runUninstall(args = [], options = {}) {
     ...(options.execPath ? { execPath: options.execPath } : {}) });
   if (plan.refusal) { write(plan.refusal); return 1; }
   // As an administrator or SYSTEM, this account's own folders are kept (#974).
-  // options.elevated: whether it runs so (tests).
-  const runsAsAdministrator = platform === "win32" && (options.elevated ?? runsElevated({ platform }));
+  // When the level is unknown, protect the user's folders but do not
+  // assume that the process scan can see other users' applications.
+  const { elevated: elevation = runsElevated({ platform, unknown: null }) } = options;
+  const runsAsAdministrator = platform === "win32" && elevation !== false;
   const dataPlanned = plan.remove.some((item) => item.data);
   if (runsAsAdministrator) plan = keepOwnFolders(plan, { home, platform });
   if (plan.refusal) { write(plan.refusal); return 1; }
   const dataRemoved = plan.remove.some((item) => item.data);
   const selfPids = new Set([process.pid, process.ppid]);
-  const running = [...recordedEdithProcesses({ root, home, env, selfPids }),
-    ...scannedEdithProcesses(options.processes ?? listProcesses(env, platform), { root, runtimeDirectory: runtimeCacheDirectory({ env, platform }), selfPids, platform })];
-  if (running.length) {
+  const machineRuntime = plan.admin.find(item => item.machineRuntime)?.path;
+  const busy = () => {
+    const processes = options.processes ?? listProcesses(env, platform);
+    const allowMissing = platform === "win32" && elevation === true && processes?.some(({ command }) => command.trim());
+    const records = recordedEdithProcesses({ root, home, env, selfPids, allowMissing });
+    if (!records || (machineRuntime && !processes)) {
+      const action = platform === "win32" ? "Close Orion for every user and run uninstall from an administrator's terminal."
+        : "Check the permissions on the running records and try again.";
+      write("Orion cannot check which copies are running. " + action + " Nothing was removed.");
+      return true;
+    }
+    const running = [...records, ...scannedEdithProcesses(processes, {
+      root, runtimeDirectory: runtimeCacheDirectory({ env, platform }), machineRuntime, selfPids, platform,
+    })];
+    if (!running.length) return false;
     const which = [...new Map(running.map((entry) => [entry.pid, entry])).values()].slice(0, 5).map(({ pid, what }) => `${what} (pid ${pid})`).join(", ");
     write(`Orion is still running: ${which}. Close Orion, and let any chat finishing in the background end or stop it, then run this again. Nothing was removed.`);
-    return 1;
-  }
+    return true;
+  };
+  if (busy()) return 1;
   // Already an administrator (an elevated window, or SYSTEM from a
   // deployment tool): Program Files\Wingman is this account's to change.
   const machineFolder = platform === "win32" ? join(knownMachineFolders(options.systemFolders).programFiles, "Wingman") : null;
@@ -598,6 +610,8 @@ export async function runUninstall(args = [], options = {}) {
   if (!yes && !(options.ask ? true : terminalInput().isTTY)) { write("\nNothing was removed. Run it in a terminal to answer, or add --yes."); return 1; }
   const confirmed = yes || await (options.ask ?? askYes)(`\n${withData ? "Remove Orion and delete your data?" : "Remove Orion?"} [y/N] `);
   if (!confirmed) { write("Nothing was removed."); return 1; }
+  // A window or a scheduled job may have started while the prompt was up.
+  if (!yes && busy()) return 1;
   // Not inside the folder being deleted.
   if (sameText(platform)(join(resolve(process.cwd()), "")).startsWith(sameText(platform)(join(root, "")))) {
     try { process.chdir(home); } catch { /* stays where it is */ }

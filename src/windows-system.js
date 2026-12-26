@@ -49,6 +49,17 @@ export function windowsSystemTool(name) {
   return win32.join(windowsFolder(), "System32", name);
 }
 
+// High (12288) or System integrity. whoami gives the same SIDs in every
+// language. An unreadable result requires the same precautions as elevation,
+// but a caller that needs positive confirmation can ask for null instead.
+export function runsElevated({ run = spawnSync, platform = process.platform, unknown = true } = {}) {
+  if (platform !== "win32") return false;
+  const result = run(windowsSystemTool("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+  const levels = [...String(result?.stdout ?? "").matchAll(/"S-1-16-(\d+)"/g)].map(match => Number(match[1]));
+  if (result?.error || result?.status !== 0 || !levels.length) return unknown;
+  return levels.some(level => level >= 12288);
+}
+
 // --- Program Files and ProgramData (#945) ------------------------------------
 
 // Where Windows records them, in the 64-bit view of HKLM, which only

@@ -7,14 +7,14 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { temporaryFolder } from "./helpers/fixture-home.js";
+import { spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 import { join, resolve } from "node:path";
 import { downloadBuffer } from "../src/update/transport.js";
 import { generateReleaseKeyPair, signRelease, verifyRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { currentRelease, isNewer, parseChannelManifest, safeReleasePath, sameCommit } from "../src/update/release.js";
 import { activateVersion, channelManifest, checkChannel, downloadRelease, extractZip, hashFile, installBlocker, lockFingerprint, pruneVersions, removeTree, selectChannel, stageVersion } from "../src/update/updater.js";
-import { activeVersionEntry, channelCommit, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, runningRecordsKnown, versionPath, writeActive } from "../src/update/versions.js";
+import { activeVersionEntry, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
 import { createUpdateController } from "../src/desktop/updates.js";
 import { zipFiles } from "../scripts/zip.js";
@@ -480,19 +480,37 @@ test("without running records to rely on, pruning removes no release", (t) => {
   const pointer = join(root, "versions", "running");
   const elsewhere = temporaryFolder("orion records ", t);
   for (const [what, text] of [["a pointer naming no folder", runningPointerText(null)],
+    ["a partial pointer", "{"],
     ["a pointer naming a folder that is no longer the recorded one", runningPointerText({ folder: elsewhere, id: "0:1" })],
     ["a pointer in a format this release does not know", JSON.stringify({ format: 99, folder: elsewhere, id: "0:1" })]]) {
     writeFileSync(pointer, text);
-    assert.equal(runningRecordsKnown(root), false, what);
+    assert.equal(runningCommits(root, { requireKnown: true }), null, what);
     const remaining = pruneVersions(root, { isAlive: () => false });
     assert.ok(existsSync(old) && existsSync(older) && existsSync(current), `${what}: every release is kept`);
     assert.equal(remaining.length, 3, what);
   }
   assert.equal(existsSync(join(root, "versions", ".staging-1")), false, "a half-staged folder is no release: it still goes");
+  // A pointer to the right folder still cannot tell us what to prune
+  // if we cannot read a live record or list the folder.
+  writeFileSync(pointer, runningPointerText({ folder: elsewhere, id: folderId(elsewhere) }));
+  const record = join(elsewhere, "1234.json");
+  writeFileSync(record, JSON.stringify({ pid: 1234, commit: "aaaaaaaaaaaa" }));
+  for (const [method, denied] of [["readFileSync", record], ["readdirSync", elsewhere]]) {
+    const read = method === "readFileSync" ? readFileSync : readdirSync;
+    const { spy, restore } = spyOnFs(t, method);
+    try {
+      spy.mock.mockImplementation((path, ...args) => {
+        if (path === denied) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+        return read(path, ...args);
+      });
+      assert.equal(pruneVersions(root, { isAlive: () => true }).length, 3, method);
+      assert.ok(existsSync(record));
+    } finally { restore(); }
+  }
   // With records to rely on (#924's folder of records), the same prune removes them.
   rmSync(pointer);
   mkdirSync(pointer);
-  assert.equal(runningRecordsKnown(root), true);
+  assert.deepEqual(runningCommits(root, { requireKnown: true }), new Set());
   pruneVersions(root, { isAlive: () => false });
   assert.equal(existsSync(old) || existsSync(older), false, "unused releases go once the records can be relied on");
   assert.ok(existsSync(current));

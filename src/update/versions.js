@@ -31,8 +31,7 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { win32 } from "node:path";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 
 export const CHANNELS = Object.freeze(["stable", "beta"]);
 const COMMIT = /^[0-9a-f]{7,40}$/;
@@ -50,6 +49,7 @@ export const activePath = (root) => join(versionsDir(root), "active.json");
 export const runningDir = (root) => join(versionsDir(root), "running");
 // A record in runningDir: <pid>.json, holding { pid, commit }.
 const RUNNING_RECORD = /^(\d{1,10})\.json$/;
+const MAX_RUNNING_RECORD_BYTES = 64 * 1024;
 // The running pointer: versions/running as a file, { format, folder, id }.
 export const RUNNING_POINTER_FORMAT = 1;
 const MAX_POINTER_BYTES = 4096;
@@ -227,19 +227,38 @@ export function homeTag(home = homedir(), platform = process.platform) {
   return createHash("sha256").update(platform === "win32" ? folder.toLowerCase() : folder).digest("hex").slice(0, 16);
 }
 
+// A launcher and the release it hands over to can each register the
+// process more than once. Keep one cleanup per path, and never remove a
+// replacement file or a record in a folder that has since been replaced.
+const runningFiles = new Map();
+
+function removeRunningFiles() {
+  for (const [path, { directory, file }] of runningFiles) {
+    try {
+      if (folderId(dirname(path)) !== directory) continue;
+      const current = lstatSync(path, { bigint: true });
+      if (current.isFile() && current.dev === file.dev && current.ino === file.ino &&
+          current.birthtimeNs === file.birthtimeNs) unlinkSync(path);
+    } catch { /* already gone or no longer ours */ }
+  }
+}
+
 // Marks a release as in use by this process until it exits. A folder of
 // records is made when missing; the shared one never is (an administrator
 // makes it).
 export function registerRunningVersion(root, commit, pid = process.pid) {
-  if (!validCommit(commit)) return;
+  if (!validCommit(commit) || !Number.isSafeInteger(pid) || pid <= 0) return;
   try {
     const { folder, shared } = recordsFolder(root);
     if (!folder) return;
     if (!shared) mkdirSync(folder, { recursive: true });
-    if (!isPlainDirectory(folder)) return;
-    const path = join(folder, `${pid}.json`);
+    const directory = folderId(folder);
+    if (!directory) return;
+    const path = resolve(folder, `${pid}.json`);
     createFile(path, JSON.stringify(shared ? { pid, commit, install: resolve(root), home: homeTag() } : { pid, commit, home: homeTag() }));
-    process.once("exit", () => { try { unlinkSync(path); } catch { /* already gone */ } });
+    const file = lstatSync(path, { bigint: true });
+    if (!runningFiles.size) process.once("exit", removeRunningFiles);
+    runningFiles.set(path, { directory, file });
   } catch { /* GC then keeps only the active releases; this one stays active */ }
 }
 
@@ -251,75 +270,70 @@ export function registerThisRelease(packageRoot, pid = process.pid) {
   registerRunningVersion(installRoot(packageRoot), releaseCommitOf(packageRoot), pid);
 }
 
-// The record at path: a file (never a link) named <pid>.json that holds that
-// pid. null for anything else, which is left alone.
-function readRunningRecord(path, name) {
-  const pid = RUNNING_RECORD.exec(name)?.[1];
-  if (!pid) return null;
+// Read only plain records named for a process. If a live process owns
+// a file that is still being written or inaccessible to this account,
+// keep the pid for safety but never delete the file or infer a commit.
+function readRunningRecord(path, pid) {
   try {
-    if (!lstatSync(path).isFile()) return null;
+    const stats = lstatSync(path);
+    if (!stats.isFile()) return null;
+    if (stats.size > MAX_RUNNING_RECORD_BYTES) return { pid };
     const record = JSON.parse(readFileSync(path, "utf8"));
-    return record?.pid === Number(pid) ? record : null;
-  } catch { return null; /* partial write */ }
+    return record?.pid === pid ? record : null;
+  } catch (error) { return error.code === "ENOENT" ? null : { pid }; }
 }
 
-// Commits that live processes run, from the records in folder (only those
-// of the copy at root, where the folder is shared). Records of exited
-// processes are removed. Only records are read or removed, and only in the
-// folder itself: when it is a link to another folder, nothing is (#924).
-export function recordedCommits(folder, { root = null, isAlive = alive } = {}) {
-  const commits = new Set();
-  if (!folder || !isPlainDirectory(folder)) return commits;
-  let names = [];
-  try { names = readdirSync(folder); } catch { return commits; }
-  for (const name of names) {
-    const path = join(folder, name);
-    const record = readRunningRecord(path, name);
-    if (!record) continue;
-    if (isAlive(record.pid)) {
-      const ours = !root || typeof record.install !== "string" || samePath(record.install, root);
-      if (ours && validCommit(record.commit)) commits.add(record.commit);
-    } else {
-      try { unlinkSync(path); } catch { /* raced, or another user's */ }
-    }
-  }
-  return commits;
-}
-
-// The records of live processes of the copy at root, whatever they run:
-// [{ pid, home }] (home null in a record written before 27.1). Nothing is
-// removed. null when the copy's records cannot be read where they should be
-// (a running pointer naming no folder, or one that changed).
-export function liveRunningRecords(root, { isAlive = alive } = {}) {
-  const { folder, shared } = recordsFolder(root);
+// root is set when a shared folder may also contain other installations.
+// A missing local folder is normal for a new install. A shared folder must
+// exist. Never read or remove anything through a link or junction (#924).
+function scanRunningRecords(folder, { root, isAlive, clean }) {
   if (!folder) return null;
-  if (!isPlainDirectory(folder)) return [];
-  let names = [];
-  try { names = readdirSync(folder); } catch (error) { return error.code === "ENOENT" ? [] : null; }
+  let names;
+  try {
+    const stats = lstatSync(folder);
+    if (!stats.isDirectory() || stats.isSymbolicLink()) return null;
+    names = readdirSync(folder);
+  } catch (error) { return !root && error.code === "ENOENT" ? [] : null; }
   const live = [];
   for (const name of names) {
-    const record = readRunningRecord(join(folder, name), name);
-    if (!record || !isAlive(record.pid)) continue;
-    if (shared && typeof record.install === "string" && !samePath(record.install, root)) continue;
-    live.push({ pid: record.pid, home: typeof record.home === "string" ? record.home : null });
+    const pid = Number(RUNNING_RECORD.exec(name)?.[1]);
+    if (!pid) continue;
+    const path = join(folder, name);
+    const record = readRunningRecord(path, pid);
+    if (!record) continue;
+    if (!isAlive(pid)) {
+      if (clean && validCommit(record.commit)) {
+        try { unlinkSync(path); } catch { /* raced, or another user's */ }
+      }
+      continue;
+    }
+    if (root && typeof record.install === "string" && !samePath(record.install, root)) continue;
+    live.push(record);
   }
   return live;
 }
 
-// Whether the copy at root has running records to rely on: false when its
-// running pointer names no folder (a copy under Program Files outside
-// Program Files\Wingman, or the shared folder could not be made) or a folder
-// that is no longer the one recorded. Then nobody knows which releases are
-// in use, and pruneVersions removes none (owner decision on #965).
-export function runningRecordsKnown(root) {
-  return recordsFolder(root).folder !== null;
+// The records of live processes of this copy, whatever they run. home is
+// null before 27.1. A read-only check returns null for an unknown folder.
+export function liveRunningRecords(root, { isAlive = alive } = {}) {
+  const { folder, shared } = recordsFolder(root);
+  const records = scanRunningRecords(folder, { root: shared ? root : null, isAlive, clean: false });
+  return records && records.map(({ pid, home }) => ({ pid, home: typeof home === "string" ? home : null }));
 }
 
-// Commits that live processes run from the copy at root: the records in
-// versions/running, or in the folder its running pointer names.
-export function runningCommits(root, { isAlive = alive } = {}) {
+// Remove stale records and collect the commits in use. Pruning needs a
+// complete answer (#965). Check that on the very same read, so a missing
+// folder or an unreadable live record cannot look like an idle install.
+export function recordedCommits(folder, { root = null, isAlive = alive, requireKnown = false } = {}) {
+  const records = scanRunningRecords(folder, { root, isAlive, clean: true });
+  if (requireKnown && (!records || records.some(record => !validCommit(record.commit)))) return null;
+  return new Set((records ?? []).map(record => validCommit(record.commit)).filter(Boolean));
+}
+
+// Commits running from this copy, in versions/running or the shared folder.
+export function runningCommits(root, { isAlive = alive, requireKnown = false } = {}) {
   const { folder, shared } = recordsFolder(root);
-  return recordedCommits(folder, { root: shared ? root : null, isAlive });
+  return recordedCommits(folder, { root: shared ? root : null, isAlive, requireKnown });
 }
 
 // A lock that one process holds while it stages into versions/. Returns a
