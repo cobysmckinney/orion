@@ -8,7 +8,7 @@
 //   Write-EdithResult x  stores x (ConvertTo-Json -Depth 8) as the result
 // An exception escaping the body becomes { __error, __error_id, __denied }.
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { removeTreeSync } from "./core/remove-tree.js";
+import { removeTree } from "./core/remove-tree.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPowerShellScript } from "./powershell-run.js";
@@ -183,6 +183,8 @@ export async function runPowerShellJson(body, { params = {}, timeoutMs = 60_000,
     for (const name of files) extra[name] = readOptional(join(directory, name));
     return { value, files: extra };
   } finally {
-    removeTreeSync(directory);
+    // A stopped script can hold its files open a moment longer. A folder that
+    // cannot be removed must not replace the result, or the reason there is none.
+    try { await removeTree(directory, { maxRetries: 3 }); } catch { /* left in the temp folder */ }
   }
 }

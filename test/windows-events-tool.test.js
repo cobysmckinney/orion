@@ -30,6 +30,20 @@ const sample = [
   { time: "2026-11-24T08:00:00Z", level: 3, provider: "Service Control Manager", id: 7031, record_id: 4, log: "System", message: "The Bar service terminated unexpectedly. It has done this 1 time(s)." },
 ];
 
+test("a long message is normalized like its whole text, wherever its start is cut", () => {
+  const parts = ["{12345678-1234-1234-1234-123456789abc}", "2026-11-24 10:00:00", "10:15 PM", "S-1-5-21-1-2-3", "0x80070005", "10.0.0.5:443", "word", "1,234.5", "   \r\n\t"];
+  for (let pad = 0; pad < 60; pad++) {
+    const text = "x".repeat(pad) + " " + Array.from({ length: 160 }, (_, i) => parts[(i * 7 + pad) % parts.length]).join(" ");
+    // A limit past the end of the text always reads all of it.
+    const whole = events.normalizeMessage(text, 100_000);
+    for (const limit of [40, 300]) {
+      assert.equal(events.normalizeMessage(text, limit), whole.length > limit ? `${whole.slice(0, limit - 1)}…` : whole);
+    }
+  }
+  const spaced = `start${" ".repeat(5_000)}end`;
+  assert.equal(events.normalizeMessage(spaced), "start end");
+});
+
 test("grouping by provider/id with counts, levels, time range and representative message", () => {
   const { groups, totals } = events.groupEvents(sample);
   assert.equal(totals.events, 4);

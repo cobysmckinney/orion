@@ -25,10 +25,24 @@ function levelName(level) {
   return LEVEL_NAMES[Number(level)] ?? "information";
 }
 
+// Only the start of a long message can show in the result. A query can hold
+// 20,000 messages of several KB, so a start that is long enough is normalized
+// alone. It is cut at a space, and the margin covers a date and its time cut apart.
+const CUT_MARGIN_CHARS = 32;
+
+export function normalizeMessage(message, limit = MESSAGE_CHARS) {
+  const raw = String(message ?? "");
+  const from = limit * 3;
+  const space = raw.length > from ? raw.slice(from).search(/\s/) : -1;
+  let text = collapseVariableParts(space < 0 ? raw : raw.slice(0, from + space));
+  if (space >= 0 && text.length <= limit + CUT_MARGIN_CHARS) text = collapseVariableParts(raw);
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
 // Collapses the variable parts of an event message (GUIDs, numbers, hex,
 // addresses, times, SIDs, quoted values) so similar messages group together.
-export function normalizeMessage(message, limit = MESSAGE_CHARS) {
-  const text = String(message ?? "")
+function collapseVariableParts(message) {
+  return message
     .replace(/\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?/gi, "<guid>")
     .replace(/\bS-1-\d+(?:-\d+)+\b/g, "<sid>")
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, "<time>")
@@ -40,7 +54,6 @@ export function normalizeMessage(message, limit = MESSAGE_CHARS) {
     .replace(/\b\d+(?:[.,]\d+)*\b/g, "<n>")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
 function groupKey(event, groupBy) {

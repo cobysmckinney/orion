@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { powerShellHost } from "../src/windows-system.js";
+import { spawn } from "node:child_process";
 import { spawnPowerShellSync } from "./powershells.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
@@ -88,4 +89,19 @@ test("a JSON script's $params keeps date-like text and its output is plain text 
   const result = await runPowerShellJson("Write-EdithResult @{ kind = $params.when.GetType().Name; when = $params.when; rendering = [string]$PSStyle.OutputRendering }",
     { params: { when: "2024-05-01T10:00:00Z" }, run });
   assert.deepEqual(result.value, { kind: "String", when: "2024-05-01T10:00:00Z", rendering: "PlainText" });
+});
+
+test("a temporary file still in use does not replace the script's result", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
+  let holder;
+  t.after(() => holder?.kill());
+  // Stands in for a stopped script that has not let go of its files yet.
+  const run = async (loader) => {
+    const script = Buffer.from(/FromBase64String\('([^']+)'/.exec(loader)[1], "base64").toString("utf8");
+    const held = join(script, "..", "events.jsonl").replace(/'/g, "''");
+    holder = spawn(host.path, ["-NoProfile", "-NonInteractive", "-Command",
+      `$file = [IO.File]::Open('${held}', 'Create', 'Write', 'None'); [Console]::Out.WriteLine('held'); Start-Sleep -Seconds 30`], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    return { error: "PowerShell operation timed out.", outcome_unknown: true };
+  };
+  assert.deepEqual(await runPowerShellJson("1", { run }), { error: "PowerShell operation timed out.", outcome_unknown: true });
 });

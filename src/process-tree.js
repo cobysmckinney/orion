@@ -7,7 +7,10 @@
 import { spawn } from "node:child_process";
 import { windowsSystemTool } from "./windows-system.js";
 
-export function killProcessTree(pid, { spawnProcess = spawn, platform = process.platform } = {}) {
+// A taskkill that never ends must not hold the caller's Stop or shutdown.
+const TASKKILL_TIMEOUT_MS = 10_000;
+
+export function killProcessTree(pid, { spawnProcess = spawn, platform = process.platform, timeoutMs = TASKKILL_TIMEOUT_MS } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return Promise.resolve(false);
   if (platform !== "win32") {
     try { process.kill(-pid, "SIGKILL"); return Promise.resolve(true); }
@@ -17,11 +20,19 @@ export function killProcessTree(pid, { spawnProcess = spawn, platform = process.
     }
   }
   return new Promise((resolve) => {
+    let timer;
+    const finish = (killed) => { clearTimeout(timer); resolve(killed); };
     try {
       const killer = spawnProcess(windowsSystemTool("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-      killer.on("error", () => resolve(false));
-      killer.on("close", (code) => resolve(code === 0));
-    } catch { resolve(false); }
+      killer.on("error", () => finish(false));
+      killer.on("close", (code) => finish(code === 0));
+      timer = setTimeout(() => {
+        // Left running, it could later end another process given the same id.
+        try { killer.kill("SIGKILL"); } catch {}
+        killer.unref?.();
+        finish(false);
+      }, timeoutMs);
+    } catch { finish(false); }
   });
 }
 

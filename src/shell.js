@@ -159,6 +159,9 @@ export const POWERSHELL_PREAMBLE = [
   "try { if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' } } catch { }",
 ];
 
+// Makes PowerShell and the native programs it starts write UTF-8, as Orion reads it.
+export const POWERSHELL_UTF8_OUTPUT = "try { $OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }";
+
 // Escalate cmdlet errors without treating native stderr as failure. Preserve
 // native exit codes, including failures followed by a successful cmdlet.
 //
@@ -173,7 +176,7 @@ export function buildPowerShellScript(command) {
   return [
     "$ProgressPreference = 'SilentlyContinue'",
     ...POWERSHELL_PREAMBLE,
-    "try { $OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }",
+    POWERSHELL_UTF8_OUTPUT,
     "$ErrorActionPreference = 'Stop'",
     "$LASTEXITCODE = 0",
     "$edithOk = $true",
@@ -300,35 +303,46 @@ export function fullOutputHeader(result) {
   ].join("\n");
 }
 
+const XML_ENTITIES = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+
+// The text of one CLIXML string. PowerShell writes a control character, and
+// the underscore of text that only looks like an escape, as _xHHHH_.
+function clixmlText(xml) {
+  return xml.replace(/&(lt|gt|quot|apos|amp);/g, (_, name) => XML_ENTITIES[name])
+    .replace(/_x([0-9a-f]{4})_/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/\r/g, "");
+}
+
+// The console's prefixes for the streams CLIXML carries beside errors.
+const CLIXML_STREAMS = { error: "", warning: "WARNING: ", verbose: "VERBOSE: ", debug: "DEBUG: " };
+
+// The messages in a CLIXML document, as the console would show them.
+// Progress records and other objects are left out.
+function clixmlMessages(xml) {
+  return [...xml.matchAll(/<S S="(error|warning|verbose|debug)">([\s\S]*?)<\/S>/gi)].map(([, name, body]) => {
+    const stream = name.toLowerCase();
+    // An error's lines carry their own line ends; the other streams' do not.
+    return CLIXML_STREAMS[stream] + clixmlText(body) + (stream === "error" ? "" : "\n");
+  }).join("").trim();
+}
+
 // When Windows PowerShell's error stream is redirected to a pipe, PowerShell
-// serializes errors as CLIXML and prepends "#< CLIXML" to stderr. Strip that
-// envelope so the model sees the human-readable message instead of raw XML.
+// serializes errors as CLIXML: "#< CLIXML" at the first one, and the document
+// when it exits. What native programs and [Console]::Error write goes
+// straight to the pipe, before, between and after those two. The envelope is
+// replaced by its messages and all other text is kept.
 export function cleanStderr(text) {
   if (typeof text !== "string" || !text) return "";
-  // A native program's own stderr can come before the envelope.
   const marker = text.indexOf("#< CLIXML");
   if (marker < 0) return text;
-  const before = text.slice(0, marker);
-  const envelope = text.slice(marker);
-
-  const matches = [...envelope.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g)];
-  if (!matches.length) {
-    return before + envelope.replace(/^#< CLIXML\r?\n?/, "");
-  }
-
-  return before + matches
-    .map((match) =>
-      match[1]
-        .replace(/_x000D_/g, "")
-        .replace(/_x000A_/g, "\n")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/&amp;/g, "&")
-    )
-    .join("")
-    .trim();
+  const rest = text.slice(marker).replace(/^#< CLIXML\r?\n?/, "")
+    .replace(/<Objs(?:\s[^>]*)?>([\s\S]*?)(?:<\/Objs>|$)/g, (document, xml, at, whole) => {
+      const next = whole[at + document.length];
+      return clixmlMessages(xml) + (next && !/[\r\n]/.test(next) ? "\n" : "");
+    })
+    // Shortened output can have lost the document's start.
+    .replace(/<S S="[a-z]+">[\s\S]*<\/Objs>/i, clixmlMessages);
+  return text.slice(0, marker) + rest;
 }
 
 // Forwards a command's output as it arrives to context.onOutput (the user's

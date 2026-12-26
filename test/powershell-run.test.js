@@ -57,6 +57,21 @@ test("runPowerShellScript returns stdout, reports stderr on failure, and stops o
     { error: "PowerShell output exceeded its limit.", outcome_unknown: true });
 });
 
+test("a failed script reports its message, not PowerShell's CLIXML envelope", async () => {
+  const envelope = (body) => `#< CLIXML\r\n<Objs Version="1.1.0.1">${body}</Objs>`;
+  const progress = '<Obj S="progress" RefId="0"><MS><I64 N="SourceId">1</I64></MS></Obj>';
+  assert.deepEqual((await run({ stderr: envelope(`${progress}<S S="Error">bad &lt;x&gt;_x000D__x000A_</S>`), code: 1 })).result, { error: "bad <x>" });
+  assert.deepEqual((await run({ stderr: envelope(progress), code: 4 })).result, { error: "powershell exited with code 4" });
+});
+
+test("scripts report non-ASCII output and errors unchanged", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const { runPowerShellScript } = await import("../src/powershell-run.js");
+  const text = "é ü 日本 🚀";
+  const [output, failure] = await Promise.all([runPowerShellScript(`[Console]::Out.Write('${text}')`), runPowerShellScript(`throw '${text}'`)]);
+  assert.deepEqual(output, { stdout: text });
+  assert.ok(failure.error.startsWith(text), failure.error);
+});
+
 test("runPowerShellScript does not start when already cancelled", async () => {
   const controller = new AbortController();
   controller.abort();
