@@ -150,7 +150,7 @@ function newWaiter() {
 // One try at the lock: true when this process now holds it, false to try
 // again. Throws when waiting should stop.
 function tryLock(lockPath, path, waitMs, waiter) {
-  const refused = createLockFile(lockPath, waiter.text);
+  let refused = createLockFile(lockPath, waiter.text);
   if (!refused) return true;
   const time = Date.now();
   if (refused.code === "EEXIST") waiter.unexplained = 0;
@@ -158,9 +158,18 @@ function tryLock(lockPath, path, waitMs, waiter) {
     waiter.checked = time;
     // Reclaim a dead writer's lock immediately, even for a caller that
     // cannot wait (waitMs = 0). A live writer can still win the race.
-    if (clearAbandonedLock(lockPath, refused, waiter) && !createLockFile(lockPath, waiter.text)) return true;
+    if (clearAbandonedLock(lockPath, refused, waiter)) {
+      refused = createLockFile(lockPath, waiter.text);
+      if (!refused) return true;
+    }
   }
   if (time - waiter.began >= waitMs) {
+    // A caller that cannot wait may see only one Windows refusal. Without
+    // evidence of another writer, preserve the actual filesystem error.
+    if (refused.code !== "EEXIST") {
+      const lock = readLockFile(lockPath);
+      if (!lock || lock === UNREADABLE) throw refused;
+    }
     throw Object.assign(new Error(`${path} is being changed by another Orion process. Try again in a moment.`), { code: "ELOCKED" });
   }
   return false;

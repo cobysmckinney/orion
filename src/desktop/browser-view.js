@@ -144,11 +144,16 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const profiles = createBrowserProfiles({ root: profilePath, visits, computerForChat, open: openProfile, claim: claimRoot });
   function claimRoot() {
     if (claimed) return;
-    mkdirSync(profilePath, { recursive: true, mode: 0o700 });
-    // One Orion process at a time opens the profile (src/browser/profile-owner.js):
-    // another one's browser has no tabs until this one has exited.
-    if (!holdProfile(profilePath)) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
-    claimed = true;
+    try {
+      mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+      claimed = holdProfile(profilePath);
+    } catch (error) {
+      if (["EPERM", "EACCES", "EROFS", "EBUSY"].includes(error.code)) {
+        throw new PageRefusal("Orion could not access its browser profile. Try again in a moment. If this continues, check the folder permissions.");
+      }
+      throw error;
+    }
+    if (!claimed) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
   }
 
   function openProfile(path) {

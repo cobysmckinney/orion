@@ -5,11 +5,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
 
 const { home: fixture } = fixtureHome("browser-lifecycle");
 
@@ -28,6 +28,27 @@ test("recreating the browser keeps profile ownership until exit without accumula
     assert.equal(process.listenerCount("exit"), afterFirst);
   }
   assert.equal(disposed, paths.length);
+});
+
+test("access denied to a browser profile lock is not reported as another window", { skip }, t => {
+  const profilePath = join(fixture, "access-denied");
+  const browser = createBrowserManager({ profilePath });
+  t.after(() => browser.dispose());
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      if (path === `${profilePath}.owner.lock`) throw Object.assign(new Error("private path"), { code: "EPERM" });
+      return write(path, ...args);
+    });
+    assert.throws(() => browser.user.open(""), error => {
+      assert.match(error.message, /access.*browser profile/i);
+      assert.doesNotMatch(error.message, /private path|another Orion|background/i);
+      return true;
+    });
+    assert.equal(existsSync(`${profilePath}.owner`), false);
+  } finally { restore(); }
+  assert.ok(browser.user.open(""), "the same window can retry after access is restored");
 });
 
 test("only the attached window keeps the browser's placement listeners", { skip }, () => {

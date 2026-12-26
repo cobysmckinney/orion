@@ -464,6 +464,26 @@ test("a busy browser profile is left alone during creation, refresh and exit", (
   assert.equal(existsSync(dirname(profile)), false, "cleanup must not restore a removed profile folder");
 });
 
+test("Windows reports a profile lock refusal without a holder as an access error", t => {
+  const profile = join(emptyFolder("profile-denied"), "browser");
+  const record = profileOwnerPath(profile);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === `${record}.lock`) throw Object.assign(new Error("Access denied"), { code: "EPERM" });
+      return write(file, ...args);
+    });
+    assert.throws(() => claimProfile(profile), { code: "EPERM" });
+    assert.equal(existsSync(record), false);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    restore();
+  }
+});
+
 test("a read error is not evidence that the browser profile is free", t => {
   const profile = join(emptyFolder("profile-read"), "browser");
   const record = profileOwnerPath(profile);
