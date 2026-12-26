@@ -6,10 +6,9 @@
 //        --title <title> --body-file <file> [--repo <owner/name>]
 //     uploads the assets SHA256SUMS lists to a draft release, and a new
 //     dependencies archive to the draft deps-<fingerprint:12>-<recipe> release; then
-//     checks GitHub holds each one with the right size and SHA-256. A draft
-//     of the tag that an earlier run left is replaced: its commit, title,
-//     notes and assets are that run's. A published release of the tag stops
-//     it: published releases never change.
+//     checks GitHub holds each one with the right size and SHA-256. Refresh
+//     a previous draft's target and notes only when all its assets belong
+//     to the current release. Published releases never change.
 //   node scripts/release-github.js publish --release <folder> [--repo <owner/name>]
 //     publishes the deps release (when it is a draft), then the release:
 //     stable as Latest, beta as a pre-release. A release a run already
@@ -38,8 +37,6 @@ export function runGh(args, { input } = {}) {
   return result.stdout;
 }
 
-const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-
 // { name: sha256 } from a SHA256SUMS file.
 export function readChecksums(text) {
   const sums = {};
@@ -58,7 +55,10 @@ export function plannedAssets(release, deps = null, { withDeps = true } = {}) {
   const unsigned = JSON.parse(readFileSync(join(release, "unsigned.json"), "utf8"));
   if (!validTag(unsigned.tag)) throw new Error(`${unsigned.tag} is not a release tag.`);
   const assets = [];
-  const add = (tag, name, path) => assets.push({ tag, name, path, size: readFileSync(path).length, sha256: sha256File(path) });
+  const add = (tag, name, path) => {
+    const bytes = readFileSync(path);
+    assets.push({ tag, name, path, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+  };
   const sums = readChecksums(readFileSync(join(release, "SHA256SUMS"), "utf8"));
   for (const [name, hash] of Object.entries(sums)) {
     add(unsigned.tag, name, join(release, name));
@@ -76,10 +76,10 @@ export function plannedAssets(release, deps = null, { withDeps = true } = {}) {
 }
 
 // The release of a tag, drafts included (the token must be allowed to see
-// them), or null: { id, tag, draft, prerelease, assets: [{ name, size, digest }] }.
+// them), or null: { id, tag, target, draft, prerelease, assets: [{ name, size, digest }] }.
 export function findRelease(tag, { repo = RELEASE_REPOSITORY, gh = runGh } = {}) {
   const lines = gh(["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq",
-    ".[] | {id, tag: .tag_name, draft, prerelease, assets: [.assets[] | {name, size, digest}]}"]);
+    ".[] | {id, tag: .tag_name, target: .target_commitish, draft, prerelease, assets: [.assets[] | {name, size, digest}]}"]);
   for (const line of lines.split("\n").filter(Boolean)) {
     const release = JSON.parse(line);
     if (release.tag === tag) return release;
@@ -101,11 +101,24 @@ export function compareAssets(planned, release) {
 
 const byTag = (assets) => Map.groupBy(assets, (asset) => asset.tag);
 
+function checkTarget(target, unsigned) {
+  if (!/^[0-9a-f]{40}$/.test(target ?? "")) throw new Error("--target must be the full commit.");
+  if (!target.startsWith(unsigned.manifest.commit)) throw new Error(`The target of ${unsigned.tag} does not match its manifest commit.`);
+}
+
+// A dependency release can serve multiple builds. A product release
+// should contain exactly the assets of one build.
+function checkDraft(draft, list, unsigned) {
+  const names = new Set(list.map(asset => asset.name));
+  const extra = draft.assets.find(asset => !names.has(asset.name));
+  if (extra) throw new Error(`The draft ${unsigned.tag} contains an unexpected asset (${extra.name}). Review the draft before retrying.`);
+}
+
 export function draftRelease({ release, deps = null, target, title, bodyFile, repo = RELEASE_REPOSITORY, gh = runGh, log = console.log }) {
   const { unsigned, assets } = plannedAssets(release, deps);
-  if (!/^[0-9a-f]{40}$/.test(target ?? "")) throw new Error("--target must be the full commit.");
+  checkTarget(target, unsigned);
   for (const [tag, list] of byTag(assets)) {
-    let existing = findRelease(tag, { repo, gh });
+    const existing = findRelease(tag, { repo, gh });
     const isDeps = tag !== unsigned.tag;
     if (existing && !existing.draft) {
       // A published deps release is reused when it already holds these files.
@@ -113,13 +126,10 @@ export function draftRelease({ release, deps = null, target, title, bodyFile, re
       if (isDeps && !problems.length) { log(`${tag} is published and holds ${list.length} matching assets.`); continue; }
       throw new Error(`${tag} is already published, and published releases never change: ${problems.join("; ") || "pick another tag"}.`);
     }
-    // Publishing would tag the commit an old draft names, not this one. A
-    // dependencies draft is kept: its archives are named by their content,
-    // and an earlier run may still be finished with its own.
     if (existing && !isDeps) {
-      gh(["release", "delete", tag, "--repo", repo, "--yes"]);
-      log(`Deleted the draft ${tag} that an earlier run left.`);
-      existing = null;
+      checkDraft(existing, list, unsigned);
+      gh(["release", "edit", tag, "--repo", repo, "--draft", "--target", target, "--title", title, "--notes-file", bodyFile,
+        unsigned.channel === "beta" ? "--prerelease" : "--prerelease=false"]);
     }
     if (!existing) {
       const kind = isDeps || unsigned.channel === "beta" ? ["--prerelease"] : [];
@@ -128,42 +138,71 @@ export function draftRelease({ release, deps = null, target, title, bodyFile, re
       gh(["release", "create", tag, "--repo", repo, "--draft", "--target", target, "--title", isDeps ? `Dependencies ${tag}` : title, ...notes, ...kind]);
     }
     gh(["release", "upload", tag, "--repo", repo, "--clobber", ...list.map((asset) => asset.path)]);
-    const problems = compareAssets(list, findRelease(tag, { repo, gh }));
+    const held = findRelease(tag, { repo, gh });
+    const problems = compareAssets(list, held);
     if (problems.length) throw new Error(`The draft ${tag} does not hold what was uploaded: ${problems.join("; ")}.`);
+    if (!isDeps) {
+      checkTarget(held.target, unsigned);
+      checkDraft(held, list, unsigned);
+    }
     log(`Draft ${tag}: ${list.length} assets uploaded and checked.`);
   }
   return { tag: unsigned.tag, depsTag: unsigned.depsTag ?? null };
 }
 
 export function publishRelease({ release, repo = RELEASE_REPOSITORY, gh = runGh, log = console.log }) {
-  const unsigned = JSON.parse(readFileSync(join(release, "unsigned.json"), "utf8"));
-  if (unsigned.depsTag && findRelease(unsigned.depsTag, { repo, gh })?.draft) {
-    gh(["release", "edit", unsigned.depsTag, "--repo", repo, "--draft=false", "--prerelease", "--latest=false"]);
-    log(`Published ${unsigned.depsTag}.`);
-  }
+  const { unsigned, assets } = plannedAssets(release, null, { withDeps: false });
   const existing = findRelease(unsigned.tag, { repo, gh });
-  if (existing && !existing.draft) {
+  if (!existing) throw new Error(`${unsigned.tag} is not a draft release.`);
+  const problems = compareAssets(assets, existing);
+  if (existing.prerelease !== (unsigned.channel !== "stable")) problems.push(`it is ${existing.prerelease ? "" : "not "}a pre-release`);
+  if (!existing.draft) {
     // Published by an earlier attempt of this run, whose later steps failed:
     // done, when it is this release (#987).
-    const problems = compareAssets(plannedAssets(release, null, { withDeps: false }).assets, existing);
-    if (existing.prerelease !== (unsigned.channel !== "stable")) problems.push(`it is ${existing.prerelease ? "" : "not "}a pre-release`);
     if (problems.length) throw new Error(`${unsigned.tag} is already published, and not as this release: ${problems.join("; ")}.`);
     log(`${unsigned.tag} is already published and holds this release's assets.`);
     return;
   }
-  if (!existing) throw new Error(`${unsigned.tag} is not a draft release.`);
+  checkTarget(existing.target, unsigned);
+  checkDraft(existing, assets, unsigned);
+  // The candidate tests may run long after upload. Check both drafts before
+  // making either one public, including dependencies reused from older runs.
+  const modules = Object.values(unsigned.manifest.modules?.builds ?? {}).map(build => {
+    const reference = assetReference(unsigned.assets[build.file], unsigned.tag);
+    if (!reference) throw new Error(`Missing release asset for ${build.file}.`);
+    return { ...reference, size: build.size, sha256: build.sha256 };
+  });
+  let publishDeps = false;
+  for (const [tag, list] of byTag(modules)) {
+    const held = findRelease(tag, { repo, gh });
+    problems.push(...compareAssets(list, held));
+    if (held?.draft && tag !== unsigned.depsTag) problems.push(`${tag} is not published`);
+    if (held?.draft && tag === unsigned.depsTag) publishDeps = true;
+  }
+  if (problems.length) throw new Error(`Cannot publish ${unsigned.tag}: ${problems.join("; ")}.`);
+  if (publishDeps) {
+    gh(["release", "edit", unsigned.depsTag, "--repo", repo, "--draft=false", "--prerelease", "--latest=false"]);
+    log(`Published ${unsigned.depsTag}.`);
+  }
   const kind = unsigned.channel === "stable" ? ["--latest"] : ["--prerelease", "--latest=false"];
   gh(["release", "edit", unsigned.tag, "--repo", repo, "--draft=false", ...kind]);
   log(`Published ${unsigned.tag}.`);
 }
 
-// Deletes the drafts of this release. A published one is left alone.
+// A dry run also reaches cleanup after an upload failure. Never delete a
+// draft for a different commit, one with other assets or a published release.
 export function discardRelease({ release, repo = RELEASE_REPOSITORY, gh = runGh, log = console.log }) {
-  const unsigned = JSON.parse(readFileSync(join(release, "unsigned.json"), "utf8"));
-  for (const tag of [unsigned.tag, unsigned.depsTag].filter(Boolean)) {
+  const { unsigned, assets } = plannedAssets(release, join(release, "..", "deps"));
+  for (const [tag, list] of byTag(assets)) {
     const existing = findRelease(tag, { repo, gh });
     if (!existing) continue;
     if (!existing.draft) { log(`${tag} is published; left as it is.`); continue; }
+    const names = new Set(list.map(asset => asset.name));
+    if (!existing.target?.startsWith(unsigned.manifest.commit) || existing.assets.some(asset => !names.has(asset.name)) ||
+        compareAssets(list, existing).length) {
+      log(`The draft ${tag} does not match this run. Left it in place for inspection.`);
+      continue;
+    }
     gh(["release", "delete", tag, "--repo", repo, "--yes"]);
     log(`Deleted the draft ${tag}.`);
   }
