@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { SCENARIOS } from './scenarios.js';
-import { assertRecordingPrivate, assertRecordingOutcomes } from './recording-checks.js';
+import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from './recording-checks.js';
 
 if (process.platform !== 'win32') {
   console.error('Record the demo on Windows. The file and cleanup scenarios run PowerShell commands.');
@@ -185,6 +185,7 @@ const timeout = setTimeout(() => { console.error('Recording timed out'); app.exi
 let status = 1;
 try {
   await import('../../src/desktop/main.js');
+  const { toolLocation } = await import('../../src/agent/tool-dispatch.js');
   await app.whenReady();
   for (let i = 0; !BrowserWindow.getAllWindows().length && i < 200; i++) await pause(25);
   const window = BrowserWindow.getAllWindows()[0];
@@ -265,18 +266,24 @@ try {
       scenarios.push({ id: scenario.id, branch, request: scenario.request, title: summary?.title ?? null, startup,
         actions,
         effects: { memories: added(before.memories, after.memories, 'name'), jobs: added(before.schedule.jobs, after.schedule.jobs, 'id') },
-        events: recorded.map(({ at, event }) => { const { chatId: _chat, seq: _seq, ...rest } = event; return { at, event: rest }; }) });
+        events: recorded.map(({ at, event }) => {
+          const { chatId: _chat, seq: _seq, ...rest } = event;
+          return { at, event: displayActivity(rest, scenario.rounds, home, SHOWN_HOME, toolLocation) };
+        }) });
     }
   }
   Object.assign(data, await pageData(['usage-24h', 'usage-7d', 'usage-30d', 'usage-90d', 'chatUsage']));
 
   const recording = sanitize({ format: 1, model: MODEL, recordedAt: new Date().toISOString(), data, scenarios }, homeForms());
   const text = `${JSON.stringify(recording)}\n`;
-  if (process.env.ORION_TEST_RECORD_REJECTED) writeFileSync(process.env.ORION_TEST_RECORD_REJECTED, text);
   assertRecordingPrivate(text, { home: realHome, user: realUser, temp: realTemp, fixture });
   assertRecordingOutcomes(recording.scenarios);
-  writeFileSync(OUTPUT, text);
-  console.log(`Saved ${scenarios.length} scenarios and ${Object.keys(data).length} data views to ${OUTPUT} (${(text.length / 1024).toFixed(0)} KB).`);
+  if (process.argv.includes('--check')) {
+    console.log(`Checked ${scenarios.length} scenarios. The existing demo was left in place.`);
+  } else {
+    writeFileSync(OUTPUT, text);
+    console.log(`Saved ${scenarios.length} scenarios and ${Object.keys(data).length} data views to ${OUTPUT} (${(text.length / 1024).toFixed(0)} KB).`);
+  }
   status = 0;
 } catch (error) {
   console.error(error);

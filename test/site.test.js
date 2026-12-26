@@ -19,7 +19,7 @@ import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powersh
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
-import { assertRecordingPrivate, assertRecordingOutcomes } from "../site/demo/recording-checks.js";
+import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -979,6 +979,25 @@ test(`install.ps1 says in a few lines when the network refuses the download, and
 // --- The live demo ----------------------------------------------------------
 
 const recording = JSON.parse(readFileSync(new URL("../site/demo/recorded.json", import.meta.url), "utf8"));
+
+test("a shortened shell preview replaces only the known fixture command on long Windows paths", async () => {
+  const { toolLocation } = await import("../src/agent/tool-dispatch.js");
+  const home = "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\" + "demo-".repeat(20) + "alex";
+  const shown = "C:\\Users\\alex";
+  const check = event => assertRecordingPrivate(JSON.stringify(event), { home, user: "FixtureUser" });
+  for (const scenario of SCENARIOS.filter(item => ["cleanup", "invoices"].includes(item.id))) {
+    const command = scenario.rounds.find(round => round.tool?.name === "run_shell").tool.args.command;
+    const label = path => "run_shell\n" + toolLocation({ command: command.replaceAll("{HOME}", path) });
+    const event = { type: "activity", text: label(home), level: "detail" };
+    assert.throws(() => check(event), /local details/);
+    const displayed = displayActivity(event, scenario.rounds, home, shown, toolLocation);
+    assert.deepEqual(displayed, { ...event, text: label(shown) });
+    check(displayed);
+    for (const other of [{ ...event, type: "prompt" }, { ...event, text: event.text.replace("Item", "Other") }]) {
+      assert.throws(() => check(displayActivity(other, scenario.rounds, home, shown, toolLocation)), /local details/);
+    }
+  }
+});
 
 test("the demo rejects local paths in serialized JSON regardless of slash direction or case", () => {
   const local = { home: "D:\\Profiles\\Pat", user: "fixture-login", temp: "D:\\Build Temp", fixture: "E:\\runs\\demo-123" };

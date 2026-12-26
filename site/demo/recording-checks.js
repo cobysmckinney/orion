@@ -3,6 +3,21 @@
 // Compare the same form throughout and keep local details out of the error.
 const normalized = (text) => text.replace(/[\\/]+/g, '/').toLowerCase();
 
+// Long Windows paths can be cut off inside the home folder before the
+// regular path replacement runs. Rebuild only an exact match for a
+// scripted command's activity line. All other text still has to pass the
+// privacy check unchanged.
+export function displayActivity(event, rounds, home, shownHome, toolLocation) {
+  if (event.type !== 'activity' || !event.text?.startsWith('run_shell\n')
+      || !event.text.endsWith('...') || event.text.includes(home)) return event;
+  for (const { tool } of rounds) {
+    if (tool?.name !== 'run_shell' || !tool.args.command.includes('{HOME}')) continue;
+    const line = folder => `run_shell\n${toolLocation({ command: tool.args.command.replaceAll('{HOME}', folder) })}`;
+    if (event.text === line(home)) return { ...event, text: line(shownHome) };
+  }
+  return event;
+}
+
 export function assertRecordingPrivate(text, { home, user, temp, fixture }) {
   const flat = normalized(text);
   const local = [home, user, temp, fixture, 'site-fixture'].some(value =>

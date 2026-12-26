@@ -300,6 +300,8 @@ details of the computer it ran on.
   test/desktop-ipc-parity.test.js fails until it has one.
 - After changes to the protocol, tools or their output: `npm run site:record`,
   then `npm run build:site`. Windows only (the scenarios use PowerShell).
+  To exercise the recorder and its privacy checks without replacing the
+  saved demo, run `npm run site:record -- --check` on Windows.
 - New scenario: add it to `site/demo/scenarios.js` and a task button (the
   `.tasks` row above the demo frame) in `site/public/index.html`, then record
   and build.
