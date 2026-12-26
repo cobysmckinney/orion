@@ -2,9 +2,8 @@ name: Vendored source bundle
 
 # Builds the vendored source bundle: committed source plus the pinned Electron
 # archive (downloaded from its GitHub Release and verified against
-# src/desktop/electron-runtime.json). There is no packaged installer; Orion
-# runs from source with Node.js
-# (scripts/install-orion.sh creates a shortcut for that).
+# src/desktop/electron-runtime.json). Orion runs from source. Windows uses
+# the Node.js inside the pinned runtime. Linux and macOS use a local Node.js.
 on:
   workflow_dispatch:
   push:

@@ -307,7 +307,7 @@ Run **Vendored source bundle** (`.github/workflows/releases.yml`) by hand or pus
 
 Open work is tracked in GitHub issues. These were considered and dropped; reopen one only with a concrete case:
 
-- Packaging the app (installers, code signing, notarization): Orion runs from source; releases are the signed `content/` tree.
+- Packaging Orion as a standalone executable. Orion runs from source. GitHub Releases hosts the archives, and Pages serves the signed manifests under `releases/`. The `content/` tree supports upgrades from 6.4 and earlier.
 - More than 100 receipts per task, OCR, and charts or media in documents: outside the bounded-extraction goal; limits are reported honestly.
 - Automatic takeover of a stale scheduler lock while a task it started still runs: failing closed is the right default.
 - Throttling subagents under rate-limit pressure: it would become a second retry policy.

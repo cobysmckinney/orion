@@ -53,7 +53,7 @@ shortcuts.
 What the script does without it; accepted so earlier commands keep working.
 
 .PARAMETER Remove
-Deletes the shortcuts and the orion and edith commands this script created. In an
+Deletes the shortcuts and the orion, wingman and edith commands this script created. In an
 installed copy (one the website installed: it has release.json and no .git),
 runs src\main.js uninstall instead: it lists and asks, then also removes the
 desktop runtime it unpacked and the install folder. Your data is kept.
