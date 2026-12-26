@@ -6,7 +6,7 @@
 // Most tests use an in-memory backend; one Windows test runs real DPAPI.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 
@@ -87,6 +87,45 @@ test("the first read moves config keys into the store; while copies are kept the
   assert.equal(backend.calls.put, puts);
   assert.equal(backend.calls.get, 0);
   assert.match(keys.keySavedNote(), /in a test store, with a plain-text copy for older versions/);
+});
+
+test("an interrupted change never associates the new stored value with the old address", () => {
+  const backend = useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  // Simulate a successful backend write followed by a failed index write.
+  backend.secrets.set("config:API_KEY", "different-fixture");
+  keys.clearKeyStoreCaches();
+  const item = { name: "config:API_KEY", binding: "https://gateway.example/v1" };
+  const store = keys.keyStore();
+  assert.equal(store.resolve([item]).values.get(item.name), "");
+  assert.deepEqual(store.readForExport([item]), { values: [""], unavailable: true });
+  assert.equal(readSavedConfig().SEARCH_API_KEY, "search-fixture");
+  backend.secrets.set(item.name, "sk-config-fixture");
+  assert.equal(store.resolve([item]).values.get(item.name), "sk-config-fixture");
+});
+
+test("newer index metadata survives an older writer updating a saved key", () => {
+  useStore();
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...saved, future: { feature: true } }));
+  saveConfig({ API_KEY: "replacement-fixture" });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).future, { feature: true });
+});
+
+test("a same-size address change with preserved mtime invalidates the key index cache", async () => {
+  useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const index = readFileSync(path, "utf8");
+  const fixedTime = 1_600_000_000;
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeFileSync(path, index.replace("gateway.example", "another.example"));
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, undefined);
 });
 
 test("without copies, a migrated key leaves the file and is read back from the store", () => {
