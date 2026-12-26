@@ -5,6 +5,7 @@
 import React, { useSyncExternalStore } from "react";
 import { Box, Static, Text, useAnimation, useInput, usePaste, useWindowSize } from "ink";
 import { elapsedLabel } from "../repl-style.js";
+import { characterEnd } from "./editor.js";
 
 const h = React.createElement;
 const ACCENT = "cyan";
@@ -135,8 +136,6 @@ function Button({ label, active, color, disabled }) {
 }
 
 function ApprovalCard({ card }) {
-  // Redraws until the arm delay has passed, so the buttons light up.
-  useAnimation({ interval: 150, isActive: !card.armed });
   const labels = { yes: "Yes", no: "No", always: "Always" };
   const color = card.tone === "warn" ? "yellow" : ACCENT;
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor: color, paddingX: 1, marginTop: 1 },
@@ -192,9 +191,10 @@ function CommandPicker({ picker }) {
 // The draft with a block cursor; long drafts show the lines around the cursor.
 function draftLines(shown, cursor) {
   const before = shown.slice(0, cursor);
-  const at = shown[cursor];
-  const after = shown.slice(cursor + 1);
-  const atCursor = at === undefined || at === "\n" ? " " : at;
+  const end = characterEnd(shown, cursor);
+  const at = shown.slice(cursor, end);
+  const after = shown.slice(end);
+  const atCursor = !at || at === "\n" ? " " : at;
   const marked = `${before}\u0000${atCursor}\u0001${at === "\n" ? "\n" : ""}${after}`;
   let lines = marked.split("\n");
   const cursorLine = lines.findIndex((line) => line.includes("\u0000"));

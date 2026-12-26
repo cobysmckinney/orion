@@ -152,6 +152,7 @@ export function createTuiController({ now = Date.now } = {}) {
   let draft = editor.emptyDraft();
   const history = editor.createHistory(100);
   const cards = [];
+  let approvalTimer;
   let picker = { query: null, selected: 0, dismissed: false };
 
   function changed() {
@@ -169,6 +170,7 @@ export function createTuiController({ now = Date.now } = {}) {
       sealStream();
       const label = plain(waiter.prompt ?? "").replace(/\s*[›:]\s*$/, "");
       waiter.label = compactLine(label, 120, { preserveSpacing: true }).trim() || (waiter.secret ? "Hidden answer" : "");
+      if (waiter.label) hideApproval();
       if (waiter.fresh && draft.text) {
         waiter.stash = draft;
         draft = editor.emptyDraft();
@@ -194,6 +196,13 @@ export function createTuiController({ now = Date.now } = {}) {
     }
   }
 
+  // History also saves the line being edited when Up is pressed. Never
+  // keep a prompt's answer there, even if the prompt is later cancelled.
+  function historyAllowed(card) {
+    const front = lineInput.current;
+    return !front?.secret && !front?.label && (!card || card.finishingDraft);
+  }
+
   // Enter keeps a line that was in progress when a question appeared as
   // an ordinary submission. Only a fresh line can answer the question.
   function submitDraft() {
@@ -201,8 +210,8 @@ export function createTuiController({ now = Date.now } = {}) {
     const line = draft.text;
     const card = activeCard();
     const answering = card?.kind === "question" && !card.finishingDraft;
+    if (historyAllowed(card)) history.add(line);
     if (card?.finishingDraft) card.finishingDraft = false;
-    if (!front?.secret && !answering) history.add(line);
     draft = editor.emptyDraft();
     picker = { query: null, selected: 0, dismissed: false };
 
@@ -225,15 +234,32 @@ export function createTuiController({ now = Date.now } = {}) {
   // ---- prompt cards -----------------------------------------------------
   // Approvals, questions and pickers. One is shown at a time; the rest wait.
   const activeCard = () => lineInput.current?.label ? null : cards[0];
+  function hideApproval() {
+    clearTimeout(approvalTimer);
+    if (hint === TOO_SOON_TEXT) hint = "";
+  }
+
   function showFrontCard() {
+    hideApproval();
     const card = activeCard();
-    if (!card) return;
-    card.shownAt = now();
+    if (!card || closed) return;
+    if (card.kind === "approval") {
+      card.shownAt = now();
+      // The view reads a cached snapshot. Invalidate it when the buttons
+      // become available, even if the user hasn't pressed another key.
+      function refresh() {
+        const remaining = card.shownAt + APPROVAL_ARM_DELAY_MS - now();
+        if (remaining <= 0) { changed(); return; }
+        approvalTimer = setTimeout(refresh, remaining);
+        approvalTimer.unref?.();
+      }
+      refresh();
+    }
     if (card.kind === "question") card.finishingDraft ??= Boolean(draft.text);
   }
 
   function openCard(card, signal) {
-    if (signal?.aborted) return Promise.resolve(card.cancelValue);
+    if (closed || signal?.aborted) return Promise.resolve(card.cancelValue);
     sealStream();
     return new Promise((resolve) => {
       card.resolve = (value) => {
@@ -288,6 +314,9 @@ export function createTuiController({ now = Date.now } = {}) {
   function cardKey(card, input, key) {
     if (key.escape) { cancelCard(card); return; }
     if (card.kind === "approval") {
+      // Ink passes the letter for editing shortcuts too. Ctrl+A (Home)
+      // and Ctrl+Y (Yank) must never mean Always or Yes.
+      if (key.ctrl || key.meta || key.super || key.hyper || key.eventType === "repeat" || (key.return && key.shift)) return;
       const choices = approvalChoices(card);
       const letter = input?.toLowerCase();
       if (letter === "y") chooseApproval(card, "yes");
@@ -304,8 +333,10 @@ export function createTuiController({ now = Date.now } = {}) {
       if (key.return) { card.resolve(matches[card.selected]?.value ?? null); return; }
       if (key.upArrow || key.downArrow) {
         if (matches.length) card.selected = (card.selected + (key.upArrow ? -1 : 1) + matches.length) % matches.length;
-      } else if (key.backspace || key.delete) { card.filter = card.filter.slice(0, -1); card.selected = 0; }
-      else if (input && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(input)) { card.filter += input; card.selected = 0; }
+      } else if (key.backspace || key.delete) {
+        card.filter = editor.deleteBackward({ text: card.filter, cursor: card.filter.length }).text;
+        card.selected = 0;
+      } else if (input && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(input)) { card.filter += input; card.selected = 0; }
       changed();
     }
   }
@@ -373,7 +404,7 @@ export function createTuiController({ now = Date.now } = {}) {
   }
 
   function handleKey(input, key = {}) {
-    if (closed) return;
+    if (closed || key.eventType === "release") return;
     if (hint) hint = "";
     if (key.ctrl && input === "c") { interrupt(); return; }
     const card = activeCard();
@@ -402,7 +433,7 @@ export function createTuiController({ now = Date.now } = {}) {
     if (key.ctrl && input === "t") { ui.toggleCollapsed(); return; }
     if (key.return) {
       if (key.meta || key.shift) setDraft(editor.insertText(draft, "\n"));
-      else if (draft.text.endsWith("\\") && draft.cursor === draft.text.length) {
+      else if (!lineInput.current?.secret && draft.text.endsWith("\\") && draft.cursor === draft.text.length) {
         setDraft({ text: `${draft.text.slice(0, -1)}\n`, cursor: draft.text.length });
       } else if (!(matches.length && completeCommand(true))) submitDraft();
       return;
@@ -415,7 +446,7 @@ export function createTuiController({ now = Date.now } = {}) {
         changed();
       } else if (up ? !editor.onFirstLine(draft) : !editor.onLastLine(draft)) {
         setDraft(editor.moveVertical(draft, up ? -1 : 1));
-      } else if (!lineInput.current?.secret) {
+      } else if (historyAllowed(card)) {
         const next = up ? history.previous(draft) : history.next();
         if (next) setDraft(next);
       }
@@ -733,7 +764,7 @@ export function createTuiController({ now = Date.now } = {}) {
     // alwaysScope says what "a" saves; alwaysUnavailable why it is not offered.
     async confirmTool(tool, options = {}) {
       const { signal } = options;
-      if (signal?.aborted) return false;
+      if (closed || signal?.aborted) return false;
       const { risky, elevated, heading, privileges, always, alwaysText, unavailableText, effect } = approvalText(tool, options);
       const note = always ? `Always ${alwaysText}` : unavailableText;
       const label = describeTool(tool);

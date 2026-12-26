@@ -6,6 +6,7 @@ import {
 
 test("commands typed while a task runs are recognised the same way by both terminal interfaces", () => {
   assert.equal(busyCommand(" /stop "), "stop");
+  assert.equal(busyCommand("/STOP"), "stop");
   assert.equal(busyCommand("/update use the other file"), "steer");
   assert.equal(busyCommand("/BTW what time is it"), "steer");
   assert.equal(busyCommand("/task"), "steer");
@@ -13,7 +14,21 @@ test("commands typed while a task runs are recognised the same way by both termi
   assert.equal(busyCommand("/activity"), "activity");
   assert.equal(busyCommand("/thinking"), "thinking");
   assert.equal(busyCommand("/status"), "status");
+  assert.equal(busyCommand(" /Status "), "status");
   assert.equal(busyCommand("hello"), null);
+});
+
+test("a terminal prompt accepts its displayed default only on an empty answer", async () => {
+  const answers = ["", "another", "", null];
+  const prompts = terminalPrompts({ read(label) {
+    assert.equal(label, "Model ID [default: current]");
+    return answers.shift();
+  } });
+  const ask = () => prompts.ask("Model ID", false, { initial: "current" });
+  assert.equal(await ask(), "current");
+  assert.equal(await ask(), "another");
+  assert.equal(await prompts.ask("Model ID [default: current]", false, { initial: "current" }), "current");
+  await assert.rejects(ask(), /Cancelled/);
 });
 
 test("an ask_user answer is a numbered choice, the typed text, or the empty value", () => {

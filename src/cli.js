@@ -34,26 +34,41 @@ async function main() {
   // The console's input where Node's stdin is not a TTY (Windows: the desktop runtime run as Node).
   const stdin = terminalInput();
   const ui = tui.tuiSupported({ stdin }) ? tui.createTuiUI({ stdin }) : (await import("./repl.js")).createReplUI({ stdin });
-  const agent = createAgent(ui);
+  const agent = createAgent(ui, { requestExit: () => ui.onExit() });
   const [{ startScheduler, sendRunNotification }, { providerReachable }] = await Promise.all([import("./scheduler.js"), import("./provider-reachable.js")]);
   const scheduler = startScheduler({ notify: sendRunNotification, role: "terminal", networkReady: providerReachable, onEvent: ({ type, job, result }) => ui.activity(type === "started"
     ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}${result.sessionId ? ` (session ${result.sessionId})` : ""}`) });
   // Periodic work of features, such as keeping the Microsoft 365 sign-in fresh.
   const stopBackground = (await import("./features/index.js")).startFeatureBackground();
-  // A signal handler has no caller to hand a failure to, so it is reported here.
-  const terminate = () => agent.quit().catch((error) => {
+  return runTerminalSession({ ui, agent, stdin, scheduler, stopBackground });
+}
+
+export async function runTerminalSession({ ui, agent, stdin, scheduler, stopBackground, host = process }) {
+  // A second Ctrl+C, /exit or a signal can arrive while start or submit
+  // is still waiting on a backend. Start the deadline before waiting for
+  // that call to return. The normal end of input uses the same deadline.
+  let deadline, quitting;
+  function quit() {
+    deadline ??= setTimeout(() => {
+      console.error(`Orion: shutdown did not finish within ${QUIT_DEADLINE_MS / 1000}s; exiting.`);
+      host.exit(host.exitCode ?? 0);
+    }, QUIT_DEADLINE_MS);
+    return quitting ??= agent.quit();
+  }
+  const terminate = () => quit().catch((error) => {
     recordDiagnostic("shutdown_failure", { error });
     console.error(`Orion: ${error.message}`);
-    process.exitCode = 1;
+    host.exitCode = 1;
   });
-  process.once("SIGTERM", terminate);
-  process.once("SIGHUP", terminate);
+  ui.onExit = terminate;
+  host.once("SIGTERM", terminate);
+  host.once("SIGHUP", terminate);
   try {
     await agent.start();
     // macOS and Linux on a Node.js the next release will not start on.
     const nodeNotice = nextNodeNotice(process.versions.node);
     if (nodeNotice) await ui.notice("Node.js", nodeNotice);
-    while (!ui.closed || ui.pendingInput() > 0) {
+    while (!quitting && (!ui.closed || ui.pendingInput() > 0)) {
       let line;
       try {
         line = await ui.readLine();
@@ -72,13 +87,12 @@ async function main() {
   } finally {
     scheduler.stop();
     stopBackground();
-    const clean = await settlesWithin(agent.quit(), QUIT_DEADLINE_MS);
-    process.removeListener("SIGTERM", terminate);
-    process.removeListener("SIGHUP", terminate);
-    releaseTerminalInput(stdin);
-    if (!clean) {
-      console.error(`Orion: shutdown did not finish within ${QUIT_DEADLINE_MS / 1000}s; exiting.`);
-      process.exit(process.exitCode ?? 0);
+    try { await quit(); }
+    finally {
+      clearTimeout(deadline);
+      host.removeListener("SIGTERM", terminate);
+      host.removeListener("SIGHUP", terminate);
+      releaseTerminalInput(stdin);
     }
   }
 }
