@@ -756,17 +756,23 @@ export function selectChannel(root, channel) {
 // and runtime cleanup must wait too. Call it while holding lockStaging.
 export function pruneVersions(root, { keep = [], isAlive } = {}) {
   if (!isPlainDirectory(versionsDir(root))) return null;
-  let active, names;
+  let names, running, kept;
   try {
-    active = readActive(root, { forUpdate: true });
+    const active = readActive(root, { forUpdate: true });
     if (!active.stable && !active.beta) return null;
     names = readdirSync(versionsDir(root));
+    running = runningCommits(root, { isAlive, requireKnown: true });
+    const required = [active.stable, active.beta, ...(running ?? [])].filter(Boolean);
+    kept = new Set([...required, active.previous.stable, active.previous.beta, ...keep].filter(validCommit));
+    // Only a rollback or extra copy can be missing. Confirm its absence
+    // on disk before dropping any possible fallback.
+    for (const commit of kept) {
+      const directory = versionPath(root, commit);
+      if (names.includes(commit)) {
+        if (!isCompleteVersion(directory)) return null;
+      } else if (required.includes(commit) || lstatSync(directory, { throwIfNoEntry: false })) return null;
+    }
   } catch { return null; }
-  const running = runningCommits(root, { isAlive, requireKnown: true });
-  const selected = [active.stable, active.beta, active.previous.stable, active.previous.beta].filter(Boolean);
-  // Inventory rollback releases too, before removing any possible fallback.
-  if (selected.some(commit => !names.includes(commit) || !isCompleteVersion(versionPath(root, commit)))) return null;
-  const kept = new Set([...selected, ...(running ?? []), ...keep]);
   const remaining = [];
   for (const name of names) {
     const directory = versionPath(root, name);

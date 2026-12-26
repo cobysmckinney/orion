@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { launcherEnv } from "./helpers/fixture-home.js";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
@@ -203,6 +203,27 @@ test("changed dependencies get a shared set by lockfile, and releases nothing us
   assert.equal(readFileSync(join(versionPath(target, FOUR), "node_modules", "dep", "index.js"), "utf8"), "export default 1;");
   assert.deepEqual(pruneVersions(target), [versionPath(target, THREE), versionPath(target, FOUR)], "the app's pruning agrees");
   assert.deepEqual(names(join(target, "versions", "modules")), [fingerprint]);
+});
+
+test("a damaged selection stays available for recovery and setup can recreate it once set aside", async t => {
+  const options = quietOptions(t);
+  const { target, site } = await installed(t, options);
+  const path = join(target, "versions", "active.json");
+  writeFileSync(path, '{"channel":"beta"');
+  site.publish(release("5.1.0-beta", TWO, "2026-11-21T10:00:00.000Z", { channel: "beta" }));
+  const retry = () => install({ directory: target, channel: "beta", base: site.base, ...options });
+  await assert.rejects(retry(), /active\.json.*rename.*installer/i);
+  assert.equal(readFileSync(path, "utf8"), '{"channel":"beta"');
+  assert.equal(activeVersionRoot(target), target, "the original launcher remains usable");
+  renameSync(path, path + ".saved");
+  const stable = await install({ directory: target, base: site.base, ...options });
+  assert.equal(stable.status, "up-to-date", "an already current launcher needs no selection file");
+  assert.equal(stable.channel, "stable");
+  assert.equal(existsSync(path), false);
+  assert.equal((await retry()).commit, TWO);
+  assert.equal(readActive(target).channel, "beta");
+  assert.equal(activeVersionRoot(target), versionPath(target, TWO));
+  assert.equal(readFileSync(path + ".saved", "utf8"), '{"channel":"beta"');
 });
 
 test("an installed copy keeps the channel it follows unless one is asked for", async (t) => {

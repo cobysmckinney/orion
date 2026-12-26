@@ -149,6 +149,22 @@ The folder the shortcut runs is the launcher. On Windows the shortcut starts it 
 
 It keeps doing so until a newer release is installed or you choose Try again (Settings, Updates). With no earlier release on disk, this folder's own copy runs, which may be older than your data. One stable and one beta release are kept, with the release each ran before, so switching channel needs no download; node_modules sets are shared by lockfile in `versions/modules`. A release that a running Orion still uses is kept until it exits; others, and desktop runtimes no kept release needs, are removed.
 
+### Recovering the release selection
+
+If an update cannot read `versions/active.json` in the installation folder,
+Orion leaves it in place. If the message mentions access, check that the
+account running the update can read the file. Ask your administrator for
+help with an installation under Program Files.
+
+If the message says to rename the file, close Orion and let any background
+work finish. Rename the damaged file to a new name such as
+`active.json.saved` and keep that backup. Run the installer again for the
+same folder and channel. Set `ORION_CHANNEL=beta` for a beta installation.
+Without the file Orion defaults to stable. If the original launcher is
+already current, it can run without a selection file until the next update.
+The new selection does not recover the old rollback history. Leave the
+release folders and your data folder in place.
+
 ## Uninstalling
 
 ```

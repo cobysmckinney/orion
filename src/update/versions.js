@@ -85,11 +85,14 @@ function validSelection(saved) {
 function readSaved(root, forUpdate) {
   try {
     const saved = JSON.parse(readFileSync(activePath(root), "utf8"));
-    if (forUpdate && !validSelection(saved)) throw new Error("Invalid release selection");
+    if (forUpdate && !validSelection(saved)) throw new SyntaxError("Invalid release selection");
     return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : null;
   } catch (error) {
     if (!forUpdate || error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-    throw new Error("Orion could not read the release selection in versions/active.json. The selection was left unchanged.", { cause: error });
+    const recovery = error instanceof SyntaxError
+      ? "Close Orion, rename this file to keep a backup, then run the installer again for the same channel."
+      : "Check read access to the file and try again, or ask your administrator.";
+    throw new Error(`Orion could not read the release selection in versions/active.json. The selection was left unchanged. ${recovery}`, { cause: error });
   }
 }
 

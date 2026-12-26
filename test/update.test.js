@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
@@ -436,7 +436,7 @@ test("an unreadable release selection never authorizes cleanup or a channel chan
     assert.equal(activeVersionEntry(root), null, "startup can still use the original launcher");
     pruneVersions(root);
     for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
-    assert.throws(() => selectChannel(root, "beta"), /active\.json/);
+    assert.throws(() => selectChannel(root, "beta"), /active\.json.*check.*access/i);
   } finally { restore(); }
   assert.equal(readFileSync(selection, "utf8"), original);
 });
@@ -450,7 +450,7 @@ test("a missing or damaged release selection keeps all releases and their depend
     pruneVersions(root);
     for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
     if (damaged) {
-      assert.throws(() => activateVersion(root, "stable", { commit: "cccccccccccc" }, { resultPath: null }), /active\.json/);
+      assert.throws(() => activateVersion(root, "stable", { commit: "cccccccccccc" }, { resultPath: null }), /active\.json.*rename.*installer/i);
       assert.equal(readFileSync(selection, "utf8"), damaged);
     }
   }
@@ -516,6 +516,39 @@ test("cleanup keeps unrelated folders and never lists dependencies through a lin
   symlinkSync(other, modules, process.platform === "win32" ? "junction" : "dir");
   pruneVersions(root);
   assert.ok(existsSync(join(other, "d".repeat(64))));
+});
+
+test("an absent previous release does not prevent cleanup of later releases", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  const unused = completeRelease(root, "cccccccccccc");
+  const original = readFileSync(selection, "utf8");
+  removeTree(previous);
+  const stat = lstatSync;
+  const { spy, restore } = spyOnFs(t, "lstatSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === previous) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+      return stat(file, ...args);
+    });
+    assert.equal(pruneVersions(root), null, "cannot confirm whether the previous release is gone");
+    assert.ok(existsSync(unused) && existsSync(dependencies));
+  } finally { restore(); }
+  assert.deepEqual(pruneVersions(root), [stable]);
+  assert.ok(existsSync(stable));
+  assert.equal(existsSync(unused), false);
+  assert.equal(existsSync(dependencies), false);
+  assert.equal(readFileSync(selection, "utf8"), original, "pruning never rewrites the channel selection");
+});
+
+test("a missing active or running release still prevents cleanup", t => {
+  const { root, stable, dependencies } = pruningFixture(t);
+  const unused = completeRelease(root, "cccccccccccc");
+  registerRunningVersion(root, "dddddddddddd", 515151);
+  assert.equal(pruneVersions(root, { isAlive: () => true }), null);
+  assert.ok(existsSync(unused) && existsSync(dependencies));
+  removeTree(stable);
+  assert.equal(pruneVersions(root, { isAlive: () => false }), null);
+  assert.ok(existsSync(unused) && existsSync(dependencies));
 });
 
 test("channels keep their own release, the launcher picks the active one, and unused releases are pruned", (t) => {
