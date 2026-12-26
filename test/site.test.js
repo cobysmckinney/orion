@@ -8,6 +8,7 @@ import { removeTree } from "./helpers/fixture-home.js";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { DEFAULT_UPDATE_URL, lockFingerprint } from "../src/update/updater.js";
@@ -921,23 +922,32 @@ test("install.ps1's elevated steps write and unpack only in a new folder under P
 // install.sh with stand-ins for node and curl on PATH: nothing is downloaded
 // or installed, and the launcher it writes is what is checked.
 const unixOnly = { skip: !["linux", "darwin"].includes(process.platform) && "install.sh runs on macOS and Linux" };
+const unixInstaller = fileURLToPath(new URL("../site/public/install.sh", import.meta.url));
 
 // #816: Node.js 24 is the minimum. Node.js is never installed for you: the
 // script names the version needed and where to get it, and downloads nothing.
-test("install.sh stops on Node.js 22 and says which version is needed", unixOnly, (t) => {
-  const directory = folder(t);
-  const stubs = join(directory, "stubs");
-  mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 22.13.0; fi\nexit 0\n", { mode: 0o755 });
-  writeFileSync(join(stubs, "curl"), `#!/usr/bin/env bash\necho called > "${join(directory, "curl-called")}"\nexit 1\n`, { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
-    env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: join(directory, "edith"), EDITH_BIN_DIR: join(directory, "bin") } });
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /Orion needs Node\.js 24 or newer \(found 22\.13\.0\)\./);
-  assert.match(result.stdout + result.stderr, /https:\/\/nodejs\.org|brew install node/);
-  assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
-  assert.equal(existsSync(join(directory, "bin", "edith")), false);
-});
+for (const [label, version, code] of [
+  ["Node.js 22", "22.13.0", 0], ["an unavailable version", "unavailable", 0],
+  ["an incomplete version", "24", 0], ["a failed version check", "24.11.0", 1],
+]) {
+  test(`install.sh stops on ${label} and says which version is needed`, unixOnly, t => {
+    const directory = folder(t);
+    const stubs = join(directory, "stubs");
+    mkdirSync(stubs);
+    writeFileSync(join(stubs, "node"), '#!/usr/bin/env bash\necho "$STUB_VERSION"\nexit "$STUB_CODE"\n', { mode: 0o755 });
+    writeFileSync(join(stubs, "curl"), '#!/usr/bin/env bash\necho called > "$HOME/curl-called"\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
+      env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, STUB_VERSION: version, STUB_CODE: String(code),
+        ORION_INSTALL_DIR: join(directory, "app"), ORION_BIN_DIR: join(directory, "bin") } });
+    const message = result.stdout + result.stderr;
+    assert.equal(result.status, 1, message);
+    assert.match(message, /Orion needs Node\.js 24 or newer/);
+    if (version === "22.13.0") assert.match(message, /\(found 22\.13\.0\)/);
+    assert.match(message, /https:\/\/nodejs\.org|brew install node/);
+    assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
+    assert.equal(existsSync(join(directory, "bin", "orion")), false);
+  });
+}
 
 test("install.sh writes absolute paths into the edith command when given relative folders", unixOnly, (t) => {
   const directory = folder(t);
@@ -945,7 +955,7 @@ test("install.sh writes absolute paths into the edith command when given relativ
   mkdirSync(stubs);
   writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 24.11.0; fi\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
+  const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: "./edith", EDITH_BIN_DIR: "bin" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const launcher = readFileSync(join(directory, "bin", "edith"), "utf8");

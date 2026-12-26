@@ -98,13 +98,17 @@ main() {
   fi
 
   node=$(command -v node || true)
-  local version='' major=0 minor=0
-  if [[ -n $node ]]; then
-    version=$("$node" -p 'process.versions.node' 2>/dev/null || true)
-    IFS=. read -r major minor _ <<< "${version:-0.0.0}"
+  local version='' major=0
+  # A shim can print a diagnostic or a partial answer even on failure.
+  # Only a complete version from a successful probe enters the comparison.
+  if [[ -n $node ]] && version=$("$node" -p 'process.versions.node' 2>/dev/null) &&
+      [[ $version =~ ^(0|[1-9][0-9]{0,5})[.][0-9]+[.][0-9]+([-+][[:alnum:].+-]+)?$ ]]; then
+    major=${BASH_REMATCH[1]}
+  else
+    version=''
   fi
   # Node.js is never installed for you: install it yourself, then run this again.
-  if [[ -z $node ]] || (( major < 24 )); then
+  if (( major < 24 )); then
     local hint='Install the LTS release (24 or newer) from https://nodejs.org'
     [[ $os == macos ]] && command -v brew >/dev/null 2>&1 && hint='Run: brew install node'
     fail "Orion needs Node.js 24 or newer${version:+ (found $version)}." "$hint, then run this again."
