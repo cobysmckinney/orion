@@ -8,7 +8,8 @@
 // "about" and in test/fixtures/request-budget.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { familyOf, matching, measureFamily, readFixture, snapshotDifferences, updateFixture } from "./fixtures/request-budget.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
@@ -19,6 +20,25 @@ const fixture = readFixture();
 // Each request as sent, for the check of what the model reads below.
 const dump = process.env.REQUEST_BUDGET_DUMP || temporaryFolder("orion-budget-dump-");
 const measured = UPDATE ? (await updateFixture())[family] : await measureFamily(family, dump);
+
+test("a standalone macOS measurement stays in its temporary home and matches the POSIX snapshot",
+    { skip: process.platform === "win32" }, t => {
+  const root = temporaryFolder("orion-budget-guard-", t);
+  const temp = join(root, "temp");
+  mkdirSync(temp);
+  // No inherited test context. Only the disposable temporary folder is
+  // writable. File search uses a worker thread, without child processes.
+  const text = execFileSync(process.execPath, [
+    "--permission", "--allow-worker", `--allow-fs-read=${join(import.meta.dirname, "..")}`,
+    `--allow-fs-read=${root}`, `--allow-fs-write=${temp}`,
+    join(import.meta.dirname, "fixtures", "request-budget-run.js"), "terminal", "darwin",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: {
+    HOME: root, TMPDIR: temp, ELECTRON_RUN_AS_NODE: "1",
+    ORION_HOME: join(root, "inherited"), WINGMAN_HOME: join(root, "older"),
+  } });
+  assert.deepEqual(JSON.parse(text), measured.terminal);
+  assert.deepEqual(readdirSync(root), ["temp"]);
+});
 
 test("requests match the recorded budget snapshot", { skip: UPDATE && "the snapshot was just rewritten" }, () => {
   const recorded = fixture.families?.[family];

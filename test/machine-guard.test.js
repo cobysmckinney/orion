@@ -66,6 +66,7 @@ test("desktop fixtures redirect launchers, file dialogs, downloads and temporary
   const env = { WINGMAN_HOME: "outside", WINGMAN_BIN_DIR: "outside", APPDATA: "outside", TEMP: "outside" };
   const paths = {};
   useDesktopFixture({ setPath: (key, path) => { paths[key] = path; } }, root, { home, env });
+  assert.ok(env.NODE_TEST_CONTEXT, "the desktop and its children must not use the account's keyring");
   assert.equal(env.WINGMAN_HOME, undefined);
   assert.equal(env.HOME, home);
   assert.equal(env.USERPROFILE, home);
@@ -76,6 +77,16 @@ test("desktop fixtures redirect launchers, file dialogs, downloads and temporary
     env.APPDATA, env.LOCALAPPDATA, env.XDG_DATA_HOME]) {
     assert.ok(path.startsWith(root + sep), path);
     assert.ok(statSync(path).isDirectory());
+  }
+});
+
+test("the machine guard rejects keyring programs before a fixture can start them", async t => {
+  const { spawnSync, execFile } = await import("node:child_process");
+  const dir = temporaryFolder("orion-guard-no-programs-", t);
+  for (const executable of ["security", "secret-tool"]) {
+    const absent = join(dir, executable);
+    assert.throws(() => spawnSync(absent, []), /keyring/);
+    assert.throws(() => execFile(absent, []), /keyring/);
   }
 });
 

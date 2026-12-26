@@ -1,14 +1,14 @@
 // Isolated process fixture: only synthetic custom adapters, no network.
 import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { useFixtureHome } from '../../scripts/fixture-environment.js';
 
 const [phase, root, recoveryId] = process.argv.slice(2);
 const home = join(root, 'home');
 const workspace = join(root, 'workspace');
 mkdirSync(home, { recursive: true });
 mkdirSync(workspace, { recursive: true });
-process.env.HOME = home;
-process.env.USERPROFILE = home;
+useFixtureHome(home);
 process.chdir(workspace);
 Object.assign(process.env, { API_URL: 'https://fixture.invalid/v1', API_KEY: 'fixture-only', MODEL: 'fixture', TOOL_MODE: 'native' });
 const { CONFIG_PATH, CONFIG_DIR } = await import('../../src/constants.js');

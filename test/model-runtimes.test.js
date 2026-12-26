@@ -401,18 +401,19 @@ test('Claude Code is the user\'s own install: the path setting, then where its i
 // installing Claude Code, gets a message to act on, before anything starts.
 test('without Claude Code a request fails with how to install it, and the SDK is never started', async () => {
   const empty = mkdtempSync(join(tmpdir(), 'orion-no-claude-'));
-  const saved = { ...process.env };
+  const saved = process.env.ORION_CLAUDE_PATH;
   try {
-    for (const name of ['ORION_CLAUDE_PATH', 'EDITH_CLAUDE_PATH']) delete process.env[name];
-    Object.assign(process.env, { PATH: empty, Path: empty, HOME: empty, USERPROFILE: empty, APPDATA: empty, LOCALAPPDATA: empty });
+    // An explicit, absent executable prevents discovery in system-wide
+    // locations such as Homebrew, even when the developer uses Claude Code.
+    process.env.ORION_CLAUDE_PATH = join(empty, process.platform === 'win32' ? 'claude.exe' : 'claude');
     let started = false;
     const query = () => { started = true; throw new Error('started'); };
     await assert.rejects(claudeReply(input, options(), { query }), error => error.code === 'CLAUDE_CODE_MISSING' && /not installed/.test(error.message));
     await assert.rejects(claudeModels(AbortSignal.timeout(1000), { query }), /not installed/);
     assert.equal(started, false);
   } finally {
-    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
-    Object.assign(process.env, saved);
+    if (saved === undefined) delete process.env.ORION_CLAUDE_PATH;
+    else process.env.ORION_CLAUDE_PATH = saved;
     removeTree(empty);
   }
 });

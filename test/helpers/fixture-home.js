@@ -15,6 +15,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTreeSync } from "../../src/core/remove-tree.js";
+import { useFixtureHome } from "../../scripts/fixture-environment.js";
 
 export const CLEANUP_RETRIES = Object.freeze({ maxRetries: 10, retryDelay: 200 });
 
@@ -86,9 +87,8 @@ export function fixtureHome(name, { workspace = false, env = {} } = {}) {
   const workspacePath = workspace ? join(workspace === "home" ? home : root, "workspace") : null;
   if (workspacePath) mkdirSync(workspacePath);
   // An inherited data-folder override would take priority over this home.
-  delete process.env.ORION_HOME;
-  delete process.env.WINGMAN_HOME;
-  Object.assign(process.env, { HOME: home, USERPROFILE: home }, env);
+  useFixtureHome(home);
+  Object.assign(process.env, env);
   if (workspacePath) process.chdir(workspacePath);
 
   const agents = new Set();

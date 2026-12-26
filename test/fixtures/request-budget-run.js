@@ -9,10 +9,12 @@
 // same way, and the terminal is never it, even when this runs on Electron as
 // Node (CI on Windows). Both must be set before
 // Orion's modules load, so everything below imports them dynamically.
+import "../helpers/machine-guard.js";
+import { useFixtureHome } from "../../scripts/fixture-environment.js";
 import { mkdtempSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../../src/core/remove-tree.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [surface = "terminal", platform = process.platform] = process.argv.slice(2);
 if (!["terminal", "desktop"].includes(surface)) throw new Error(`Unknown surface ${surface}.`);
@@ -43,10 +45,11 @@ mkdirSync(home);
 mkdirSync(workspace);
 // Only what the scenario needs: no saved settings, keys, AGENTS.md or
 // memories. PowerShell 7 is never found, so every Windows machine measures
-// the same shell text (Windows PowerShell 5.1's). Both are read when
-// constants.js loads, so they are set first.
+// the same shell text (Windows PowerShell 5.1's). Set the home first,
+// since the settings registry itself imports data-dir.js.
+useFixtureHome(home);
 Object.assign(process.env, {
-  HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
+  APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
   XDG_DATA_HOME: join(home, ".local", "share"),
   ProgramFiles: join(fixture, "no-program-files"), ProgramW6432: join(fixture, "no-program-files"), TZ: "UTC",
 });
@@ -62,6 +65,8 @@ process.chdir(workspace);
 writeFileSync(join(workspace, BIG_FILE), Array.from({ length: 800 }, (_, line) => `Line ${String(line).padStart(4, "0")}: ${"lorem ipsum ".repeat(3)}dolor`.padEnd(49, ".")).join("\n") + "\n");
 
 const { CONFIG_DIR, CONFIG_PATH } = await import("../../src/constants.js");
+const { keyStore } = await import("../../src/key-store.js");
+if (dirname(CONFIG_DIR) !== home || keyStore().active) throw new Error("Request measurement needs an isolated home and no system key store.");
 const { createAgent } = await import("../../src/agent.js");
 const { finishReply } = await import("../../src/api.js");
 const { runtimeInput } = await import("../../src/model-runtimes/common.js");
@@ -212,7 +217,7 @@ async function runWithGuidance() {
 // Text that differs from run to run or machine to machine, replaced in every
 // string of a request before it is measured, so the numbers are the same
 // everywhere: the fixture's folders (with either separator), the clock, the
-// architecture.
+// architecture and the platform label within the POSIX family.
 const FOLDERS = [[workspace, "<workspace>"], [home, "<home>"], [fixture, "<fixture>"]]
   .flatMap(([path, name]) => {
     const real = (() => { try { return realpathSync.native(path); } catch { return path; } })();
@@ -225,6 +230,7 @@ function normalize(text) {
     .replace(/<(?:workspace|home|fixture)>(?:(?:\\\\|\\|\/)[\w.~-]+)*/g, (match) => match.replace(/\\\\|\\/g, "/"))
     .replace(/Current local time: [^\n"\\]*/g, "Current local time: <time>")
     .replace(/sent (?:[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, )?\d{1,2}:\d{2}(?:\s?[AP]M)?/g, "sent <time>")
+    .replaceAll("Platform: darwin; architecture:", "Platform: linux; architecture:")
     .replace(/architecture: [a-z0-9_]+/g, "architecture: <arch>")
     // A fetch's timing, and a saved result's conversation and file name.
     .replace(/("duration_ms":)\d+/g, "$10")
