@@ -41,7 +41,13 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
   let noticeTimer = null;
   let started = false;
   let silentMs = 0;
-  const expire = (message) => { clearTimeout(noticeTimer); controller.abort(new DOMException(message, "TimeoutError")); };
+  let stalled = false;
+  function expire(message, idle = false) {
+    if (controller.signal.aborted) return;
+    stalled = idle;
+    clearTimeout(noticeTimer);
+    controller.abort(new DOMException(message, "TimeoutError"));
+  }
   function notice() {
     silentMs += noticeMs;
     try { onSilence(silentMs); } catch { /* a status line must not end the reply */ }
@@ -53,7 +59,7 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
     if (output) started = true;
     const limit = started ? Math.min(gapMs, idleMs) : idleMs;
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => expire(`The model sent nothing for ${Math.round(limit / 1000)} seconds.`), limit);
+    idleTimer = setTimeout(() => expire(`The model sent nothing for ${Math.round(limit / 1000)} seconds.`, true), limit);
     idleTimer.unref?.();
     if (!onSilence || !(noticeMs > 0)) return;
     clearTimeout(noticeTimer);
@@ -70,6 +76,7 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
   return {
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     touch,
+    get stalled() { return stalled; },
     // Ends this attempt only (a hedged request that lost the race).
     cancel() { clearTimeout(noticeTimer); controller.abort(new DOMException("Another provider answered first.", "AbortError")); },
     get cancelled() { return controller.signal.aborted && controller.signal.reason?.name === "AbortError"; },
@@ -571,6 +578,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // { provider, seconds } after SILENCE_NOTICE_MS and every such span with
   // nothing from the provider; null once it is heard from again.
   const onSilence = typeof options.onSilence === "function" ? options.onSilence : null;
+  const silenceFor = (provider) => onSilence && ((ms) => onSilence(ms === null ? null : { provider, seconds: Math.round(ms / 1000) }));
   // options.endpoint: a chat's own provider; otherwise the configured default.
   const endpoint = options.endpoint ?? null;
   const mode = normalizeToolMode(options.mode ?? endpoint?.toolMode ?? process.env.TOOL_MODE ?? "bridge");
@@ -578,11 +586,11 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   const kind = runtimeKind(endpoint?.kind ?? (process.env.MODEL_RUNTIME || 'api'));
   const routed = Boolean(options.balancer) && Array.isArray(options.routes) && options.routes.length > 0;
   if (kind !== 'api' && !routed) {
-    const deadline = streamDeadline(signal, timeoutMs);
-    const touching = (sink) => (text) => { deadline.touch(); sink(text); };
+    const name = endpoint?.name || (kind === 'codex' ? 'Codex' : 'Claude Code');
+    const deadline = streamDeadline(signal, timeoutMs, undefined, { onSilence: silenceFor(name) });
     try {
-      const result = await localReply(kind, messages, touching(onText), deadline.signal,
-        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning: touching(onReasoning) });
+      const result = await localReply(kind, messages, onText, deadline.signal,
+        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning, onActivity: deadline.touch });
       const reply = finishReply({ role: 'assistant', content: result.text }, 'stop');
       if (result.usage) onUsage(result.usage);
       return { ...reply, usage: result.usage };
@@ -656,7 +664,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // A failure is recorded for the balancer here, so a hedged attempt that
   // fails counts too.
   function open(target) {
-    const silence = onSilence && ((ms) => onSilence(ms === null ? null : { provider: providerLabel(target), seconds: Math.round(ms / 1000) }));
+    const silence = silenceFor(providerLabel(target));
     const limit = envision ? Math.min(timeoutMs, envisionTimeout(target.timeoutSeconds) * 1000) : timeoutMs;
     const deadline = streamDeadline(signal, limit, undefined, { gapMs: STREAM_GAP_TIMEOUT_MS, onSilence: silence });
     const release = balancer?.begin(target) ?? (() => {});
@@ -747,7 +755,12 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       return { ...reply, provider: handle.target.name };
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (handle?.deadline.signal.aborted && !handle.deadline.cancelled) throw handle.deadline.signal.reason;
+      if (handle?.deadline.signal.aborted) {
+        // open() already accounts for timeouts before headers. A silent body
+        // rests the answering provider too, without replaying the request.
+        if (handle.deadline.stalled) balancer?.failed(handle.target, { kind: "network", stalled: true });
+        throw handle.deadline.signal.reason;
+      }
       if (error.name === "TimeoutError") throw error;
       const failed = failedTargets.get(error) ?? handle?.target ?? target;
       // The SDK wraps SSE error events without an HTTP status. Gemini

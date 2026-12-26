@@ -232,6 +232,7 @@ test("a provider that is slow to start is hedged: a free provider is asked too, 
   assert.equal(reply.provider, "B");
   assert.deepEqual(asked, ["a.invalid", "b.invalid"]);
   assert.equal(cancelled[0], "a.invalid", "the slower request is cancelled as soon as B starts");
+  assert.equal(balancer.snapshot().a.strikes, 0, "losing the hedge is not a provider failure");
   assert.ok(Date.now() - started < MIN_HEDGE_MS + 2_000, "it did not wait for the slow provider");
   assert.match(notices[0], /A is slow to answer; also asking B/);
   assert.equal(balancer.snapshot().a.inFlight + balancer.snapshot().b.inFlight, 0, "nothing is left counted in flight");

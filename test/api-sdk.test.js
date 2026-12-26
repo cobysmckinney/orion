@@ -279,11 +279,12 @@ test('a connection reset after the response opened, before anything was shown, i
   assert.equal(calls, 1);
 });
 
+const routes = [
+  { id: 'a', name: 'A', apiUrl: 'https://a.invalid/v1', apiKey: 'a-key', model: 'm1' },
+  { id: 'b', name: 'B', apiUrl: 'https://b.invalid/v1', apiKey: 'b-key', model: 'm1' },
+];
+
 test('a provider that drops its stream is rested and the next provider answers', async () => {
-  const routes = [
-    { id: 'a', name: 'A', apiUrl: 'https://a.invalid/v1', apiKey: 'a-key', model: 'm1' },
-    { id: 'b', name: 'B', apiUrl: 'https://b.invalid/v1', apiKey: 'b-key', model: 'm1' },
-  ];
   const balancer = createBalancer();
   balancer.responded(routes[0], 1); // A looks fast, so it is asked first
   const hosts = [];
@@ -292,6 +293,42 @@ test('a provider that drops its stream is rested and the next provider answers',
   assert.equal(reply.text, 'From B'); assert.deepEqual(hosts, ['a.invalid', 'b.invalid']);
   assert.equal(balancer.snapshot().a.strikes, 1);
   assert.equal(balancer.isAvailable(routes[0]), false, 'A rests after the reset');
+});
+
+for (const stop of ['idle', 'cancel']) test(`a balanced request stops after headers (${stop}) without replaying it`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const balancer = createBalancer({ now: () => now });
+  balancer.responded(routes[1], 50);
+  const hosts = [], retries = [];
+  const controller = new AbortController();
+  const opened = Promise.withResolvers();
+  globalThis.fetch = async (url, request) => {
+    hosts.push(new URL(url).host);
+    if (hosts.length > 1) return sse([chunk({ content: 'ok' }, 'stop')]);
+    setImmediate(opened.resolve);
+    return waitingResponse(request.signal);
+  };
+  const ask = signal => executeLlmCall([], () => {}, signal, { ...options, retries: 2, routes, balancer, onRetry: retry => retries.push(retry) });
+  const pending = ask(controller.signal);
+  await opened.promise;
+  assert.notEqual(balancer.snapshot().a.latency, null, 'A sent headers');
+  if (stop === 'idle') t.mock.timers.tick(options.timeoutMs);
+  else controller.abort(new DOMException('Stop requested', 'AbortError'));
+  await assert.rejects(pending, { name: stop === 'idle' ? 'TimeoutError' : 'AbortError' });
+  assert.deepEqual(hosts, ['a.invalid']);
+  assert.deepEqual(retries, []);
+  const { a, b } = balancer.snapshot();
+  assert.equal(a.inFlight + b.inFlight, 0);
+  assert.equal(a.strikes, stop === 'idle' ? 1 : 0);
+  assert.equal(b.strikes, 0);
+  assert.equal(balancer.restCause(routes[0]), stop === 'idle' ? 'network' : null);
+  if (stop === 'idle') {
+    assert.equal((await ask()).provider, 'B', 'the next request avoids the stalled provider');
+    now += a.restingMs;
+    assert(balancer.isAvailable(routes[0]));
+    assert.equal(balancer.order(routes)[0].id, 'b', 'quick headers alone do not put A back in first place');
+  }
 });
 
 // #777: until the first output the reply may take idleMs (a reasoning model
