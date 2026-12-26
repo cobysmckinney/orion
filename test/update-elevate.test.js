@@ -288,13 +288,46 @@ test("update lets every user record the release they run, in a copy outside Prog
   const runs = [];
   const root = mkdtempSync(join(tmpdir(), "orion-update-cli-"));
   try {
-    await runUpdate([], { root, write: () => {}, platform: "win32",
-      install: async () => { runs.push({ program: "install" }); return { status: "up-to-date", version: "1", channel: "stable" }; },
-      run: (program, args) => { runs.push({ program, args }); return { status: 0 }; } });
+    await runUpdate([], { root, home: join(root, "profile"), write: () => {}, platform: "win32",
+      install: async ({ resultPath }) => {
+        assert.equal(resultPath, null);
+        runs.push({ program: "install" });
+        return { status: "up-to-date", version: "1", channel: "stable" };
+      },
+      run: (program, args) => {
+        if (program.endsWith("whoami.exe")) return { status: 0, stdout: '"S-1-16-12288"' };
+        runs.push({ program, args });
+        return { status: 0 };
+      } });
     assert.match(runs[0].program, /System32[\\/]icacls\.exe$/);
     assert.deepEqual(runs[0].args, [join(root, "versions", "running"), ...RUNNING_GRANT]);
     assert.equal(runs[1].program, "install", "the folder is made safe before the update reads it");
   } finally { removeTree(root); }
+});
+
+test("an update leaves per-user permissions alone and never infers a shared copy from an unknown privilege level", async t => {
+  const base = temporaryFolder("orion user update ", t);
+  const home = join(base, "profile");
+  for (const [directory, level, resultPath] of [
+    [join(home, "ordinary"), "8192", undefined],
+    [join(home, "elevated"), "12288", null],
+    [join(base, "unknown"), "", null],
+    [join(base, "ordinary"), "8192", undefined],
+  ]) {
+    mkdirSync(directory, { recursive: true });
+    const commands = [];
+    await runUpdate([], { root: directory, home, write: () => {}, platform: "win32",
+      run: program => {
+        commands.push(program);
+        return level ? { status: 0, stdout: '"S-1-16-' + level + '"' } : { status: 1 };
+      },
+      install: async options => {
+        assert.equal(options.resultPath, resultPath);
+        return { status: "up-to-date", version: "1", channel: "stable" };
+      } });
+    assert.deepEqual(commands.map(path => win32.basename(path)), ["whoami.exe"]);
+    assert.deepEqual(readdirSync(directory), []);
+  }
 });
 
 // A user who could change the folder may have made it a junction: it is

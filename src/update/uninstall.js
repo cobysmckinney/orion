@@ -97,7 +97,7 @@ export function runsThisCopy(text, root, platform = process.platform) {
 function runPowerShell(script, env, options = {}) {
   const host = elevatedPowerShellHost();
   return spawnSync(host.path, ["-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_OUTPUT}; ${script}`],
-    { encoding: "utf8", windowsHide: true, ...options, env: powerShellChildEnv(host, options.env ?? process.env) });
+    { encoding: "utf8", windowsHide: true, ...options, env: powerShellChildEnv(host, options.env ?? env) });
 }
 
 // Folders the installers put shortcuts in: [{ folder, admin }]. admin marks

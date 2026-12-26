@@ -5,6 +5,7 @@
 // releases that carry this checkout's installer and updater
 // (test/installer-release.js), run the bootstrap over them, and check the
 // result with the app's launcher and updater: there is one implementation.
+import "./helpers/machine-guard.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
-import { checkChannel, lockFingerprint, pruneVersions } from "../src/update/updater.js";
+import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions } from "../src/update/updater.js";
 import { activeVersionEntry, activeVersionRoot, lockStaging, readActive, versionPath } from "../src/update/versions.js";
 import { install, installOptions, reportResult, silentReporter, DEFAULT_BASE, NOTHING_TO_DO } from "../site/public/install.mjs";
 import { installerSources, releaseFiles } from "./installer-release.js";
@@ -75,6 +76,40 @@ async function installed(t, options, first = release("5.0.0", ONE, "2026-11-20T1
   assert.equal((await install({ directory: target, base: site.base, ...options })).status, "installed");
   return { site, target };
 }
+
+test("a new install leaves files that appeared during the download and other staging folders alone", async t => {
+  const site = await server(t, release("5.0.0", ONE, "2026-11-20T10:00:00.000Z"));
+  const parent = folder(t), target = join(parent, "Orion");
+  const other = target + ".partial-" + process.pid;
+  mkdirSync(other);
+  writeFileSync(join(other, "keep"), "unrelated");
+  mkdirSync(target);
+  const options = quietOptions(t);
+  const installing = install({ ...options, directory: target, base: site.base, install: async directory => {
+    await options.install(directory);
+    writeFileSync(join(target, "keep"), "new");
+  } });
+  await assert.rejects(installing, /folder.*changed|no longer empty/i);
+  assert.equal(readFileSync(join(target, "keep"), "utf8"), "new");
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
+  assert.deepEqual(names(parent), ["Orion", "Orion.partial-" + process.pid]);
+  rmSync(join(target, "keep"));
+  assert.equal((await install({ ...options, directory: target, base: site.base })).status, "installed");
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
+});
+
+test("an update to a machine copy leaves the user's last-update record alone", async t => {
+  const options = quietOptions(t);
+  const { site, target } = await installed(t, options);
+  const before = existsSync(LAST_UPDATE_PATH) ? readFileSync(LAST_UPDATE_PATH, "utf8") : null;
+  for (const [date, commit, machine] of [["22", TWO, { runtimeDirectory: join(folder(t), "runtime") }], ["23", THREE, { resultPath: null }]]) {
+    site.publish(release("5.1.0", commit, "2026-11-" + date + "T10:00:00.000Z"));
+    const result = await install({ ...options, resultPath: undefined, ...machine, directory: target, base: site.base });
+    assert.equal(result.status, "updated");
+    assert.equal(readActive(target).stable, commit);
+    assert.equal(existsSync(LAST_UPDATE_PATH) ? readFileSync(LAST_UPDATE_PATH, "utf8") : null, before);
+  }
+});
 
 test("the installer run again stages the newer release beside the installed copy, where the launcher finds it", async (t) => {
   const ran = [];

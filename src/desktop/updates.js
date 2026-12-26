@@ -61,10 +61,10 @@ const TASK_CLOCK_MS = 5_000;
 const READY_POLL_MS = 60_000;
 
 // The update task and its inbox as the desktop uses them (tests replace them).
-function machineUpdateTask(root, env, platform) {
+function machineUpdateTask(root, platform) {
   return {
-    query: () => queryUpdateTask({ env, platform }),
-    start: () => startUpdateTask({ env, platform }),
+    query: () => queryUpdateTask({ platform }),
+    start: () => startUpdateTask({ platform }),
     status: () => readTaskStatus(root),
     inbox: () => inboxForDesktop(),
     putBlob: putInboxBlob,
@@ -119,7 +119,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   env = process.env, downloads = updateDownloads(), check = checkChannel, stage = stageVersion, prepareRuntime = null, pruneRuntimes = () => {},
   firstCheckMs = FIRST_CHECK_MS, intervalMs = CHECK_INTERVAL_MS, progressIntervalMs = PROGRESS_INTERVAL_MS, now = Date.now,
   machineRuntime = null, platform = process.platform, canChange = canChangeFolder, elevate = runElevated, bootRecords,
-  updateTask = machineUpdateTask(root, env, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
+  updateTask = machineUpdateTask(root, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
   readyPollMs = READY_POLL_MS, platformKey = `${process.platform}-${process.arch}` } = {}) {
   const current = currentRelease(packageRoot);
   const blocker = installBlocker(resolve(root) === resolve(packageRoot) ? current : currentRelease(root), env);

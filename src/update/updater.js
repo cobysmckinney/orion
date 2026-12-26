@@ -687,6 +687,9 @@ export function activateVersion(root, channel, manifest, { resultPath = LAST_UPD
   active[channel] = manifest.commit;
   if (manifest.channel === "stable") active.stable = manifest.commit;
   const written = writeActive(root, withPrevious(before, withoutOvertakenBeta(root, active)), renameWithRetry);
+  // Machine updates report through their own status file. An elevated
+  // process must never write a record into a user's data folder.
+  if (resultPath === null) return written;
   try {
     mkdirSync(dirname(resultPath), { recursive: true });
     writeFileSync(resultPath, JSON.stringify({ ok: true, to: manifest.commit, version: manifest.version, channel, at: new Date().toISOString() }, null, 2));

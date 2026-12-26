@@ -11,12 +11,13 @@
 //
 // Imports Node.js built-ins and Orion's own files only: the release has no
 // node_modules yet when this runs (test/installer-update.test.js checks).
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, writeSync } from "node:fs";
 import { removeTreeSync } from "../core/remove-tree.js";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { activateVersion, addModules, checkChannel, latestForChannel, lockFingerprint, pruneVersions, selectChannel, stageVersion,
   writeReleaseFiles, writeReleaseStamp, installModules } from "./updater.js";
-import { lockStaging, readActive, writeActive, CHANNELS } from "./versions.js";
+import { folderId, lockStaging, readActive, writeActive, CHANNELS } from "./versions.js";
 import { downloadBuffer, retrieve } from "./transport.js";
 import { curlDownload, curlDownloadBuffer, findCurl } from "./curl.js";
 import { renameWithRetry } from "../store-file.js";
@@ -95,18 +96,34 @@ function missingReleaseFile(folder, manifest) {
   return manifest.files.find((file) => !existsSync(join(folder, ...file.path.split("/"))))?.path ?? null;
 }
 
+// Downloads can take minutes. Only remove the original empty folder, and
+// let the file system refuse if anything was added while we were working.
+function releaseEmptyTarget(target, original) {
+  if (!lstatSync(target, { throwIfNoEntry: false })) return;
+  const changed = () => new Error(`The install folder ${target} changed or is no longer empty. Choose another folder.`);
+  if (!original || folderId(target) !== original) throw changed();
+  try { rmdirSync(target); }
+  catch (error) {
+    if (error.code === "ENOTEMPTY" || error.code === "EEXIST") throw changed();
+    throw error;
+  }
+}
+
 // A new copy at target: the release's files, its node_modules (not shared:
 // the install folder's own), release.json and versions/active.json, put in
 // place in one step. Nothing is left behind when anything fails.
 async function installNew(target, channel, common) {
   const { report, platformKey } = common;
-  if (existsSync(target) && readdirSync(target).length) throw new Error(`${target} already exists and is not an Orion install. Choose another folder.`);
+  const original = folderId(target);
+  if (lstatSync(target, { throwIfNoEntry: false }) && (!original || readdirSync(target).length)) {
+    throw new Error(`${target} already exists and is not an Orion install. Choose another folder.`);
+  }
   const latest = await latestForChannel(channel, common);
   const held = releaseNodeHold(latest, common.nodeVersion, { installing: true });
   if (held) throw new Error(held);
-  const staging = `${target}.partial-${process.pid}`;
-  removeTreeSync(staging, { maxRetries: 5, retryDelay: 200 });
-  mkdirSync(staging, { recursive: true });
+  const staging = `${target}.partial-${randomUUID()}`;
+  mkdirSync(dirname(target), { recursive: true });
+  mkdirSync(staging);
   try {
     await writeReleaseFiles(latest, staging, common);
     const fingerprint = lockFingerprint(join(staging, "package-lock.json"));
@@ -118,7 +135,7 @@ async function installNew(target, channel, common) {
     writeReleaseStamp(staging, latest);
     // The updater and the launcher follow the chosen channel.
     writeActive(staging, { channel, stable: null, beta: null });
-    if (existsSync(target)) removeTreeSync(target);
+    releaseEmptyTarget(target, original);
     // Windows can briefly refuse to rename a folder it is still scanning.
     renameWithRetry(staging, target);
     return { status: "installed", directory: target, version: latest.version, commit: latest.commit, dependencies: modules };
@@ -150,7 +167,7 @@ async function updateInstalled(root, channel, common) {
     const staged = await stageVersion(latest, { ...common, root, trees: [root], record: () => {}, prepareRuntime });
     if (!staged.reused) reportStaged(report, latest, staged.modules, platformKey);
     selectChannel(root, followed);
-    activateVersion(root, followed, latest, common.resultPath ? { resultPath: common.resultPath } : {});
+    activateVersion(root, followed, latest, { resultPath: common.resultPath });
     // A managed update can run while no user is signed in. If the outgoing
     // release never started, its predecessor may be the only working copy.
     // Keep it through this update without reading any user's boot records.
@@ -192,7 +209,7 @@ async function desktopRuntime(runtimeDirectory = null) {
 // channel?, version, commit, from?, dependencies? }.
 export async function installRelease({ directory, installed, channel = null, base, publicKeys, cached, sourceArchive = null, report = quiet,
   node = process.execPath, platformKey = `${process.platform}-${process.arch}`, install = installModules, downloads = installerDownloads({ cached }),
-  prepareRuntime, pruneRuntimes, resultPath, now, runtimeDirectory = null, keep = [], retainRollback = false, nodeVersion = launcherNodeVersion() } = {}) {
+  prepareRuntime, pruneRuntimes, now, runtimeDirectory = null, resultPath = runtimeDirectory ? null : undefined, keep = [], retainRollback = false, nodeVersion = launcherNodeVersion() } = {}) {
   if (channel !== null && !CHANNELS.includes(channel)) throw new Error("--channel must be stable or beta.");
   const target = resolve(directory);
   const runtime = installed && prepareRuntime === undefined ? await desktopRuntime(runtimeDirectory) : { prepareRuntime, pruneRuntimes };

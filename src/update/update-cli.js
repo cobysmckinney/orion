@@ -17,6 +17,7 @@
 // Turns the update task on (with its inbox, src/update/update-inbox.js) or
 // off, as an administrator, or says how it stands.
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { PACKAGE_ROOT } from "../constants.js";
 import { installerDownloads, installRelease } from "./install-release.js";
@@ -25,6 +26,7 @@ import { activeVersionRoot, installRoot, validCommit } from "./versions.js";
 import { displayVersion } from "./version-scheme.js";
 import { latestProgress, progressLine } from "./progress-lines.js";
 import { readEnv } from "../env-names.js";
+import { runsElevated } from "../windows-system.js";
 import { insideFolder, machineFolder, machineTaskPaths, queryUpdateTask, readTaskStatus, registerUpdateTask, removeUpdateTask, writeTaskStatus } from "./system-task.js";
 import { cleanInbox, ensureUpdateInbox, inboxDownloads, verifiedInbox } from "./update-inbox.js";
 import { writeDetectionVersion } from "./detection.js";
@@ -135,11 +137,11 @@ const machineInstall = (root, runtimeDirectory, folders) => Boolean(runtimeDirec
 // an administrator or SYSTEM. force: also when an administrator turned it
 // off (an administrator asked for it now). Returns { task, inbox }
 // (registerUpdateTask's and ensureUpdateInbox's answers).
-export async function enableUpdateTask({ root, runtimeDirectory, env = process.env, platform = process.platform, run, execPath = process.execPath, force = false, folders = null } = {}) {
+export async function enableUpdateTask({ root, runtimeDirectory, platform = process.platform, run, execPath = process.execPath, force = false, folders = null } = {}) {
   const runtime = await taskRuntime(root, runtimeDirectory, execPath);
   const paths = machineTaskPaths({ root, runtime, runtimeDirectory, folders });
   const inbox = ensureUpdateInbox({ root, folders, platform, ...(run ? { run } : {}) });
-  const task = registerUpdateTask(paths, { definitionFolder: root, env, platform, force, ...(run ? { run } : {}) });
+  const task = registerUpdateTask(paths, { definitionFolder: root, platform, force, ...(run ? { run } : {}) });
   return { task, inbox };
 }
 
@@ -185,7 +187,7 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
     const report = lineReporter(statusProgress(root, status, write, { now }), { progress: true });
     // The task passes no --channel: the copy keeps its own.
     const result = await install({ directory: root, installed: true, channel: options.channel, base: updateBaseUrl(env), report,
-      runtimeDirectory: paths.runtimeDirectory, keep: options.keep, retainRollback: true, downloads });
+      runtimeDirectory: paths.runtimeDirectory, keep: options.keep, retainRollback: true, resultPath: null, downloads });
     if (inbox) cleanInbox(inbox, { before: startedAt });
     const upToDate = result.status === "up-to-date";
     writeTaskStatus(root, { ...status, state: "done", result: upToDate ? "up-to-date" : "updated", version: result.version ?? null, finishedAt: new Date(now()).toISOString() });
@@ -198,7 +200,7 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
     // Last, once the status says how it went: a new release may name another
     // runtime, and the task then starts that one (registering it again while
     // it runs may end this run).
-    write(await turnOnAfterUpdate({ root, runtimeDirectory: paths.runtimeDirectory, env, platform, run, execPath, folders }));
+    write(await turnOnAfterUpdate({ root, runtimeDirectory: paths.runtimeDirectory, platform, run, execPath, folders }));
     return upToDate ? UP_TO_DATE : 0;
   } catch (error) {
     if (inbox) cleanInbox(inbox);
@@ -209,19 +211,24 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
 
 // progress: also write progress lines (when the output is not a terminal).
 export async function runUpdate(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), install = installRelease, platform = process.platform, run,
-  warn = (line) => console.error(line), progress = false, env = process.env, execPath = process.execPath, now = Date.now, detect = writeDetectionVersion, folders = null } = {}) {
+  warn = (line) => console.error(line), progress = false, env = process.env, execPath = process.execPath, now = Date.now, detect = writeDetectionVersion, folders = null, home = homedir() } = {}) {
   const options = parseUpdateArguments(args, { warn });
   if (readEnv(env, "UPDATE_TASK") === "1") return runAsTask(options, { root, write, install, platform, run, env, execPath, now, detect, folders });
   const report = lineReporter(write, { progress });
   const machine = platform === "win32" && machineInstall(root, options.runtimeDirectory, folders);
-  const task = { root, runtimeDirectory: options.runtimeDirectory, env, platform, run, execPath, folders };
+  const task = { root, runtimeDirectory: options.runtimeDirectory, platform, run, execPath, folders };
   const releaseTemp = adminTempFor(root, { platform, run, folders });
   try {
     // First, so the task is on even when this update does not get through.
     const turnedOn = machine ? await turnOnAfterUpdate(task) : null;
-    // Before the update prunes releases, which reads the records.
-    protectRunningRecords(root, { platform, run, folders, write });
+    // Never grant other users access to a personal copy. An administrator
+    // can also maintain a shared installation outside Program Files.
+    const elevated = releaseTemp ? true : runsElevated({ platform, run, unknown: null });
+    if (releaseTemp || (elevated === true && !insideFolder(root, home))) {
+      protectRunningRecords(root, { platform, run, folders, write });
+    }
     const result = await install({ directory: root, installed: true, channel: options.channel, base: updateBaseUrl(env), report,
+      ...(elevated !== false ? { resultPath: null } : {}),
       runtimeDirectory: options.runtimeDirectory, keep: options.keep, ...(machine ? { retainRollback: true } : {}) });
     // Again: the release now active may name another runtime.
     if (machine) write(result.status === "up-to-date" ? turnedOn : await turnOnAfterUpdate(task));
@@ -251,10 +258,10 @@ export const UPDATE_TASK_USAGE = [
 ].join("\n");
 
 // runs update-task's action. Exit codes: 0 done, 1 failed, 2 usage.
-export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), env = process.env, platform = process.platform, run,
+export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), platform = process.platform, run,
   execPath = process.execPath, folders = null } = {}) {
   const [action, ...rest] = args;
-  const common = { env, platform, ...(run ? { run } : {}) };
+  const common = { platform, ...(run ? { run } : {}) };
   if (action === "status") {
     write(JSON.stringify({ task: queryUpdateTask(common), lastRun: readTaskStatus(root), inbox: verifiedInbox(root, folders) }, null, 2));
     return 0;
@@ -276,7 +283,7 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
     // A copy an older release installed: its running-copy records move out
     // of Program Files (#953), also when the task cannot be registered.
     protectRunningRecords(root, { platform, run, folders, write });
-    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, env, platform, run, execPath, force: true, folders });
+    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, platform, run, execPath, force: true, folders });
     write(`Automatic updates are on${task === "unchanged" ? " (they already were)" : ""}: Windows installs new releases without asking an administrator.`);
     if (inbox.reason) write(`  ${inbox.reason} The task downloads updates itself instead.`);
     return 0;
