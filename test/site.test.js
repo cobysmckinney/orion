@@ -395,7 +395,7 @@ test("the installer retries with curl when the network answers fetch with a bloc
 
 test("where only curl gets through, a channel with no release is still missing, not unreachable", async (t) => {
   const curl = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "curl.exe") : "curl";
-  if (spawnSync(curl, ["--version"]).status !== 0) return t.skip("no curl on this computer");
+  if (spawnSync(curl, ["-q", "--version"]).status !== 0) return t.skip("no curl on this computer");
   // Nothing has gone to beta yet; fetch is refused, so curl asks for both.
   const site = await server(t, release(FILES, { commit: "1111111" }));
   const refused = async () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
@@ -419,11 +419,27 @@ test("the installer says when the network sent something else in place of the re
 });
 
 const installPs1 = readFileSync(new URL("../site/public/install.ps1", import.meta.url), "utf8");
+const installMjs = readFileSync(new URL("../site/public/install.mjs", import.meta.url));
+const installerPin = /^  \$installerSha256 = '([a-f0-9]{64})'$/m.exec(installPs1);
 const INSTALLER_MARK = "// EDITH installer"; // kept: install.ps1 copies already out there check this first line
 
 test("install.ps1 recognises install.mjs by its first line", () => {
-  assert.ok(readFileSync(new URL("../site/public/install.mjs", import.meta.url), "utf8").startsWith(INSTALLER_MARK));
+  assert.ok(installMjs.toString("utf8").startsWith(INSTALLER_MARK));
   assert.ok(installPs1.includes(`'${INSTALLER_MARK}'`), "install.ps1 checks for the same first line");
+});
+
+test("install.ps1 pins the exact install.mjs bytes copied to Pages", () => {
+  assert.equal(installerPin?.[1], sha(installMjs), "update $installerSha256 in site/public/install.ps1 when install.mjs changes");
+});
+
+test("the shell and PowerShell installers put -q first on every curl download", () => {
+  const shell = readFileSync(new URL("../site/public/install.sh", import.meta.url), "utf8");
+  assert.match(shell, /^  curl -q .*"\$site\/install\.mjs"/m);
+  assert.match(installPs1, /\$status = & \$curl -q /);
+  for (const script of [installPs1, readFileSync(new URL("../scripts/install-orion.ps1", import.meta.url), "utf8")]) {
+    const runtime = /function Save-RuntimeArchive\b[\s\S]*?Start-Process -FilePath \$curl -ArgumentList \(\$arguments -join ' '\)/.exec(script)?.[0];
+    assert.match(runtime, /\$arguments = @\('-q', /);
+  }
 });
 
 // Runs install.ps1 in host (each PowerShell this computer has,
@@ -768,14 +784,52 @@ test("install.ps1 runs as an administrator only a copy under Program Files with 
   assert.match(runner, /Join-Path \(\[Environment\]::GetFolderPath\(''ProgramFiles''\)\) ''Wingman''/, "Program Files is found through Windows, not the environment");
   assert.match(runner, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$steps\) -Destination `\$elevatedStepsCopy/);
   assert.match(runner, /Get-FileHash -LiteralPath `\$elevatedStepsCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\) \{ exit 87 \}; Get-Content -LiteralPath `\$elevatedStepsCopy -Raw -Encoding UTF8 \| Invoke-Expression/);
-  // Written and read as UTF-8 by Windows PowerShell and PowerShell 7 alike, so other characters in paths survive.
-  assert.match(runner, /\[IO\.File\]::WriteAllText\(\$steps, .*New-Object Text\.UTF8Encoding \$true/);
+  assert.match(runner, /\$hash = Save-ElevatedSteps \$steps \$Lines/);
+  assert.doesNotMatch(runner, /Get-FileHash -LiteralPath \$steps\b/i);
+  const save = psFunctionBody("Save-ElevatedSteps");
+  assert.match(save, /Get-FileHash -InputStream \$stream -Algorithm SHA256[\s\S]*WriteAllBytes\(\$Path, \$bytes\)/);
   // PowerShell 7 from Program Files, else Windows PowerShell from System32, never by bare name.
   assert.match(runner, /\$program = Get-PowerShellProgram/);
   assert.match(runner, /Start-Process -FilePath \$program\.Path /);
   assert.doesNotMatch(runner, /SystemRoot|FilePath (powershell|pwsh)/i);
   assert.doesNotMatch(runner, /Invoke-Expression[^;]*\$steps/, "the file in the temporary folder is never run itself");
 });
+
+// Run only the serialization and checksum checks in a temporary folder.
+// Neither the generated steps nor either copy of install.mjs is executed.
+for (const host of everyPowerShell()) {
+test(`the steps carrying the pin keep the same UTF-8 bytes and checksum (${host.image})`, windowsOnly, (t) => {
+  const path = join(folder(t), "steps.ps1");
+  const lines = ["# first line", "# a path containing \u00e9"];
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    `function Save-ElevatedSteps {\r\n${psFunctionBody("Save-ElevatedSteps")}\r\n}`,
+    `Save-ElevatedSteps ${psLiteral(path)} @(${lines.map(psLiteral).join(", ")})`,
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  const bytes = Buffer.from(`\uFEFF${lines.join("\r\n")}\r\n`);
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.equal(result.stdout.trim().toLowerCase(), sha(bytes));
+});
+
+test(`the elevated checksum check accepts only the pinned installer (${host.image})`, windowsOnly, (t) => {
+  const root = folder(t);
+  writeFileSync(join(root, "correct.mjs"), installMjs);
+  writeFileSync(join(root, "other.mjs"), `${INSTALLER_MARK}\n`);
+  const check = installPs1.split(/\r?\n/).find((line) => line.includes("Get-FileHash -LiteralPath `$installerCopy"))?.trim().replace(/,$/, "");
+  assert.ok(check && installerPin);
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    installerPin[0],
+    `$elevatedOutput = ${psLiteral(root)}`,
+    `$verify = [scriptblock]::Create((${check}) + "\`n" + 'Split-Path -Leaf $installerCopy')`,
+    "foreach ($file in @('correct.mjs', 'other.mjs')) { $installerCopy = Join-Path $elevatedOutput $file; & $verify }",
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "correct.mjs");
+  assert.match(readFileSync(join(root, "errors.txt"), "utf8"), /did not match its pinned SHA-256/);
+});
+}
 
 // Installed under Program Files, install.mjs runs as an administrator with
 // the desktop runtime, in the same elevated step, so Windows asks once. The
@@ -791,7 +845,10 @@ test("install.ps1 installs under Program Files as an administrator, running only
   assert.match(installPs1, /\$machineRuntimes = Join-Path \$machineFolder 'electron'/);
   assert.match(installer, /Join-Path \(\[Environment\]::GetFolderPath\('ProgramFiles'\)\) 'Wingman'\) \('\.installer-'/);
   assert.match(installer, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$Installer\) -Destination `\$installerCopy/);
-  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\)/);
+  assert.doesNotMatch(installer, /Get-FileHash -LiteralPath \$Installer\b/i);
+  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$installerSha256'\).*; return \}/);
+  const checked = installer.indexOf("Get-FileHash -LiteralPath `$installerCopy");
+  assert.ok(installer.indexOf("-Destination `$installerCopy") < checked && checked < installer.indexOf("$process = Start-Process"));
   assert.match(installer, /Start-Process -FilePath \$\(ConvertTo-Literal \$runtime\.Path\) -ArgumentList \('`"' \+ `\$installerCopy/);
   assert.doesNotMatch(installer, /elevatedStepsCopy|`\$copy\b/);
   // Every Orion install records the release it runs. Outside Program Files in

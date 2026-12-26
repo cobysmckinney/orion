@@ -496,7 +496,7 @@ function Save-RuntimeArchive([string]$Url, [string]$Path, [long]$Size) {
   $curl = Join-Path ([Environment]::GetFolderPath('System')) 'curl.exe'
   if (Test-Path -LiteralPath $curl) {
     $protocols = if ($Url -like 'https:*') { '=https' } else { '=https,http' }
-    $arguments = @('--silent', '--show-error', '--fail', '--location', '--max-redirs', '5', '--proto', $protocols, '--proto-redir', $protocols,
+    $arguments = @('-q', '--silent', '--show-error', '--fail', '--location', '--max-redirs', '5', '--proto', $protocols, '--proto-redir', $protocols,
       '--connect-timeout', '30', '--retry', '2', '--ssl-revoke-best-effort', '--output', "`"$Path`"", "`"$Url`"")
     $process = Start-Process -FilePath $curl -ArgumentList ($arguments -join ' ') -NoNewWindow -PassThru -RedirectStandardError "$Path.log"
     $null = $process.Handle

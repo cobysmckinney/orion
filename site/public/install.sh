@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs Orion on macOS and Linux:
-#   curl -fsSL https://agent.ascii.computer/install.sh | bash
+#   curl -q -fsSL https://agent.ascii.computer/install.sh | bash
 # Options (environment variables):
 #   ORION_CHANNEL=beta          stable (default) or beta
 #   ORION_INSTALL_DIR=<folder>  ~/Library/Application Support/Orion (macOS)
@@ -117,7 +117,7 @@ main() {
   trap 'rm -f -- "$orion_install_work/install.mjs"; rmdir -- "$orion_install_work" 2>/dev/null || true' EXIT
   installer="$orion_install_work/install.mjs"
   # curl says what went wrong (-S) above the line that names the download.
-  curl -fsSL --proto '=https' --tlsv1.2 "$site/install.mjs" -o "$installer" || fail "Could not download $site/install.mjs"
+  curl -q -fsSL --proto '=https' --tlsv1.2 "$site/install.mjs" -o "$installer" || fail "Could not download $site/install.mjs"
   # The channel is passed only when it was asked for: an installed copy
   # otherwise keeps the one it follows.
   local arguments=(--dir "$directory")

@@ -2,6 +2,7 @@
 // called EDITH before 5.5. Shared by install.ps1 (Windows) and install.sh (macOS,
 // Linux), which run it with Node.js 22.13+:
 //   node install.mjs --dir <folder> [--channel stable|beta] [--base <url>] [--runtime-dir <folder>]
+// After editing this file, update $installerSha256 in install.ps1.
 // It installs the newest release of the channel from the release server, or
 // brings the copy installed in <folder> up to date. This file is only the
 // bootstrap; the release installs itself:
@@ -298,15 +299,20 @@ export function windowsSystemTool(name, resolve = realpathSync.native) {
 
 // curl, for networks that refuse fetch (some proxies, TLS setups and web
 // filters only let curl through): the same flags as src/update/curl.js.
+// -q must be first to skip the user's curl config.
+export function curlArgs(url, maxBytes) {
+  const secure = new URL(url).protocol === "https:";
+  return ["-q", "--fail", "--silent", "--show-error", "--location", "--max-redirs", "5", "--proto", "=https,http",
+    "--proto-redir", secure ? "=https" : "=https,http", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
+    "--header", "Cache-Control: no-cache", ...(process.platform === "win32" ? ["--ssl-revoke-best-effort"] : []),
+    "--max-filesize", String(maxBytes), url];
+}
+
 // Resolves the bytes, or null when curl could not get them; a missing file
 // rejects with NotFound.
 function curlDownload(url, maxBytes) {
   const curl = process.platform === "win32" ? windowsSystemTool("curl.exe") : "curl";
-  const secure = new URL(url).protocol === "https:";
-  const args = ["--fail", "--silent", "--show-error", "--location", "--max-redirs", "5", "--proto", "=https,http",
-    "--proto-redir", secure ? "=https" : "=https,http", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
-    "--header", "Cache-Control: no-cache", ...(process.platform === "win32" ? ["--ssl-revoke-best-effort"] : []),
-    "--max-filesize", String(maxBytes), url];
+  const args = curlArgs(url, maxBytes);
   return new Promise((done, fail) => {
     const chunks = [];
     let size = 0, stderr = "";
