@@ -304,7 +304,8 @@ test("an executable file named as a path is recorded wherever it stands in the c
   const at = (name) => canonical(join(folder, name));
   const found = (command) => Object.keys(bashScripts(command, folder)).sort();
   // Prefix commands this reader has no entry for.
-  for (const command of ["flock /tmp/build.lock ./run-tests", "chronic ./run-tests --prod", "parallel --jobs 2 ./run-tests", `tool --hook=${join(folder, "run-tests")}`]) {
+  for (const command of ["flock /tmp/build.lock ./run-tests", "chronic ./run-tests --prod", "parallel --jobs 2 ./run-tests",
+    "tool --hook=./run-tests", `tool --hook="${join(folder, "run-tests")}"`]) {
     assert.deepEqual(found(command), [at("run-tests")], command);
   }
   // A file that cannot be run, a wildcard and a relative name after cd are data.

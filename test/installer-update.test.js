@@ -400,26 +400,33 @@ const unixOnly = { skip: !["linux", "darwin"].includes(process.platform) && "ins
 function runInstallSh(directory, env = {}) {
   const stubs = join(directory, "stubs");
   mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash\nif [[ \${1:-} == -p ]]; then echo 24.11.0; exit 0; fi\nshift\necho "$*" >> "${directory}/arguments"\nexit \${STUB_EXIT:-0}\n`, { mode: 0o755 });
+  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash
+if [[ $1 == -p ]]; then echo 24.11.0; exit 0; fi
+if [[ $1 == */src/main.js ]]; then printf '%s\\0' "$@"; exit 0; fi
+shift
+printf '%s\\0' "$@" >> "$HOME/arguments"
+exit \${STUB_EXIT:-0}
+`, { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
   mkdirSync(join(directory, "edith", "src"), { recursive: true });
   writeFileSync(join(directory, "edith", "src", "main.js"), "// installed");
   const result = spawnSync("bash", [join(import.meta.dirname, "../site/public/install.sh")], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: join(directory, "edith"), EDITH_BIN_DIR: join(directory, "bin"), ...env } });
-  return { ...result, directory, passed: existsSync(join(directory, "arguments")) ? readFileSync(join(directory, "arguments"), "utf8").trim() : "" };
+  const record = join(directory, "arguments");
+  return { ...result, directory, passed: existsSync(record) ? readFileSync(record, "utf8").split("\0").slice(0, -1) : [] };
 }
 
 test("install.sh run again updates: it asks for a channel only when one was given, and says what happened", unixOnly, (t) => {
   const updated = runInstallSh(folder(t));
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
   assert.match(updated.stdout, /Updating Orion/);
-  assert.equal(updated.passed, `--dir ${join(updated.directory, "edith")}`, "no --channel: the copy keeps the one it follows");
+  assert.deepEqual(updated.passed, ["--dir", join(updated.directory, "edith")], "no --channel: the copy keeps the one it follows");
   assert.match(updated.stdout, /Orion is updated\./);
   assert.ok(existsSync(join(updated.directory, "bin", "edith")), "the edith command is written again");
 
   const current = runInstallSh(folder(t), { STUB_EXIT: "3", EDITH_CHANNEL: "beta" });
   assert.equal(current.status, 0, current.stdout + current.stderr);
-  assert.equal(current.passed, `--dir ${join(current.directory, "edith")} --channel beta`);
+  assert.deepEqual(current.passed, ["--dir", join(current.directory, "edith"), "--channel", "beta"]);
   assert.match(current.stdout, /Orion is installed\. Nothing needed to change\./);
 
   const failed = runInstallSh(folder(t), { STUB_EXIT: "1" });
@@ -430,13 +437,17 @@ test("install.sh run again updates: it asks for a channel only when one was give
 
 test("install.sh writes the edith command with the install folder's real path", unixOnly, (t) => {
   // The launcher of a copy installed earlier does nothing when it is reached through a link.
-  const directory = folder(t);
+  const directory = join(folder(t), "My Apps");
+  mkdirSync(directory);
   const linked = join(directory, "linked");
   symlinkSync(join(directory, "edith"), linked);
   const result = runInstallSh(directory, { EDITH_INSTALL_DIR: linked });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const command = readFileSync(join(result.directory, "bin", "edith"), "utf8");
-  assert.ok(command.includes(` ${realpathSync(join(result.directory, "edith"))}/src/main.js "$@"`), command);
+  const launched = spawnSync(join(directory, "bin", "edith"), ["two words"], {
+    cwd: directory, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+  });
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync(join(directory, "edith")), "src", "main.js"), "two words", ""]);
 });
 
 test("install.sh honors WINGMAN_ settings and recommends the first available command without replacing other programs", unixOnly, (t) => {
