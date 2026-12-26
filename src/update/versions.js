@@ -28,7 +28,7 @@
 // versions/<commit>/src/main.js. An installed copy keeps the launcher it was
 // first installed with, so this file uses Node built-ins only and its format
 // must stay readable by older launchers.
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
@@ -249,13 +249,16 @@ export function homeTag(home = homedir(), platform = process.platform) {
 // replacement file or a record in a folder that has since been replaced.
 const runningFiles = new Map();
 
+function sameFile(current, file) {
+  return current.isFile() && current.dev === file.dev && current.ino === file.ino && current.birthtimeNs === file.birthtimeNs;
+}
+
 function removeRunningFiles() {
   for (const [path, { directory, file }] of runningFiles) {
     try {
       if (folderId(dirname(path)) !== directory) continue;
       const current = lstatSync(path, { bigint: true });
-      if (current.isFile() && current.dev === file.dev && current.ino === file.ino &&
-          current.birthtimeNs === file.birthtimeNs) unlinkSync(path);
+      if (sameFile(current, file)) unlinkSync(path);
     } catch { /* already gone or no longer ours */ }
   }
 }
@@ -356,38 +359,66 @@ export function runningCommits(root, { isAlive = alive, requireKnown = false } =
 // A lock that one process holds while it stages into versions/. Returns a
 // release function, or null when another live process holds it.
 export function lockStaging(root, { isAlive = alive } = {}) {
-  const path = join(versionsDir(root), ".staging.lock");
   mkdirSync(versionsDir(root), { recursive: true });
+  return takeStagingLock(join(versionsDir(root), ".staging.lock"), isAlive);
+}
+
+function takeStagingLock(path, isAlive) {
+  const pid = String(process.pid);
   for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const handle = openSync(path, "wx");
-      writeSync(handle, String(process.pid));
-      closeSync(handle);
-      return () => { try { unlinkSync(path); } catch { /* gone */ } };
-    } catch (error) {
+    try { writeFileSync(path, pid, { flag: "wx" }); }
+    catch (error) {
       if (error.code !== "EEXIST") throw error;
       const seen = readLock(path);
       if (seen === null) continue; // released meanwhile
-      if (!staleLock(path, seen, isAlive)) return null;
-      // Remove it only if it still names the same stale owner: another
-      // process may have reclaimed it since it was read.
-      if (readLock(path) !== seen) return null;
-      rmSync(path, { force: true });
+      if (!staleLock(seen, isAlive)) return null;
+      // Serialize the check and removal so two updaters recovering from a
+      // crash cannot both delete the old lock and each other's new one.
+      const release = takeStagingLock(`${path}.lock`, isAlive);
+      if (!release) return null;
+      try {
+        if (!sameLock(path, seen)) return null;
+        unlinkSync(path);
+      } finally { release(); }
+      continue;
     }
+    const ours = readLock(path);
+    if (ours?.text !== pid) return null;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      try { if (sameLock(path, ours)) unlinkSync(path); } catch { /* gone */ }
+    };
   }
   return null;
 }
 
-const readLock = (path) => {
-  try { return readFileSync(path, "utf8"); } catch { return null; }
-};
+function readLock(path) {
+  try {
+    const file = lstatSync(path, { bigint: true });
+    if (!file.isFile() || file.size > 64n) return null;
+    const text = readFileSync(path, "utf8");
+    const current = lstatSync(path, { bigint: true });
+    if (!sameFile(current, file) || file.mtimeNs !== current.mtimeNs) return null;
+    return { text, file };
+  } catch { return null; }
+}
 
-// The pid is written just after the file is created, so an empty or
-// unreadable lock is a holder still writing it, unless it is old enough
-// that the holder must have died in between.
+function sameLock(path, lock) {
+  const current = readLock(path);
+  return current?.text === lock.text && sameFile(current.file, lock.file) && current.file.mtimeNs === lock.file.mtimeNs;
+}
+
+// The pid is written just after the file is created. A fresh empty lock
+// belongs to a writer. Allow for coarse timestamps when comparing our PID.
 const UNWRITTEN_LOCK_MS = 30_000;
-function staleLock(path, text, isAlive) {
+const BEFORE_THIS_PROCESS = Date.now() - process.uptime() * 1000 - 1000;
+function staleLock({ text, file }, isAlive) {
   const owner = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
-  if (Number.isSafeInteger(owner) && owner > 0) return owner === process.pid || !isAlive(owner);
-  try { return Date.now() - statSync(path).mtimeMs > UNWRITTEN_LOCK_MS; } catch { return false; }
+  // A second call in this process may overlap an unfinished download.
+  // Our PID only proves an earlier owner if the lock predates this process.
+  if (owner === process.pid) return Number(file.mtimeMs) < BEFORE_THIS_PROCESS;
+  if (Number.isSafeInteger(owner) && owner > 0) return !isAlive(owner);
+  return Date.now() - Number(file.mtimeMs) > UNWRITTEN_LOCK_MS;
 }

@@ -540,6 +540,79 @@ test("an absent previous release does not prevent cleanup of later releases", t 
   assert.equal(readFileSync(selection, "utf8"), original, "pruning never rewrites the channel selection");
 });
 
+test("a second update in the same process cannot take a live staging lock", t => {
+  const root = temporaryFolder("orion-stage-owner-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  assert.equal(readFileSync(path, "utf8"), String(process.pid), "older launchers can still read the pid");
+  assert.equal(lockStaging(root), null);
+  release();
+  const next = lockStaging(root);
+  release();
+  assert.ok(existsSync(path), "calling the old cleanup twice cannot remove the next lock");
+  next();
+  assert.equal(existsSync(path), false);
+});
+
+test("staging cleanup leaves another writer's lock in place", t => {
+  const root = temporaryFolder("orion-stage-replaced-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  writeFileSync(path, "1234567");
+  release();
+  assert.equal(readFileSync(path, "utf8"), "1234567");
+});
+
+test("a crash during staging recovery and a reused process ID still allow a later update", t => {
+  const root = temporaryFolder("orion-stage-retry-", t);
+  const directory = join(root, "versions");
+  mkdirSync(directory);
+  const path = join(directory, ".staging.lock");
+  for (const entry of [path, path + ".lock"]) {
+    writeFileSync(entry, String(process.pid));
+    utimesSync(entry, new Date(1), new Date(1));
+  }
+  const release = lockStaging(root);
+  assert.equal(typeof release, "function");
+  assert.deepEqual(readdirSync(directory), [".staging.lock"]);
+  release();
+  assert.deepEqual(readdirSync(directory), []);
+});
+
+test("another updater recovering a stale staging lock keeps its turn", t => {
+  const root = temporaryFolder("orion-stage-reclaim-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  writeFileSync(path + ".lock", "4321");
+  assert.equal(lockStaging(root, { isAlive: pid => pid === 4321 }), null);
+  assert.equal(readFileSync(path, "utf8"), "5678");
+  assert.equal(readFileSync(path + ".lock", "utf8"), "4321");
+});
+
+test("staging recovery stops if an empty file is replaced by a fresh empty lock", t => {
+  const root = temporaryFolder("orion-stage-empty-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "");
+  utimesSync(path, new Date(1), new Date(1));
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  let seen = 0;
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path && ++seen === 2) {
+        unlinkSync(path);
+        writeFileSync(path, "", { flag: "wx" });
+      }
+      return read(file, ...args);
+    });
+    assert.equal(lockStaging(root), null);
+    assert.ok(seen >= 2);
+  } finally { restore(); }
+  assert.equal(readFileSync(path, "utf8"), "");
+});
+
 test("a missing active or running release still prevents cleanup", t => {
   const { root, stable, dependencies } = pruningFixture(t);
   const unused = completeRelease(root, "cccccccccccc");
