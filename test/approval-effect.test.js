@@ -7,7 +7,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
+import { agentFixture, baseConfig, spyOnFs } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("approval-effect");
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import("../src/constants.js");
@@ -111,6 +111,80 @@ test("shell moves can be undone; other commands say what their findings mean", (
   assert.equal(effectOf("run_shell", { command: "Get-Date" }).what, "Run a command");
 });
 
+test("a move with sources supplied at run time remains a move, with no invented count", () => {
+  for (const [shell, command] of [
+    ["powershell", "Get-ChildItem *.txt | Move-Item -Destination archive"],
+    ["powershell", "Move-Item -Path $chosen -Destination archive"],
+    ["bash", 'mv "drafts/$name" archive/'],
+  ]) {
+    const effect = effectOf("run_shell", { command }, { shell });
+    assert.equal(effect.kind, "move", command);
+    assert.equal(effect.what, "Move files the command finds as it runs");
+    assert.equal(effect.count, undefined);
+    assert.equal(effect.undoable, "yes");
+  }
+});
+
+test("shell approval counts only source paths, respecting literal names, options and redirection", () => {
+  const bash = command => effectOf("run_shell", { command }, { shell: "bash" });
+  const ps = command => effectOf("run_shell", { command });
+  const comma = ps("Remove-Item -LiteralPath 'drafts/April, May.txt'");
+  assert.equal(comma.what, 'Delete "April, May.txt"');
+  assert.equal(comma.where, join(workspace, "drafts"));
+  assert.equal(ps("Remove-Item 'one.txt','two.txt'").count, 2);
+  assert.equal(ps("Remove-Item -LiteralPath 'drafts/*.txt'").what, 'Delete "*.txt"');
+  assert.equal(bash("rm 'drafts/*.txt'").what, 'Delete "*.txt"');
+  assert.equal(bash("rm -- -memo.txt").what, 'Delete "-memo.txt"');
+  assert.equal(bash("rm note.txt 2>errors.log").count, 1);
+  assert.equal(bash("mv -t archive drafts/note.txt").what, 'Move "note.txt"');
+  assert.equal(bash("mv --target-directory=archive drafts/a.txt drafts/b.txt").count, 2);
+});
+
+test("wildcard counts use the selected folder and are omitted for ambiguous matches", () => {
+  const folder = join(workspace, "logs");
+  mkdirSync(folder);
+  for (const name of ["one.log", "two.log", ".hidden.log", "other.txt"]) writeFileSync(join(folder, name), "");
+  const bash = command => effectOf("run_shell", { command }, { shell: "bash" });
+  const picked = bash("cd logs && rm *.log");
+  assert.equal(picked.where, folder);
+  assert.equal(picked.count, 2);
+  assert.equal(bash("cd logs || rm *.log").count, undefined);
+  assert.equal(bash("bash -c 'cd logs' && rm *.log").count, undefined);
+  assert.equal(bash("bash -c 'rm logs/*.log'").count, undefined);
+  assert.equal(bash("rm logs/'*.log'").what, 'Delete "*.log"');
+  assert.equal(bash("rm 'logs'/*.log").count, 2);
+  assert.equal(bash("rm logs/[ot].log").count, undefined);
+  assert.equal(bash("rm logs/.*.log").count, 1);
+  assert.equal(bash("rm logs/*.log logs/*.txt").count, undefined);
+  const filtered = effectOf("run_shell", { command: "Remove-Item logs/* -Filter *.txt" });
+  assert.equal(filtered.where, folder);
+  assert.equal(filtered.count, undefined);
+  const changed = effectOf("run_shell", { command: "Set-Location logs; Remove-Item *.txt" });
+  assert.equal(changed.where, folder);
+  assert.equal(changed.count, 1);
+  const unknown = effectOf("run_shell", { command: "Remove-Item *.log" }, { location: null });
+  assert.match(unknown.where, /unknown/i);
+  assert.equal(unknown.count, undefined);
+  const explicit = effectOf("run_shell", { command: "Remove-Item *.txt", cwd: "logs" }, { location: null });
+  assert.equal(explicit.where, folder);
+  assert.equal(explicit.count, 1);
+});
+
+test("a wildcard preview stops reading a large folder and closes it without reporting a partial count", t => {
+  const { spy, restore } = spyOnFs(t, "opendirSync");
+  let read = 0, closed = false;
+  spy.mock.mockImplementation(() => ({
+    readSync: () => ++read <= 20_000 ? { name: "entry.log" } : null,
+    closeSync() { closed = true; },
+  }));
+  try {
+    const effect = effectOf("run_shell", { command: "Remove-Item *.log" });
+    assert.equal(effect.count, undefined);
+    assert.equal(read, 10_001);
+    assert.equal(closed, true);
+  } finally { restore(); }
+});
+
 test("file writes: create, change, replace, folders, deletes with their measured count, moves and copies", () => {
   assert.equal(effectOf("edit_file", { path: "notes.txt", old_str: "", new_str: "x" }).what, 'Create the file "notes.txt"');
   assert.equal(effectOf("edit_file", { path: "notes.txt", old_str: "", new_str: "x" }).undo, "Can be undone: delete the file");
@@ -134,9 +208,27 @@ test("file writes: create, change, replace, folders, deletes with their measured
   assert.equal(effectOf("move_path", { source: "a.txt", destination: "b.txt" }).what, 'Rename "a.txt" to "b.txt"');
   assert.equal(effectOf("move_path", { source: "a.txt", destination: join("archive", "a.txt") }).what, `Move "a.txt" to ${join(workspace, "archive")}`);
   const copy = effectOf("copy_path", { source: "a.txt", destination: join("backup", "a.txt") });
-  assert.equal(copy.what, 'Copy "a.txt" as "a.txt"');
+  assert.equal(copy.what, `Copy "a.txt" from ${workspace}`);
   assert.equal(copy.where, join(workspace, "backup"));
   assert.equal(copy.count, 1);
+});
+
+test("file summaries use the chosen workspace and show both ends of a move or copy", () => {
+  const chosen = join(workspace, "picked");
+  const options = { workspace: chosen };
+  const args = { source: "drafts/first.txt", destination: "archive/final.txt" };
+  const moved = effectOf("move_path", args, options);
+  assert.equal(moved.where, join(chosen, "drafts"));
+  assert.equal(moved.what, `Move "first.txt" as "final.txt" to ${join(chosen, "archive")}`);
+  const copy = effectOf("copy_path", args, options);
+  assert.equal(copy.where, join(chosen, "archive"));
+  assert.equal(copy.what, `Copy "first.txt" as "final.txt" from ${join(chosen, "drafts")}`);
+  assert.equal(effectOf("edit_file", { path: "memo.txt", old_str: "" }, options).where, chosen);
+  assert.equal(effectOf("make_directory", { path: "drafts" }, options).where, chosen);
+  const partial = effectOf("delete_path", { path: "archive", recursive: true },
+    { ...options, detail: { approval_text: "Counting stopped early." } });
+  assert.equal(partial.where, chosen);
+  assert.equal(partial.count, undefined, "no exact count when the folder was only partially measured");
 });
 
 test("browser forms: sending says it cannot be taken back, with the number of fields and the site", () => {

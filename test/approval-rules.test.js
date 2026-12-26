@@ -7,7 +7,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, existsSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -23,7 +23,7 @@ const { canonicalPath } = await import("../src/paths.js");
 const { WAITING_FOR_ANSWER } = await import("../src/approval-wording.js");
 const { WAITING_FOR_ANSWER: TERMINAL_WAITING_FOR_ANSWER } = await import("../src/terminal-ui-shared.js");
 const {
-  decideApproval, parseRules, alwaysAllowRule, addApprovalRule, loadApprovalRules, readApprovalRules, removeApprovalRuleAsync, deniedEverywhere, describeRule, MAX_ALLOW_RULES, declareCommandTools,
+  decideApproval, parseRules, alwaysAllowRule, addApprovalRule, addApprovalRuleAsync, loadApprovalRules, readApprovalRules, removeApprovalRuleAsync, deniedEverywhere, describeRule, MAX_ALLOW_RULES, declareCommandTools,
 } = await import("../src/approvals.js");
 // run_remote (Windows admin pack) declares its command as one for other hosts;
 // the rules for such a tool are checked on every platform.
@@ -516,6 +516,30 @@ test("a missing approvals file stays missing and permits routine changes", () =>
   assert.equal(existsSync(path), false);
 });
 
+test("an in-place edit of the same size that preserves modification time expires cached rules", async () => {
+  const path = join(fixture, "updated.json");
+  const setRule = (decision) => {
+    writeFileSync(path, JSON.stringify({ rules: [{ tool: "edit_file", decision }] }).padEnd(80));
+    utimesSync(path, 1_600_000_000, 1_600_000_000);
+  };
+  setRule("allow");
+  assert.equal(loadApprovalRules(path).rules[0].decision, "allow");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  setRule("deny");
+  assert.equal(loadApprovalRules(path).rules[0].decision, "deny");
+});
+
+test("a withdrawn or failed approval does not change the remembered choices", async () => {
+  const path = join(fixture, "withdrawn.json");
+  const rule = { tool: "edit_file", decision: "allow" };
+  addApprovalRule({ tool: "edit_file", decision: "ask" }, path);
+  const before = readFileSync(path, "utf8");
+  assert.equal(await addApprovalRuleAsync(rule, path, () => false), null);
+  await assert.rejects(addApprovalRuleAsync(rule, path, () => { throw new Error("Cancelled"); }), /Cancelled/);
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.equal(readFileSync(`${path}.bak`, "utf8"), before);
+});
+
 test("without a good backup a damaged file blocks every tool until Settings removes the recovery rule", async () => {
   const path = join(fixture, "unrecoverable.json");
   const damaged = '{"rules":[{"decision":"deny"';
@@ -703,6 +727,18 @@ test("approval path rules compare canonical paths", () => {
   assert.equal(decide(join(workspace, "approved", "..", "elsewhere.md")), "ask");
   const short = shortPath(join(workspace, "approved"));
   if (short) assert.equal(decide(join(short, "notes.md")), "allow");
+});
+
+test("path checks resolve the same file once per decision, even with many rules", t => {
+  const tool = { name: "edit_file", args: { path: join(workspace, "note.txt") } };
+  const rules = compile(...Array.from({ length: 20 }, (_, index) =>
+    ({ tool: "edit_file", path: `${canonical(workspace)}/folder${index}/**`, decision: "deny" })));
+  const realpath = t.mock.method(realpathSync, "native");
+  const lookups = () => realpath.mock.calls.filter(call => call.arguments[0] === tool.args.path).length;
+  assert.equal(deniedEverywhere(rules, tool), false);
+  assert.equal(lookups(), 1);
+  assert.equal(decide(tool, rules).decision, "ask");
+  assert.equal(lookups(), 2, "a new decision checks the path afresh");
 });
 
 // --- #634: a deny or ask path rule guards its folder from either end of a copy or move ---

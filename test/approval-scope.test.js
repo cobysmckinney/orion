@@ -74,6 +74,18 @@ test("a shell command whose folder is not known is offered no rule, with the rea
   assert.deepEqual(offer({ name: "run_shell", args: { command: "npm test" } }, { folder: null }), { unavailable: "the folder this command runs in is not known." });
 });
 
+test("the shell folder shown by Always allow is the one it saves, even after a location change", () => {
+  const tool = { name: "run_shell", args: { command: "npm test" } };
+  const changed = offer(tool, { location: elsewhere });
+  assert.equal(changed.scope, `this exact command when it runs in ${elsewhere}`);
+  assert.equal(changed.rule.cwd, canonical(elsewhere));
+  assert.equal(decide(tool, compile(changed.rule)).decision, "ask");
+  assert.equal(offer(tool, { folder: canonical(elsewhere) }).scope, `this exact command when it runs in ${canonical(elsewhere)}`);
+  assert.match(offer(tool, { location: null }).unavailable, /not known/);
+  const explicit = offer({ ...tool, args: { ...tool.args, cwd: "sub" } }, { location: null });
+  assert.equal(explicit.rule.cwd, canonical(join(workspace, "sub")));
+});
+
 // --- folder rules for file changes (#246) ---------------------------------------
 
 test("Always allow on a file change inside the chat's folder saves a rule for the folder; outside, for that path", () => {
@@ -103,6 +115,23 @@ test("a folder rule covers edits in the folder and below it; edits outside it st
   assert.equal(decide({ name: "delete_path", args: { path: join(workspace, "a.txt") } }, rules).decision, "ask", "the rule is for edit_file only");
 });
 
+test("the chosen folder is used for relative paths in offers and rule matching", () => {
+  const tool = edit("notes.txt");
+  const saved = offer(tool, { workspace: elsewhere });
+  assert.equal(saved.rule.path, `${canonical(elsewhere)}/**`);
+  assert.equal(saved.scope, `edits to any file in ${elsewhere} and its subfolders`);
+  const rules = compile(saved.rule);
+  assert.equal(decideApproval(tool, { workspace: elsewhere, confirmTools: true, rules }).decision, "allow");
+  assert.equal(decide(tool, rules).decision, "ask");
+  assert.equal(offer(tool, { workspace: home }).scope, `edits to ${join(home, "notes.txt")} only`);
+});
+
+test("an exact path that would become a wildcard is not offered as a saved choice", { skip: process.platform === "win32" }, () => {
+  for (const name of ["plan?.txt", "plan*.txt"]) {
+    assert.match(offer(edit(join(elsewhere, name))).unavailable, /wildcard/);
+  }
+});
+
 test("a chat whose folder is the home folder or a drive root gets a rule for the one path, not the whole folder", () => {
   const atHome = offer(edit(join(home, "notes.md")), { workspace: home });
   assert.equal(atHome.rule.path, canonical(join(home, "notes.md")));
@@ -110,8 +139,8 @@ test("a chat whose folder is the home folder or a drive root gets a rule for the
   assert.equal(offer(edit(join(workspace, "notes.md")), { workspace: root }).rule.path, canonical(join(workspace, "notes.md")));
 });
 
-test("saving the same rule again replaces it, whatever its note says", () => {
-  addApprovalRule({ tool: "edit_file", path: "/x/**", decision: "allow", note: "From an approval, 2026-11-01" });
+test("saving the same rule again replaces it regardless of its note or field order", () => {
+  addApprovalRule({ tool: "edit_file", decision: "allow", path: "/x/**", note: "From an approval, 2026-11-01" });
   addApprovalRule({ tool: "web_fetch", decision: "allow" });
   addApprovalRule({ tool: "edit_file", path: "/x/**", decision: "allow", note: "From an approval, 2026-11-27" });
   const { rules } = readApprovalRules();
@@ -141,6 +170,25 @@ async function runTool(name, args, answer = false) {
   agent.quit();
   return { ui, result: results[0] };
 }
+
+test("a failed prompt or a late Always allow after cancellation does not save a choice", async t => {
+  await askBefore("make_directory");
+  const before = readFileSync(APPROVALS_PATH, "utf8");
+  for (const scenario of ["failed", "cancelled"]) {
+    const ui = mockUi(() => {
+      if (scenario === "failed") throw new Error("Could not display approval");
+      agent.cancel();
+      return "always";
+    });
+    const agent = createAgent(ui, { executeLlmCall: scripted(callsWith("make_directory", { path: scenario }), final()), loadCustomTools: async () => [] });
+    t.after(() => agent.quit());
+    await agent.start();
+    await agent.submit("Make a folder");
+    assert.equal(ui.approvals.length, 1);
+    assert.equal(existsSync(join(workspace, scenario)), false);
+    assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
+  }
+});
 
 test("Always allow on an edit with an ask rule states the folder scope, saves that rule, and later edits outside the folder ask", async () => {
   await askBefore("edit_file");
