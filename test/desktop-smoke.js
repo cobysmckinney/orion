@@ -1143,18 +1143,24 @@ try {
     assert.match(await js("document.getElementById('pack-path').textContent"), /orion-debug-.+-incident-renderer_gone\.txt$/);
     assert.equal(await js("window.orion.chats.list().then(() => 'answered', error => error.message)"), 'Untrusted desktop request.');
     await shot('crash-page');
+    const crashURL = window.webContents.getURL();
+    const reloaded = loaded();
+    await js("document.getElementById('reload').click()");
+    await reloaded;
+    await until("!!document.getElementById('input') && !!document.querySelector('[data-chat-id].selected')");
+    assert.match(window.webContents.getURL(), /\/dist\/index\.html$/);
+
+    // Test Quit last. Even when we intercept app.quit, the main process
+    // has committed to shutting down and must refuse any more chat input.
+    await window.loadURL(crashURL);
     const realQuit = app.quit;
     let quitAsked = false;
     app.quit = () => { quitAsked = true; };
     try {
       await js("document.getElementById('quit').click()");
       await waitFor(() => quitAsked);
+      assert.equal(await js("window.orion.chats.list().then(() => 'answered', error => error.message)"), 'Orion is closing.');
     } finally { app.quit = realQuit; }
-    const reloaded = loaded();
-    await js("document.getElementById('reload').click()");
-    await reloaded;
-    await until("!!document.getElementById('input') && !!document.querySelector('[data-chat-id].selected')");
-    assert.match(window.webContents.getURL(), /\/dist\/index\.html$/);
   }
   const chatItem = id => `document.querySelector('[data-chat-id=${JSON.stringify(id)}]')`;
   // The menu also points to work from a previous window that needs attention.
