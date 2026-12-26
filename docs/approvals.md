@@ -19,7 +19,7 @@ These are written for shell deletes and moves, file changes, saved documents, br
 
 On the desktop card "Don't allow" has the focus for risky and Administrator actions, "Allow once" accepts nothing for a moment after the card appears, and no shortcut approves. "Always allow…" first shows what the saved rule would cover, with its own "Always allow" and "Back".
 
-In the terminal, only y (or Yes chosen with the arrow keys and Enter) approves; n or Esc denies, and No is chosen at first. The plain line-by-line terminal denies anything but y. `edit_file` approvals show a readable diff; every other tool shows its full arguments. Risky approvals list each finding and default to Deny.
+In the terminal, press **y** to allow once or **n** to decline. Press **a** for **Always allow** only if the prompt offers it. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
 
 A scheduled task cannot wait for your answer. It skips any step that requires approval and explains it in the task report. You can ask the bot to complete that step while you are there. See [Approvals for scheduled tasks](bots-and-schedules.md#approvals).
 
@@ -43,6 +43,8 @@ Use a tool name or `*` in `tool`. For `run_shell`, `command` takes a regular exp
 
 A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered.
 
-When offered, **Always allow** shows the permission Orion would save. For shell commands this includes the exact command, folder and script contents. Review the scope before you approve. In **Settings → Rules** you can reorder or remove rules. Orion’s file tools refuse to change the rules file. Other programs running under your account can still access it.
+Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, Orion stops the action for another review. It saves a new rule only after the action succeeds.
+
+You can reorder or remove rules in **Settings → Rules**. Orion’s file tools refuse to change the rules file. Other programs running under your account can still access it.
 
 Microsoft 365 has its own rules about what always asks; see [Microsoft 365](microsoft-365.md#what-needs-your-approval).

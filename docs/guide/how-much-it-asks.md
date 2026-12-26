@@ -14,7 +14,7 @@ Look for the bot waiting for you in the sidebar. Open its chat to see the reques
 
 - **Allow once** lets this step run.
 - **Don’t allow** stops this step and tells the bot.
-- When available, **Always allow…** shows what the saved rule would cover. Review the details and confirm to save it.
+- When available, **Always allow…** shows what the rule would cover. Review the details before confirming. Orion saves the rule after the step succeeds.
 
 ## Bots and scheduled tasks
 
