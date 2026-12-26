@@ -3,12 +3,14 @@
 // Orion's own finished work. The command runs an ordinary turn; this module
 // holds what is specific to it: the standards the model follows while that
 // task runs, and the checks and storage behind save_skill for its skills.
+import { isDeepStrictEqual } from "node:util";
 import { readBuiltInSkills } from "../built-in-skills.js";
 import { oneLine, firstProseParagraph } from "../plain-text.js";
 import { parseSkillMetadata } from "../skill-metadata.js";
 import { LEARNED_NAME, MAX_SKILL_CHARS, skillTextProblems, approvalBypassExcerpt } from "./safety.js";
+import { redactText } from "./redact.js";
 import { MAX_SOURCE_CHARS } from "./skill-file.js";
-import { readSkillFile, saveSkillText, skillPath } from "./skill-store.js";
+import { readSkillFile, saveSkillText, skillPath, skillSnapshot } from "./skill-store.js";
 
 export const LEARN_NOTE_TITLE = "Learning skills";
 const MAX_SOURCE_NOTE_CHARS = 2_000;
@@ -63,7 +65,8 @@ function problemText(reason, content) {
 // the user gave /learn.
 function sourceOf(content, learnSource) {
   const lines = [...content.matchAll(/^\s*(?:\*\*)?Source:(?:\*\*)?\s*(.+)$/gim)];
-  return oneLine(lines.at(-1)?.[1] ?? learnSource, MAX_SOURCE_CHARS);
+  // The fallback comes from the command, outside the checked skill text.
+  return oneLine(lines.at(-1)?.[1] ?? redactText(learnSource), MAX_SOURCE_CHARS);
 }
 
 function refusal(name, problem) {
@@ -95,17 +98,30 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
 }
 
+// ownToolArgs gives the approval and handler the same object. Bind both
+// the absence of a skill and the revision of an existing one to that call.
+const reviewed = new WeakMap();
+function reviewOf({ name, existing, source, content }) {
+  return { path: existing?.path ?? skillPath(name), expected: existing && skillSnapshot(existing), source, content };
+}
+
 // save_skill during a /learn task. A skill of the same name is updated: its
 // current text moves to history first, so /skills undo brings it back.
 export function saveSourceSkill(args = {}, { source = "", conversationId = "" } = {}) {
   const checked = checkSourceSkill(args, { source });
   if (checked.error) return checked;
   const { name, content, description, existing } = checked;
-  if (existing && existing.body.trim() === content.trim()) {
+  const current = reviewOf(checked);
+  if (reviewed.has(args) && !isDeepStrictEqual(reviewed.get(args), current)) {
+    return refusal(name, "the skill changed or could not be checked during approval. Review it again before saving");
+  }
+  // The source also protects the skill from automatic rewrites and merges.
+  if (existing && (!checked.source || checked.source === existing.meta?.source) && existing.body.replace(/\r\n?/g, "\n").trim() === content.trim()) {
     return { action: "skill_unchanged", name, path: existing.path, version: existing.meta?.version ?? 1, note: "This skill already has exactly this text." };
   }
   try {
-    const saved = saveSkillText({ name, description, body: content, source: checked.source, sessionId: conversationId, mode: existing ? "update" : "create" });
+    const saved = saveSkillText({ name, description, body: content, source: checked.source, sessionId: conversationId,
+      mode: existing ? "update" : "create", expected: current.expected });
     return { action: saved.action === "updated" ? "skill_updated" : "skill_learned", name, path: skillPath(name), version: saved.version,
       bytes_written: Buffer.byteLength(content, "utf8"),
       ...(saved.action === "updated" ? { note: `Replaced version ${saved.previousVersion}, which is kept in the skill's history (/skills undo ${name} restores it).` } : {}) };
@@ -116,9 +132,11 @@ export function saveSourceSkill(args = {}, { source = "", conversationId = "" } 
 
 // What the approval prompt says about a /learn save, above the skill's text.
 export function sourceSkillApprovalText(args = {}, { source = "" } = {}) {
+  reviewed.set(args, null);
   const checked = checkSourceSkill(args, { source });
   const content = typeof args.content === "string" ? args.content : "";
   if (checked.error) return `${checked.error}\n\n${content}`;
+  reviewed.set(args, reviewOf(checked));
   const heading = checked.existing
     ? `Update the skill ${checked.name} (replaces version ${checked.existing.meta?.version ?? 1}; the current text stays in its history)`
     : `Save the new skill ${checked.name}`;

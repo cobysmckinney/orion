@@ -8,8 +8,7 @@
 import { firstProseParagraph, oneLine } from "./plain-text.js";
 import { LEADING_SKILL_METADATA } from "./skill-metadata.js";
 import { SKILL_DISPLAY_LIMITS } from "./learning/skill-file.js";
-
-const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
+import { FRONT_MATTER } from "./learning/front-matter.js";
 
 // The skill's text as people read it: without a front matter block or an
 // edith-skill-metadata block at its start.

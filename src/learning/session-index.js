@@ -102,12 +102,20 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   const index = readIndex();
   const { sessions, incomplete } = recallCandidates(maxReindex);
   const { selected, retained, omitted } = selectSessions(sessions, index.docs, allowed, maxDocs);
+  // A read can fail briefly while the file stays unchanged. Retry after
+  // new and changed sessions so a busy file cannot monopolize the budget.
+  const fresh = [], retry = [];
+  for (const session of selected) {
+    retained.add(session.id);
+    const doc = index.docs[session.id];
+    if (doc?.key !== session.key) fresh.push(session);
+    else if (doc.invalid) retry.push(session);
+  }
   let changed = 0, reindexed = 0, pending = 0;
-  for (const { id, key } of selected) {
-    retained.add(id);
+  for (const { id, key } of [...fresh, ...retry]) {
     const doc = index.docs[id];
-    if (doc && doc.key === key) continue;
     if (reindexed >= maxReindex) {
+      if (doc?.key === key) continue;
       // Do not rank a pending entry under its old title or bot.
       if (doc) { delete index.docs[id]; changed++; }
       pending++;
@@ -115,7 +123,10 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
     }
     reindexed++;
     try { index.docs[id] = indexDocument(id, key); }
-    catch { index.docs[id] = { key, invalid: true, length: 0, tf: {} }; }
+    catch {
+      if (doc?.key === key) continue;
+      index.docs[id] = { key, invalid: true, length: 0, tf: {} };
+    }
     changed++;
   }
   for (const id of Object.keys(index.docs)) if (!retained.has(id)) { delete index.docs[id]; changed++; }

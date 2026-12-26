@@ -10,7 +10,8 @@ import { fileRevision } from "../file-writes.js";
 import { libraryStore } from "./library-store.js";
 import { SKILLS_DIR, CONFIG_DIR } from "../constants.js";
 import { botKnowledge, knowledgeDirectory, knowledgeFile } from "../bot-knowledge.js";
-import { parseLearnedSkill, formatLearnedSkill, renderSkillBody, lineDiff } from "./skill-file.js";
+import { parseLearnedSkill, formatLearnedSkill, formatSkillHeader, renderSkillBody, lineDiff } from "./skill-file.js";
+import { formatFrontMatter } from "./front-matter.js";
 import { holdsControlCharacters } from "../plain-text.js";
 
 // Original Orion paths for callers inspecting the main bot on disk.
@@ -46,9 +47,11 @@ export function atomicWrite(path, text) {
 // check runs on the text being written (format), so a save never leaves a
 // file the next read sets aside (#989).
 function checkSkillText(text) {
+  if (!text) throw new Error("The skill file is empty.");
   if (holdsControlCharacters(text)) throw new Error("The skill file holds control characters.");
   return text;
 }
+const readKeptSkill = path => checkSkillText(readFileSync(path, "utf8"));
 const skillFile = (path) => libraryStore({ name: "skill", path, parse: checkSkillText, format: checkSkillText, empty: () => null });
 
 // The text of a skill file, through the store layer, or null when there is
@@ -159,7 +162,8 @@ function nextSkill(existing, { name, description, body, source = "", sessionId =
     meta = { ...(existing.meta ?? { origin: "personal", created: timestamp, uses: 0, successes: 0, failures: 0, last_used: "" }),
       description, updated: timestamp, version: nextVersion(name), previous: previousVersion,
       learned_from: sessionId || existing.meta?.learned_from || "", ...(source ? { source } : {}) };
-    return { action: "updated", name, version: meta.version, previousVersion, text: formatLearnedSkill(meta, body) };
+    return { action: "updated", name, version: meta.version, previousVersion,
+      text: formatLearnedSkill(meta, body, existing.meta && existing.raw) };
   }
   // A name that was used before (a skill undone back to nothing) continues its
   // numbering, so the earlier skill's history is not taken over.
@@ -168,7 +172,14 @@ function nextSkill(existing, { name, description, body, source = "", sessionId =
   return { action: "created", name, version: meta.version, previousVersion: null, text: formatLearnedSkill(meta, body) };
 }
 
-const sameText = (a, b) => a.body === b.body && (a.meta?.description ?? "") === (b.meta?.description ?? "");
+// Undo can change the numbering and usage counters. Compare everything
+// else, including edits to fields only a newer release understands.
+function historyContent(raw) {
+  const { meta, body } = parseLearnedSkill(raw);
+  if (!meta) return raw;
+  return formatFrontMatter({ version: undefined, previous: undefined, uses: undefined,
+    successes: undefined, failures: undefined, last_used: undefined }, raw) + body;
+}
 
 // Keeps a version's text in history and returns the number it is kept under.
 // A history file is never written over: when the number already holds another
@@ -177,7 +188,7 @@ const sameText = (a, b) => a.body === b.body && (a.meta?.description ?? "") === 
 function keepInHistory(name, version, raw) {
   const path = historyPath(name, version);
   if (!existsSync(path)) { atomicWrite(path, raw); return version; }
-  if (sameText(parseLearnedSkill(readFileSync(path, "utf8")), parseLearnedSkill(raw))) return version;
+  if (historyContent(readFileSync(path, "utf8")) === historyContent(raw)) return version;
   const free = nextVersion(name);
   atomicWrite(historyPath(name, free), raw);
   return free;
@@ -185,7 +196,11 @@ function keepInHistory(name, version, raw) {
 
 // The number of a new version: above every version in history. The caller
 // keeps the active version in history first, so that one counts too.
-const nextVersion = (name) => Math.max(0, ...historyVersions(name)) + 1;
+function nextVersion(name) {
+  const version = (readVersions(name)[0] ?? 0) + 1;
+  if (!Number.isSafeInteger(version)) throw new Error("The skill has no available version number.");
+  return version;
+}
 
 // The version an active skill replaced: recorded in its front matter, or the
 // number below for files written before that was recorded. 0 means none.
@@ -207,11 +222,14 @@ function undoVersion(name, version, current) {
   if (previousVersion >= 1 && !existsSync(historyPath(name, previousVersion))) {
     throw new Error(`Version ${previousVersion} of ${name} is not in history. The current skill was kept.`);
   }
+  const raw = previousVersion >= 1 ? readKeptSkill(historyPath(name, previousVersion)) : null;
   keepInHistory(name, currentVersion, current.raw);
-  if (previousVersion >= 1) {
-    const previous = parseLearnedSkill(readFileSync(historyPath(name, previousVersion), "utf8"));
-    // Usage statistics are facts about the skill's use, not about its text.
-    const text = previous.meta ? formatLearnedSkill({ ...previous.meta, ...statsOf(current.meta) }, previous.body) : previous.body;
+  if (raw !== null) {
+    const previous = parseLearnedSkill(raw);
+    // A hand edit can be kept under a free number. Restore that number,
+    // preserving the original predecessor and the skill's current counters.
+    const text = previous.meta ? formatFrontMatter({ ...statsOf(current.meta), version: previousVersion,
+      previous: replacedVersion(previous.meta, previous.meta.version) }, raw) + previous.body : raw;
     return { action: "restored", name, version: previousVersion, text };
   }
   removeSkillFile(current.path);
@@ -222,34 +240,44 @@ const statsOf = (meta) => (meta ? { uses: meta.uses, successes: meta.successes, 
 
 // Restores an earlier version's text as a new version.
 export function restoreSkillVersion(name, version) {
-  if (!Number.isInteger(version) || version < 1) throw new Error("Invalid version.");
+  if (!Number.isSafeInteger(version) || version < 1) throw new Error("Invalid version.");
   return changeSkill(name, (current) => restoreVersion(name, version, current));
 }
 
 function restoreVersion(name, version, current) {
   const path = historyPath(name, version);
   if (!existsSync(path)) throw new Error(`Version ${version} of ${name} is not in history.`);
-  const old = parseLearnedSkill(readFileSync(path, "utf8"));
+  const raw = readKeptSkill(path);
+  const old = parseLearnedSkill(raw);
   const previous = current ? keepInHistory(name, current.meta?.version ?? 1, current.raw) : 0;
-  const meta = { ...(old.meta ?? { origin: "personal", created: now(), learned_from: "" }), ...statsOf(current?.meta),
-    description: old.meta?.description ?? current?.meta?.description ?? "", updated: now(), version: nextVersion(name), previous };
-  for (const key of ["uses", "successes", "failures"]) meta[key] ??= 0;
-  meta.last_used ??= "";
-  return { action: "restored", name, version: meta.version, from: version, text: formatLearnedSkill(meta, old.body) };
+  const meta = { ...statsOf(current?.meta ?? old.meta), updated: now(), version: nextVersion(name), previous };
+  const header = old.meta ? formatFrontMatter(meta, raw) : formatSkillHeader({ origin: "personal", created: now(),
+    description: current?.meta?.description ?? "", uses: 0, successes: 0, failures: 0, ...meta });
+  return { action: "restored", name, version: meta.version, from: version, text: header + old.body };
+}
+
+// A listing can skip a folder it cannot read. A writer must never infer that
+// its numbers are free unless the folder really is missing.
+function readVersions(name) {
+  try {
+    return readdirSync(knowledgeDirectory(historyDir(name))).map(file => Number(/^([1-9]\d*)\.md$/.exec(file)?.[1]))
+      .filter(Number.isSafeInteger).sort((a, b) => b - a);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 export function historyVersions(name) {
-  try {
-    return readdirSync(knowledgeDirectory(historyDir(name))).map((file) => /^(\d+)\.md$/.exec(file)?.[1]).filter(Boolean).map(Number).sort((a, b) => b - a);
-  } catch { return []; }
+  try { return readVersions(name); } catch { return []; }
 }
 
 // The text a version is compared with: the version it replaced when that is
 // recorded and still in history, otherwise the next lower one.
-function textBefore(entries, index) {
+function textBefore(entries, index, texts) {
   const { previous } = entries[index];
   if (previous === 0) return "";
-  return entries.find((entry) => entry.version === previous)?.text ?? entries[index + 1]?.text ?? "";
+  return texts.get(previous) ?? entries[index + 1]?.text ?? "";
 }
 
 // Every version, newest first, each with a diff against the one it replaced.
@@ -257,13 +285,17 @@ export function skillHistory(name) {
   const current = readSkillFile(name);
   const entries = [];
   const entry = (version, parsed, isCurrent) => ({ version, current: isCurrent, updated: parsed.meta?.updated ?? "", text: parsed.body, previous: parsed.meta?.previous ?? null });
-  if (current) entries.push(entry(current.meta?.version ?? 1, current, true));
+  const currentVersion = current && (current.meta?.version ?? 1);
+  if (current) entries.push(entry(currentVersion, current, true));
   for (const version of historyVersions(name)) {
-    if (entries.some((item) => item.version === version)) continue;
-    entries.push(entry(version, parseLearnedSkill(readFileSync(historyPath(name, version), "utf8")), false));
+    if (version === currentVersion) continue;
+    try {
+      entries.push(entry(version, parseLearnedSkill(readKeptSkill(historyPath(name, version))), false));
+    } catch { /* A missing or linked file does not hide the rest of the history. */ }
   }
   entries.sort((a, b) => b.version - a.version);
-  return entries.map((item, index) => ({ ...item, diff: lineDiff(textBefore(entries, index), item.text) }));
+  const texts = new Map(entries.map(item => [item.version, item.text]));
+  return entries.map((item, index) => ({ ...item, diff: lineDiff(textBefore(entries, index, texts), item.text) }));
 }
 
 // An archived copy is addressed by its file name without ".md": the skill's
@@ -303,13 +335,19 @@ function moveToArchive(name, current) {
 // Every archived copy: id addresses it (see ARCHIVED_SKILL_ID), name is the
 // skill it restores to.
 export function listArchivedSkills() {
-  try {
-    return readdirSync(knowledgeDirectory(archiveDir())).filter((file) => file.endsWith(".md") && ARCHIVED_SKILL_ID.test(file.slice(0, -3))).map((file) => {
-      const id = file.slice(0, -3);
-      const parsed = parseLearnedSkill(readFileSync(archivePath(id), "utf8"));
-      return { id, name: ARCHIVED_SKILL_ID.exec(id)[1], description: parsed.meta?.description ?? "", meta: parsed.meta };
-    });
-  } catch { return []; }
+  let files;
+  try { files = readdirSync(knowledgeDirectory(archiveDir())); } catch { return []; }
+  const copies = [];
+  for (const file of files) {
+    const id = file.slice(0, -3);
+    const name = file.endsWith(".md") && ARCHIVED_SKILL_ID.exec(id)?.[1];
+    if (!name) continue;
+    try {
+      const { meta } = parseLearnedSkill(readKeptSkill(archivePath(id)));
+      copies.push({ id, name, description: meta?.description ?? "", meta });
+    } catch { /* Skip this missing or linked copy only. */ }
+  }
+  return copies;
 }
 
 // Brings an archived copy back under its skill name.
@@ -319,7 +357,9 @@ export function restoreArchivedSkill(id) {
   return changeSkill(name, (current) => {
     if (!existsSync(archivePath(id))) throw new Error(`${id} is not archived.`);
     if (current) throw new Error(`A skill named ${name} is active; rename or archive it first.`);
-    renameSync(archivePath(id), skillPath(name));
+    const path = archivePath(id);
+    readKeptSkill(path);
+    renameSync(path, skillPath(name));
     return { action: "unarchived", name };
   });
 }
@@ -352,7 +392,7 @@ export function recordSkillUse(name, success) {
       meta = { ...skill.meta, uses: skill.meta.uses + 1, last_used: timestamp };
       if (success === true) meta.successes++;
       if (success === false) meta.failures++;
-      return formatLearnedSkill(meta, skill.body);
+      return formatFrontMatter(statsOf(meta), raw) + skill.body;
     });
     if (meta) return meta;
   }

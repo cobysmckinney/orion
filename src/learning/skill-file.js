@@ -28,6 +28,7 @@
 import { oneLine, firstProseParagraph } from "../plain-text.js";
 import { LEADING_SKILL_METADATA } from "../skill-metadata.js";
 import { matchLines, diffHunks } from "../core/line-diff.js";
+import { FRONT_MATTER, formatFrontMatter } from "./front-matter.js";
 
 const ORIGINS = ["learned", "personal"];
 
@@ -47,13 +48,12 @@ export const MAX_SOURCE_CHARS = 240;
 // A skill's title and summary for people (the Skills page), in characters.
 export const SKILL_DISPLAY_LIMITS = Object.freeze({ title: 80, summary: 240 });
 const COUNTERS = ["version", "uses", "successes", "failures"];
-const BLOCK = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 
 // Returns { meta, body } when the file carries learning front matter (an
 // origin field), otherwise { meta: null, body: text } unchanged.
 export function parseLearnedSkill(text) {
   const source = String(text ?? "");
-  const match = BLOCK.exec(source);
+  const match = FRONT_MATTER.exec(source);
   if (!match) return { meta: null, body: source };
   const fields = {};
   for (const line of match[1].split(/\r?\n/)) {
@@ -83,7 +83,7 @@ export function parseLearnedSkill(text) {
 // summary }, '' for what it does not give. Only the Skills page shows them;
 // what the model reads is unchanged.
 export function skillDisplayFields(text) {
-  const match = BLOCK.exec(String(text ?? ""));
+  const match = FRONT_MATTER.exec(String(text ?? ""));
   const shown = { title: "", summary: "" };
   if (!match) return shown;
   for (const line of match[1].split(/\r?\n/)) {
@@ -95,10 +95,18 @@ export function skillDisplayFields(text) {
 
 const ONE_LINE_LIMITS = { description: SKILL_FIELD_LIMITS.description, source: MAX_SOURCE_CHARS, ...SKILL_DISPLAY_LIMITS };
 
-export function formatLearnedSkill(meta, body) {
-  const lines = FIELDS.filter((key) => !OPTIONAL_FIELDS.includes(key) || meta[key])
-    .map((key) => `${key}: ${ONE_LINE_LIMITS[key] ? oneLine(meta[key], ONE_LINE_LIMITS[key]) : String(meta[key] ?? "")}`);
-  return `---\n${lines.join("\n")}\n---\n${String(body ?? "").replace(/^\s+/, "")}${String(body ?? "").endsWith("\n") ? "" : "\n"}`;
+export function formatSkillHeader(meta, original) {
+  const fields = {};
+  for (const key of FIELDS) {
+    if (OPTIONAL_FIELDS.includes(key) && !meta[key]) fields[key] = undefined;
+    else fields[key] = ONE_LINE_LIMITS[key] ? oneLine(meta[key], ONE_LINE_LIMITS[key]) : String(meta[key] ?? "");
+  }
+  return formatFrontMatter(fields, original);
+}
+
+export function formatLearnedSkill(meta, body, original) {
+  const text = String(body ?? "").trimStart();
+  return formatSkillHeader(meta, original) + text + (text.endsWith("\n") ? "" : "\n");
 }
 
 const titleCase = (name) => name.split(/[-_]+/).filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");

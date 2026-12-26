@@ -202,6 +202,8 @@ test("tool output in the session index is redacted before it is cut", () => {
 
 test("reflection replies are validated; anything malformed becomes none", () => {
   const good = { action: "create_skill", skill: skill() };
+  const revised = parseReflection(JSON.stringify({ ...good, action: "update_skill", patch_reason: "Review token=fixture-secret-10" }));
+  assert.equal(revised.patch_reason, "Review token=<redacted>");
   assert.equal(parseReflection(JSON.stringify(good)).action, "create_skill");
   assert.equal(parseReflection("```json\n" + JSON.stringify(good) + "\n```").skill.name, "restart-print-spooler");
   assert.equal(parseReflection("Here you go: " + JSON.stringify(good) + " hope it helps").action, "create_skill");
@@ -387,6 +389,82 @@ test("learned memories see the memory index and never overwrite a memory they do
 
   // Malformed optional slugs void the memory.
   assert.deepEqual(parseReflection(JSON.stringify({ action: "save_memory", memory: { name: "x", description: "d", type: "fact", content: "c", project: "/home/me" } })), { action: "none" });
+});
+
+const meetingDay = { name: "meeting-day", description: "Meeting day", content: "Tuesday", type: "fact" };
+const reschedule = name => ({ action: "save_memory", memory: { ...meetingDay, name, content: "Wednesday", replaces: meetingDay.name } });
+
+test("another review of an unchanged memory does not queue the same suggestion twice", () => {
+  saveMemory(meetingDay);
+  const proposal = reschedule("new-day");
+  const first = applyProposal(proposal, { mode: "suggest" });
+  assert.deepEqual(applyProposal(proposal, { mode: "suggest" }).reasons, ["memory_duplicate"]);
+  assert.deepEqual(listSuggestions().map(item => item.id), [first.suggestionId]);
+  assert.equal(approveSuggestion(first.suggestionId).status, "applied");
+  assert.equal(readMemory("new-day").content, "Wednesday");
+  assert.equal(readMemory(meetingDay.name).replaced_by, "new-day");
+});
+
+test("a memory suggestion from an older version can still update an active memory", async () => {
+  const { queueSuggestion } = await import("../src/learning/state.js");
+  saveMemory(meetingDay);
+  const { id } = queueSuggestion({ kind: "memory", memory: reschedule(meetingDay.name).memory });
+  assert.equal(approveSuggestion(id).status, "applied");
+  assert.equal(readMemory(meetingDay.name).content, "Wednesday");
+});
+
+test("approving a learned replacement keeps later corrections, including hand edits without a new timestamp", () => {
+  const saved = saveMemory(meetingDay);
+  const pending = [meetingDay.name, "new-day"].map(name => applyProposal(reschedule(name), { mode: "suggest" }).suggestionId);
+  assert.doesNotMatch(JSON.stringify(listSuggestions()), /Tuesday/);
+  writeFileSync(saved.path, readFileSync(saved.path, "utf8").replace("Tuesday", "Friday"));
+  for (const id of pending) assert.deepEqual(approveSuggestion(id).reasons, ["stale"]);
+  assert.deepEqual(listSuggestions().map(item => item.id), pending);
+  assert.equal(readMemory(meetingDay.name).content, "Friday");
+  assert.equal(readMemory("new-day"), null);
+});
+
+test("an in-place memory suggestion cannot recreate a forgotten fact or rewrite a retired one", async () => {
+  const { deleteMemory } = await import("../src/memory.js");
+  saveMemory(meetingDay);
+  const { suggestionId } = applyProposal(reschedule(meetingDay.name), { mode: "suggest" });
+  saveMemory({ ...meetingDay, name: "latest-day", replaces: meetingDay.name, content: "Friday" });
+  assert.deepEqual(approveSuggestion(suggestionId).reasons, ["stale"]);
+  assert.equal(readMemory(meetingDay.name).content, "Tuesday");
+  deleteMemory(meetingDay.name);
+  assert.deepEqual(approveSuggestion(suggestionId).reasons, ["stale"]);
+  assert.equal(readMemory(meetingDay.name), null);
+});
+
+test("a pending review can only replace the active memory it was shown", async () => {
+  saveMemory(meetingDay);
+  for (const name of [meetingDay.name, "new-day"]) {
+    const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode: "auto", dailyLimit: 10 }) });
+    let reply;
+    learner.onRequestFinished({ kind: "turn", outcome: "Finished", info: { toolLog: [call("read_file")] },
+      callModel: async prompt => {
+        assert.match(prompt, /meeting-day \(fact\): Meeting day/);
+        saveMemory({ ...meetingDay, content: "Friday " + name });
+        return { text: JSON.stringify(reschedule(name)) };
+      }, activity: text => { reply = text; } });
+    await learner.idle();
+    assert.equal(readMemory(meetingDay.name).content, "Friday " + name);
+    assert.equal(readMemory("new-day"), null);
+    assert.match(reply, /rejected.*stale/);
+  }
+});
+
+test("a review started in suggest mode cannot promote itself to an automatic save", async () => {
+  let mode = "suggest";
+  const learner = createLearner({ readConfig: () => ({ minToolCalls: 1, mode, dailyLimit: 10 }) });
+  learner.onRequestFinished({ kind: "turn", outcome: "Finished", info: { toolLog: [call("read_file")] },
+    callModel: async () => {
+      mode = "auto";
+      return { text: JSON.stringify({ action: "save_memory", memory: meetingDay }) };
+    } });
+  await learner.idle();
+  assert.equal(readMemory(meetingDay.name), null);
+  assert.deepEqual(listSuggestions().map(item => item.memory.name), [meetingDay.name]);
 });
 
 test("Undo keeps a learned memory edited by hand without a new timestamp", async () => {
@@ -723,6 +801,32 @@ async function suggestMerge(from = ["printer-repair"]) {
   await runCurator({ skills: readUserSkills(), mode: "suggest", callModel });
   return listSuggestions().find(item => item.kind === "merge");
 }
+
+test("curation redacts old descriptions and review reasons and never queues unsafe merge text", async () => {
+  const names = ["printer-help", "printer-repair"];
+  for (const name of names) applyProposal({ action: "create_skill", skill: skill({ name }) }, { mode: "auto" });
+  const file = readSkillFile(names[0]);
+  writeFileSync(file.path, file.raw.replace(/^description: .*/m, "description: Printer password=fixture-secret-111"));
+  const merges = [{ into: names[0], from: names.slice(1), reason: "Same. password=fixture-secret-222" }];
+  const model = curatorModel({ merges, skill: { description: "Fix printers.", steps: "1. Inspect the queue." } });
+  await runCurator({ skills: readUserSkills(), mode: "suggest", callModel: model.callModel });
+  assert.doesNotMatch(model.prompts.join("\n"), /fixture-secret/);
+  const [entry] = listSuggestions();
+  assert.equal(entry.reason, "Same. password=<redacted>");
+  rejectSuggestion(entry.id);
+  const unsafe = curatorModel({ merges, skill: { description: "Fix printers.", steps: "1. Enter password=fixture-secret-333" } });
+  const result = await runCurator({ skills: readUserSkills(), mode: "suggest", callModel: unsafe.callModel });
+  assert.equal(result.rejected, 1);
+  assert.deepEqual(listSuggestions(), []);
+});
+
+test("curation does not make a second identical merge suggestion for unchanged inputs", async () => {
+  const first = await suggestMerge();
+  const model = curatorModel({ merges: [{ into: first.into, from: first.from }], skill: first.skill });
+  const result = await runCurator({ skills: readUserSkills(), mode: "suggest", callModel: model.callModel });
+  assert.equal(result.suggested, 0);
+  assert.deepEqual(listSuggestions(), [first]);
+});
 
 test("a suggested merge checks every original before changing any skill, even for edited approvals", async () => {
   const { approveEditedSuggestion } = await import("../src/learning/skill-edit.js");
