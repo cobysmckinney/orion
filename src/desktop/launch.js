@@ -5,7 +5,7 @@ import { removeTree, removeTreeSync } from '../core/remove-tree.js';
 import { pause } from '../core/wait.js';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LOG_DIR } from '../constants.js';
 import { recordDiagnostic } from '../diagnostics.js';
