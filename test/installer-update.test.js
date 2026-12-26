@@ -466,18 +466,24 @@ test("install.sh honors WINGMAN_ settings and recommends the first available com
 });
 
 // install.ps1 in each PowerShell this computer has (test/powershells.js)
-// against a local stand-in for the site, whose install.mjs says what it was
-// given and exits with the given code.
+// against a local stand-in for the site. Record each argument separately so
+// a path with spaces must reach install.mjs intact, including on CI.
 const windowsOnly = { skip: process.platform !== "win32" && "install.ps1 runs in PowerShell on Windows" };
 
 async function runInstallPs1(t, host, exitCode, env = {}) {
-  const standIn = `// EDITH installer (test stand-in)\nconsole.log("STAND-IN RAN " + process.argv.slice(2).join(" ") + " END");\nprocess.exit(${exitCode});\n`;
+  const directory = folder(t);
+  const destination = join(directory, "My Apps", "EDITH");
+  const record = join(directory, "installer-args.json");
+  const standIn = `// EDITH installer (test stand-in)
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)));
+process.exit(${exitCode});
+`;
   const listener = http.createServer((request, response) => { response.writeHead(200, { "Content-Type": "text/javascript" }); response.end(standIn); });
   await new Promise((done) => listener.listen(0, "127.0.0.1", done));
   t.after(() => listener.close());
-  const directory = folder(t);
-  mkdirSync(join(directory, "EDITH", "src"), { recursive: true });
-  writeFileSync(join(directory, "EDITH", "src", "main.js"), "// installed");
+  mkdirSync(join(destination, "src"), { recursive: true });
+  writeFileSync(join(destination, "src", "main.js"), "// installed");
   const source = readFileSync(new URL("../site/public/install.ps1", import.meta.url), "utf8");
   const local = source.replace("$site = 'https://agent.ascii.computer'", `$site = 'http://127.0.0.1:${listener.address().port}'`);
   assert.notEqual(local, source, "the site address was replaced");
@@ -485,10 +491,18 @@ async function runInstallPs1(t, host, exitCode, env = {}) {
   const environment = launcherEnv();
   // Not spawnSync: the stand-in site above answers from this process.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
-    { env: { ...environment, EDITH_INSTALL_DIR: join(directory, "EDITH"), EDITH_ELECTRON_PATH: process.execPath, ...env }, windowsHide: true });
+    { env: { ...environment, EDITH_INSTALL_DIR: destination, EDITH_ELECTRON_PATH: process.execPath, ...env }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
   await new Promise((done) => child.once("close", done));
+  assert.ok(existsSync(record), output);
+  const args = JSON.parse(readFileSync(record, "utf8"));
+  // An administrator (CI) also passes the runtime under Program Files (#983).
+  if (args.at(-2) === "--runtime-dir") {
+    assert.match(args.at(-1), /\\Wingman\\electron$/);
+    args.splice(-2);
+  }
+  assert.deepEqual(args, ["--dir", destination, ...(env.EDITH_CHANNEL ? ["--channel", env.EDITH_CHANNEL] : [])]);
   return output.replace(/\s+/g, " ");
 }
 
@@ -496,13 +510,10 @@ for (const host of everyPowerShell()) {
 test(`install.ps1 run again updates: it asks for a channel only when one was given, and says what happened (${host.image})`, windowsOnly, async (t) => {
   const failed = await runInstallPs1(t, host, 1);
   assert.match(failed, /Updating Orion/);
-  // Run as an administrator (CI), the runtime folder under Program Files too (#983).
-  assert.match(failed, /STAND-IN RAN --dir \S+EDITH( --runtime-dir .+\\Wingman\\electron)? END/, "no --channel: the copy keeps the one it follows");
   assert.match(failed, /Nothing was changed\./);
   assert.doesNotMatch(failed, /Nothing was installed/);
   // Updated, then the installed copy's own setup is looked for (this stand-in has none).
   const updated = await runInstallPs1(t, host, 0, { EDITH_CHANNEL: "beta" });
-  assert.match(updated, /STAND-IN RAN --dir \S+EDITH --channel beta( --runtime-dir .+\\Wingman\\electron)? END/);
   assert.match(updated, /Orion is updated, but its setup did not finish/);
   const current = await runInstallPs1(t, host, 3);
   assert.match(current, /Orion is installed, but its setup did not finish/);
