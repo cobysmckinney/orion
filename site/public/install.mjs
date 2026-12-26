@@ -44,7 +44,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -520,8 +520,14 @@ const disk = process.getBuiltinModule?.("original-fs") ?? fs;
 // src/core/remove-tree.js, copied because this file runs alone. A busy
 // entry is tried again, five times at most.
 export function removeTreeNoFollow(path, { maxRetries = 5, retryDelay = 200 } = {}) {
+  // A trailing separator makes even lstat follow a directory link.
+  const { base } = parse(path);
+  if (!base || base === "." || base === "..") throw new Error("Cleanup needs a named file or folder.");
+  let end = path.length;
+  while (end && (path[end - 1] === sep || path[end - 1] === "/")) end--;
+  const entry = path.slice(0, end);
   for (let attempt = 1; ; attempt++) {
-    try { return removeEntryNoFollow(path); }
+    try { return removeEntryNoFollow(entry, entry !== path); }
     catch (error) {
       if (attempt > maxRetries || !["EBUSY", "EMFILE", "ENFILE", "ENOTEMPTY", "EPERM"].includes(error?.code)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelay * attempt);
@@ -529,7 +535,7 @@ export function removeTreeNoFollow(path, { maxRetries = 5, retryDelay = 200 } = 
   }
 }
 
-function removeEntryNoFollow(path) {
+function removeEntryNoFollow(path, directoryOnly = false) {
   let stats;
   try { stats = disk.lstatSync(path); }
   catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return; throw error; }
@@ -545,6 +551,7 @@ function removeEntryNoFollow(path) {
     try { rmdirSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
     return;
   }
+  if (directoryOnly) return;
   try { unlinkSync(path); }
   catch (error) {
     // Only a read-only file with no other name (hard links share the bit).

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeTree, removeTreeSync } from '../src/core/remove-tree.js';
 import { removeTreeNoFollow } from '../site/public/install.mjs';
@@ -75,6 +75,34 @@ test('an eval fixture cleans up after a failed setup', t => {
 });
 
 for (const [name, remove] of REMOVERS) {
+  test(`${name}: a trailing separator never turns a folder link into the folder it points to`, async t => {
+    const folder = scratch(t);
+    const outside = outsideFolder(folder);
+    for (const ending of new Set([sep, '/', sep + sep])) {
+      const link = join(folder, 'root-link');
+      linkFolder(outside.outside, link);
+      await remove(link + ending);
+      assertOutsideUntouched(outside);
+      assert.equal(lstatSync(link, { throwIfNoEntry: false }), undefined);
+    }
+  });
+
+  test(`${name}: cleanup refuses an ambiguous final dot component`, async t => {
+    const folder = scratch(t);
+    const outside = outsideFolder(folder);
+    const link = join(folder, 'root-link');
+    linkFolder(outside.outside, link);
+    await assert.rejects(async () => remove(link + sep + '.'), /named file or folder/);
+    assertOutsideUntouched(outside);
+  });
+
+  test(`${name}: a path that requires a folder leaves a regular file alone`, async t => {
+    const path = join(scratch(t), 'plain.txt');
+    writeFileSync(path, 'kept');
+    await remove(path + sep);
+    assert.equal(readFileSync(path, 'utf8'), 'kept');
+  });
+
   test(`${name}: a link to a folder outside the tree is removed, never followed`, async t => {
     const folder = scratch(t);
     const outside = outsideFolder(folder);

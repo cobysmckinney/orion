@@ -55,7 +55,7 @@ function Install-Orion {
   # Pages copies both files verbatim. When install.mjs changes, update this
   # pin in the same commit with the output of
   #   (Get-FileHash site/public/install.mjs -Algorithm SHA256).Hash.ToLowerInvariant()
-  $installerSha256 = '3cd97787d3e158908b94decef83bcc6b087d4d58278c2cd5180de8d5718e4bca'
+  $installerSha256 = '41fa3e68209584a79343382a3d4556a4f655dfa6b6b420dc444d964d26c29bc0'
   # The desktop runtime: the same pin as src\desktop\electron-runtime.json
   # (test/site.test.js fails when they differ).
   $runtimePin = @{
