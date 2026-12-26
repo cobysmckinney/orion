@@ -4,7 +4,7 @@
 // what Orion writes. Parts are given as { name: string | Buffer } in the
 // order they are stored.
 import { zipEntries } from "../core/zip.js";
-import { MAX_PACKAGE_PARTS, isPackagePartName } from "../ooxml-package.js";
+import { MAX_PACKAGE_PARTS, MAX_PART, MAX_TOTAL, isPackagePartName } from "../ooxml-package.js";
 
 // MS-DOS date and time, local time, two-second resolution.
 function dosDateTime(date) {
@@ -18,8 +18,16 @@ function dosDateTime(date) {
 export function zipPackage(parts, { date = new Date() } = {}) {
   const entries = Object.entries(parts);
   if (entries.length > MAX_PACKAGE_PARTS) throw new Error(`A package holds at most ${MAX_PACKAGE_PARTS} parts.`);
-  for (const [name] of entries) {
+  // Check uncompressed XML before deflation and approval. In particular,
+  // an oversized worksheet would be omitted by the reader during verification.
+  let total = 0;
+  for (const [name, content] of entries) {
     if (!isPackagePartName(name)) throw new Error(`Invalid package part name ${name}.`);
+    const size = Buffer.byteLength(content);
+    total += size;
+    if (size > MAX_PART || total > MAX_TOTAL) {
+      throw new Error("The document is too large to read back. Split it into smaller files.");
+    }
   }
   return zipEntries(entries.map(([path, content]) => ({ path, content })), dosDateTime(date));
 }

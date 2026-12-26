@@ -15,6 +15,9 @@ const MAX_PREVIEW_ROWS = 2_000;
 const MAX_PREVIEW_COLUMNS = 100;
 const MAX_PREVIEW_SHEETS = 50;
 const MAX_CELL_CHARS = 2_000;
+// A character stored as _xHHHH_ takes seven characters before decoding.
+// Retain one extra decoded character to distinguish a cut from an exact fit.
+const MAX_ENCODED_CHARS = (MAX_CELL_CHARS + 1) * 7;
 const MAX_SHARED_STRINGS = 400_000;
 const THEME_ORDER = ["lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
 const THEME_DEFAULT = THEME_ORDER.map((name) => OFFICE_THEME_COLORS[name]);
@@ -81,11 +84,11 @@ function sharedStringsOf(zip, check) {
       else if (tag.local === "rPh") phonetic++;
       else if (tag.local === "t") { capture = current !== null && !phonetic; from = current?.length ?? 0; }
     },
-    text(value) { if (capture && current.length < MAX_CELL_CHARS) current += value; },
+    text(value) { if (capture && current.length < MAX_ENCODED_CHARS) current += value.slice(0, MAX_ENCODED_CHARS - current.length); },
     close(tag) {
       if (tag.local === "t") { if (capture) current = current.slice(0, from) + decodeCellText(current.slice(from)); capture = false; }
       else if (tag.local === "rPh") phonetic--;
-      else if (tag.local === "si") { if (strings.length < MAX_SHARED_STRINGS) strings.push(current.slice(0, MAX_CELL_CHARS)); current = null; }
+      else if (tag.local === "si") { if (strings.length < MAX_SHARED_STRINGS) strings.push(current.slice(0, MAX_CELL_CHARS + 1)); current = null; }
     },
   }, check);
   return strings;
@@ -97,12 +100,21 @@ function parseReference(text) {
   return match ? { column: columnNumber(match[1]), row: Number(match[2]) } : null;
 }
 
-function cellView(cell, styles, shared) {
+function cellView(cell, styles, shared, warnings) {
   const style = styles[cell.style] ?? {};
-  let text = "", kind = "text";
-  if (cell.type === "s") text = cell.value.trim() ? shared[integer(cell.value, -1)] ?? "" : "";
+  let text = "", kind = "text", cachedString = false;
+  if (cell.type === "s") {
+    const value = cell.value.trim() ? shared[integer(cell.value, -1)] : undefined;
+    cachedString = value !== undefined;
+    text = value ?? "";
+    if (!cachedString && cell.value.trim()) {
+      warnings.add("Some cell text is unavailable in the preview. Open the file to check those cells.");
+      if (!cell.formula) { text = "[Text unavailable]"; kind = "error"; }
+    }
+  }
   else if (cell.type === "d") text = cell.value;
-  else if (cell.type === "inlineStr" || cell.type === "str") text = cell.type === "str" ? cell.value : cell.inline;
+  else if (cell.type === "str") { text = cell.value; cachedString = cell.hasValue; }
+  else if (cell.type === "inlineStr") text = cell.inline;
   else if (cell.type === "b") {
     if (cell.value === "1" || cell.value === "0") { text = cell.value === "1" ? "TRUE" : "FALSE"; kind = "boolean"; }
     else text = cell.value;
@@ -113,15 +125,20 @@ function cellView(cell, styles, shared) {
     text = Number.isFinite(number) ? (style.code && style.code !== "General" ? formatNumber(number, style.code, style) : formatGeneral(number)) : cell.value;
     kind = "number";
   }
-  // A formula without a stored result shows the formula itself.
-  if (text === "" && cell.formula) { text = `=${cell.formula}`; kind = "formula"; }
+  // An empty cached string is a result. Only a missing result calls for
+  // the formula itself, as in a workbook that has not been calculated.
+  if (text === "" && !cachedString && cell.formula) { text = `=${cell.formula}`; kind = "formula"; }
   if (text === "" && !style.fill) return null;
-  return { column: cell.column, text: text.slice(0, MAX_CELL_CHARS), kind, bold: style.bold === true, italic: style.italic === true,
+  if (text.length > MAX_CELL_CHARS) {
+    warnings.add("Long cell values are shortened in the preview. Open the file to see the full text.");
+    text = text.slice(0, MAX_CELL_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
+  }
+  return { column: cell.column, text, kind, bold: style.bold === true, italic: style.italic === true,
     color: style.color ?? null, fill: style.fill ?? null, wrap: style.wrap === true,
     align: ["left", "right", "center"].includes(style.align) ? style.align : kind === "number" ? "right" : kind === "boolean" || kind === "error" ? "center" : "left" };
 }
 
-function sheetOf(xml, styles, shared, check) {
+function sheetOf(xml, styles, shared, check, warnings) {
   const sheet = { columns: [], rows: [], merges: [], frozenRows: 0, lastRow: 0, lastColumn: 0, truncated: false, defaultWidth: null };
   let row = null, cell = null, capture = null, rowNumber = 0, phonetic = 0, rowsDone = false;
   try {
@@ -161,14 +178,17 @@ function sheetOf(xml, styles, shared, check) {
           const reference = parseReference(attribute("r"));
           const column = reference?.column ?? row.next;
           row.next = column + 1;
-          cell = { column, type: attribute("t") ?? "n", style: integer(attribute("s")), value: "", inline: "", formula: "" };
+          cell = { column, type: attribute("t") ?? "n", style: integer(attribute("s")), value: "", hasValue: false, inline: "", formula: "" };
         } else if (name === "rPh") phonetic++;
-        else if (cell && (name === "v" || name === "f" || (name === "t" && !phonetic))) { capture = name; cell.textFrom = cell.inline.length; }
+        else if (cell && (name === "v" || name === "f" || (name === "t" && !phonetic))) {
+          if (name === "v") cell.hasValue = true;
+          capture = name; cell.textFrom = cell.inline.length;
+        }
       },
       text(value) {
         if (!cell || !capture) return;
         const key = capture === "v" ? "value" : capture === "f" ? "formula" : "inline";
-        if (cell[key].length < MAX_CELL_CHARS) cell[key] += value;
+        if (cell[key].length < MAX_ENCODED_CHARS) cell[key] += value.slice(0, MAX_ENCODED_CHARS - cell[key].length);
       },
       close(tag) {
         if (rowsDone) return;
@@ -179,7 +199,7 @@ function sheetOf(xml, styles, shared, check) {
         if (name === "v" || name === "f" || name === "t") capture = null;
         else if (name === "c" && cell) {
           if (cell.column <= MAX_PREVIEW_COLUMNS) {
-            const view = cellView(cell, styles, shared);
+            const view = cellView(cell, styles, shared, warnings);
             if (view) { row.cells.push(view); sheet.lastColumn = Math.max(sheet.lastColumn, cell.column); }
           } else sheet.truncated = true;
           cell = null;
@@ -213,10 +233,13 @@ export function parseWorkbook(bytes, { check = () => {} } = {}) {
     const relationship = relationships.get(entry.attrs["r:id"]);
     const name = String(entry.attrs.name ?? `Sheet${sheets.length + 1}`).slice(0, 80);
     if (!relationship || relationship.type !== "worksheet" || !zip.names.includes(relationship.target)) {
-      sheets.push({ name, note: "This sheet is a chart or dialog sheet; it has no cells to show.", columns: [], rows: [], merges: [], frozenRows: 0, lastRow: 0, lastColumn: 0, truncated: false, defaultWidth: null });
+      const note = ["chartsheet", "dialogsheet"].includes(relationship?.type)
+        ? "This sheet is a chart or dialog sheet; it has no cells to show."
+        : "The worksheet or its link is missing or unreadable. Open the workbook to check this sheet.";
+      sheets.push({ name, note, columns: [], rows: [], merges: [], frozenRows: 0, lastRow: 0, lastColumn: 0, truncated: false, defaultWidth: null });
       continue;
     }
-    sheets.push({ name, ...sheetOf(zip.read(relationship.target), styles, shared, check) });
+    sheets.push({ name, ...sheetOf(zip.read(relationship.target), styles, shared, check, warnings) });
   }
   if (!sheets.length) throw new Error("The workbook has no visible sheets.");
   if (sheets.some((sheet) => sheet.truncated)) warnings.add(`Large sheets show their first ${MAX_PREVIEW_ROWS.toLocaleString("en-US")} rows and ${MAX_PREVIEW_COLUMNS} columns.`);

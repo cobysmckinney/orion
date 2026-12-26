@@ -45,8 +45,11 @@ const MAX_PDF_MARGIN_MM = 60;
 export function pdfPageOptions(page) {
   if (page === undefined || page === null) return { size: "Letter", landscape: false, marginMm: null };
   if (typeof page !== "object" || Array.isArray(page)) throw new Error("page must be an object: { size, landscape, margin_mm }.");
+  if (Object.keys(page).some(key => !["size", "landscape", "margin_mm"].includes(key) && page[key] != null)) {
+    throw new Error("The only PDF page settings are size, landscape and margin_mm.");
+  }
   const size = page.size ?? "Letter";
-  const match = PDF_PAGE_SIZES.find((name) => name.toLowerCase() === String(size).toLowerCase());
+  const match = typeof size === "string" && PDF_PAGE_SIZES.find((name) => name.toLowerCase() === size.toLowerCase());
   if (!match) throw new Error(`page.size must be one of ${PDF_PAGE_SIZES.join(", ")}.`);
   if (page.landscape !== undefined && typeof page.landscape !== "boolean") throw new Error("page.landscape must be true or false.");
   const margin = page.margin_mm;

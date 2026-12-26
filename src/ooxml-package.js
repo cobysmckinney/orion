@@ -33,8 +33,8 @@ export const MAX_ITEM_CHARS = 8_000;
 // MAX_TOTAL; a part read twice is charged twice. At these sizes inflating,
 // checking and parsing everything takes about a second, inside the caller's
 // time limit, and holds a few tens of megabytes for the length of the call.
-const MAX_TOTAL = 16_000_000;
-const MAX_PART = 8_000_000;
+export const MAX_TOTAL = 16_000_000;
+export const MAX_PART = 8_000_000;
 // The readers refuse a package with more parts, and the writer writes no more.
 export const MAX_PACKAGE_PARTS = 2_048;
 // General-purpose flags: bit 1-2 deflate level (Office writes 0x0006), bit 3
@@ -194,16 +194,29 @@ export function zipParts(bytes, check, format = 'OOXML') {
 
 // --- XML ----------------------------------------------------------------------
 
+// Bound the parser's ancestor stack and the recursive walks of preview
+// trees. Even a small XML part can have many thousands of nested elements.
+const MAX_XML_DEPTH = 256;
+
 // Namespace-aware and bounded; a document type declaration is refused.
 export function parseXml(xml, callbacks, check, format = 'OOXML') {
-  inFormat(format, () => readXml(xml, callbacks, check));
+  inFormat(format, () => readXml(xml, callbacks, check, format));
 }
-function readXml(xml, callbacks, check) {
+function readXml(xml, callbacks, check, format) {
   const parser = new SaxesParser({ xmlns: true });
+  let depth = 0;
   parser.on('doctype', bad);
-  parser.on('opentag', callbacks.open ?? (() => {}));
-  parser.on('text', callbacks.text ?? (() => {}));
-  parser.on('closetag', callbacks.close ?? (() => {}));
+  parser.on('opentag', tag => {
+    if (++depth > MAX_XML_DEPTH) throw new Error(`${format} XML nesting exceeds the limit of ${MAX_XML_DEPTH} levels.`);
+    callbacks.open?.(tag);
+  });
+  // CDATA carries ordinary character data, with no entity expansion. Use
+  // the same callbacks, including their text limits and omission rules.
+  if (callbacks.text) {
+    parser.on('text', callbacks.text);
+    parser.on('cdata', callbacks.text);
+  }
+  parser.on('closetag', tag => { callbacks.close?.(tag); depth--; });
   parser.on('error', bad);
   for (let i = 0; i < xml.length; i += 4096) { check(); parser.write(xml.slice(i, i + 4096)); }
   parser.close();

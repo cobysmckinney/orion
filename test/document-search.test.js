@@ -7,6 +7,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../src/tools.js';
 import { foldText, searchQuery, searchItems } from '../src/document-search.js';
+import { columnLetters } from '../src/cell-reference.js';
 import { basicDocx, paragraph } from './fixtures/docx-package.js';
 import { xlsxZip } from './fixtures/xlsx-package.js';
 import { pdfFixture } from './fixtures/pdf-package.js';
@@ -80,6 +81,17 @@ test('a search with no match says whether the whole document was searched', () =
   assert.equal(partial.complete, false);
   assert.match(partial.note, /in the text that could be extracted/);
   assert.match(partial.note, /Extraction was partial/);
+});
+
+test('searching repeated workbook text counts each cell and each occurrence within the extraction deadline', () => {
+  const shared = '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>' + 'É'.repeat(8_000) + '</t></si></sst>';
+  const rows = Array.from({ length: 100 }, (_, row) => `<row r="${row + 1}">` +
+    Array.from({ length: 100 }, (_, column) => `<c r="${columnLetters(column + 1)}${row + 1}" t="s"><v>0</v></c>`).join('') + '</row>').join('');
+  const path = source('repeated.xlsx', xlsxZip([rows], { 'xl/sharedStrings.xml': shared }));
+  const result = extract({ path, query: 'é', max_items: 2 });
+  assert.equal(result.error, undefined);
+  assert.equal(result.total_matches, 10_000);
+  assert.deepEqual(result.matches.map(match => [match.location.column, match.occurrences]), [['A', 8_000], ['B', 8_000]]);
 });
 
 test('max_items caps the matches, total_matches counts them all, and bad queries are refused', () => {

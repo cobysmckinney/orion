@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PDF_PRINT_TIMEOUT_MS = 90_000;
+const PDF_STOP_GRACE_MS = 1_000;
 const ENTRYPOINT = fileURLToPath(new URL("../desktop/pdf-print-main.js", import.meta.url));
 const UNAVAILABLE = "Creating a PDF needs Orion's desktop runtime, which is not available here";
 
@@ -24,13 +25,26 @@ async function runtimeExecutable() {
 
 function waitForExit(child, signal, timeoutMs) {
   return new Promise((resolve, reject) => {
-    let stderr = "";
-    const settle = (finish, value) => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); finish(value); };
+    let stderr = "", stopped;
+    const settle = (finish, value) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (stopped !== undefined) reject(stopped);
+      else finish(value);
+    };
     const stop = (reason) => {
-      settle(reject, reason);
+      // kill() asks the runtime to stop. It may still hold the page or
+      // profile open until close, especially on Windows. Bound that wait.
+      stopped = reason;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      timer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        settle(reject, reason);
+      }, PDF_STOP_GRACE_MS);
       try { child.kill(); } catch { /* already gone */ }
     };
-    const timer = setTimeout(() => stop(new Error("Creating the PDF took too long and was stopped.")), timeoutMs);
+    let timer = setTimeout(() => stop(new Error("Creating the PDF took too long and was stopped.")), timeoutMs);
     const onAbort = () => stop(signal.reason ?? new Error("Cancelled."));
     child.stderr?.on("data", (chunk) => { if (stderr.length < 4_000) stderr += chunk; });
     child.once("error", (error) => settle(reject, new Error(`${UNAVAILABLE}: ${error.message}`)));

@@ -146,6 +146,24 @@ test('XLSX: rows of every sheet arrive once and in order, with formulas, sparse 
   assert.ok(pages[0].warnings.some((warning) => /cached/i.test(warning)));
 });
 
+test('XLSX: slices of shared text, formulas and empty results match the exact JSON of a wide row', async () => {
+  const value = '😀"\\'.repeat(1_900);
+  const columns = 'ABCDEFGHIJKL'.split('');
+  const shared = '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>' + value + '</t></si></sst>';
+  const row = '<row r="1">' + columns.map(column => `<c r="${column}1" t="s"><v>0</v></c>`).join('') +
+    '<c r="M1" t="s"><f>A1</f><v>0</v></c><c r="N1" t="b"><v>0</v></c><c r="O1"><f>B1</f></c></row>';
+  const path = source('wide-shared.xlsx', xlsxZip([row], { 'xl/sharedStrings.xml': shared }));
+  const { pages } = await readByFollowingPages(path);
+  const json = JSON.stringify({ sheet: 'First', row: 1, cells: { ...Object.fromEntries(columns.map(column => [column, value])),
+    M: { formula: 'A1', cached_value: value }, N: false, O: { formula: 'B1', cached_value: null } } });
+  assert.equal(pages[0].item_chars, json.length);
+  assert.equal(pages.map(page => page.item_json).join(''), json);
+  for (const offset of [1, json.indexOf('"M":'), json.length - 1]) {
+    const page = TOOL_REGISTRY.read_document_excerpt({ handle: pages[0].handle, start: 1, offset });
+    assert.equal(page.item_json, json.slice(offset, page.next_offset));
+  }
+});
+
 test('PPTX: every paragraph of every slide arrives once, in order', async () => {
   const text = (slideNumber, shapeNumber) => `Slide ${slideNumber} block ${shapeNumber} ${'point '.repeat(60)}`.trim();
   const slides = Array.from({ length: 60 }, (_, index) => slide([1, 2, 3].map((shapeNumber) => shape(text(index + 1, shapeNumber))).join('')));

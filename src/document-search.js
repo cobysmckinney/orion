@@ -100,16 +100,16 @@ function mayHold(text, probe) {
   return (lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered).includes(probe);
 }
 
-// Original-text bounds of every occurrence of query in text.
+// Only the first occurrence needs its original-text bounds for the snippet.
 function occurrences(text, query) {
-  if (query.probe && !mayHold(text, query.probe)) return [];
+  if (query.probe && !mayHold(text, query.probe)) return null;
   const { text: folded, map } = foldText(text);
-  const found = [];
-  for (let at = folded.indexOf(query.folded); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) {
-    const end = at + query.folded.length;
-    found.push({ start: map[at], end: end < map.length ? map[end] : text.length });
-  }
-  return found;
+  const first = folded.indexOf(query.folded);
+  if (first < 0) return null;
+  const end = first + query.folded.length;
+  let count = 1;
+  for (let at = folded.indexOf(query.folded, end); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) count++;
+  return { count, start: map[first], end: map[end] ?? text.length };
 }
 
 function snippet(text, { start, end }) {
@@ -127,15 +127,25 @@ function snippet(text, { start, end }) {
 // read_document_excerpt.
 export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars, check }) {
   const matches = [];
+  // Excel can reference the same shared string in thousands of cells. Keep
+  // one small summary per distinct value for this search only, bounded by
+  // the workbook cell limit. Each cell still counts and has its own location.
+  const workbookValues = new Map();
   let total = 0, used = 2, full = false;
   parsed.items.forEach((item, index) => {
     check();
+    let column = 0;
     for (const field of fields(item, parsed.header)) {
-      const found = occurrences(field.text, query);
-      if (!found.length) continue;
+      if (++column % 128 === 0) check();
+      let found = item.sheet === undefined ? undefined : workbookValues.get(field.text);
+      if (found === undefined) {
+        found = occurrences(field.text, query);
+        if (item.sheet !== undefined) workbookValues.set(field.text, found);
+      }
+      if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.length, snippet: snippet(field.text, found[0]) };
+      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);

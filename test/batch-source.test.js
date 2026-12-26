@@ -28,6 +28,12 @@ test('CSV batch refuses duplicate IDs, missing ID column and more than 100 rows'
   }
 });
 
+test('a CSV batch cannot start with only the rows before the extraction cutoff', t => {
+  const path = join(temporaryFolder('orion-batch-', t), 'rows.csv');
+  writeFileSync(path, 'id,text\nfirst,one\n' + '\n'.repeat(10_000) + 'last,two\n');
+  assert.throws(() => collectCsvBatch({ path, id_column: 'id' }), /partially read.*at most 100 data rows/);
+});
+
 test('a refused batch call says what was wrong with it', async t => {
   const { default: feature } = await import('../src/features/batch-ledger.js');
   const dir = temporaryFolder('orion-batch-', t);

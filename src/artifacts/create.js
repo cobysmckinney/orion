@@ -232,11 +232,15 @@ function loadDeckImages(deck) {
     const stats = statOrNull(path);
     if (!stats?.isFile()) refuse(`Image not found: ${given}. Give the path of an existing PNG, JPEG or GIF file.`);
     if (stats.size > PPTX_LIMITS.imageBytes) refuse(`${given} is larger than ${Math.round(PPTX_LIMITS.imageBytes / 1024 / 1024)} MB. Use a smaller image.`);
-    total += stats.size;
+    // The same path is read once, but PowerPoint embeds one copy on every
+    // slide using it. Budget those copies before allocating any of them.
+    const copies = deck.slides.filter(slide => slide.image?.path === given).length;
+    total += stats.size * copies;
     if (total > PPTX_LIMITS.imagesTotalBytes) {
-      refuse(`The deck's images come to more than ${Math.round(PPTX_LIMITS.imagesTotalBytes / 1024 / 1024)} MB together. Use fewer or smaller images.`);
+      refuse(`The deck's images come to more than ${Math.round(PPTX_LIMITS.imagesTotalBytes / 1024 / 1024)} MB together, counting each use. Use fewer or smaller images.`);
     }
     const bytes = readFileSync(path);
+    if (bytes.length !== stats.size) refuse(`${given} changed while it was being read. Try again.`);
     const info = imageInfo(bytes);
     if (!info) refuse(`${given} is not a PNG, JPEG or GIF image.`);
     images.set(given, { bytes, ...info });
@@ -248,6 +252,10 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
+    // Require the same signature the preview expects before replacing a file.
+    if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") {
+      refuse("The printer did not return a PDF. Nothing was saved. Try printing again or save the page as HTML.");
+    }
     const pages = pdfPageCount(bytes);
     return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };
   }

@@ -129,7 +129,7 @@ const NOT_DRAWN = "<p class=\"sheet-note\">This sheet is too large for the previ
 function sheetHtml(sheet, share) {
   const message = (html) => ({ html, cells: 0, chars: 0 });
   if (sheet.note) return message(`<p class="sheet-note">${escapeHtml(sheet.note)}</p>`);
-  if (!sheet.lastRow) return message("<p class=\"sheet-note\">This sheet is empty.</p>");
+  if (!sheet.lastRow) return message(sheet.truncated ? NOT_DRAWN : "<p class=\"sheet-note\">This sheet is empty.</p>");
   const { rows, columns } = shownExtent(sheet, share.cells);
   if (!rows) return message(NOT_DRAWN);
   const widthOf = (at) => Math.round(Math.max(3, Math.min(sheet.columns[at] ?? sheet.defaultWidth ?? 9, 80)) * 7 + 12);
@@ -447,7 +447,7 @@ function paragraphsHtml(paragraphs, unit) {
       const style = [`font-size:${unit.pt(run.size)}`, run.bold ? "font-weight:700" : "", run.italic ? "font-style:italic" : "",
         run.underline || run.strike ? `text-decoration:${[run.underline ? "underline" : "", run.strike ? "line-through" : ""].filter(Boolean).join(" ")}` : "",
         hex(run.color) ? `color:${hex(run.color)}` : "", `font-family:${fontName(run.font)}Calibri,"Segoe UI",system-ui,sans-serif`].filter(Boolean).join(";");
-      return `<span style="${style}">${escapeHtml(run.text)}</span>`;
+      return `<span style="${escapeHtml(style)}">${escapeHtml(run.text)}</span>`;
     }).join("");
     return `<p style="${styles}">${bullet}${runs || "&nbsp;"}</p>`;
   }).join("");

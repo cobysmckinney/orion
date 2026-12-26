@@ -523,10 +523,14 @@ export function parsePresentation(bytes, { check = () => {} } = {}) {
   const contextFor = (relationships, parent, layoutEntry) => ({ zip, check, look: parent.look, relationships, budget, warnings,
     layoutPlaceholders: layoutEntry?.placeholders ?? [], masterPlaceholders: parent.placeholders, masterStyles: parent.styles, defaultStyles: parent.defaultStyles });
 
-  const slideParts = children(child(presentation, "sldIdLst"), "sldId").map((item) => mainRelationships.get(item.attrs["r:id"])?.target).filter((part) => part && zip.names.includes(part));
-  if (slideParts.length > MAX_PREVIEW_SLIDES) warnings.add(`Showing the first ${MAX_PREVIEW_SLIDES} of ${slideParts.length} slides.`);
-  const slides = slideParts.slice(0, MAX_PREVIEW_SLIDES).map((part) => {
+  const listed = children(child(presentation, "sldIdLst"), "sldId");
+  if (listed.length > MAX_PREVIEW_SLIDES) warnings.add(`Showing the first ${MAX_PREVIEW_SLIDES} of ${listed.length} slides.`);
+  const slides = listed.slice(0, MAX_PREVIEW_SLIDES).map((item, index) => {
     check();
+    // Dropping a missing part would silently renumber every later slide.
+    const rel = mainRelationships.get(item.attrs["r:id"]);
+    if (rel?.type !== "slide" || !zip.names.includes(rel.target)) throw new Error(`The presentation is damaged: slide ${index + 1} is missing.`);
+    const part = rel.target;
     const tree = xmlTree(zip.read(part), check);
     const relationships = relationshipsOf(zip, part, check);
     const layoutPart = targetOfType(relationships, "slideLayout");
