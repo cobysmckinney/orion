@@ -297,6 +297,24 @@ test('Claude identifies explicit context limits and refusals without returning a
   }
 });
 
+test('Claude reports a clipped reply as an output limit without blaming the account', async () => {
+  for (const event of [
+    { type: 'assistant', error: 'max_output_tokens' },
+    { ...success('private'), stop_reason: 'max_tokens' },
+    { ...success('private usage limit'), is_error: true, stop_reason: 'max_tokens' },
+  ]) {
+    const mock = fakeClaude([delta('private'), event]);
+    await assert.rejects(claudeReply(input, options(), mock), error => {
+      assert.equal(error.failureKind, 'output_limit');
+      assert.match(error.message, /output limit/i);
+      assert.doesNotMatch(error.message, /private|auth|sign-in|quota|usage limit/i);
+      assert.ok(!error.usageLimit);
+      return true;
+    });
+    assert.ok(mock.closed);
+  }
+});
+
 // #784: cache writes are reported on their own, not only folded into the input.
 test('Claude usage reports cache reads and cache writes separately', async () => {
   const written = { ...success('Done'), usage: { input_tokens: 2, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 7 } };

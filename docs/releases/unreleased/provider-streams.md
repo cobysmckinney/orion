@@ -1,5 +1,6 @@
 Orion now recognizes progress while Claude Code or Codex is thinking, even
 before text appears. It keeps separate Codex messages from running together
-and changing a tool request. It also explains when a conversation is too
-long or Claude declines a request. With load balancing on, Orion temporarily
-skips a provider that starts a reply and then stalls.
+and changing a tool request. It explains when the conversation is too long,
+when Claude declines a request and when Claude runs out of room to finish
+a reply. With load balancing on, Orion temporarily skips a provider that
+starts a reply and then stalls.

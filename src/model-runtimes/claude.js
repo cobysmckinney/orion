@@ -127,6 +127,12 @@ async function claudeAttempt(input, { model, signal, onText, onReasoning, onActi
       signal?.throwIfAborted();
       if (event.parent_tool_use_id != null) continue;
       if (isReplyActivity(event)) onActivity?.();
+      // Claude Code can report a truncated reply before the final result.
+      if ((event.type === 'assistant' && event.error === 'max_output_tokens') ||
+          (event.type === 'result' && event.stop_reason === 'max_tokens')) {
+        throw Object.assign(new Error('Claude reached its output limit. The reply is incomplete. Ask for a shorter response.'),
+          { failureKind: 'output_limit' });
+      }
       if (event.type === 'assistant' && event.error) {
         // rate_limit and billing_error mean the plan's usage is used up.
         if (['rate_limit', 'billing_error'].includes(event.error)) {
