@@ -5,7 +5,7 @@ import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { launcherEnv, removeTree } from "./helpers/fixture-home.js";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -950,16 +950,26 @@ for (const [label, version, code] of [
 
 test("install.sh writes absolute paths into the edith command when given relative folders", unixOnly, (t) => {
   const directory = folder(t);
-  const stubs = join(directory, "stubs");
+  const stubs = join(directory, "node tools");
   mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 24.11.0; fi\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash
+if [[ $1 == -p ]]; then echo 24.11.0
+elif [[ $1 == */src/main.js ]]; then printf '%s\\0' "$@"
+fi
+`, { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
   const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: "./edith", EDITH_BIN_DIR: "bin" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const launcher = readFileSync(join(directory, "bin", "edith"), "utf8");
-  assert.ok(launcher.includes(`exec ${join(stubs, "node")} ${join(directory, "edith", "src", "main.js")} "$@"`), launcher);
   assert.match(result.stdout, /Orion is installed\./);
+  // Start it elsewhere without the stub on PATH. Bash resolves a linked
+  // working folder (on macOS /var is /private/var) and quotes spaces.
+  const args = ["two words", "$HOME", ""];
+  const launched = spawnSync(join(directory, "bin", "edith"), args, {
+    cwd: stubs, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+  });
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync.native(directory), "edith", "src", "main.js"), ...args, ""]);
 });
 
 for (const host of everyPowerShell()) {
