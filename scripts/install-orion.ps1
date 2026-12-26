@@ -278,38 +278,41 @@ function Restore-NodeEnvironment([hashtable]$Previous) {
 # percentage in that line becomes a progress bar. Throws when Windows will not
 # start the runtime.
 function Invoke-Node([string]$Label, [string]$Waiting, [string]$Program, [string[]]$Arguments, [string]$Directory, [switch]$Follow, [string]$Omit) {
-  $log = Join-Path $env:TEMP "orion-setup-$PID"
+  $log = Join-Path $env:TEMP "orion-setup-$(New-Guid)"
   $quoted = ($Arguments | ForEach-Object { "`"$_`"" }) -join ' '
-  # Start-Process passes this process's environment on; it is put back at once.
-  $previous = Set-NodeEnvironment
   try {
-    $process = Start-Process -FilePath $Program -ArgumentList $quoted -WorkingDirectory $Directory -NoNewWindow -PassThru `
-      -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
-  } finally { Restore-NodeEnvironment $previous }
-  # Reading the handle now keeps the exit code readable after the process ends.
-  $null = $process.Handle
-  $started = Get-Date
-  while (-not $process.HasExited) {
-    $status = $Waiting; $percent = -1
-    $last = if ($Follow -and $Style.Live) { Get-Content -LiteralPath "$log.err" -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue }
-    if ($last) {
-      $status = "$last" -replace '^(EDITH|Wingman|Orion): ', '' -replace '\.+$', ''
-      if ($Omit) { $status = $status.Replace($Omit, '') }
-      if ($status -match '(\d+)%') { $percent = [int]$Matches[1] }
+    # Start-Process passes this process's environment on; it is put back at once.
+    $previous = Set-NodeEnvironment
+    try {
+      $process = Start-Process -FilePath $Program -ArgumentList $quoted -WorkingDirectory $Directory -NoNewWindow -PassThru `
+        -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+    } finally { Restore-NodeEnvironment $previous }
+    # Reading the handle now keeps the exit code readable after the process ends.
+    $null = $process.Handle
+    $started = Get-Date
+    while (-not $process.HasExited) {
+      $status = $Waiting; $percent = -1
+      $last = if ($Follow -and $Style.Live) { Get-Content -LiteralPath "$log.err" -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue }
+      if ($last) {
+        $status = "$last" -replace '^(EDITH|Wingman|Orion): ', '' -replace '\.+$', ''
+        if ($Omit) { $status = $status.Replace($Omit, '') }
+        if ($status -match '(\d+)%') { $percent = [int]$Matches[1] }
+      }
+      Write-RunningLine $Label "$status  $([int]((Get-Date) - $started).TotalSeconds)s" $percent
+      Start-Sleep -Milliseconds 100
     }
-    Write-RunningLine $Label "$status  $([int]((Get-Date) - $started).TotalSeconds)s" $percent
-    Start-Sleep -Milliseconds 100
+    Clear-RunningLine
+    return @{
+      ExitCode = $process.ExitCode
+      # Node.js writes UTF-8; read without -Encoding, Windows PowerShell would
+      # take it for the ANSI code page.
+      Output = @(Get-Content -LiteralPath "$log.out" -Encoding UTF8 -ErrorAction SilentlyContinue)
+      Errors = @(Get-Content -LiteralPath "$log.err" -Encoding UTF8 -ErrorAction SilentlyContinue)
+    }
+  } finally {
+    # Windows can create both files before it refuses to start the runtime.
+    Remove-Item -LiteralPath "$log.out", "$log.err" -Force -ErrorAction SilentlyContinue
   }
-  Clear-RunningLine
-  $result = @{
-    ExitCode = $process.ExitCode
-    # Node.js writes UTF-8; read without -Encoding, Windows PowerShell would
-    # take it for the ANSI code page.
-    Output = @(Get-Content -LiteralPath "$log.out" -Encoding UTF8 -ErrorAction SilentlyContinue)
-    Errors = @(Get-Content -LiteralPath "$log.err" -Encoding UTF8 -ErrorAction SilentlyContinue)
-  }
-  Remove-Item -LiteralPath "$log.out", "$log.err" -Force -ErrorAction SilentlyContinue
-  return $result
 }
 
 # --- Setup --------------------------------------------------------------------
