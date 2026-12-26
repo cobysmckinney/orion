@@ -179,6 +179,9 @@ test("nightly.yml: three runs on each PowerShell edition, a verdict, and the fla
   assert.match(nightly, /schedule:\n\s+# .*\n\s+- cron: '17 8 \* \* \*'/);
   assert.match(nightly, /edition: \[powershell-7, powershell-5\.1\]\n\s+run: \[1, 2, 3\]/);
   assert.match(nightly, /scripts\/run-tests\.js @lane --report/);
+  for (const command of ["npm run test:desktop -- --review", "npm run test:a11y", "npm run test:desktop:kill"]) {
+    assert.ok(nightly.includes("run: " + command), command);
+  }
   assert.match(nightly, /node scripts\/nightly-verdict\.js --reports reports --runs 3/);
   assert.match(nightly, /--title "Flaky tests \(nightly\)" --label flaky/);
   assert.match(nightly, /\npermissions:\n {2}contents: read\n/);

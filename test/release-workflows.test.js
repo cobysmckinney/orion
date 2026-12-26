@@ -229,7 +229,7 @@ test("what publishes takes the shared release group, one at a time", () => {
     const all = jobs(workflows[name]);
     for (const [job, body] of Object.entries(all)) {
       const group = block(body, "concurrency");
-      if (list.includes(job)) assert.deepEqual(group, ["group: release", "cancel-in-progress: false"], `${name} ${job}`);
+      if (list.includes(job)) assert.deepEqual(group, ["group: release", "cancel-in-progress: false", "queue: max"], `${name} ${job}`);
       else assert.equal(group, null, `${name} ${job} does not hold the release group`);
     }
   }
@@ -286,6 +286,10 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
 
 test("release staging and both upgrade modes run without installing checkout dependencies", async t => {
   const upgrade = read("upgrade-e2e.yml");
+  for (const script of ["release-sign", "release-manifests", "release-candidate", "verify-install", "cli"]) {
+    assert.ok(upgrade.includes(`- 'scripts/${script}.js'`), `changes to ${script} run the upgrade tests`);
+  }
+  assert.ok(upgrade.includes("- 'src/windows-system.js'"));
   assert.match(upgrade, /types: \[opened, synchronize, reopened, ready_for_review\]/);
   assert.match(upgrade, /if: .* !github\.event\.pull_request\.draft/);
   assert.match(upgrade, /mode: \[per-user, per-machine\]/);

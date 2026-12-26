@@ -562,6 +562,7 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+      queue: max
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}

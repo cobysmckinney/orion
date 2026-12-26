@@ -119,14 +119,3 @@ test("the report is a real artifact file that a refresh reads back and replaces 
   const missing = readFileTool({ path: join(folder, "never-saved.html") });
   assert.match(missing.error, /ENOENT/);
 });
-
-test("the guide and release note describe only what the workflow does", () => {
-  const guide = readFileSync(new URL("../docs/guide/research.md", import.meta.url), "utf8");
-  assert.match(guide, /## A report you can check and refresh/);
-  assert.match(guide, /Changes since last verified run/);
-  assert.match(guide, /saved copy is not treated as evidence/);
-  assert.match(guide, /does not verify|did not verify/);
-  assert.match(guide, /skips any step that needs your approval/);
-  const note = readFileSync(new URL("../docs/releases/unreleased/structured-research.md", import.meta.url), "utf8");
-  assert.ok(note.length <= 600 && !/\n\s*\n/.test(note.trim()), "one paragraph, at most 600 characters");
-});

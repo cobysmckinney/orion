@@ -125,6 +125,7 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+      queue: max
     env:
       ACTION: ${{ needs.plan.outputs.action }}
       DRY_RUN: ${{ needs.plan.outputs.dry_run }}
