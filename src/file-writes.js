@@ -133,12 +133,9 @@ export function atomicWriteFile(target, content, previous = null) {
   const name = basename(target);
   const stem = Buffer.byteLength(name) <= 200 ? name : "save";
   const temporary = join(dirname(target), `.${stem}.${randomUUID()}.tmp`);
-  let fd;
-  let succeeded = false;
-  let cleanTemporary = false;
+  // Do not clean up a name that we never acquired.
+  let fd = openSync(temporary, "wx", 0o600);
   try {
-    fd = openSync(temporary, "wx", 0o600);
-    cleanTemporary = true;
     writeFileSync(fd, content, "utf8");
     if (previous) {
       if (process.platform !== "win32") {
@@ -168,16 +165,19 @@ export function atomicWriteFile(target, content, previous = null) {
     closeSync(written);
     if (previous) {
       replaceUnchangedFile(temporary, target, previous);
-      cleanTemporary = false;
-    } else {
-      installNewFile(temporary, target, content);
+      return identity; // rename consumed the temporary name
     }
-    succeeded = true;
-    return identity;
-  } finally {
+    installNewFile(temporary, target, content);
+  } catch (error) {
     // Cleanup failures must not hide the error that is already propagating.
-    if (fd !== undefined) try { closeSync(fd); } catch (err) { if (succeeded) throw err; }
-    if (cleanTemporary) try { unlinkSync(temporary); }
-    catch (err) { if (succeeded && err.code !== "ENOENT") throw err; }
+    if (fd !== undefined) try { closeSync(fd); } catch { /* original error below */ }
+    try { unlinkSync(temporary); } catch { /* original error below */ }
+    throw error;
+  }
+  try { unlinkSync(temporary); }
+  catch (error) {
+    if (error.code !== "ENOENT") {
+      throw new Error(`The file was written to ${target}. A temporary copy may remain at ${temporary}.`, { cause: error });
+    }
   }
 }

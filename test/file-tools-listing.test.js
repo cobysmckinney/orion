@@ -367,7 +367,7 @@ test("copy_path is a built-in tool that asks like move_path", () => {
   assert.throws(() => validateToolArguments("copy_path", { source: "a.txt" }), /destination/);
   assert.throws(() => validateToolArguments("copy_path", { source: "a.txt", destination: " " }), /nonempty path/);
   assert.equal(formatToolApproval({ name: "copy_path", args: { source: "template.docx", destination: "March.docx" } }), "copy_path: template.docx -> March.docx");
-  assert.equal(describeTool({ name: "copy_path", args: { source: "a", destination: "b" } }), "Copying");
+  assert.equal(describeTool({ name: "copy_path", args: { source: "a", destination: "b" } }), "Copying · a → b");
 });
 
 // --- One path vocabulary -------------------------------------------------------------

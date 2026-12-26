@@ -704,7 +704,7 @@ async function copySingleFile(source, destination, signal, cancelled = COPY_CANC
   if (!signal) return copyFile(source, destination, fsConstants.COPYFILE_EXCL);
   const staging = `${copyPrefix(destination)}${randomUUID()}.tmp`;
   await copyFile(source, staging, fsConstants.COPYFILE_EXCL);
-  let published = false;
+  let failure;
   try {
     if (signal.aborted) throw new Error(cancelled);
     try { await link(staging, destination); }
@@ -715,16 +715,15 @@ async function copySingleFile(source, destination, signal, cancelled = COPY_CANC
       if (signal.aborted) throw new Error(cancelled);
       await copyFile(staging, destination, fsConstants.COPYFILE_EXCL);
     }
-    published = true;
-  } finally {
-    try { await unlink(staging); }
-    catch (error) {
-      if (error.code !== "ENOENT") {
-        const status = published ? "The file was copied." : "The copy did not finish.";
-        throw new Error(`${status} A temporary copy may remain at ${staging}.`);
-      }
+  } catch (error) { failure = error; }
+  try { await unlink(staging); }
+  catch (error) {
+    if (error.code !== "ENOENT") {
+      const status = failure ? failure.message : "The file was copied.";
+      throw new Error(`${status} A temporary copy may remain at ${staging}.`, { cause: failure ?? error });
     }
   }
+  if (failure) throw failure;
 }
 
 // A folder is copied entry by entry without blocking other chats. Each entry

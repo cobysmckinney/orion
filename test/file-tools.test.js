@@ -1467,6 +1467,33 @@ test("a long legal file name leaves room for the temporary file used on create a
   assert.deepEqual(leftovers(directory), []);
 });
 
+test("a new file is reported as written if only the temporary name could not be removed", t => {
+  const target = join(folder("cleanup-saved"), "new.txt");
+  const restore = mockFs(t, "unlinkSync", failing("EACCES"));
+  try {
+    assert.throws(() => atomicWriteFile(target, "saved"), /file was written.*temporary.*\.tmp/i);
+  } finally { restore(); }
+  assert.equal(readFileSync(target, "utf8"), "saved");
+});
+
+test("copy cleanup reports a leftover name without hiding a conflicting destination", async t => {
+  const root = folder("cleanup-copy");
+  const source = join(root, "source.txt"), destination = join(root, "copy.txt");
+  writeFileSync(source, "original");
+  const link = t.mock.method(fs.promises, "link", async () => {
+    writeFileSync(destination, "other");
+    throw Object.assign(new Error("destination appeared"), { code: "EEXIST" });
+  });
+  const unlink = t.mock.method(fs.promises, "unlink", failing("EACCES"));
+  syncBuiltinESMExports();
+  let result;
+  try { result = await copyPathTool({ source, destination }, { signal: new AbortController().signal }); }
+  finally { link.mock.restore(); unlink.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(result.error, /destination appeared.*temporary.*\.tmp/i);
+  assert.equal(readFileSync(destination, "utf8"), "other");
+  assert.equal(readFileSync(source, "utf8"), "original");
+});
+
 test("atomicWriteFile reports the original failure, not a cleanup error", (t) => {
   const target = join(workspace, "masked.txt");
   const restoreWrite = mockFs(t, "fsyncSync", () => { throw new Error("disk full"); });
