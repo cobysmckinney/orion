@@ -16,7 +16,7 @@ delete process.env.API_KEY;
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const keys = await import("../src/key-store.js");
 const backends = await import("../src/key-backends.js");
-const { readSavedConfig, saveConfig, loadConfig } = await import("../src/config.js");
+const { readSavedConfig, saveConfig, saveConfigAsync, loadConfig } = await import("../src/config.js");
 const providers = await import("../src/providers.js");
 const { exportData, importData, importPreviewForDesktop } = await import("../src/data-transfer.js");
 const { safeConfig, buildDebugPack } = await import("../src/debug.js");
@@ -147,6 +147,23 @@ test("without copies, a migrated key leaves the file and is read back from the s
   assert.equal(readSavedConfig().SEARCH_API_KEY, undefined);
   assert.equal(backend.secrets.has("config:SEARCH_API_KEY"), false);
 });
+
+for (const storage of ["file only", "compatibility copy"]) {
+  test(`an address-only change cannot associate an existing key with another provider (${storage})`, async () => {
+    if (storage === "compatibility copy") useStore();
+    readSavedConfig();
+    const changed = { API_URL: "https://elsewhere.example/v1" };
+    const before = configText();
+    assert.throws(() => saveConfig(changed), /address changed/);
+    await assert.rejects(saveConfigAsync(changed), /address changed/);
+    assert.equal(configText(), before);
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    await saveConfigAsync({ API_URL: "https://GATEWAY.example:443/v1/" });
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    saveConfig({ ...changed, API_KEY: "replacement-fixture" });
+    assert.equal(readSavedConfig().API_KEY, "replacement-fixture");
+  });
+}
 
 test("a migrated config key is used only for the address it was saved for", () => {
   useStore({ keepPlainCopies: false });

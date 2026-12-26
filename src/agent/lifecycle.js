@@ -6,7 +6,7 @@ import { makeSessionId, pruneRecoverySessions } from "../sessions.js";
 import { discardStagedAttachments } from "../attachments.js";
 import { CONFIG_PATH, TOOLS_DIR } from "../constants.js";
 import { botKnowledge } from "../bot-knowledge.js";
-import { loadConfig, readSavedConfig, normalizeToolMode } from "../config.js";
+import { configuredApiKey, loadConfig, readSavedConfig, normalizeToolMode } from "../config.js";
 import { interactiveSetup } from "./setup.js";
 import { disposeFeatureStates, resetFeatureStates, settleFeatureStates } from "../features/index.js";
 
@@ -99,7 +99,7 @@ export function installLifecycle(ctx) {
     const saved = readSavedConfig();
     const configured = (key) => process.env[key]?.trim() || saved[key];
     const kind = runtimeKind(configured('MODEL_RUNTIME') || 'api');
-    if (!configured('MODEL') || (kind === 'api' && (!configured('API_KEY') || !configured('API_URL')))) {
+    if (!configured('MODEL') || (kind === 'api' && (!configuredApiKey(saved) || !configured('API_URL')))) {
       await interactiveSetup(ui);
     } else {
       await loadConfig(ui);

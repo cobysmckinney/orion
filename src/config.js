@@ -137,6 +137,7 @@ const secretName = (key) => `config:${key}`;
 // API_KEY belongs to the address it was saved for; the search key's owner is
 // recorded separately (SEARCH_KEY_PROVIDER, src/search-key.js).
 const secretBinding = (key, config) => (key === "API_KEY" ? String(config.API_URL ?? "") : null);
+const ADDRESS_CHANGED = "The configured address changed. Enter the API key for the selected service.";
 
 // The saved configuration with its keys: a key found in the file is moved to
 // the protected store on this first read, and a key held only there is read
@@ -218,6 +219,14 @@ function configChange(config) {
 
   // A key the protected store took leaves the file (every line of it).
   return (text) => {
+    // A compatibility copy in this file would otherwise follow a new
+    // address. Check the actual contents under the lock before replacing it.
+    if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY")) {
+      const current = parseConfig(text, CONFIG_PATH);
+      if (current.API_KEY && current.API_URL && !sameAddress(current.API_URL, config.API_URL)) {
+        throw new Error(ADDRESS_CHANGED);
+      }
+    }
     const written = new Set();
     const lines = configLines(text).flatMap((line) => {
       const key = configLineKey(line);
@@ -351,6 +360,16 @@ export async function promptConfigValue(ui, key, label, { secret = false, askOpt
   }
 }
 
+// An explicit key belongs to this process. A key from the settings file
+// stays with its saved address even when the environment overrides API_URL.
+export function configuredApiKey(saved, env = process.env) {
+  const supplied = env.API_KEY?.trim();
+  if (supplied) return supplied;
+  const address = env.API_URL?.trim();
+  if (address && saved.API_URL && !sameAddress(saved.API_URL, address)) return "";
+  return saved.API_KEY ?? "";
+}
+
 export async function loadConfig(ui) {
   const saved = readSavedConfig();
   const config = {};
@@ -358,9 +377,8 @@ export async function loadConfig(ui) {
 
   const kind = runtimeKind(process.env.MODEL_RUNTIME || saved.MODEL_RUNTIME || 'api');
   config.MODEL_RUNTIME = kind;
-  if (kind === "api" && !process.env.API_KEY?.trim() && saved.API_KEY && saved.API_URL && process.env.API_URL &&
-      !sameAddress(saved.API_URL, process.env.API_URL) && [saved.API_URL, process.env.API_URL].some(url => isEnvisionAddress(url) || palantirDialect(url))) {
-    throw new Error("The configured address changed. Enter the API key for the selected service.");
+  if (kind === "api" && saved.API_KEY && !configuredApiKey(saved)) {
+    throw new Error(ADDRESS_CHANGED);
   }
   const prompts = kind !== 'api' ? { MODEL: 'Model' } : {
     API_KEY: `API key (masked here; ${keySavedNote()})`,

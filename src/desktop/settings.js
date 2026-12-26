@@ -1,4 +1,4 @@
-import { normalizeConfigValue, normalizeModelId, readTunables } from '../config.js';
+import { configuredApiKey, normalizeConfigValue, normalizeModelId, readTunables } from '../config.js';
 import { SETTINGS, readSettings, validateSettingText } from '../settings-registry.js';
 import { searchKeyConfigured } from '../search-key.js';
 import { configWarningList } from './config-warnings.js';
@@ -34,7 +34,7 @@ export function desktopSettingsSnapshot(saved, env) {
     apiUrl: env.API_URL || saved.API_URL || '',
     model: env.MODEL || saved.MODEL || '',
     toolMode: env.TOOL_MODE || saved.TOOL_MODE || 'bridge',
-    keyConfigured: Boolean(env.API_KEY || saved.API_KEY),
+    keyConfigured: Boolean(configuredApiKey(saved, env)),
     // For the provider in use only: a key entered for another one does not count.
     searchKeyConfigured: searchKeyConfigured(saved),
     searchUrl: saved.SEARCH_URL || '',
