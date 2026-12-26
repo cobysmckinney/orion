@@ -46,6 +46,7 @@ function mailbox() {
     if (box.fail) return Response.json({ error: { message: 'Mailbox unavailable' } }, { status: box.fail });
     if (pathname.endsWith('/me')) return Response.json({ mail: 'alias@example.org', userPrincipalName: account.username });
     if (pathname.endsWith('/sentitems')) return Response.json({ id: 'sent' });
+    if (box.page) return Response.json(box.page(searchParams));
     const page = searchParams.get('$skiptoken');
     const filtering = searchParams.get('$filter')?.startsWith('conversationId');
     if (page && box.failPage) return Response.json({}, { status: 500 });
@@ -113,6 +114,45 @@ test('the picker binds one opaque selection to a mailbox and a short time window
   assert.deepEqual(await box.picker.threads(), { needsSignIn: true, rows: [] });
   assert.deepEqual(readJobs(), []);
   assert.equal(box.reads.length, 1);
+});
+
+test('the picker follows short pages for up to 50 messages, counting drafts and duplicate conversations', async () => {
+  const box = mailbox();
+  const next = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=a%2Bb%3D';
+  const second = Array.from({ length: 50 }, (_, index) => mail('id' + index, box.start,
+    { conversationId: 'thread' + index, subject: 'Subject ' + index }));
+  box.page = query => query.has('$skiptoken') ? { value: second, '@odata.nextLink': next }
+    : { value: [mail('draft', box.start, { isDraft: true }), ...box.messages, mail('duplicate', box.start)], '@odata.nextLink': next };
+  const { rows } = await box.picker.threads();
+  assert.equal(rows.length, 48);
+  assert.equal(rows[0].title, subject);
+  assert.equal(rows.at(-1).title, 'Subject 46');
+  assert.equal(box.reads.length, 2);
+  assert.equal(box.reads[1].searchParams.get('$skiptoken'), 'a+b=');
+  assert.equal(box.reads[1].searchParams.has('$top'), false);
+});
+
+test('Outlook stops on a repeated page and never follows an unrelated continuation', async () => {
+  for (const [link, reads] of [
+    ['https://graph.microsoft.com/v1.0/me/messages?$skiptoken=loop', 2],
+    ['https://graph.microsoft.com/v1.0/me/contacts?$skiptoken=x', 1],
+    ['https://elsewhere.example/v1.0/me/messages?$skiptoken=x', 1],
+  ]) {
+    const box = mailbox();
+    box.page = () => ({ value: [], '@odata.nextLink': link });
+    await assert.rejects(box.picker.threads(), /whole Outlook thread/);
+    assert.equal(box.reads.length, reads);
+  }
+});
+
+test('a malformed Outlook continuation cannot turn a partial check into a no-reply report', async () => {
+  const box = mailbox();
+  const job = await box.create({ mode: 'deadline' });
+  box.page = () => ({ value: box.messages, '@odata.nextLink': { invalid: true } });
+  const result = await box.check(job.id, 62);
+  assert.equal(result.outcome, 'Partial');
+  assert.doesNotMatch(result.reply, /No incoming|reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Check failed');
 });
 
 test('ten unchanged checks make no reports, a new incoming reply alerts once across restarts', async () => {

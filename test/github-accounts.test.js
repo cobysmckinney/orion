@@ -93,6 +93,34 @@ test("reading accounts falls back to text and reports a missing gh", async () =>
   assert.equal((await readAccounts({ status: installed, run: current })).accounts.length, 3);
 });
 
+test("a failed account check keeps the structured results and never invents an account from a token source", async () => {
+  const calls = [];
+  const result = await readAccounts({ status: installed, run: async (_file, args) => {
+    calls.push(args);
+    return { code: 1, stdout: args.includes("--json") ? STATUS_JSON : "", stderr: "" };
+  } });
+  assert.deepEqual(result.accounts, parseStatusJson(STATUS_JSON));
+  assert.equal(calls.length, 1);
+  const plain = parseStatusText("✓ Logged in to github.com account octocat (keyring)\n" +
+    "X Failed to log in to github.com using token from GH_TOKEN\n- Active account: true");
+  assert.deepEqual(plain.map(account => [account.login, account.active]), [["octocat", false]]);
+});
+
+test("a GitHub status read already underway waits for a concurrent sign-out", async () => {
+  const firstRead = Promise.withResolvers();
+  let reads = 0;
+  const github = createGitHubAccounts({ status: installed, run: async (_file, args) => {
+    if (args[1] === "status") return ++reads === 1 ? firstRead.promise : { code: 0, stdout: '{"hosts":{}}' };
+    return { code: 0 };
+  } });
+  const pending = github.view();
+  const changed = github.signOut("github.com", "octocat");
+  firstRead.resolve({ code: 0, stdout: STATUS_JSON });
+  assert.deepEqual((await changed).accounts, []);
+  assert.deepEqual((await pending).accounts, []);
+  assert.equal(reads, 2);
+});
+
 test("switching and signing out go to gh with checked names only", async () => {
   const calls = [];
   const run = async (path, args) => { calls.push(args); return { code: 0, stdout: STATUS_JSON, stderr: "" }; };
@@ -162,6 +190,39 @@ test("an older account status cannot displace the result of a web sign-in", asyn
   assert.equal((await delayed).accounts.length, 3);
 });
 
+test("a GitHub status read cannot finish idle before a sign-in's new accounts arrive", async () => {
+  const previous = Promise.withResolvers(), latest = Promise.withResolvers();
+  const child = new EventEmitter();
+  let reads = 0;
+  const accounts = createGitHubAccounts({ status: installed, launch: () => child,
+    run: async () => ++reads === 1 ? previous.promise : latest.promise });
+  const delayed = accounts.view();
+  accounts.signIn();
+  child.emit("close", 0);
+  previous.resolve({ code: 0, stdout: '{"hosts":{}}' });
+  await new Promise(resolve => setImmediate(resolve));
+  latest.resolve({ code: 0, stdout: STATUS_JSON });
+  const result = await delayed;
+  assert.equal(result.phase, "idle");
+  assert.equal(result.accounts.length, 3);
+  assert.equal(reads, 2);
+});
+
+test("an error from a finished GitHub sign-in cannot overwrite the current attempt", async () => {
+  const first = new EventEmitter();
+  const next = Object.assign(new EventEmitter(), { kill() {} });
+  const children = [first, next];
+  const accounts = createGitHubAccounts({ status: installed, launch: () => children.shift(),
+    run: async () => ({ code: 0, stdout: STATUS_JSON }) });
+  accounts.signIn();
+  first.emit("close", 0);
+  accounts.signIn();
+  try {
+    first.emit("error", new Error("earlier attempt"));
+    assert.equal((await accounts.view()).error, "");
+  } finally { accounts.dispose(); }
+});
+
 test("an invalid account is never truncated into a different account", () => {
   const account = { host: "github.com", login: "a".repeat(40), state: "success" };
   assert.deepEqual(parseStatusJson(JSON.stringify({ hosts: { "github.com": [account] } })), []);
@@ -212,6 +273,36 @@ test("closing Orion stops a pending GitHub sign-in without starting another proc
   accounts.dispose();
   accounts.dispose();
   assert.deepEqual({ kills, checks }, { kills: 1, checks: 0 });
+});
+
+test("closing Orion stops a pending GitHub status check before a fallback or account change", async () => {
+  const first = Promise.withResolvers();
+  const calls = [];
+  const accounts = createGitHubAccounts({ status: installed, run: async (_file, args, options) => {
+    calls.push({ args, signal: options?.signal });
+    return calls.length === 1 ? first.promise : { code: 0, stdout: STATUS_JSON };
+  } });
+  const change = accounts.signOut("github.com", "octocat").catch(error => error);
+  accounts.dispose();
+  first.resolve({ code: 1, stdout: "", stderr: "unknown flag: --json" });
+  await change;
+  assert.equal(calls[0].signal?.aborted, true);
+  assert.equal(calls.length, 1);
+});
+
+test("cancelling a GitHub CLI command preserves the reason and skips a pre-cancelled launch", async () => {
+  const controller = new AbortController();
+  const stopped = new Error("Stopped");
+  let calls = 0;
+  const run = (_file, _args, options, done) => {
+    calls++;
+    controller.abort(stopped);
+    done(Object.assign(new Error("aborted"), { code: "ABORT_ERR" }));
+  };
+  const invoke = () => runGh(GH, ["auth", "status"], { run, signal: controller.signal });
+  await assert.rejects(invoke(), error => error === stopped);
+  await assert.rejects(invoke(), error => error === stopped);
+  assert.equal(calls, 1);
 });
 
 test("the Accounts page orders and words GitHub accounts", () => {

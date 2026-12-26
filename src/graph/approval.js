@@ -290,9 +290,11 @@ function itemDigest(data) {
   return createHash("sha256").update(json).digest("hex");
 }
 
-async function describeTarget(segments, { lookup, targets }, limits = FULL_PREVIEW) {
+async function describeTarget({ segments, version }, { lookup, targets }, limits = FULL_PREVIEW) {
   const item = actedOnItem(segments);
   if (!item || typeof lookup !== "function") return { lines: [], data: null };
+  // Keep the request's API version for both the review and the later recheck.
+  if (version === "beta") item.path = `/beta${item.path}`;
   const spec = LOOKUPS[item.kind];
   const draftSend = item.kind === "messages" && segmentName(segments.at(-1)) === "send";
   const review = { item, draftSend, digest: null };
@@ -333,13 +335,13 @@ export async function graphTargetsCurrent(targets, lookup) {
 
 // One request of a $batch: its own line, and for a request that always asks,
 // why, what it carries and the item it acts on.
-async function describeBatchRequest(request, index, review) {
+async function describeBatchRequest(request, index, review, version) {
   const args = { method: request.method, path: request.url, body: request.body };
   const { effect, reasons } = classifyGraphRequest(args, { nested: true });
   const lines = [`Request ${index + 1}: ${normalizeMethod(request.method)} ${clip(request.url, 200)}`];
   if (effect !== "outward") return lines;
-  const { segments } = parseGraphPath(request.url, { relativeOnly: true });
-  const target = await describeTarget(segments, review, BATCH_PREVIEW);
+  const path = parseGraphPath(request.url, { relativeOnly: true, version });
+  const target = await describeTarget(path, review, BATCH_PREVIEW);
   const detail = [...describeBody(args, BATCH_PREVIEW), ...target.lines];
   return [...lines, ...reasons.map((reason) => `  Always asks: ${reason}`), ...detail.map((line) => `  ${line}`)];
 }
@@ -395,15 +397,16 @@ export function graphEffect(args = {}, { target = null } = {}) {
   }
   const names = segments.map(segmentName);
   const where = areaOf(names);
-  const action = names.findLast((name) => MAIL_ACTIONS[name] || MEETING_ANSWERS[name] || SHARING[name] || name === "cancel" || name === "permanentdelete");
-  if (MAIL_ACTIONS[action]) {
+  // Actions are terminal POSTs. A folder or item ID can have the same name.
+  const action = method === "POST" ? names.at(-1) : "";
+  if (Object.hasOwn(MAIL_ACTIONS, action)) {
     const count = recipientCount(args.body) || (action === "send" ? recipientCount(target) : 0);
     return { kind: "send_mail", what: `${MAIL_ACTIONS[action]}${count ? ` to ${count} ${count === 1 ? "person" : "people"}` : ""}`, where,
       ...(count ? { count } : {}), ...SENT };
   }
-  if (MEETING_ANSWERS[action]) return { kind: "answer_meeting", what: MEETING_ANSWERS[action], where, undo: "Cannot be undone: the organizer is told", undoable: "no" };
+  if (Object.hasOwn(MEETING_ANSWERS, action)) return { kind: "answer_meeting", what: MEETING_ANSWERS[action], where, undo: "Cannot be undone: the organizer is told", undoable: "no" };
   if (action === "cancel") return { kind: "change_account", what: "Cancel a meeting and tell its attendees", where, ...SENT };
-  if (SHARING[action]) return { kind: "share", what: SHARING[action], where, undo: "Partly: access can be removed, but people may already have been told", undoable: "unknown" };
+  if (Object.hasOwn(SHARING, action)) return { kind: "share", what: SHARING[action], where, undo: "Partly: access can be removed, but people may already have been told", undoable: "unknown" };
   if (action === "permanentdelete") return { kind: "delete_item", what: "Delete an item permanently", where, undo: "Cannot be undone", undoable: "no" };
   if (method === "DELETE") return { kind: "delete_item", what: "Delete an item", where, undo: "Often recoverable from Deleted Items or the recycle bin", undoable: "unknown" };
   return { kind: "change_account", what: method === "POST" ? "Add an item" : "Change an item", where, undo: "Not known: check the request below", undoable: "unknown" };
@@ -432,12 +435,12 @@ async function graphApprovalText(args, review) {
   if (args.query && typeof args.query === "object" && Object.keys(args.query).length) lines.push(`Query: ${clip(JSON.stringify(args.query), 300)}`);
   if (isGraphBatch(segments)) {
     // The same checked list the policy judged: a batch with any other name in it never gets this far.
-    const requests = await Promise.all(batchRequests(args.body).map((request, index) => describeBatchRequest(request, index, review)));
+    const requests = await Promise.all(batchRequests(args.body).map((request, index) => describeBatchRequest(request, index, review, version)));
     lines.push("", ...requests.flat());
     return { approval_text: lines.join("\n"), target: null };
   }
   const body = describeBody(args);
-  const target = effect === "outward" ? await describeTarget(segments, review) : { lines: [], data: null };
+  const target = effect === "outward" ? await describeTarget({ segments, version }, review) : { lines: [], data: null };
   if (body.length || target.lines.length) lines.push("", ...body, ...target.lines);
   return { approval_text: lines.join("\n"), target: target.data };
 }

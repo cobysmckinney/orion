@@ -46,6 +46,7 @@ export function createGraphSession({
   let renewedAt = 0;        // when this process last got a token from Microsoft
   let loadedVersion = -1;   // the store version `record` matches
   let unreadVersion = -1;   // the store version that could not be read (`problem` says why)
+  let unsavedSignIn = false; // a failed interactive save left this account in memory only
   let problem = "";         // why the saved sign-in stopped working
   let syncing = null;
   let renewing = null;
@@ -79,6 +80,7 @@ export function createGraphSession({
       // A sign-in made here while the store was being read is newer than what was read.
       if (record !== held) return;
       record = loaded;
+      unsavedSignIn = false;
       problem = failure;
       access = null;
       renewedAt = 0;
@@ -97,7 +99,7 @@ export function createGraphSession({
   function save(target, { renewal = false, signal } = {}) {
     const run = saving.then(async () => {
       signal?.throwIfAborted();
-      if ((renewal && record !== target) || !store.persistent) return;
+      if ((renewal && (record !== target || unsavedSignIn)) || !store.persistent) return;
       writing = true;
       try {
         const written = await store.save(target, renewal ? { over: loadedVersion } : { signal });
@@ -112,7 +114,11 @@ export function createGraphSession({
     const version = store.persistent && !writing ? store.version() : loadedVersion;
     const stale = version !== loadedVersion && version !== unreadVersion;
     const account = stale ? store.readAccount() : accountSummary(record);
-    return { signedIn: Boolean(account) && !(problem && !stale), account, problem: stale ? "" : problem, persistent: store.persistent, ...(store.description ? { storage: store.description } : {}), signingIn: Boolean(signInController), renewedAt: stale ? 0 : renewedAt };
+    const temporary = !stale && unsavedSignIn;
+    const storage = temporary ? "kept in memory until Orion closes (the sign-in could not be saved)" : store.description;
+    return { signedIn: Boolean(account) && !(problem && !stale), account, problem: stale ? "" : problem,
+      persistent: store.persistent && !temporary, ...(storage ? { storage } : {}),
+      signingIn: Boolean(signInController), renewedAt: stale ? 0 : renewedAt };
   }
 
   // Both US Government clouds share one sign-in host, so signing in
@@ -172,10 +178,14 @@ export function createGraphSession({
     if (!stillCurrent(current)) return;
     access = { token: tokens.accessToken, expiresAt: tokens.expiresAt };
     renewedAt = now();
-    // Microsoft replaces the refresh token on use; keep the newest one.
-    if (tokens.refreshToken && tokens.refreshToken !== current.refresh_token) {
-      const granted = grantedPermissions(tokens.scope);
-      record = { ...current, refresh_token: tokens.refreshToken, permissions: granted.length ? granted : current.permissions };
+    // The grants belong to the new access token, even if Microsoft did not
+    // rotate the refresh token. An omitted scope leaves the prior grant intact.
+    const granted = grantedPermissions(tokens.scope);
+    const refreshToken = tokens.refreshToken || current.refresh_token;
+    const changed = granted.length > 0 && (granted.length !== current.permissions?.length ||
+      granted.some((name, index) => name !== current.permissions[index]));
+    if (refreshToken !== current.refresh_token || changed) {
+      record = { ...current, refresh_token: refreshToken, permissions: granted.length ? granted : current.permissions };
       save(record, { renewal: true }).catch(() => { /* the older refresh token on disk still works */ });
     }
   }
@@ -242,7 +252,15 @@ export function createGraphSession({
     const username = record?.account?.username;
     if (!username || !permissions.length || grantedOnly || record.cloud !== cloud.name) return null;
     if (String(tenant ?? "").trim() && normalizeTenant(tenant, cloud) !== record.tenant.toLowerCase()) return null;
-    return { tenant: record.tenant, loginHint: username, permissions: grantedPermissions(record.scope) };
+    return { tenant: record.tenant, loginHint: username, objectId: record.account.object_id, permissions: grantedPermissions(record.scope) };
+  }
+
+  // A login hint does not guarantee which account finished the sign-in.
+  // A request for extra permissions must not switch every bot to a new user.
+  function matchesExistingAccount(adding, account) {
+    if (account?.tenant_id && adding.tenant.toLowerCase() !== account.tenant_id.toLowerCase()) return false;
+    if (adding.objectId && account?.object_id) return adding.objectId === account.object_id;
+    return adding.loginHint.toLowerCase() === account?.username?.toLowerCase();
   }
 
   // A sign-in just made in the wrong one of two clouds that share a sign-in
@@ -268,12 +286,15 @@ export function createGraphSession({
     const state = createState();
     const listener = await listen({ state, signal });
     try {
+      signal.throwIfAborted();
       const url = authorizeUrl({ ...request, redirectUri: listener.redirectUri, state, challenge: pkce.challenge });
       // Longer addresses are cut short by some system URL handlers.
       if (url.length > MAX_SIGN_IN_URL_CHARS) {
         throw new GraphAuthError("That is too many permissions for one sign-in. Ask for fewer extra scopes, or use granted_only.", { code: "too_many_scopes" });
       }
-      if (!(await openBrowser(url))) {
+      const opened = await openBrowser(url);
+      signal.throwIfAborted();
+      if (!opened) {
         throw new GraphAuthError("Orion could not open a browser on this computer. Sign in with method \"device_code\" instead.", { code: "no_browser" });
       }
       announce({ method: "browser" });
@@ -309,6 +330,10 @@ export function createGraphSession({
       if (!signedIn.refreshToken) {
         throw new GraphAuthError("Microsoft signed you in but issued no refresh token, so Orion cannot keep the sign-in. Nothing was saved.", { code: "no_refresh_token" });
       }
+      if (adding && !matchesExistingAccount(adding, signedIn.account)) {
+        throw new GraphAuthError("Microsoft did not confirm the current account. Nothing was saved. Use the same account to add permissions, or sign out first to switch accounts.",
+          { code: "account_mismatch" });
+      }
       const tenantId = signedIn.account?.tenant_id || request.tenant;
       const { tokens, cloud: used, scope } = await inTenantsCloudAtSignIn(signedIn, { ...request, tenant: tenantId }, signal);
       // Discovery or the token exchange can finish even after cancellation.
@@ -326,7 +351,7 @@ export function createGraphSession({
       try { await save(next, { signal }); }
       catch (error) {
         signal.throwIfAborted();
-        saveError = error.message;
+        saveError = error?.message || "The sign-in could not be saved.";
         loadedVersion = before;
       }
       signInController.signal.throwIfAborted();
@@ -335,6 +360,7 @@ export function createGraphSession({
       // even while a request against the previous account is finishing.
       renewing = null;
       record = next;
+      unsavedSignIn = Boolean(saveError);
       access = { token: tokens.accessToken, expiresAt: tokens.expiresAt };
       renewedAt = now();
       problem = "";
@@ -356,6 +382,7 @@ export function createGraphSession({
     const { account } = status();
     renewing = null;
     record = null;
+    unsavedSignIn = false;
     access = null;
     renewedAt = 0;
     problem = "";
