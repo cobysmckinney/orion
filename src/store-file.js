@@ -110,12 +110,22 @@ function lockAbandoned(lock, now) {
   return !processAlive(owner?.pid, owner?.started);
 }
 
-// Removes an abandoned lock, unless another process replaced it meanwhile.
-// True when the lock is gone.
+// Two contenders could both check the same dead writer, then the later
+// unlink would delete the winner's new lock. Only recovery takes a second
+// lock, on the lock file itself. It follows the same crash recovery rules.
 function removeAbandonedLock(lockPath, lock) {
-  if (readLockFile(lockPath)?.text !== lock.text) return false;
-  try { unlinkSync(lockPath); return true; }
-  catch (error) { return error.code === "ENOENT"; }
+  try {
+    return withStoreLock(lockPath, () => {
+      const current = readLockFile(lockPath);
+      // A new writer may still be filling a file that was empty before.
+      if (current?.text !== lock.text || current.modified !== lock.modified) return false;
+      try { unlinkSync(lockPath); return true; }
+      catch (error) { return error.code === "ENOENT"; }
+    }, { waitMs: 0 });
+  } catch (error) {
+    if (error.code === "ELOCKED") return false;
+    throw error;
+  }
 }
 
 // Null when this process now holds the lock, otherwise why it does not.

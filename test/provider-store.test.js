@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { threadId } from "node:worker_threads";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { root: fixture } = fixtureHome("provider-store");
 
@@ -172,6 +172,68 @@ test("a worker sharing this process's PID and start time still owns its own lock
   writeFileSync(`${target}.lock`, lock);
   assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
   assert.equal(readFileSync(`${target}.lock`, "utf8"), lock);
+});
+
+test("only one process can remove a crashed writer's lock", t => {
+  const target = join(CONFIG_DIR, "takeover.json");
+  const lock = `${target}.lock`;
+  writeFileSync(lock, JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+  // Pause the first process after its final check, just before unlink.
+  // A second process must not acquire a lock that the first can then delete.
+  let contender;
+  const unlink = fs.unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === lock && !contender) {
+        const code = `
+          import { withStoreLock } from ${JSON.stringify(source("store-file.js"))};
+          try { withStoreLock(process.argv[1], () => console.log("entered"), { waitMs: 0 }); }
+          catch (error) { console.log(error.code); }`;
+        const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+        contender = spawnSync(process.execPath, [`--import=${guard}`, "--input-type=module", "-e", code, target],
+          { encoding: "utf8", timeout: 10_000 });
+      }
+      return unlink(file);
+    });
+    assert.equal(withStoreLock(target, () => "entered", { waitMs: 0 }), "entered");
+  } finally { restore(); }
+  assert.equal(contender.status, 0, contender.stderr);
+  assert.equal(contender.stdout.trim(), "ELOCKED");
+  assert.deepEqual(leftovers(), []);
+});
+
+test("recovery leaves a newly created empty lock alone even if the old one was empty", t => {
+  const target = join(CONFIG_DIR, "empty.json");
+  const lock = `${target}.lock`;
+  writeFileSync(lock, "");
+  fs.utimesSync(lock, new Date(1), new Date(1));
+  const stat = fs.statSync;
+  const { spy, restore } = spyOnFs(t, "statSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      const result = stat(file, ...args);
+      if (file === lock && !replaced) {
+        replaced = true;
+        rmSync(lock);
+        writeFileSync(lock, "", { flag: "wx" });
+      }
+      return result;
+    });
+    assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(lock, "utf8"), "");
+});
+
+test("a crash during recovery does not permanently block the next save", async () => {
+  const target = join(CONFIG_DIR, "retry-recovery.json");
+  for (const file of [`${target}.lock`, `${target}.lock.lock`]) {
+    writeFileSync(file, JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+  }
+  assert.equal(await withStoreLockAsync(target, () => "saved", { waitMs: 0 }), "saved");
+  assert.deepEqual(leftovers(), []);
 });
 
 test("the store lock is released after a failure, taken over from a process that exited, and respected while its holder runs", async () => {
