@@ -121,12 +121,88 @@ test("a saved key with no saved address is not offered to an environment endpoin
   assert.equal(desktopSettingsSnapshot({ API_KEY: "orphan-fixture" }, process.env).keyConfigured, false);
 });
 
+test("setup lets the user explicitly replace an unbound key with an address and its own key", async () => {
+  writeFileSync(CONFIG_PATH, "API_KEY=orphan-fixture\nMODEL=fixture\nTOOL_MODE=native\n");
+  const ui = recordingUi({ ask: async (_, secret) => secret ? "replacement-fixture" : alternate });
+  await interactiveSetup(ui);
+  const text = readFileSync(CONFIG_PATH, "utf8");
+  assert.ok(text.includes("API_URL=" + alternate));
+  assert.match(text, /^API_KEY=replacement-fixture$/m);
+  assert.doesNotMatch(text, /orphan-fixture/);
+  assert.ok(ui.events.some(([type, , message]) => type === "message" && /needs its own API key/.test(message)));
+  assert.doesNotMatch(JSON.stringify(ui.events), /differs from the configured|orphan-fixture|replacement-fixture/);
+});
+
 test("setup with a different provider in the environment leaves the saved provider intact", async () => {
   const before = savedProvider();
   Object.assign(process.env, { API_URL: alternate, API_KEY: "alternate-fixture", MODEL: "other" });
   const config = await interactiveSetup({ ask: async () => "", activity() {}, message() {} });
   assert.equal(config.API_URL, alternate);
   assert.equal(config.API_KEY, "alternate-fixture");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+});
+
+test("setup can choose a model for an environment provider beside a saved key with no address", async t => {
+  const before = "API_KEY=orphan-fixture\n";
+  writeFileSync(CONFIG_PATH, before);
+  Object.assign(process.env, { API_URL: alternate, API_KEY: "alternate-fixture", TOOL_MODE: "native" });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push([String(url), new Headers(request.headers).get("authorization")]);
+    return Response.json({ data: [{ id: "chosen" }] });
+  });
+  const ui = recordingUi({ ask: async () => "", pickModel: async models => models[0] });
+  const active = await interactiveSetup(ui);
+  assert.deepEqual(requests, [[alternate + "/models", "Bearer alternate-fixture"]]);
+  assert.equal(active.MODEL, "chosen");
+  assert.equal(active.API_KEY, "alternate-fixture");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+  assert.ok(ui.events.some(([type, text]) => type === "activity" && /this session/.test(text)));
+  assert.doesNotMatch(JSON.stringify(ui.events), /orphan-fixture|alternate-fixture/);
+});
+
+test("environment setup leaves a new provider saved during the address prompt intact", async () => {
+  Object.assign(process.env, { API_URL: alternate, API_KEY: "alternate-fixture", MODEL: "other", TOOL_MODE: "native" });
+  const before = "API_URL=https://new.invalid/v1\nMODEL=new\n";
+  const ui = recordingUi({ ask: async () => { writeFileSync(CONFIG_PATH, before); return ""; } });
+  const active = await interactiveSetup(ui);
+  assert.equal(active.API_URL, alternate);
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+});
+
+for (const initial of ["empty", "configured"]) {
+  test(`a new connection entered in setup leaves a concurrent provider change intact (${initial})`, async () => {
+    if (initial === "configured") savedProvider();
+    Object.assign(process.env, { MODEL: "fixture", TOOL_MODE: "native" });
+    const concurrent = "API_URL=https://concurrent.invalid/v1\nAPI_KEY=concurrent-fixture\n";
+    const ui = recordingUi({ ask: async (_, secret) => {
+      if (!secret) return alternate;
+      writeFileSync(CONFIG_PATH, concurrent);
+      return "typed-fixture";
+    } });
+    const active = await interactiveSetup(ui);
+    assert.equal(active.API_URL, alternate);
+    assert.equal(active.API_KEY, "typed-fixture");
+    assert.equal(readFileSync(CONFIG_PATH, "utf8"), concurrent);
+    assert.ok(ui.events.some(([type, text]) => type === "activity" && /this session/.test(text)));
+  });
+}
+
+test("setup reusing a saved key does not write it back over a newer one", async () => {
+  const updated = savedProvider().replace(original.API_KEY, "updated-fixture");
+  const ui = recordingUi({ ask: async () => { writeFileSync(CONFIG_PATH, updated); return ""; } });
+  await interactiveSetup(ui);
+  const text = readFileSync(CONFIG_PATH, "utf8");
+  assert.match(text, /^API_KEY=updated-fixture$/m);
+  assert.doesNotMatch(text, /original-fixture/);
+});
+
+test("a model entered for a temporary provider leaves the saved provider alone", async () => {
+  const before = "API_URL=https://new.invalid/v1\nAPI_KEY=other-fixture\n";
+  writeFileSync(CONFIG_PATH, before);
+  Object.assign(process.env, { API_URL: alternate, API_KEY: "alternate-fixture" });
+  const active = await loadConfig(recordingUi({ ask: async () => "temporary-model" }));
+  assert.equal(active.MODEL, "temporary-model");
   assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
 });
 

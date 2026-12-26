@@ -16,7 +16,7 @@ delete process.env.API_KEY;
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const keys = await import("../src/key-store.js");
 const backends = await import("../src/key-backends.js");
-const { readSavedConfig, saveConfig, saveConfigAsync, loadConfig } = await import("../src/config.js");
+const { readSavedConfig, saveConfig, saveConfigAsync, saveApiSetup, loadConfig } = await import("../src/config.js");
 const providers = await import("../src/providers.js");
 const { exportData, importData, importPreviewForDesktop } = await import("../src/data-transfer.js");
 const { safeConfig, buildDebugPack } = await import("../src/debug.js");
@@ -166,6 +166,19 @@ for (const storage of ["file only", "compatibility copy"]) {
 }
 
 for (const keepPlainCopies of [true, false]) {
+  test(`setup leaves a saved key without an address alone (plain copy ${keepPlainCopies})`, () => {
+    const backend = useStore({ keepPlainCopies });
+    writeFileSync(CONFIG_PATH, "API_KEY=orphan-fixture\n");
+    const saved = readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const address = "https://other.invalid/v1";
+    assert.equal(saveApiSetup({ API_URL: address, MODEL: "temporary" }, saved, address), false);
+    assert.equal(configText(), before);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "orphan-fixture");
+  });
+
   test(`a key for another session address never reaches the protected store (plain copy ${keepPlainCopies})`, async () => {
     const backend = useStore({ keepPlainCopies });
     readSavedConfig();

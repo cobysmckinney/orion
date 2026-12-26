@@ -215,7 +215,7 @@ export function installSettings(ctx) {
 
     publishMeta();
     ui.activity(saved ? `${key} updated in ${CONFIG_PATH}`
-      : "API key updated for this session. The saved provider has a different address and is unchanged.");
+      : "API key updated for this session. Saved settings are unchanged.");
     settingsChanged();
     return normalized;
   }

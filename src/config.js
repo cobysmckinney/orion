@@ -196,7 +196,8 @@ function configLineKey(line) {
 // saving settings at once both keep their change; it is replaced atomically
 // (a same-directory temporary file, flushed, then renamed) and always ends up
 // owner-only (0600). Pass forApiUrl when entering a key for an existing
-// address. Returns false without saving if the address on file differs.
+// address, or setupFrom when replacing the connection shown at setup.
+// Returns false without saving when the condition no longer holds.
 export function saveConfig(config, options) {
   return configStore.update(configChange(config, options)) !== undefined;
 }
@@ -208,8 +209,9 @@ export async function saveConfigAsync(config, options) {
 }
 
 // Snapshot the request before waiting for the file lock.
-function configChange(input, { forApiUrl } = {}) {
+function configChange(input, { forApiUrl, setupFrom } = {}) {
   const config = { ...input };
+  const { API_URL: previousUrl, API_KEY: previousKey } = setupFrom ?? {};
   for (const [key, value] of Object.entries(config)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\r\n\0]/.test(String(value))) {
       throw new Error(`Configuration ${key} must be a single-line KEY=value entry.`);
@@ -220,6 +222,7 @@ function configChange(input, { forApiUrl } = {}) {
     // Check both directions under the lock, before touching either copy of
     // the key. The file may have changed while a prompt or a lock was open.
     const current = parseConfig(text, CONFIG_PATH);
+    if (setupFrom && (current.API_URL !== previousUrl || (current.API_KEY && current.API_KEY !== previousKey))) return undefined;
     if (forApiUrl !== undefined && !sameAddress(current.API_URL, forApiUrl)) return undefined;
     if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY") &&
         current.API_KEY && !sameAddress(current.API_URL, config.API_URL)) throw new Error(ADDRESS_CHANGED);
@@ -368,6 +371,15 @@ export function configuredApiKey(saved, env = process.env) {
   return saved.API_KEY ?? "";
 }
 
+// Only an address and key entered together replace a provider. Other
+// answers belong to the active address. An environment key can also start
+// a first connection, provided nobody saved an address or key meanwhile.
+export function saveApiSetup(entered, saved, apiUrl) {
+  const replacing = Boolean(entered.API_URL && entered.API_KEY);
+  const firstSetup = !saved.API_URL && !saved.API_KEY && !entered.API_KEY;
+  return saveConfig(entered, replacing || firstSetup ? { setupFrom: saved } : { forApiUrl: apiUrl });
+}
+
 export async function loadConfig(ui) {
   const saved = readSavedConfig();
   const config = {};
@@ -410,10 +422,9 @@ export async function loadConfig(ui) {
   );
 
   if (Object.keys(entered).length) {
-    const keyForCurrentAddress = entered.API_KEY && !entered.API_URL;
-    const written = saveConfig(entered, keyForCurrentAddress ? { forApiUrl: config.API_URL } : undefined);
+    const written = kind === "api" ? saveApiSetup(entered, saved, config.API_URL) : saveConfig(entered);
     ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
-      : "Using this connection for this session. The saved provider has a different address.");
+      : "Using this connection for this session. Saved settings are unchanged.");
   }
 
   Object.assign(process.env, config);

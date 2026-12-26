@@ -68,6 +68,19 @@ test("a Settings key for the same endpoint is saved without reformatting its add
   assert.equal(process.env.API_KEY, "typed-fixture");
 });
 
+test("a session-only Settings notice is accurate even when no address was ever saved", async t => {
+  const before = "LEARNING=off\n";
+  config("", before);
+  const { agent, ui } = await agentWith(async () => final(), [], settingsUi(["api_key"], "typed-fixture"));
+  t.after(() => agent.quit());
+  await agent.submit("/settings");
+  assert.equal(process.env.API_KEY, "typed-fixture");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+  const activity = ui.events.find(([event, text]) => event === "activity" && /this session/.test(text));
+  assert.ok(activity);
+  assert.doesNotMatch(activity[1], /different address|typed-fixture/);
+});
+
 test("a different provider saved while the Settings key prompt is open keeps its key", async t => {
   const changed = "API_URL=https://fixture.invalid/other\nAPI_KEY=other-fixture\nMODEL=other\n";
   const ui = settingsUi(["api_key"], "");

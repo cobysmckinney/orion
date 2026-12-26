@@ -3,7 +3,7 @@
 import { isEnvisionAddress, checkEnvisionToken, envisionModel } from "../envision.js";
 import { runtimeKind } from "../model-runtimes/common.js";
 import { CONFIG_PATH } from "../constants.js";
-import { configuredApiKey, readSavedConfig, saveConfig, normalizeToolMode, normalizeConfigValue, promptConfigValue } from "../config.js";
+import { configuredApiKey, readSavedConfig, saveApiSetup, saveConfig, normalizeToolMode, normalizeConfigValue, promptConfigValue } from "../config.js";
 import { fetchAvailableModels } from "../api.js";
 import { sameEndpoint } from "../providers.js";
 import { checkProvider } from "../provider-check.js";
@@ -142,9 +142,8 @@ async function setupApiRuntime(ui, saved, { check }) {
   const keyKept = !configuredUrl || sameEndpoint(configuredUrl, config.API_URL);
   const existingKey = keyKept ? configuredApiKey(saved) : "";
   if (!existingKey && (process.env.API_KEY?.trim() || saved.API_KEY)) {
-    ui.message("SETUP", "This address differs from the configured one, so it needs its own API key. The configured key is not sent to it.");
+    ui.message("SETUP", "This address needs its own API key. Orion won’t send the existing key to it.");
   }
-  const environmentKey = keyKept ? process.env.API_KEY?.trim() || "" : "";
   const keyless = preset?.keyless === true;
   if (preset?.dialect) ui.message("SETUP", preset.keyHint);
   config.API_KEY = existingKey || await promptConfigValue(ui, "API_KEY",
@@ -177,15 +176,14 @@ async function setupApiRuntime(ui, saved, { check }) {
   const configuredMode = process.env.TOOL_MODE?.trim() || saved.TOOL_MODE;
   config.TOOL_MODE = await chooseToolMode(ui, config, !keyKept && palantirDialect(config.API_URL) ? "" : configuredMode, check);
 
-  // Commit the connection together, only after all prompts succeed. An
-  // environment-only provider must not rebind a saved key to its address.
+  // Never write back a key we didn't ask for. It may have come from the
+  // environment, or another process may have replaced it during setup.
   checkConnection();
   const { API_KEY: _key, ...persisted } = config;
-  const temporary = environmentKey && saved.API_URL && !sameEndpoint(saved.API_URL, config.API_URL);
-  if (!temporary) saveConfig(environmentKey ? persisted : config);
+  const written = saveApiSetup(existingKey ? persisted : config, saved, config.API_URL);
   Object.assign(process.env, config);
-  ui.activity(temporary ? "Using the provider from the environment for this session. Saved settings are unchanged."
-    : `Configuration saved to ${CONFIG_PATH}`);
+  ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
+    : "Using this connection for this session. Saved settings are unchanged.");
   return config;
 }
 
