@@ -114,6 +114,38 @@ test('a cron slot inside a DST spring-forward gap fires at the first valid minut
   assert.equal(schedule.nextRunAfter('30 2 * * *', local(2026, 10, 1, 0, 0)), local(2026, 10, 1, 2, 30));
 });
 
+test('a leap-day cron crosses the eight-year gap around a non-leap century', () => {
+  const after = local(2096, 1, 29, 12);
+  assert.equal(schedule.nextRunAfter('0 12 29 feb *', after), local(2104, 1, 29, 12));
+  assert.equal(schedule.nextRunAfter('0 12 30 feb *', after), null);
+});
+
+test('a gap ending at midnight uses the skipped day for weekly and monthly runs', t => {
+  const zone = process.env.TZ;
+  t.after(() => { process.env.TZ = zone; });
+  process.env.TZ = 'America/Nuuk';
+  // Saturday ends at 22:59. Starting late on Friday must not skip its
+  // valid hours either, even though Saturday has no 23:15.
+  const after = local(2024, 2, 29, 23, 15);
+  assert.equal(schedule.nextRunAfter('0 12 * * sat', after), local(2024, 2, 30, 12));
+  const midnight = local(2024, 2, 31, 0);
+  assert.equal(schedule.nextRunAfter('30 23 * * sat', after), midnight);
+  assert.equal(schedule.nextRunAfter('30 23 30 mar *', after), midnight);
+  assert.equal(schedule.nextRunAfter('30 23 * * sun', after), local(2024, 2, 31, 23, 30));
+  assert.equal(schedule.nextRunAfter('30 23 * * sat', midnight), local(2024, 3, 6, 23, 30));
+});
+
+test('a gap crossing an hour boundary keeps the valid minutes after the jump', t => {
+  const zone = process.env.TZ;
+  t.after(() => { process.env.TZ = zone; });
+  process.env.TZ = 'Pacific/Chatham';
+  // 02:44 is followed by 03:45, skipping 03:00 but leaving 03:50.
+  const after = local(2024, 8, 29, 0);
+  assert.equal(schedule.nextRunAfter('0 3 * * *', after), local(2024, 8, 29, 3, 45));
+  assert.equal(schedule.nextRunAfter('50 3 * * *', after), local(2024, 8, 29, 3, 50));
+  assert.equal(schedule.nextRunAfter('0 * * * *', local(2024, 8, 29, 2, 30)), local(2024, 8, 29, 4));
+});
+
 test('one-off times must exist on the local clock and keep the written year', () => {
   for (const spec of ['at 2026-03-08 02:30', 'at 0099-12-01 09:00', 'at 2026-02-29 08:00']) {
     assert.throws(() => schedule.parseSchedule(spec), /Invalid date/, spec);

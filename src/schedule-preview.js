@@ -12,9 +12,7 @@ export const NETWORK_WAIT_MINUTES = 15;
 // How many upcoming times the editor shows.
 export const PREVIEW_RUNS = 3;
 
-const HOUR_MS = 3_600_000;
 const offsetAt = (time) => new Date(time).getTimezoneOffset();
-const wallClock = (time) => { const date = new Date(time); return date.getHours() * 60 + date.getMinutes(); };
 
 // What a clock change does to the run at `at`, after the run (or now) at
 // `previous`, or null when none applies:
@@ -30,7 +28,13 @@ export function clockChangeAt(schedule, at, previous) {
   if (schedule.kind === "cron" && !schedule.hour.any &&
       (!schedule.hour.values.has(date.getHours()) || !schedule.minute.values.has(date.getMinutes()))) return "skipped";
   const fixedHour = schedule.kind === "once" || (schedule.kind === "cron" && !schedule.hour.any);
-  if (fixedHour && wallClock(at + HOUR_MS) === wallClock(at) && offsetAt(at + HOUR_MS) !== offsetAt(at)) return "repeated";
+  if (fixedHour) {
+    // The clock can go back by less than an hour. A second pass exists
+    // only if the offset has already changed at that exact later instant.
+    const laterOffset = offsetAt(at + 86_400_000);
+    const rollback = laterOffset - date.getTimezoneOffset();
+    if (rollback > 0 && offsetAt(at + rollback * 60_000) === laterOffset) return "repeated";
+  }
   if (offsetAt(previous) === offsetAt(at)) return null;
   return schedule.kind === "interval" ? "shifted" : "changed";
 }
