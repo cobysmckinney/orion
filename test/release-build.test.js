@@ -16,8 +16,9 @@ import { DEFAULT_CONTENT_URL, DEFAULT_RELEASES_URL, readEnvelope, updateSources 
 import { channelManifest } from "../src/update/updater.js";
 import { downloadBuffer } from "../src/update/transport.js";
 import * as installer from "../site/public/install.mjs";
-import { assertSigned, depsAssetName, depsTag, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
+import { assertSigned, depsAssetName, depsTag, keptBetaVersions, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
 import { checksums, datedManifest, readReleaseKey, signReleaseFolder, signUnsigned } from "../scripts/release-sign.js";
+import { keepManifest } from "../scripts/release-manifests.js";
 import { bridgeTest, candidateRoutes, checkActive, LIVE_BRIDGE_BASE, serveCandidate } from "../scripts/release-candidate.js";
 import { compareAssets, discardRelease, draftRelease, plannedAssets, publishRelease, readChecksums, releaseBody } from "../scripts/release-github.js";
 
@@ -235,6 +236,36 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   // A published release never changes; a published deps release holding the same file is reused.
   github.releases.get("nightly-20261212").draft = false;
   assert.throws(() => draftRelease({ release, deps, target, title: "x", bodyFile: body, gh: github.gh, log: quiet }), /nightly-20261212 is already published/);
+});
+
+test("one kept manifest that cannot be used does not free the other betas' build numbers", (t) => {
+  const { unsigned } = signedRelease(t);
+  const history = temporaryFolder("orion-kept-betas-", t);
+  const keep = (version, now) => keepManifest(history, "beta",
+    signUnsigned({ ...unsigned, manifest: { ...unsigned.manifest, version } }, keys.privateKey, { now, publicKeys }).formatTwo, "publish", now);
+  const damaged = keep("27.2.0-beta.20261211", Date.parse("2026-12-11T12:00:00Z"));
+  keep("27.2.0-beta.20261212", Date.parse("2026-12-12T12:00:00Z"));
+  keep("27.2.0-beta.20261212.2", Date.parse("2026-12-12T18:00:00Z"));
+  writeFileSync(damaged, "{}\n");
+  assert.deepEqual(keptBetaVersions(history, undefined, publicKeys), ["27.2.0-beta.20261212", "27.2.0-beta.20261212.2"]);
+  assert.deepEqual(keptBetaVersions(join(history, "missing")), []);
+});
+
+test("a draft an earlier run left for the tag is replaced; a dependencies draft keeps its archives", (t) => {
+  const { release, deps } = signedRelease(t);
+  const body = join(release, "..", "body.md");
+  writeFileSync(body, "notes\n");
+  const stale = (tag) => ({ id: 1, tag, draft: true, prerelease: true, assets: [{ name: "old.zip", size: 1, digest: null }] });
+  const github = fakeGitHub(new Map(["nightly-20261212", "deps-ffffffffffff-r4"].map((tag) => [tag, stale(tag)])));
+  const target = "c".repeat(40);
+  draftRelease({ release, deps, target, title: "New title", bodyFile: body, gh: github.gh, log: quiet });
+  const creates = github.calls.filter((args) => args[1] === "create");
+  assert.deepEqual(creates.map((args) => args[2]), ["nightly-20261212"]);
+  assert.ok(creates[0].includes(target) && creates[0].includes("New title"), "the draft names this run's commit and title");
+  assert.deepEqual(github.calls.filter((args) => args[1] === "delete"), [["release", "delete", "nightly-20261212", "--repo", "cobysmckinney/orion", "--yes"]]);
+  const names = (tag) => github.releases.get(tag).assets.map((asset) => asset.name);
+  assert.ok(!names("nightly-20261212").includes("old.zip"));
+  assert.ok(names("deps-ffffffffffff-r4").includes("old.zip") && names("deps-ffffffffffff-r4").length === 2);
 });
 
 test("a dry run's drafts are deleted, a published release is not; publish makes the deps release public first", (t) => {

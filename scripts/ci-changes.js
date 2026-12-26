@@ -1,6 +1,8 @@
 // Which CI suites a pull request runs (#803), from the files it changes:
-//   linux       tests and builds, except for Markdown-only changes which
-//               check the manual and release notes without npm ci;
+//   linux       tests and builds, except for changes to the documentation's
+//               Markdown alone, which check the manual and release notes
+//               without npm ci. Markdown the app, the tests or the evals
+//               read (skills, PROTOCOL.md, fixtures) runs them;
 //   windows     the Windows job (tests on the desktop runtime's Node and the
 //               desktop smoke tests): any change but documentation, designs
 //               and the website's pages;
@@ -26,6 +28,9 @@ export const FULL_LABEL = "windows-full";
 // Changes no Windows test can see: Markdown, the docs and designs, and the
 // website's pages (its installers are tested on Windows).
 const WINDOWS_IRRELEVANT = [/\.md$/i, /^docs\//, /^design\//, /^site\/(?!public\/install\.)/];
+
+// Markdown that is an input of the app, its tests or its evals, not documentation.
+const MARKDOWN_INPUT = /^(?:src|test|eval|vendor)\//;
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const lanePattern = new RegExp(`^test/(?:${POWERSHELL_LANE.map(escape).join("|")})$`);
@@ -55,7 +60,7 @@ export function classifyChanges(files, labels = []) {
   if (!paths.length) return { linux: true, windows: true, powershell: true };
   const powershell = paths.some((path) => POWERSHELL_RELEVANT.some((pattern) => pattern.test(path)));
   const windows = powershell || paths.some((path) => !WINDOWS_IRRELEVANT.some((pattern) => pattern.test(path)));
-  const linux = windows || paths.some((path) => !path.endsWith(".md"));
+  const linux = windows || paths.some((path) => !path.endsWith(".md") || MARKDOWN_INPUT.test(path));
   return { linux, windows, powershell };
 }
 

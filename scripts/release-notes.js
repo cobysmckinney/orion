@@ -126,8 +126,15 @@ export function stableNotes(version, git, limit) {
   return manifestNotes(text, path, limit);
 }
 
-// Commit subjects people who use Orion do not need to read.
-export const isInternalSubject = (subject) => /^(test|tests|ci)\s*:/i.test(subject) || /^(merge|release)\b/i.test(subject);
+// Commit subjects people who use Orion do not need to read: tests, CI, merges
+// and Orion's own releases ("Release 27.1.0", "Release scripts: ..."). A change
+// that releases something else ("Release the microphone ...") is for them.
+const INTERNAL_SUBJECTS = [
+  /^(?:tests?|ci)\s*:/i,
+  /^merge\b/i,
+  /^release(?:-|\s*:|\s+(?:v?\d+\.\d|(?:notes?|scripts?|state|plan|assets|workflows?)\b|[\w-]+\s*:))/i,
+];
+export const isInternalSubject = (subject) => INTERNAL_SUBJECTS.some((pattern) => pattern.test(subject));
 
 // A beta's notes: the fragments first, then the subjects people would read,
 // cut to limit with "…and N more". One entry is given as it is.

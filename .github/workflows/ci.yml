@@ -20,8 +20,8 @@ name: CI
 #   pull request. Every night the nightly (nightly.yml) runs the whole Windows
 #   suite on next three times, on both PowerShell editions, and a green
 #   nightly starts the nightly beta (release.yml).
-# - Draft pull requests are skipped. For Markdown-only changes, Linux
-#   checks the manual and release notes so required jobs can still report.
+# - Draft pull requests are skipped. For documentation-only Markdown changes,
+#   Linux checks the manual and release notes so required jobs can still report.
 # - The Windows job waits for the Linux job, so a failing change does not
 #   also start Windows.
 on:

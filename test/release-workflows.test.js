@@ -236,7 +236,10 @@ test("what publishes takes the shared release group, one at a time", () => {
   // release.yml waits for Pages in live-check: holding "release" for the
   // whole run would wait for itself.
   assert.match(workflows["release.yml"], /\nconcurrency:\n {2}group: release-build\n {2}cancel-in-progress: false\n/);
-  for (const name of ["release-manage.yml", "pages.yml"]) assert.doesNotMatch(workflows[name], /\nconcurrency:/);
+  assert.doesNotMatch(workflows["release-manage.yml"], /\nconcurrency:/);
+  // Pages reads release-state and deploys it as one: an older run never
+  // deploys after a newer one, and a dry run never replaces a live one.
+  assert.match(workflows["pages.yml"], /\nconcurrency:\n {2}group: pages-\$\{\{ \(inputs\.dry_run \|\| \(github\.ref != 'refs\/heads\/next' && github\.ref != 'refs\/heads\/master'\)\) && 'dry-run' \|\| 'live' \}\}\n {2}cancel-in-progress: false\n/);
 });
 
 test("release.yml: nightly beta from next, stable from master by hand, and the steps the plan lists", () => {
@@ -277,6 +280,7 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   const steps = ["release-github.js publish", "release-github.js check", "release-state.js publish", "git push origin HEAD:release-state"].map((needle) => all.publish.indexOf(needle));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   assert.ok(!steps.includes(-1));
+  assert.match(all.publish, /git diff --cached --quiet \|\| git commit -m "Publish \$TAG to \$CHANNEL"\n/, "a re-run after the push goes on");
   assert.match(all["deploy-site"], /gh workflow run pages\.yml --repo "\$REPO" --ref next -f dry_run=false/);
 });
 

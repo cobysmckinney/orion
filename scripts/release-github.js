@@ -6,8 +6,10 @@
 //        --title <title> --body-file <file> [--repo <owner/name>]
 //     uploads the assets SHA256SUMS lists to a draft release, and a new
 //     dependencies archive to the draft deps-<fingerprint:12>-<recipe> release; then
-//     checks GitHub holds each one with the right size and SHA-256. A
-//     published release of the tag stops it: published releases never change.
+//     checks GitHub holds each one with the right size and SHA-256. A draft
+//     of the tag that an earlier run left is replaced: its commit, title,
+//     notes and assets are that run's. A published release of the tag stops
+//     it: published releases never change.
 //   node scripts/release-github.js publish --release <folder> [--repo <owner/name>]
 //     publishes the deps release (when it is a draft), then the release:
 //     stable as Latest, beta as a pre-release. A release a run already
@@ -103,13 +105,21 @@ export function draftRelease({ release, deps = null, target, title, bodyFile, re
   const { unsigned, assets } = plannedAssets(release, deps);
   if (!/^[0-9a-f]{40}$/.test(target ?? "")) throw new Error("--target must be the full commit.");
   for (const [tag, list] of byTag(assets)) {
-    const existing = findRelease(tag, { repo, gh });
+    let existing = findRelease(tag, { repo, gh });
     const isDeps = tag !== unsigned.tag;
     if (existing && !existing.draft) {
       // A published deps release is reused when it already holds these files.
       const problems = compareAssets(list, existing);
       if (isDeps && !problems.length) { log(`${tag} is published and holds ${list.length} matching assets.`); continue; }
       throw new Error(`${tag} is already published, and published releases never change: ${problems.join("; ") || "pick another tag"}.`);
+    }
+    // Publishing would tag the commit an old draft names, not this one. A
+    // dependencies draft is kept: its archives are named by their content,
+    // and an earlier run may still be finished with its own.
+    if (existing && !isDeps) {
+      gh(["release", "delete", tag, "--repo", repo, "--yes"]);
+      log(`Deleted the draft ${tag} that an earlier run left.`);
+      existing = null;
     }
     if (!existing) {
       const kind = isDeps || unsigned.channel === "beta" ? ["--prerelease"] : [];

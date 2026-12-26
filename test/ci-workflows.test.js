@@ -24,12 +24,19 @@ test("Markdown alone checks the manual and release notes without installing depe
   assert.doesNotMatch(ci, /paths(?:-ignore)?:/);
   assert.match(ci, /if: steps\.classify\.outputs\.linux == 'false'\n\s+run: npm run docs:check/);
   const scripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
-  assert.match(scripts["docs:check"], /--test test\/docs\.test\.js && node scripts\/release-notes\.js check/);
+  assert.match(scripts["docs:check"], /--test test\/docs\.test\.js test\/deployment\.test\.js test\/bridge-names\.test\.js && node scripts\/release-notes\.js check/);
   const heavySteps = ci.split(/\n      - /).filter((step) => /run: npm (?:ci|test|run build)|git diff --quiet/.test(step));
   assert.equal(heavySteps.length, 4);
   for (const step of heavySteps) {
     assert.match(step, /if: steps\.classify\.outputs\.linux != 'false'/);
   }
+});
+
+test("Markdown the app, the tests or the evals read runs the suite", () => {
+  for (const path of ["src/skills/browser-research.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
+    assert.deepEqual(classifyChanges([path]), { linux: true, windows: false, powershell: false }, path);
+  }
+  assert.equal(classifyChanges(["docs/deploying.md", "AGENTS.md", "site/README.md"]).linux, false);
 });
 
 test("a documentation-only pull request runs nothing on Windows", () => {
@@ -136,7 +143,10 @@ test("the nightly beta waits for a green scheduled nightly of the last day, and 
   assert.match(nightlyGate({ workflow_runs: [{ ...run, created_at: "2026-12-10T08:17:00Z" }] }, now).reason, /older than 24 hours/);
   assert.match(nightlyGate({ workflow_runs: [{ ...run, head_sha: "next" }] }, now).reason, /no commit/);
   assert.equal(nightlyGate({ workflow_runs: [] }, now).green, false);
-  assert.equal(nightlyGate(null, now).green, false);
+  assert.match(nightlyGate({ workflow_runs: [] }, now).reason, /no scheduled nightly/);
+  for (const answer of [null, { message: "Not Found" }]) {
+    assert.deepEqual(nightlyGate(answer, now), { green: false, sha: "", reason: "GitHub did not return the list of nightly runs" });
+  }
 });
 
 test("ci.yml: Windows runs on the desktop runtime's Node, and only what the Linux job asks for", () => {
