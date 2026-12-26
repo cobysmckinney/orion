@@ -222,26 +222,48 @@ function itemJson(item) {
   }
   if (chars <= MAX_PAGE_CHARS) return JSON.stringify(item);
 
-  const prefix = `{"sheet":${JSON.stringify(item.sheet)},"row":${item.row},"cells":{`;
-  const part = index => {
-    const [column, value] = cells[index];
-    return (index ? ',' : prefix) + JSON.stringify(column) + ':' + JSON.stringify(value) + (index === cells.length - 1 ? '}}' : '');
-  };
-  let length = 0;
-  const ends = cells.map((_, index) => length += part(index).length);
-  const slice = (from, to) => {
-    let text = '';
-    for (let index = 0; index < ends.length; index++) {
-      if (ends[index] <= from) continue;
-      const start = ends[index - 1] ?? 0;
-      if (start >= to) break;
-      text += part(index).slice(Math.max(0, from - start), to - start);
-    }
-    return text;
-  };
-  const json = { length, slice };
+  const parts = indexRow(item, cells);
+  const json = { length: parts.at(-1).end, slice: (from, to) => rowSlice(parts, from, to) };
   wideRows.set(item, json);
   return json;
+}
+
+// Measure escaped text once per distinct string. Keep each cell's position
+// and its original value without retaining a second, escaped copy.
+function indexRow(item, cells) {
+  const prefix = `{"sheet":${JSON.stringify(item.sheet)},"row":${item.row},"cells":{`;
+  const lengths = new Map();
+  let end = 0;
+  return cells.map(([column, value], index) => {
+    const label = (index ? ',' : prefix) + JSON.stringify(column) + ':';
+    const suffix = index === cells.length - 1 ? '}}' : '';
+    let size = lengths.get(value);
+    if (size === undefined) {
+      size = JSON.stringify(value).length;
+      if (typeof value === 'string') lengths.set(value, size);
+    }
+    end += label.length + size + suffix.length;
+    return { label, value, suffix, end };
+  });
+}
+
+function rowSlice(parts, from, to) {
+  // Find the first overlapping cell without rescanning every earlier page.
+  let low = 0, high = parts.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (parts[middle].end <= from) low = middle + 1;
+    else high = middle;
+  }
+  let text = '';
+  let start = parts[low - 1]?.end ?? 0;
+  for (let index = low; index < parts.length && start < to; index++) {
+    const { label, value, suffix, end } = parts[index];
+    const part = label + JSON.stringify(value) + suffix;
+    text += part.slice(Math.max(0, from - start), to - start);
+    start = end;
+  }
+  return text;
 }
 // Whole items from `start` while they fit one page, at most `count` of them.
 function wholeItems(data, start, count) {
