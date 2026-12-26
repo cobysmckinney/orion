@@ -292,7 +292,7 @@ test("a batch_link on a call that only looks is refused before it runs", () => {
 
 test("the source changing after interpretation refuses a link: nothing is dispatched", () => {
   const setup = proposedLedger("drift");
-  const { states, revision, context, source } = setup;
+  const { states, revision, source } = setup;
   writeFileSync(source, "ticket,subject\nt1,Printer jam\nt2,VPN\nt3,Mail\n");
   const refused = linkedCall(setup, { name: "graph_request", args: { method: "POST", path: "/me/messages/1/move", batch_link: JSON.stringify({ revision, row_id: "t1" }) } }, "task-drift:1", "submitted");
   assert.equal(refused.refused.blocked_by_batch, true);

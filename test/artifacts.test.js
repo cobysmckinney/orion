@@ -577,7 +577,7 @@ test("stacked charts keep negative values below zero and the axis covers the ful
     const [[x1, y1, w1, h1], [x2, y2, w2, h2], [x3, y3, w3, h3]] = bars;
     const near = (a, b) => assert.ok(Math.abs(a - b) < 0.01, a + " near " + b);
     assert.ok(bars.every(([, , width, height]) => width > 0 && height > 0));
-    if (horizontal) { near(x1 + w1, x2); near(x3 + w3, x1); near(w3, 2 * w1); }
+    if (horizontal) { near(x1 + w1, x2); near(x3 + w3, x1); near(w2, 2 * w1 / 3); near(w3, 2 * w1); }
     else { near(y2 + h2, y1); near(y1 + h1, y3); near(h3, 2 * h1); }
     assert.match(svg, />-10<\/text>/);
   }

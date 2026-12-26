@@ -1027,7 +1027,7 @@ const withArchives = (latest) => ({ ...latest, source: { url: "https://github.co
 test("where the update task is on, a newer release goes into its inbox and the task installs it, with no administrator prompt", async (t) => {
   const elevations = [], views = [];
   const stand = taskStandIn();
-  const { root, latest, staged, controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+  const { root, latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
     progressIntervalMs: 0, onChange: (view) => views.push(view),
     downloads: { download: async () => Buffer.from("signed envelope") },
     // The check reads the channel's release envelope through downloads.download.
@@ -1087,7 +1087,7 @@ test("closing while filling the update inbox never starts the task and cleans up
 
 test("when Windows does not start the task, or its run fails, Install update is offered", async (t) => {
   const stand = taskStandIn({ startError: "ERROR: Access is denied." });
-  const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
   await controller.checkNow();
   await taskSettled(controller);
   let view = controller.view();
@@ -1110,7 +1110,7 @@ test("a run of the task already going is followed, then the task is started once
   const stand = taskStandIn({ runs: ({ startedAt, attempt }) => (attempt === 1
     ? [{ state: "running", startedAt: earlier, step: "Unpacking" }, { state: "done", result: "up-to-date", startedAt: earlier, finishedAt: new Date().toISOString() }]
     : [{ state: "running", startedAt }, { state: "done", result: "updated", startedAt }]) });
-  const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
   await controller.checkNow();
   await taskSettled(controller);
   assert.equal(stand.calls.start, 2);
@@ -1122,7 +1122,7 @@ test("until the task is on, Install update; Turn on automatic updates runs updat
   const elevations = [];
   let answer = { approved: false, exitCode: null };
   const stand = taskStandIn({ query: { exists: false } });
-  const { root, controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
+  const { root, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
     elevate: async (options) => { elevations.push(options); return answer; } });
   await controller.checkNow();
   await taskSettled(controller);

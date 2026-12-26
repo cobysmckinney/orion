@@ -93,7 +93,7 @@ test("CLAUDE_PATH is read under either name", () => {
   for (const { env, expect } of spellings("CLAUDE_PATH", "C:\\new\\claude.exe", "C:\\old\\claude.exe")) assert.equal(claudeCodeStatus({ platform: "win32", env, home: "C:\\none", exists: () => true }).path, expect);
 });
 
-test("CODEX_PATH is read under either name", async (t) => {
+test("CODEX_PATH is read under either name", async () => {
   const { createCodexClient } = await import("../src/model-runtimes/codex.js");
   for (const { env, expect } of spellings("CODEX_PATH", "C:\\new\\codex.exe", "C:\\old\\codex.exe")) {
     const saved = Object.fromEntries(envNames("CODEX_PATH").map(name => [name, process.env[name]]));

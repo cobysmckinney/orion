@@ -52,7 +52,7 @@ export function isFragmentPath(path) {
 export function parseFragment(name, content) {
   const fail = (why) => { throw new Error(`${FRAGMENTS_DIRECTORY}/${name}: ${why}`); };
   if (!FRAGMENT_NAME.test(name)) fail("name it <slug>.md, with lowercase letters, digits and hyphens");
-  const lines = String(content).replace(/^﻿/, "").split(/\r?\n/).map((line) => line.trim());
+  const lines = String(content).replace(/^\uFEFF/, "").split(/\r?\n/).map((line) => line.trim());
   while (lines.length && !lines.at(-1)) lines.pop();
   while (lines.length && !lines[0]) lines.shift();
   if (!lines.length) fail("it is empty: write a short paragraph for people who use Orion");
@@ -99,7 +99,7 @@ export function assembleNotes(version, fragments, existing = null) {
 }
 
 // A notes file's text with LF line ends and no byte-order mark.
-const normalized = (fileText) => String(fileText).replace(/^﻿/, "").replace(/\r\n/g, "\n");
+const normalized = (fileText) => String(fileText).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 
 // A stable manifest's notes: the file without its title line. Installed
 // copies refuse a manifest whose notes are longer than limit.

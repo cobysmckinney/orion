@@ -106,7 +106,7 @@ export function powerShellJsonScript(body, { params = {}, directory }) {
 }
 
 function readOptional(path) {
-  try { return readFileSync(path, "utf8").replace(/^﻿/, ""); } catch { return null; }
+  try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); } catch { return null; }
 }
 
 // The same body run on a remote computer with Invoke-Command. The remote side
