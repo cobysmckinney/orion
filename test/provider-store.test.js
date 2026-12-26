@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs, { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
+import { threadId } from "node:worker_threads";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
@@ -164,6 +165,15 @@ test("a nested save cannot reclaim the lock of a writer that is still running", 
   assert.deepEqual(leftovers(), []);
 });
 
+test("a worker sharing this process's PID and start time still owns its own lock", async () => {
+  const { PROCESS_STARTED_AT } = await import("../src/process-owner.js");
+  const target = join(CONFIG_DIR, "worker.json");
+  const lock = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, threadId: threadId + 1, token: "worker" });
+  writeFileSync(`${target}.lock`, lock);
+  assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
+  assert.equal(readFileSync(`${target}.lock`, "utf8"), lock);
+});
+
 test("the store lock is released after a failure, taken over from a process that exited, and respected while its holder runs", async () => {
   const target = join(CONFIG_DIR, "locked.json");
   assert.throws(() => withStoreLock(target, () => { throw new Error("fixture failure"); }), /fixture failure/);
@@ -204,6 +214,23 @@ test("replaceStoreFile writes private files and replaces the old content whole",
   assert.equal(readFileSync(target, "utf8"), "two\n");
   if (process.platform !== "win32") assert.equal(fs.statSync(target).mode & 0o777, 0o600);
   assert.deepEqual(leftovers(), []);
+});
+
+test("a failed exclusive open never removes another writer's temporary file", (t) => {
+  const target = join(CONFIG_DIR, "collision.json");
+  const open = fs.openSync;
+  let occupied;
+  const mock = t.mock.method(fs, "openSync", (path, flags, ...args) => {
+    if (flags === "wx" && path.endsWith(".tmp")) {
+      occupied = path;
+      writeFileSync(path, "another writer");
+    }
+    return open(path, flags, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => replaceStoreFile(target, "our update"), { code: "EEXIST" }); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(readFileSync(occupied, "utf8"), "another writer");
 });
 
 test("replaceStoreFile flushes the new content to disk before it renames it into place (#506)", () => {

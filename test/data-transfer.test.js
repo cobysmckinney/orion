@@ -311,6 +311,82 @@ test("an export that shrinks during copying rolls back even in a terminal import
   assert.equal(readFileSync(local, "utf8"), "my memory");
 });
 
+test("an old export without byte counts still cannot shrink between inspection and import", (t) => {
+  const source = fresh("older-export"), home = fresh("older-target");
+  write(join(dataDir({ home: source }), "config"), "MODEL=from-export\n");
+  const { folder, manifest } = exportData(fresh("older-copy"), { home: source });
+  delete manifest.categories[0].bytes;
+  writeFileSync(join(folder, MANIFEST_NAME), JSON.stringify(manifest));
+  const local = join(dataDir({ home }), "config");
+  write(local, "MODEL=current\n");
+  beforeImportCopy(t, to => {
+    if (to === local) writeFileSync(join(folder, DATA_FOLDER, "config"), "");
+  });
+  assert.throws(() => importData(folder, { home, replace: true }), /incomplete|changed/);
+  assert.equal(readFileSync(local, "utf8"), "MODEL=current\n");
+});
+
+test("a same-size replacement cannot bypass validation of the settings being imported", (t) => {
+  const source = fresh("checked-source"), home = fresh("checked-home");
+  write(join(dataDir({ home: source }), "config"), "MODEL=checked\n");
+  const { folder } = exportData(fresh("checked-export"), { home: source });
+  const local = join(dataDir({ home }), "config"), exported = join(folder, DATA_FOLDER, "config");
+  write(local, "MODEL=local\n");
+  beforeImportCopy(t, to => {
+    if (to !== local) return;
+    writeFileSync(exported + ".new", "!".repeat(fs.statSync(exported).size));
+    fs.renameSync(exported + ".new", exported);
+  });
+  assert.throws(() => importData(folder, { home, replace: true }), /changed|incomplete/);
+  assert.equal(readFileSync(local, "utf8"), "MODEL=local\n");
+});
+
+for (const replacing of [true, false]) {
+  test(`rollback cannot mistake a replacement made at close for the file it copied (${replacing ? "existing" : "new"} profile)`, (t) => {
+    const source = fresh("changed-copy"), home = fresh("changed-target");
+    write(join(dataDir({ home: source }), "notes.md"), "copied note");
+    const { folder } = exportData(fresh("changed-export"), { home: source });
+    const local = join(dataDir({ home }), "notes.md");
+    if (replacing) write(local, "before");
+    const { review } = reviewDesktopImport(folder, { home });
+    const open = fs.openSync, close = fs.closeSync;
+    let target;
+    const opening = t.mock.method(fs, "openSync", (path, flags, ...args) => {
+      const fd = open(path, flags, ...args);
+      if (path === local && flags === "wx") target = fd;
+      return fd;
+    });
+    const closing = t.mock.method(fs, "closeSync", fd => {
+      close(fd);
+      if (fd === target) {
+        target = null;
+        writeFileSync(local + ".new", "someone else's note");
+        fs.renameSync(local + ".new", local);
+      }
+    });
+    syncBuiltinESMExports();
+    let failure;
+    try { importData(folder, { home, replace: true, review }); } catch (error) { failure = error; }
+    finally { opening.mock.restore(); closing.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(readFileSync(local, "utf8"), "someone else's note");
+    assert.equal(failure?.incomplete, true);
+    if (replacing) assert.equal(readFileSync(join(failure.backup, "notes.md"), "utf8"), "before");
+    else assert.equal(failure.backup, null);
+  });
+}
+
+test("a malformed task name cannot conceal the outcome of a completed import", () => {
+  const source = fresh("malformed-names"), home = fresh("malformed-target");
+  const schedule = JSON.stringify([{ id: "task-1", name: { toString: null }, workspace: join(home, "gone") }]);
+  write(join(dataDir({ home: source }), "schedule.json"), schedule);
+  const { folder } = exportData(fresh("malformed-export"), { home: source });
+  write(join(dataDir({ home }), "schedule.json"), "[]");
+  const { backup, redo } = importData(folder, { home, replace: true });
+  assert.equal(readFileSync(join(backup, "schedule.json"), "utf8"), "[]");
+  assert.equal(readFileSync(join(dataDir({ home }), "schedule.json"), "utf8"), schedule);
+  assert.ok(redo.some(line => line.includes("task-1")));
+});
+
 test("a disk error after a partial import write leaves the original file in place", (t) => {
   const source = fresh("partial-source"), home = fresh("partial-target");
   const local = join(dataDir({ home }), "notes.md");

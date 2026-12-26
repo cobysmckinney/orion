@@ -90,6 +90,41 @@ test('recovery checkpoints skip reloading their own file and write compact JSON'
   assert.equal(sessions.loadSession('legacy-pretty').title, 'legacy');
 });
 
+test('a temporary read failure cannot orphan a conversation’s results or hide it until restart', async (t) => {
+  const { saveResultText } = await import('../src/result-store.js');
+  const conversationId = sessions.makeSessionId();
+  const first = sessions.saveSession({ ...state(), conversationId });
+  const second = sessions.saveSession({ ...state('still saved'), conversationId });
+  const result = saveResultText('keep this result', { conversationId, tool: 'fixture' });
+  fs.appendFileSync(second.file, '\n'); // force a fresh read
+  const read = fs.readFileSync;
+  const spy = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === second.file) throw Object.assign(new Error('temporary read failure'), { code: 'EIO' });
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try { sessions.deleteSession(first.id); }
+  finally { spy.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(fs.existsSync(result));
+  assert.equal(sessions.savedSessionInfo(second.id)?.title, 'still saved');
+  sessions.deleteSession(second.id);
+  assert.equal(fs.existsSync(result), false);
+});
+
+test('deleting a readable copy preserves results needed by a newer session format', async () => {
+  const { saveResultText } = await import('../src/result-store.js');
+  const conversationId = sessions.makeSessionId();
+  const first = sessions.saveSession({ ...state(), conversationId });
+  const second = sessions.saveSession({ ...state(), conversationId });
+  const result = saveResultText('future result', { conversationId, tool: 'fixture' });
+  fs.writeFileSync(second.file, JSON.stringify({ ...second.payload, version: 2 }));
+  sessions.deleteSession(first.id);
+  assert.ok(fs.existsSync(result));
+  fs.writeFileSync(second.file, JSON.stringify(second.payload));
+  sessions.deleteSession(second.id);
+  assert.equal(fs.existsSync(result), false);
+});
+
 test('scheduled pruning respects pinned records and the job saved in the file', () => {
   const jobId = 'daily';
   const pinned = sessions.saveSession(state('Important'), { scheduledJob: jobId }).id;

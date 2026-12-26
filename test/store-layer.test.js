@@ -5,7 +5,8 @@
 // its event loop held up.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 import { basename, dirname, join, relative } from "node:path";
@@ -131,6 +132,39 @@ test("reading a good file leaves its backup alone while another writer holds the
   assert.equal(JSON.parse(readFileSync(`${file}.bak`, "utf8")).n, 999);
 });
 
+test("an I/O error reading the recovery copy cannot turn a damaged store into an empty one", (t) => {
+  const file = join(fixture, "backup-error", "settings.json");
+  const store = defineStore({ name: "settings", path: file });
+  store.replace({ kept: "last good", newerField: 42 });
+  writeFileSync(file, "{");
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (path, ...args) => {
+    if (path === `${file}.bak`) throw Object.assign(new Error("temporary read failure"), { code: "EIO" });
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.update(current => ({ ...current, added: true })), { code: "EIO" });
+    assert.equal(readFileSync(file, "utf8"), "{");
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(store.update(current => ({ ...current, added: true })), { kept: "last good", newerField: 42, added: true });
+  assert.equal(setAsideCopies(file).length, 1);
+});
+
+test("removal respects another writer's lock, including when called through a separate store instance", () => {
+  const file = join(fixture, "remove", "list.json");
+  const store = () => defineStore({ name: "list", path: file });
+  store().replace({ n: 1 });
+  writeFileSync(`${file}.lock`, ""); // another writer is creating its lock
+  try {
+    assert.throws(() => store().remove(), { code: "ELOCKED" });
+    assert.equal(readFileSync(file, "utf8"), readFileSync(`${file}.bak`, "utf8"));
+  } finally { rmSync(`${file}.lock`); }
+  // Memory and skill deletion already hold this lock inside update().
+  store().update(() => { assert.equal(store().remove(), true); });
+  assert.deepEqual(readdirSync(dirname(file)), []);
+});
+
 for (const method of ["replace", "replaceAsync"]) {
   test(`${method} keeps a damaged file even when no one has read it yet`, async () => {
     const file = join(fixture, "policy", `${method}.json`);
@@ -159,6 +193,17 @@ test("only the newest damaged copies are kept, and remove() takes them all", () 
   store.replace({ fresh: true });
   assert.equal(store.remove(), true);
   assert.deepEqual(readdirSync(dirname(file)).filter((name) => name.startsWith("pruned.json")), []);
+});
+
+test("store cleanup leaves similarly named files outside its recovery copies alone", () => {
+  const file = join(fixture, "policy", "mine.json");
+  const store = defineStore({ name: "mine", path: file });
+  store.replace({ n: 1 });
+  const note = `${file}.unreadable-20261211T101500123Z.notes`;
+  writeFileSync(note, "my notes");
+  assert.deepEqual(store.keptCopies(), []);
+  store.remove();
+  assert.equal(readFileSync(note, "utf8"), "my notes");
 });
 
 // Within one millisecond the copies are numbered: a later one never takes

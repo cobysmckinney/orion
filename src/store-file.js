@@ -6,9 +6,11 @@
 //                       another process's lock never holds up its event loop.
 // These are the building blocks of the store layer (src/core/store.js),
 // which is what a store uses: it adds the policy for a damaged file.
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { fsyncSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { threadId } from "node:worker_threads";
+import { writeExclusiveFile } from "./file-writes.js";
 import { PROCESS_STARTED_AT, processAlive } from "./process-owner.js";
 
 const BUSY_RETRY_MS = [50, 100, 150, 200];
@@ -48,17 +50,13 @@ export function renameWithRetry(from, to) {
 export function replaceStoreFile(path, text, { mode = 0o600, directoryMode = 0o700 } = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: directoryMode });
   const temporary = `${path}.${randomUUID()}.tmp`;
-  let fd;
-  try {
-    fd = openSync(temporary, "wx", mode);
+  writeExclusiveFile(temporary, fd => {
     writeFileSync(fd, text, "utf8");
     fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    renameWithRetry(temporary, path);
-  } catch (error) {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* the write's own error is the one to report */ }
-    rmSync(temporary, { force: true });
+  }, mode);
+  try { renameWithRetry(temporary, path); }
+  catch (error) {
+    try { rmSync(temporary, { force: true }); } catch { /* report the rename failure */ }
     throw error;
   }
 }
@@ -91,7 +89,7 @@ const UNEXPLAINED_REFUSALS = 3;
 const UNREADABLE = Object.freeze({ text: null });
 // A store read can itself refresh a backup. A nested attempt must never
 // take the outer writer's lock for a failed release from this process.
-const heldHere = new Set();
+const heldHere = new Map();
 
 // The lock file's text and time; null when there is no lock file; UNREADABLE
 // while it is there but cannot be opened (Windows, as it is being deleted).
@@ -100,14 +98,15 @@ function readLockFile(lockPath) {
   catch (error) { return error.code === "ENOENT" ? null : UNREADABLE; }
 }
 
-// A lock nobody holds any more: its process is gone, or it is this process's
+// A lock nobody holds any more: its process is gone, or it is this thread's
 // own (the work is synchronous, so that one is a release that failed).
+// Another worker shares our PID and start time but can still be writing.
 function lockAbandoned(lock, now) {
   if (heldHere.has(lock.text)) return false;
   if (now - lock.modified > LOCK_STALE_MS) return true;
   let owner;
   try { owner = JSON.parse(lock.text); } catch { return false; } // Mid-write: its age decides.
-  if (owner?.pid === process.pid && owner.started === PROCESS_STARTED_AT) return true;
+  if (owner?.pid === process.pid && owner.started === PROCESS_STARTED_AT && owner.threadId === threadId) return true;
   return !processAlive(owner?.pid, owner?.started);
 }
 
@@ -144,7 +143,7 @@ function clearAbandonedLock(lockPath, refused, waiter) {
 
 function newWaiter() {
   const began = Date.now();
-  const text = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, token: randomUUID() });
+  const text = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, threadId, token: randomUUID() });
   return { text, began, unexplained: 0, checked: 0, spinning: began };
 }
 
@@ -180,7 +179,7 @@ const ASYNC_LOCK_REST_MS = 4;
 const rest = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 function runLocked(lockPath, text, work) {
-  heldHere.add(text);
+  heldHere.set(text, lockPath);
   try { return work(); }
   finally {
     // A writer that stalled past the stale limit may no longer own the
@@ -192,6 +191,13 @@ function runLocked(lockPath, text, work) {
     } catch { /* taken over as this process's own next time */ }
     heldHere.delete(text);
   }
+}
+
+// Deletions can be the last step of an update, even through a second store
+// object for the same file. Only reuse the lock this thread actually holds.
+export function holdsStoreLock(path) {
+  const lockPath = `${path}.lock`;
+  return heldHere.size > 0 && heldHere.get(readLockFile(lockPath)?.text) === lockPath;
 }
 
 // Runs `work` while this process holds the lock file `<path>.lock`, and
