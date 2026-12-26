@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../src/core/remove-tree.js";
+import { launcherEnv } from "./helpers/fixture-home.js";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +28,7 @@ function folder(t, prefix = "edith-modes-") {
 // Runs a script with Node.js: no input, and `home` as the home folder.
 function run(home, script, args = [], env = {}) {
   return spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 120_000, windowsHide: true, cwd: home,
-    stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ORION_HOME: "", HOME: home, USERPROFILE: home, EDITH_LOG: "1", ...env } });
+    stdio: ["ignore", "pipe", "pipe"], env: { ...launcherEnv(), HOME: home, USERPROFILE: home, EDITH_LOG: "1", ...env } });
 }
 
 // The parent may already have moved its data folder. Help describes the

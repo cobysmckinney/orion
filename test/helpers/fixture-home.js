@@ -18,6 +18,13 @@ import { removeTreeSync } from "../../src/core/remove-tree.js";
 
 export const CLEANUP_RETRIES = Object.freeze({ maxRetries: 10, retryDelay: 200 });
 
+// Set launch and install options only in the fixture. In particular, an
+// inherited runtime path can take precedence over a test's older alias and
+// start the real desktop. Keep ELECTRON_RUN_AS_NODE and the OS environment.
+export function launcherEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(ORION|WINGMAN|EDITH)_/i.test(name)));
+}
+
 // Use the same offline provider whether the test reads the environment or config.
 export const modelEnv = Object.freeze({
   API_URL: "https://fixture.invalid/v1",

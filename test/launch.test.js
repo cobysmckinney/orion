@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { removeTree } from './helpers/fixture-home.js';
+import { launcherEnv, removeTree } from './helpers/fixture-home.js';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -170,9 +170,15 @@ function linkTo(t, target) {
 
 const linkedCheckout = t => linkTo(t, '../');
 
+test('launcher fixtures isolate all runtime and installer aliases while keeping Node mode', () => {
+  const inherited = { ELECTRON_RUN_AS_NODE: '1', PATH: 'fixture' };
+  assert.deepEqual(launcherEnv({ ...inherited, orion_electron_path: 'real', WINGMAN_ELECTRON_PATH: 'old',
+    EDITH_INSTALL_DIR: 'user', Orion_Per_User: '1' }), inherited);
+});
+
 function runNode(args, { home, env = {} }) {
   return spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60_000, windowsHide: true, cwd: home,
-    env: { ...process.env, HOME: home, USERPROFILE: home, ...env } });
+    env: { ...launcherEnv(), HOME: home, USERPROFILE: home, ...env } });
 }
 
 test('a module knows it is the entry point when it was started through a linked folder', t => {

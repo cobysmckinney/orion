@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { removeTree } from "./helpers/fixture-home.js";
+import { launcherEnv, removeTree } from "./helpers/fixture-home.js";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -463,7 +463,7 @@ async function runInstallPs1(t, host, answer, installDirectory = (directory) => 
   // Node.js stands in for the desktop runtime (EDITH_ELECTRON_PATH), which
   // runs install.mjs as Node; nothing is downloaded.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-    { env: { ...process.env, EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
   const status = await new Promise((done) => child.once("close", done));
@@ -531,9 +531,8 @@ async function runRuntimeDownload(t, host, { pin = (archive) => archive, env: ex
   assert.match(local, runAs, "intercept the machine setup process whether elevated or not");
   writeFileSync(join(directory, "install.ps1"), local.replace(runAs, "try { throw 'A test may not ask Windows for an administrator.' }"));
   mkdirSync(join(directory, "Temp"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["EDITH_ELECTRON_PATH", "EDITH_PER_USER"].includes(name.toUpperCase())));
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
-    { env: { ...env, EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
       TEMP: join(directory, "Temp"), TMP: join(directory, "Temp"), ...extra }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });

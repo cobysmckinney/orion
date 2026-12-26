@@ -8,6 +8,7 @@
 import "./helpers/machine-guard.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { launcherEnv } from "./helpers/fixture-home.js";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -481,7 +482,7 @@ async function runInstallPs1(t, host, exitCode, env = {}) {
   const local = source.replace("$site = 'https://agent.ascii.computer'", `$site = 'http://127.0.0.1:${listener.address().port}'`);
   assert.notEqual(local, source, "the site address was replaced");
   writeFileSync(join(directory, "install.ps1"), local);
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ORION|WINGMAN|EDITH)_/i.test(name)));
+  const environment = launcherEnv();
   // Not spawnSync: the stand-in site above answers from this process.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
     { env: { ...environment, EDITH_INSTALL_DIR: join(directory, "EDITH"), EDITH_ELECTRON_PATH: process.execPath, ...env }, windowsHide: true });
