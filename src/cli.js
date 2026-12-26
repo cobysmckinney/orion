@@ -134,31 +134,61 @@ async function runSchedulerDaemon(options = []) {
   daemon.keepDaemonRunning({ log });
   // The switch was turned off since this entry was written: nothing to run.
   if (signIn && !daemon.backgroundWanted()) { log("Run when Orion is closed is off; exiting."); return; }
-  // The claim is kept fresh from here on, so other processes see this one running.
+  const [{ startScheduler, schedulerStatus, sendRunNotification }, { providerReachable }, { startFeatureBackground }] =
+    await Promise.all([import("./scheduler.js"), import("./provider-reachable.js"), import("./features/index.js")]);
   const releaseDaemon = await daemon.holdDaemon();
   if (!releaseDaemon) {
     log(`Another Orion background scheduler (pid ${daemon.runningDaemon()?.pid}) is already running; exiting.`);
     return;
   }
-  await startProcessWatchdog("scheduler");
-  const [{ startScheduler, schedulerStatus, sendRunNotification }, { providerReachable }] = await Promise.all([import("./scheduler.js"), import("./provider-reachable.js")]);
-  const scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, onEvent: ({ type, job, result }) =>
-    log(type === "started" ? `started ${job.id} ${job.name}` : `finished ${job.id} ${job.name}: ${result.outcome}${result.runRecord ? ` (${result.runRecord})` : ""}`) });
-  await scheduler.tick();
-  const status = schedulerStatus();
-  log(status.self ? "Orion scheduler running. Ctrl+C stops it." : status.blocked
-    ? `Orion scheduler blocked: ${status.reason} Keeps checking; Ctrl+C stops it.`
-    : `Another Orion process (pid ${status.pid}) runs scheduled tasks; this daemon takes over if that process exits.`);
-  const stopBackground = (await import("./features/index.js")).startFeatureBackground();
-  const stop = () => { scheduler.stop(); stopBackground(); releaseDaemon(); process.exit(0); };
-  // Turned off from Settings: stop between runs, never in the middle of one.
-  if (signIn) {
-    setInterval(() => {
-      if (!daemon.backgroundWanted() && !scheduler.running) { log("Run when Orion is closed was turned off; exiting."); stop(); }
-    }, SIGN_IN_CHECK_MS);
+
+  // A job can be due on the first tick. Listen before it starts, and hold
+  // the daemon claim until the job's result and scheduler lease are settled.
+  let scheduler, stopBackground, signInCheck, closing;
+  async function close() {
+    clearInterval(signInCheck);
+    try {
+      scheduler?.stop({ endRun: true });
+      stopBackground?.();
+      if (scheduler && !await scheduler.idle({ timeoutMs: QUIT_DEADLINE_MS })) {
+        recordDiagnostic("scheduler_shutdown_timeout", { phase: "scheduler" });
+      }
+    } finally { await releaseDaemon(); }
+  }
+  function stop() {
+    if (closing) return;
+    closing = close();
+    // A stuck resource must not keep a service alive indefinitely.
+    settlesWithin(closing, QUIT_DEADLINE_MS + 1_000).then(clean => {
+      if (!clean) log("Scheduler cleanup timed out. The next start will check for unfinished runs.");
+      process.exit(0);
+    }, error => { failed(error); process.exit(1); });
   }
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  try {
+    await startProcessWatchdog("scheduler");
+    if (closing) return;
+    scheduler = startScheduler({ keepAlive: true, notify: sendRunNotification, role: "background", networkReady: providerReachable, onEvent: ({ type, job, result }) =>
+      log(type === "started" ? `started ${job.id} ${job.name}` : `finished ${job.id} ${job.name}: ${result.outcome}${result.runRecord ? ` (${result.runRecord})` : ""}`) });
+    stopBackground = startFeatureBackground();
+    await scheduler.tick();
+    if (closing) return;
+    const status = schedulerStatus();
+    log(status.self ? "Orion scheduler running. Ctrl+C stops it." : status.blocked
+      ? `Orion scheduler blocked: ${status.reason} Keeps checking; Ctrl+C stops it.`
+      : `Another Orion process (pid ${status.pid}) runs scheduled tasks; this daemon takes over if that process exits.`);
+    // Turned off from Settings: stop between runs, never in the middle of one.
+    if (signIn) {
+      signInCheck = setInterval(() => {
+        if (!daemon.backgroundWanted() && !scheduler.running) { log("Run when Orion is closed was turned off; exiting."); stop(); }
+      }, SIGN_IN_CHECK_MS);
+    }
+  } catch (error) {
+    closing ??= close();
+    await closing;
+    throw error;
+  }
 }
 
 function failed(error) {
