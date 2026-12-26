@@ -39,6 +39,19 @@ test("cancelling setup at the key prompt leaves the current address and key toge
   }
 });
 
+test("setup cannot borrow a different connection's key while the address prompt is open", async () => {
+  const before = savedProvider();
+  Object.assign(process.env, original);
+  const ui = recordingUi({ async ask() {
+    Object.assign(process.env, { API_URL: alternate, API_KEY: "alternate-fixture" });
+    return original.API_URL;
+  } });
+  await assert.rejects(interactiveSetup(ui), /connection changed/);
+  assert.equal(process.env.API_URL, alternate);
+  assert.equal(process.env.API_KEY, "alternate-fixture");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+});
+
 test("an environment address override needs its own key in Settings and at startup", async () => {
   const before = savedProvider();
   process.env.API_URL = alternate;
@@ -86,6 +99,26 @@ test("equivalent spelling of the same endpoint still uses its configured key", a
   process.env.API_URL = "https://ORIGINAL.invalid:443/v1/";
   assert.equal(desktopSettingsSnapshot(original, process.env).keyConfigured, true);
   assert.equal((await loadConfig({})).API_KEY, original.API_KEY);
+});
+
+test("startup never saves a prompted key under a different address supplied by the file", async () => {
+  const before = `API_URL=${original.API_URL}\nMODEL=fixture\n`;
+  writeFileSync(CONFIG_PATH, before);
+  process.env.API_URL = alternate;
+  const ui = recordingUi({ ask: async () => "typed-fixture" });
+  const active = await loadConfig(ui);
+  assert.equal(active.API_URL, alternate);
+  assert.equal(active.API_KEY, "typed-fixture");
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), before);
+  assert.ok(ui.events.some(([type, message]) => type === "activity" && /this session/.test(message)));
+});
+
+test("a saved key with no saved address is not offered to an environment endpoint", async () => {
+  writeFileSync(CONFIG_PATH, "API_KEY=orphan-fixture\nMODEL=fixture\n");
+  process.env.API_URL = alternate;
+  await assert.rejects(loadConfig({}), /address changed/);
+  assert.equal(process.env.API_KEY, undefined);
+  assert.equal(desktopSettingsSnapshot({ API_KEY: "orphan-fixture" }, process.env).keyConfigured, false);
 });
 
 test("setup with a different provider in the environment leaves the saved provider intact", async () => {

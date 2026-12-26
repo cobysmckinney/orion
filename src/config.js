@@ -195,38 +195,36 @@ function configLineKey(line) {
 // The file is read and replaced under its lock, so two Orion processes
 // saving settings at once both keep their change; it is replaced atomically
 // (a same-directory temporary file, flushed, then renamed) and always ends up
-// owner-only (0600).
-export function saveConfig(config) {
-  configStore.update(configChange(config));
+// owner-only (0600). Pass forApiUrl when entering a key for an existing
+// address. Returns false without saving if the address on file differs.
+export function saveConfig(config, options) {
+  return configStore.update(configChange(config, options)) !== undefined;
 }
 
 // saveConfig for the desktop's main process (Settings): waiting for another
-// process's lock on the file never holds up the window (updateAsync). The
-// request is checked, and secrets go to the protected store, at once.
-export async function saveConfigAsync(config) {
-  await configStore.updateAsync(configChange(config));
+// process's lock on the file never holds up the window (updateAsync).
+export async function saveConfigAsync(config, options) {
+  return (await configStore.updateAsync(configChange(config, options))) !== undefined;
 }
 
-// The file change that saves `config`, after checking it.
-function configChange(config) {
+// Snapshot the request before waiting for the file lock.
+function configChange(input, { forApiUrl } = {}) {
+  const config = { ...input };
   for (const [key, value] of Object.entries(config)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\r\n\0]/.test(String(value))) {
       throw new Error(`Configuration ${key} must be a single-line KEY=value entry.`);
     }
   }
-  const inFile = keptInFile(config, readConfigFile());
-  configDamage = null;
-
   // A key the protected store took leaves the file (every line of it).
   return (text) => {
-    // A compatibility copy in this file would otherwise follow a new
-    // address. Check the actual contents under the lock before replacing it.
-    if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY")) {
-      const current = parseConfig(text, CONFIG_PATH);
-      if (current.API_KEY && current.API_URL && !sameAddress(current.API_URL, config.API_URL)) {
-        throw new Error(ADDRESS_CHANGED);
-      }
-    }
+    // Check both directions under the lock, before touching either copy of
+    // the key. The file may have changed while a prompt or a lock was open.
+    const current = parseConfig(text, CONFIG_PATH);
+    if (forApiUrl !== undefined && !sameAddress(current.API_URL, forApiUrl)) return undefined;
+    if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY") &&
+        current.API_KEY && !sameAddress(current.API_URL, config.API_URL)) throw new Error(ADDRESS_CHANGED);
+    const inFile = keptInFile(config, current);
+    configDamage = null;
     const written = new Set();
     const lines = configLines(text).flatMap((line) => {
       const key = configLineKey(line);
@@ -366,7 +364,7 @@ export function configuredApiKey(saved, env = process.env) {
   const supplied = env.API_KEY?.trim();
   if (supplied) return supplied;
   const address = env.API_URL?.trim();
-  if (address && saved.API_URL && !sameAddress(saved.API_URL, address)) return "";
+  if (!saved.API_URL || (address && !sameAddress(saved.API_URL, address))) return "";
   return saved.API_KEY ?? "";
 }
 
@@ -412,8 +410,10 @@ export async function loadConfig(ui) {
   );
 
   if (Object.keys(entered).length) {
-    saveConfig(entered);
-    ui.activity(`Configuration saved to ${CONFIG_PATH}`);
+    const keyForCurrentAddress = entered.API_KEY && !entered.API_URL;
+    const written = saveConfig(entered, keyForCurrentAddress ? { forApiUrl: config.API_URL } : undefined);
+    ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
+      : "Using this connection for this session. The saved provider has a different address.");
   }
 
   Object.assign(process.env, config);

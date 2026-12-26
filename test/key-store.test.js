@@ -165,6 +165,25 @@ for (const storage of ["file only", "compatibility copy"]) {
   });
 }
 
+for (const keepPlainCopies of [true, false]) {
+  test(`a key for another session address never reaches the protected store (plain copy ${keepPlainCopies})`, async () => {
+    const backend = useStore({ keepPlainCopies });
+    readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const changed = { API_KEY: "sk-other-fixture" };
+    const options = { forApiUrl: "https://gateway.example/v2" };
+    assert.equal(saveConfig(changed, options), false);
+    assert.equal(await saveConfigAsync(changed, options), false);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-config-fixture");
+    assert.equal(configText(), before);
+    assert.equal(await saveConfigAsync(changed, { forApiUrl: "https://GATEWAY.example:443/v1/" }), true);
+    assert.equal(readSavedConfig().API_KEY, "sk-other-fixture");
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-other-fixture");
+  });
+}
+
 test("a migrated config key is used only for the address it was saved for", () => {
   useStore({ keepPlainCopies: false });
   readSavedConfig();

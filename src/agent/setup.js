@@ -123,10 +123,16 @@ async function setupLocalRuntime(ui, saved, kind) {
 
 async function setupApiRuntime(ui, saved, { check }) {
   const config = { MODEL_RUNTIME: "api" };
-
-  const configuredUrl = process.env.API_URL?.trim() || saved.API_URL || "";
+  const { API_URL, API_KEY } = process.env;
+  const checkConnection = () => {
+    if (process.env.API_URL !== API_URL || process.env.API_KEY !== API_KEY) {
+      throw new Error("The active connection changed during setup. Start setup again.");
+    }
+  };
+  const configuredUrl = API_URL?.trim() || saved.API_URL || "";
   const defaultUrl = configuredUrl || DEFAULT_API_URL;
   const answer = await askApiUrl(ui, defaultUrl);
+  checkConnection();
   config.API_URL = answer.url;
   const preset = findPreset(answer.presetId ?? typedPreset(answer.url, configuredUrl, process.env.API_DIALECT?.trim() || saved.API_DIALECT));
   config.API_DIALECT = presetConnection(preset, answer.url).dialect ?? "openai";
@@ -173,6 +179,7 @@ async function setupApiRuntime(ui, saved, { check }) {
 
   // Commit the connection together, only after all prompts succeed. An
   // environment-only provider must not rebind a saved key to its address.
+  checkConnection();
   const { API_KEY: _key, ...persisted } = config;
   const temporary = environmentKey && saved.API_URL && !sameEndpoint(saved.API_URL, config.API_URL);
   if (!temporary) saveConfig(environmentKey ? persisted : config);

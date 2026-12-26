@@ -512,6 +512,21 @@ async function whileLocked(file, write, { holdMs = 400, text = "" } = {}) {
   }
 }
 
+test("a pending key change checks the address after another process releases the settings lock", async () => {
+  const { saveConfig, saveConfigAsync } = await import("../src/config.js");
+  const address = "https://fixture.invalid/v1";
+  const replacement = "API_URL=https://other.invalid/v1\nAPI_KEY=other-fixture\n";
+  saveConfig({ API_URL: address, API_KEY: "first-fixture" });
+  try {
+    const { result } = await whileLocked(CONFIG_PATH, () =>
+      saveConfigAsync({ API_KEY: "typed-fixture" }, { forApiUrl: address }), { text: replacement });
+    assert.equal(result, false);
+    assert.equal(readFileSync(CONFIG_PATH, "utf8"), replacement);
+  } finally {
+    clearCopies(CONFIG_PATH);
+  }
+});
+
 test("the desktop's schedule, bot, memory, provider and setting writes wait for another process's lock without holding up the window (#915)", async () => {
   const data = await import("../src/desktop/data.js");
   const botsData = await import("../src/desktop/bots-data.js");

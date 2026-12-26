@@ -100,8 +100,8 @@ export const SETTINGS = Object.freeze([
     label: "API key", description: "The endpoint's key, kept in the system's protected store where there is one.",
     group: "Model and provider", changedIn: "Settings, AI model",
     docs: [
-      "The endpoint's API key. A key set in the environment is used for that process only and never saved; a key typed at a prompt or in Settings is kept in the system's protected store (see Saved API keys above), or here in plain text where there is none.",
-      "A saved key is only sent to the address it was saved for: change API_URL and Orion asks for the key again.",
+      "Orion saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.",
+      "A saved key is only sent to the address it was saved for. If API_URL changes, Orion asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.",
     ] },
   { key: "MODEL", type: "text", default: null, scope: "provider", env: "MODEL",
     label: "Model", description: "The default model for new sessions.",

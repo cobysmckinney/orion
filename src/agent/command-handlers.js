@@ -229,8 +229,9 @@ export function installCommandHandlers(ctx) {
     }
 
     while (!ctx.closed) {
+      const apiUrl = process.env.API_URL || "";
       const items = [
-        { key: "api_url", label: `API endpoint    ${process.env.API_URL}` },
+        { key: "api_url", label: `API endpoint    ${apiUrl}` },
         { key: "api_key", label: "API key         configured (hidden)" },
         { key: "model", label: `Model           ${process.env.MODEL}` },
         { key: "model_pick", label: "Select Model    (Browse available models)" },
@@ -263,7 +264,7 @@ export function installCommandHandlers(ctx) {
           const value = (await ui.ask("API key (leave empty to keep the current key)", true, {
             title: "Settings: API key",
           })).trim();
-          if (value) ctx.updateConfigValue("API_KEY", value);
+          if (value) ctx.updateConfigValue("API_KEY", value, apiUrl);
           else ui.activity("API key unchanged");
         } else if (choice === "model") {
           const value = await ui.ask("Model ID", false, {
