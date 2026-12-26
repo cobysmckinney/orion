@@ -4,6 +4,8 @@
 // it passed through. Never its message, a component's props or any text on
 // the page: a message can quote a chat, a file or a password.
 
+import { stackWithoutMessage } from '../../core/error-stack.js';
+
 const MAX_FRAMES = 25;
 const MAX_REPORTS = 20;
 const NAME = /^[A-Za-z_$][\w$.<>]{0,79}$/;
@@ -41,7 +43,7 @@ const errorName = error => (typeof error?.name === 'string' && /^[A-Za-z]{1,40}$
 // kind: component (caught by an error boundary), script (window error) or
 // rejection (a promise nobody handled). area: the part of the window.
 export function rendererErrorReport({ kind, area, error, componentStack }) {
-  return { kind, area, name: errorName(error), frames: stackFrames(error?.stack), components: stackFrames(componentStack) };
+  return { kind, area, name: errorName(error), frames: stackFrames(stackWithoutMessage(error)), components: stackFrames(componentStack) };
 }
 
 // At most MAX_REPORTS a page, each different one once: a view that keeps

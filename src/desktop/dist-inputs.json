@@ -8,6 +8,7 @@
     "src/bot-mentions.js": "1eb107f3816e581c19e8bb04ceec05fc0dc132190c4b0fce28fdc32278acd0f4",
     "src/bot-tasks.js": "04786f8aed07c35c6c159d3fe588624d813be1c4f4789da171d73b00e1812fb2",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
+    "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
     "src/desktop/activity-event.js": "4e586d48cb98d3a5dc4feba55a32aac32d45ee9b2024ef8dd1f166c7f2d1062d",
     "src/desktop/icons/orion-mark.png": "86efc1762e3d34c6911cd5f8a3650aa9a67a76eb9f92273ebc94512c9e187b90",
     "src/desktop/index.html": "1a59397cfc7a8cf45a09c9ed0ac4384a32d453da6170416adabd06bba272ce77",
@@ -90,7 +91,7 @@
     "src/desktop/renderer/dictation-recorder.js": "48b3bd90c5b286294c21f05d9e59a79ef9c615b2b14749cfd09d3a538a6192fd",
     "src/desktop/renderer/dictation-stream.js": "6f6c4e2a7baaaddadcf0a218db5661057ea50c88058771e187c3d9291ea0f0e9",
     "src/desktop/renderer/dictation-text.js": "870dca54479d6072fd76fdfbef89f63d154594eba77a5a8247b40d784f68cb61",
-    "src/desktop/renderer/error-report.js": "76bfa218b0cae1b48a925e6248aefa2e0c24cc5dd5a1b0033591d1c90b02ba07",
+    "src/desktop/renderer/error-report.js": "7e92aebb21e6952966d586b3f0e87090fa0355fe7407b2ffae7c14deae3e975e",
     "src/desktop/renderer/first-run-view.js": "0369e4c4f3d4c48577ddc454ec156500375fb0c69a4a22db48bb01f62dabc639",
     "src/desktop/renderer/focus-policy.js": "4ce22b0b6e4833b30659a5b111ab050f9f3a96656b98c3e0db60a39672371ac7",
     "src/desktop/renderer/help-view.js": "1d01526b01ea46a19bf5786f3a448507ed39e49388fcf5a3bfc7f74007867ada",
@@ -156,7 +157,7 @@
   },
   "outputs": {
     "assets/index.css": "5d477a5d82a69fc2448cf8ed0111b528dc6c4f0ac8b3df97ed70e5590ad7af4b",
-    "assets/index.js": "728037021689f0c928cdf930514ca5a90afac4fd93a4c25187ecf9eb6ea28892",
+    "assets/index.js": "70842ffe59ce5a83369e334ca96bef8ba0966188887c31324faa4ee4075a0889",
     "assets/orion-mark.png": "86efc1762e3d34c6911cd5f8a3650aa9a67a76eb9f92273ebc94512c9e187b90",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "77cf01501c9de5488c09a5a70e69873a3449ae667ae6a3638acc02fa67382e31"

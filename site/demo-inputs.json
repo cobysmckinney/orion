@@ -18,6 +18,7 @@
     "src/bot-mentions.js": "1eb107f3816e581c19e8bb04ceec05fc0dc132190c4b0fce28fdc32278acd0f4",
     "src/bot-tasks.js": "04786f8aed07c35c6c159d3fe588624d813be1c4f4789da171d73b00e1812fb2",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
+    "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
     "src/desktop/activity-event.js": "4e586d48cb98d3a5dc4feba55a32aac32d45ee9b2024ef8dd1f166c7f2d1062d",
     "src/desktop/icons/orion-mark.png": "86efc1762e3d34c6911cd5f8a3650aa9a67a76eb9f92273ebc94512c9e187b90",
     "src/desktop/markdown.js": "9beedd7c73d410ca4cd29f0a339e096dadf0c8bca8039ef8e19ffd5b98f8b6a9",
@@ -99,7 +100,7 @@
     "src/desktop/renderer/dictation-recorder.js": "48b3bd90c5b286294c21f05d9e59a79ef9c615b2b14749cfd09d3a538a6192fd",
     "src/desktop/renderer/dictation-stream.js": "6f6c4e2a7baaaddadcf0a218db5661057ea50c88058771e187c3d9291ea0f0e9",
     "src/desktop/renderer/dictation-text.js": "870dca54479d6072fd76fdfbef89f63d154594eba77a5a8247b40d784f68cb61",
-    "src/desktop/renderer/error-report.js": "76bfa218b0cae1b48a925e6248aefa2e0c24cc5dd5a1b0033591d1c90b02ba07",
+    "src/desktop/renderer/error-report.js": "7e92aebb21e6952966d586b3f0e87090fa0355fe7407b2ffae7c14deae3e975e",
     "src/desktop/renderer/first-run-view.js": "0369e4c4f3d4c48577ddc454ec156500375fb0c69a4a22db48bb01f62dabc639",
     "src/desktop/renderer/focus-policy.js": "4ce22b0b6e4833b30659a5b111ab050f9f3a96656b98c3e0db60a39672371ac7",
     "src/desktop/renderer/help-view.js": "1d01526b01ea46a19bf5786f3a448507ed39e49388fcf5a3bfc7f74007867ada",
@@ -163,9 +164,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-B80w_XhV.js": "18ece60e20f5072c735d554c499c3c468e0e91a83581def0296dae10da431f4d",
     "assets/index-BHdXnBSL.css": "4deb8d0f156bc38453261182172201a4f2a6493c4baec25cd875123b913499d9",
+    "assets/index-DA6yaWvt.js": "bef25a8fbbd5d4e0a5ad560ccfcdf25684f2a2231527a96812cce76a35ad6f58",
     "assets/orion-mark-DKcq56kO.png": "86efc1762e3d34c6911cd5f8a3650aa9a67a76eb9f92273ebc94512c9e187b90",
-    "index.html": "a84c1c3071a0e6fc7f8d4228e2fa0cbbbde485cfe9cf0b0558cf2cf7fcde37f7"
+    "index.html": "9f39b2941e00f1eba958f0a80c612c7994d8bdf3a142d591f07178517c2d0317"
   }
 }

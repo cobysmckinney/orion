@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { CHECKED_FRAMES, stackWithoutMessage } from "./core/error-stack.js";
 import { diagnosticEvents, failureKind, errorFingerprint, recordDiagnostic, loggedDiagnostic, RUN_ID, NAME_FIELDS, NUMBER_FIELDS, ERROR_FIELDS } from "./diagnostics.js";
 import { readRecentEvents, eventLogSummary, eventLogWriting, eventLogHealth } from "./event-log.js";
 import { stallSummary } from "./watchdog-state.js";
@@ -128,14 +129,8 @@ function hashSources() {
 // Stack frames without the message line: function names and Orion-relative
 // source locations. Frames outside Orion keep only their module kind.
 export function safeStackFrames(error) {
-  let stack, message;
-  try { stack = error?.stack; message = error?.message; } catch { return []; }
-  if (typeof stack !== "string") return [];
-  // Frames are the indented "at" lines that end the stack. A multi-line
-  // message can itself end with a complete-looking frame. Strip it first.
-  const start = typeof message === "string" && message ? stack.indexOf(message) : -1;
-  if (start >= 0 && start <= stack.indexOf("\n")) stack = stack.slice(start + message.length);
-  const lines = stack.split("\n").slice(1).filter((line) => line.trim());
+  if (error?.[CHECKED_FRAMES]) return error[CHECKED_FRAMES];
+  const lines = stackWithoutMessage(error).split("\n").slice(1).filter((line) => line.trim());
   const lastMessageLine = lines.findLastIndex((line) => !/^\s+at /.test(line));
   return lines.slice(lastMessageLine + 1, lastMessageLine + 26).flatMap((line) => {
     // Rebuild each frame from the recognized parts only. Paths may include

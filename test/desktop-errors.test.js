@@ -65,6 +65,13 @@ test("the renderer reports names and bundle positions only, never the message or
   assert.deepEqual(rendererErrorReport({ kind: "rejection", area: "window", error: "a string reason" }), { kind: "rejection", area: "window", name: "Error", frames: [], components: [] });
 });
 
+test("a message ending with a frame is excluded before the renderer reports bundle positions", () => {
+  const error = new Error("failed\n    at PrivateName (private.js:11:2)");
+  error.stack = `Error: ${error.message}\n    at Real (file:///app/assets/index.js:10:3)`;
+  const report = rendererErrorReport({ kind: "script", area: "window", error });
+  assert.deepEqual(report.frames, ["Real (index.js:10:3)"]);
+});
+
 test("the renderer sends each different report once, and at most twenty a page", () => {
   const sent = [];
   const bridge = { reportRendererError: (report) => { sent.push(report); return Promise.resolve(true); } };
