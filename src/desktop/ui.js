@@ -143,7 +143,7 @@ export function createDesktopUI(send, onClose = () => {}) {
   // Each tool call is a step with its own id, so concurrent calls in a batch
   // finish on the right row. A subagent's calls name their parent step (the
   // delegate_task call) and the subagent, so the renderer can nest them.
-  const steps = new WeakMap();
+  let steps = new WeakMap();
   const startStep = (tool, nested) => {
     const step = { id: ++serial, startedAt: Date.now() };
     steps.set(tool, step);
@@ -160,6 +160,9 @@ export function createDesktopUI(send, onClose = () => {}) {
     const clean = cleanProgressText(text);
     if (clean) emit('step-progress', { id, text: clean });
   });
+  // A stopped run can leave tools without toolFinished. Their output
+  // belongs to that run, including what is still waiting in the throttle.
+  const clearSteps = () => { progress.clear(); steps = new WeakMap(); };
   const queueAppend = (id, text) => {
     if (closed) return;
     appendBuffer.set(id, (appendBuffer.get(id) ?? '') + text);
@@ -219,6 +222,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     // done: the model marked the work finished (src/agent/mark-done.js); the
     // chat manager may move the chat to Done once the user has seen it.
     endRun(outcome, { done = false, hasActions = false } = {}) {
+      clearSteps();
       // The files this reply wrote, shown under it with "Show in folder".
       const written = files.finishRun();
       if (written.files.length) emit('turn-files', written);
@@ -272,7 +276,7 @@ export function createDesktopUI(send, onClose = () => {}) {
       emit('side', { id, phase: type, ...(type === 'start' ? { question: String(question ?? '').slice(0, MAX_SIDE_QUESTION_CHARS) } : {}),
         ...(type === 'error' ? { text: String(text ?? '').slice(0, 1000) } : {}) });
     },
-    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); emit('reset'); },
+    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); clearSteps(); emit('reset'); },
     notice(title, text) { ui.message(title, text); return Promise.resolve(false); },
     // /help and /docs [topic]: the desktop shows its Help page instead of
     // posting the manual into the conversation. topic: a name from the
@@ -400,7 +404,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     // A notice from the background learning loop: plain, bounded fields only.
     learned(notice = {}) { emit('learned', { notice: learnedNotice(notice, ++serial) }); },
     initialize() { emit('initialize', { commands: DESKTOP_COMMAND_DETAILS }); },
-    close() { if (closed) return; ui.cancelModal(); flushAppends(); progress.clear(); closed = true; onClose(); },
+    close() { if (closed) return; ui.cancelModal(); flushAppends(); clearSteps(); closed = true; onClose(); },
   };
   return ui;
 }

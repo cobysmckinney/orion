@@ -105,6 +105,24 @@ test("desktop UI: step-progress names the running step and stops at its finish",
   ui.close();
 });
 
+test("a stopped run or a reset drops buffered and late output from unfinished steps", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const end of [ui => ui.endRun("Stopped"), ui => ui.reset()]) {
+    const events = [];
+    const ui = createDesktopUI(event => events.push(event));
+    const tool = { name: "run_shell", args: { command: "build" } };
+    ui.beginRun();
+    ui.toolStarted(tool);
+    ui.toolProgress(tool, "first");
+    ui.toolProgress(tool, "buffered");
+    end(ui);
+    t.mock.timers.tick(PROGRESS_INTERVAL_MS * 2);
+    ui.toolProgress(tool, "late");
+    assert.deepEqual(events.filter(event => event.type === "step-progress").map(event => event.text), ["first"]);
+    ui.close();
+  }
+});
+
 test("headless runs and the dispatcher's callback accept progress without effect", () => {
   const headless = createHeadlessUI();
   assert.doesNotThrow(() => headless.toolProgress({ name: "run_shell" }, "text"));

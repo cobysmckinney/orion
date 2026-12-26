@@ -125,6 +125,8 @@ test("the dictation process transcribes, keeps the model loaded, and reports a f
     assert.equal(await transcriber.transcribe(recording()), "heard 16000 samples at 16000 with nemo_transducer (load 1)");
     assert.equal(await transcriber.transcribe(recording(0, 2)), "heard 32000 samples at 16000 with nemo_transducer (load 1)");
     await assert.rejects(transcriber.transcribe(recording(1)), /decoder failed/);
+    await assert.rejects(transcriber.transcribe(recording(-1)), /no transcription/);
+    assert.equal(await transcriber.transcribe(recording(-0.5)), "", "silence is a valid result");
     assert.equal(transcriber.running, true);
   } finally { transcriber.dispose(); }
   assert.equal(transcriber.running, false);
@@ -163,6 +165,32 @@ test("a broken worker channel leaves no pending timer or process and dictation c
   await assert.rejects(transcriber.transcribe(recording()));
   assert.deepEqual([transcriber.running, transcriber.busy, timers.size, killed], [false, false, 0, 2]);
   assert.equal(await transcriber.transcribe(recording()), "ready");
+});
+
+test("a queued short dictation gets its full timeout after the longer recording ahead of it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ids = [];
+  let reply;
+  const fork = () => ({
+    onMessage(handler) { reply = handler; }, onExit() {}, kill() {},
+    send({ id }) { ids.push(id); },
+  });
+  const transcriber = createTranscriber({ paths: {}, fork });
+  t.after(() => transcriber.dispose());
+  const results = Promise.allSettled([transcriber.transcribe(recording(0, 10)), transcriber.transcribe(recording())]);
+  // 95s fits the first decode's 110s budget, but exceeds the second's 92s.
+  t.mock.timers.tick(95_000);
+  reply({ id: ids[0], text: "first" });
+  t.mock.timers.tick(50_000);
+  reply({ id: ids[1], text: "second" });
+  assert.deepEqual(await results, [{ status: "fulfilled", value: "first" }, { status: "fulfilled", value: "second" }]);
+  const first = transcriber.transcribe(recording());
+  const stuck = assert.rejects(transcriber.transcribe(recording()), /too long/);
+  reply({ id: ids.at(-2), text: "ready" });
+  assert.equal(await first, "ready");
+  t.mock.timers.tick(95_000);
+  await stuck;
+  assert.equal(transcriber.running, false);
 });
 
 test("the dictation process is ended after it has been idle", async () => {
@@ -243,8 +271,9 @@ test("dictation is offered only where sherpa-onnx's package for this platform is
 });
 
 test("only Orion's own page gets the microphone, only for audio, and only while dictation is ready", () => {
-  const contents = {};
   const page = "file:///C:/EDITH/src/desktop/dist/index.html";
+  let url = page + "#settings";
+  const contents = { getURL: () => url };
   let ready = true;
   const permissions = microphonePermissions({ contents: () => contents, page, allowed: () => ready });
   const ask = (requester, permission, details) => { let answer; permissions.request(requester, permission, value => { answer = value; }, details); return answer; };
@@ -258,6 +287,12 @@ test("only Orion's own page gets the microphone, only for audio, and only while 
   assert.equal(permissions.check(contents, "media", "file:///", { mediaType: "audio" }), true);
   assert.equal(permissions.check(contents, "media", "file:///", { mediaType: "video" }), false);
   assert.equal(permissions.check(null, "media", "file:///", { mediaType: "audio" }), false);
+  url = "file:///other.html";
+  assert.equal(permissions.check(contents, "media", "file:///", { mediaType: "audio" }), false);
+  assert.equal(ask(contents, "media", { mediaTypes: ["audio"], requestingUrl: page }), false);
+  url = page;
+  const closed = microphonePermissions({ contents: () => null, page, allowed: () => true });
+  assert.equal(closed.check(null, "media", "file:///", { mediaType: "audio" }), false);
   ready = false;
   assert.equal(ask(contents, "media", { mediaTypes: ["audio"], requestingUrl: page }), false);
   assert.equal(permissions.check(contents, "media", "file:///", { mediaType: "audio" }), false);
@@ -583,11 +618,15 @@ test("draft decodes are not written to diagnostics; final ones are", async t => 
   const { manifest, downloads } = fakeModel();
   await downloadModel(manifest, { directory, baseUrl: "https://example.test/m/", downloads });
   const controller = createDictationController({ manifest, directory, downloads, supported: true,
-    transcriberFor: () => ({ transcribe: async () => "words", dispose() {} }) });
+    transcriberFor: () => ({ async transcribe(samples) { if (samples[0] === 1) throw new Error("decoder failed"); return "words"; }, dispose() {} }) });
   const count = () => diagnosticEvents().filter(event => event.event === "dictation").length;
   const before = count();
   assert.equal(await controller.transcribe(recording(), { draft: true }), "words");
+  await assert.rejects(controller.transcribe(recording(1), { draft: true }), /decoder failed/);
   assert.equal(count(), before);
   await controller.transcribe(recording());
   assert.equal(count(), before + 1);
+  await assert.rejects(controller.transcribe(recording(1)), /decoder failed/);
+  assert.equal(count(), before + 2);
+  assert.equal(controller.view().transcribing, false);
 });

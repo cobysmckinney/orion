@@ -140,15 +140,16 @@ const noteAlive = () => { try { noteLaunchAlive('desktop', { ...LAUNCHED_RELEASE
 // A clean quit: the next launch does not report this run.
 const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE); } catch { /* the record is best effort */ } };
 // Teardown on quit, held back while the open window may still cancel it (#499).
-const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything });
+const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
+  onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
 // A channel's handler. Its declaration (src/desktop/ipc/) checks every call
 // with the same checks the preload ran before the handler sees it.
 function handle(name, handler) {
   const method = methodForChannel(name);
   ipcMain.handle(`${CHANNEL_PREFIX}${name}`, (event, ...args) => {
-    // A request that arrives while the window closes runs nothing: its
-    // answer has nowhere to go, and a destroyed window cannot be read.
-    if (closing || transfers?.pending || !window || window.isDestroyed()) return undefined;
+    // The page can still be on screen while we save a draft or quit chats.
+    // Resolving with undefined would tell it that a rejected send succeeded.
+    if (closing || stopEverything || relaunchRequested || transfers?.pending || !window || window.isDestroyed()) throw new Error('Orion is closing.');
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== page) {
       throw new Error('Untrusted desktop request.');
     }
@@ -392,7 +393,8 @@ let autoDoneTimer = null;
 // on the user (in the chat or in its browser), pinned or shown (chats.js
 // autoDone). Best effort.
 function runAutoDone() {
-  try { chats?.autoDone(preferences.read().autoDoneDays, { browserWaiting: browser?.waitingChats().map(entry => entry.chat) ?? [] }); }
+  if (closing) return;
+  try { chats?.autoDone(preferences.read().autoDoneDays); }
   catch (error) { recordDiagnostic('auto_done_failed', { error }); }
 }
 
@@ -584,7 +586,7 @@ function installChatHandlers() {
     // Accepted only when this correction is the one on record: an earlier
     // one's status must not report a refused correction as received.
     const update = agent.sessionSnapshot().taskUpdate;
-    return update?.text?.trim() === correction.trim() && ['received', 'applied'].includes(update.status);
+    return update?.taskId === taskId && update.text?.trim() === correction.trim() && ['received', 'applied'].includes(update.status);
   });
   // A side question (/btw): answered in the chat's side panel ('side' events)
   // while its task keeps running. Dismissing the panel stops the question.
@@ -1233,9 +1235,10 @@ app.whenReady().then(async () => {
     window.loadURL(page).catch(error => reportIncident('renderer_reload_failed', { error, phase: 'desktop' }));
   };
   window.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return;
     const saved = reportIncident('renderer_gone', { error: details.reason, phase: 'desktop' });
-    if (details.reason !== 'clean-exit') pruneDumpsSoon();
-    if (closing || window.isDestroyed() || details.reason === 'clean-exit') return;
+    pruneDumpsSoon();
+    if (closing || window.isDestroyed()) return;
     if (!crashLoop(recentCrashes)) { reloadPage(); return; }
     hideNativePanels();
     recordDiagnostic('renderer_crash_loop', { phase: 'desktop', count: recentCrashes.length });
@@ -1376,10 +1379,10 @@ app.whenReady().then(async () => {
   };
   let choosing = false, closingAfterTransfer = false;
   window.on('close', event => {
-    // Repeated closes must not interrupt a transfer, especially a rollback.
-    if (transfers?.pending && closing) { event.preventDefault(); return; }
-    if (closing) { if (transfers.busy) event.preventDefault(); return; }
+    // Only the shutdown path may destroy the window. A repeated close
+    // must not interrupt saving chats, releasing locks or a transfer.
     event.preventDefault();
+    if (closing) return;
     // Wait for file copies and cleanup even on Quit. A confirmed import
     // deliberately closes the window from inside apply(), before it returns.
     if (transfers.busy && !transfers.pending) {
@@ -1396,7 +1399,11 @@ app.whenReady().then(async () => {
     if (stopEverything) { closeWindow('stop'); return; }
     if (choosing) return;
     choosing = true;
-    closeChoice().catch(() => 'background').then(choice => {
+    closeChoice().catch(error => {
+      recordDiagnostic('desktop_close_failed', { error });
+      globalActivity('Orion could not ask how to close. The window stayed open.', 'error');
+      return null;
+    }).then(choice => {
       choosing = false;
       if (!choice) quitRequests.reset();
       if (choice && !closing && !window.isDestroyed()) closeWindow(choice);
@@ -1413,6 +1420,7 @@ app.whenReady().then(async () => {
       tasksRunning: chats.anyTaskRunning(), scheduledWork: scheduledWorkExists() });
     if (outcome === 'tray') { enterTray({ explain: true }); return; }
     closing = true;
+    clearInterval(autoDoneTimer);
     if (choice === 'stop') stopEverything = true;
     const relaunching = relaunchPending();
     // Closed while hidden in the tray (a quit from outside the window): the
@@ -1455,13 +1463,17 @@ app.whenReady().then(async () => {
   };
   app.on('window-all-closed', () => { if (!inBackground) app.quit(); });
   window.once('ready-to-show', () => {
+    if (closing || window.isDestroyed()) return;
     // Started in the tray: shown, as it was, when the user opens it.
     if (inTray) { restoreMaximized = maximized; return; }
     if (maximized) window.maximize();
     window.show();
     markLaunch('window_shown');
   });
-  await loaded;
+  // Destroying a window before its first load finishes can reject that
+  // load. Let the close path finish, including any work it is keeping.
+  try { await loaded; } catch (error) { if (!closing) throw error; }
+  if (closing || window.isDestroyed()) return;
   // Shortcuts and taskbar identity: file reads that need not hold up the page.
   installAppIdentity();
   // Leave the first renderer and chat requests a clear path through main.

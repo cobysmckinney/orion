@@ -1034,6 +1034,19 @@ test("a slow History item opens without taking the user away from a newer select
   } finally { await manager.quitAll({ timeoutMs: 2000 }); }
 });
 
+test("Resume and Open from History share the same in-flight conversation", async t => {
+  const { manager, first } = await managerWith(async () => final("the saved reply"));
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  await manager.submit(first, "earlier work").done;
+  const target = await newChat(manager);
+  const { sessionId } = await manager.close(first);
+  const [resumed, opened] = await Promise.all([manager.resumeInto(target, sessionId), manager.openSession(sessionId)]);
+  assert.equal(resumed.chatId, target);
+  assert.equal(opened.id, target);
+  assert.deepEqual(manager.list().chats.map(chat => chat.id), [target]);
+  assert.ok(manager.get(target).agent.conversation.some(message => message.content === "the saved reply"));
+});
+
 test("opening one saved conversation twice at once opens one chat (#669)", async () => {
   const { manager, first } = await managerWith(async () => final("kept reply"));
   await manager.submit(first, "a conversation for History").done;
@@ -1060,8 +1073,11 @@ test("opening one saved conversation twice at once opens one chat (#669)", async
   });
   const shown = refusing.start();
   await until(() => refusing.configured && refusing.get(shown).agent.ready, "second manager start");
-  const failed = await Promise.allSettled([refusing.openSession(gone), refusing.openSession(gone)]);
-  assert.deepEqual(failed.map((result) => [result.status, result.reason?.message]), [["rejected", "The session was not resumed."], ["rejected", "The session was not resumed."]]);
+  const failed = await Promise.allSettled([refusing.openSession(gone), refusing.openSession(gone), refusing.resumeInto(shown, gone)]);
+  for (const result of failed) {
+    assert.equal(result.status, "rejected");
+    assert.equal(result.reason.message, "The session was not resumed.");
+  }
   assert.deepEqual(refusing.list().chats.map((chat) => chat.id), [shown]);
   await refusing.quitAll({ timeoutMs: 2000 });
   await manager.quitAll({ timeoutMs: 2000 });

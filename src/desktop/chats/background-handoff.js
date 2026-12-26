@@ -13,7 +13,7 @@
 //   ensureStarted(chat), run(chat, work), restoreConversation(chat)
 //   isConfigured(), activeChatId(), markQuitting()
 import { HEARTBEAT_MS } from "../background.js";
-import { NEEDS_ATTENTION, bounded } from "./shared.js";
+import { NEEDS_ATTENTION, bounded, quitChat } from "./shared.js";
 
 // What the next window tells the user about a task cut short without one.
 export const BACKGROUND_NOTES = {
@@ -62,7 +62,7 @@ export function createBackgroundHandoff({
     else {
       try { entry.sessionId = chat.agent.persistConversation?.() ?? entry.sessionId; } catch { /* the last checkpoint stands */ }
     }
-    await bounded(chat.agent.quit(), 5000);
+    await bounded(quitChat(chat), 5000);
     entry.done = true;
     publishDrain();
     reportRun({ type: "finished", chatId: chat.id, title: titleOf(chat), outcome: chat.lastOutcome, background: true, reason: entry.reason });
@@ -110,12 +110,12 @@ export function createBackgroundHandoff({
     keepIdleConversations();
     persistList();
     markQuitting();
-    clearInterval(watchTimer);
+    stopWatching();
     draining = { entries: new Map(), onDone, timer: null, finished: false, heartbeatMs, publishedAt: 0 };
     for (const chat of chats.values()) {
       if (!chat.background && !chat.closing && hasTask(chat)) {
         draining.entries.set(chat.id, { id: chat.id, sessionId: chat.agent.recoveryId ?? null, done: false, reason: null, finishing: false });
-      } else bounded(chat.agent.quit(), 5000);
+      } else bounded(quitChat(chat), 5000);
     }
     recordChat("background_start");
     publishDrain();
@@ -166,8 +166,8 @@ export function createBackgroundHandoff({
       if (chat.agent.ready) run(chat, () => restoreConversation(chat));
       else if (isConfigured()) ensureStarted(chat).catch(() => {});
     }
-    emitStatus();
-    if (!watching()) { clearInterval(watchTimer); watchTimer = null; }
+    if (ready.length) emitStatus();
+    if (!watching()) stopWatching();
   }
 
   // The owner's record may be the only link to a completed task, especially
@@ -198,8 +198,13 @@ export function createBackgroundHandoff({
     watchTimer.unref?.();
   }
 
+  function stopWatching() {
+    clearInterval(watchTimer);
+    watchTimer = null;
+  }
+
   return {
-    drain, stopInBackground, handoffSession, noteHandoff, watchBackground,
+    drain, stopInBackground, handoffSession, noteHandoff, watchBackground, stopWatching,
     // This window took the results of a process still running (restoreList).
     consume: (pid) => { consumed.add(pid); },
     commitHandoffs,

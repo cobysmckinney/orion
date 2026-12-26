@@ -10,13 +10,18 @@
 //
 // decided(): true once the window is gone, closing, or a quit must stop
 // everything.
-export function createQuitTeardown({ app, decided }) {
+export function createQuitTeardown({ app, decided, onError = () => {} }) {
   // All services share the same decision. A cancelled quit leaves every
   // callback in place for the next attempt, in registration order.
   const callbacks = [];
   app.on("before-quit", () => {
     if (!decided()) return;
-    for (const teardown of callbacks.slice()) teardown();
+    // A forced quit can raise before-quit again after the window closes.
+    // Each service gets one chance, even if a previous service failed.
+    for (const teardown of callbacks.splice(0)) {
+      try { Promise.resolve(teardown()).catch(onError); }
+      catch (error) { onError(error); }
+    }
   });
   return teardown => { callbacks.push(teardown); };
 }

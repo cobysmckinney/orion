@@ -54,19 +54,36 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
   let worker = null, nextId = 1, idleTimer = null;
   const pending = new Map();
 
-  const stopIdleTimer = () => { if (idleTimer) clearTimer(idleTimer); idleTimer = null; };
+  const stopIdleTimer = () => { if (idleTimer !== null) clearTimer(idleTimer); idleTimer = null; };
   const settle = (id, outcome) => {
     const request = pending.get(id);
     if (!request) return;
     pending.delete(id);
-    clearTimer(request.timer);
+    if (request.timer !== null) clearTimer(request.timer);
     if (outcome.error) request.reject(new Error(outcome.error));
+    else if (typeof outcome.text !== "string") request.reject(new Error("The dictation process returned no transcription. Try again."));
     else request.resolve(outcome.text);
     if (!pending.size && worker) idleTimer = setTimer(stop, idleMs);
   };
+  // The worker decodes in order. Time only the recording at the front:
+  // a short recording waiting behind a long one must not kill them both.
+  function timeFirstRequest() {
+    const id = pending.keys().next().value;
+    const request = pending.get(id);
+    if (!request || request.timer !== null) return;
+    request.timer = setTimer(() => {
+      if (!pending.has(id)) return;
+      settle(id, { error: "Transcribing took too long, so it was stopped. Try a shorter recording." });
+      stop();
+    }, request.timeoutMs);
+  }
   function start() {
     const current = fork();
-    current.onMessage(message => { if (worker === current && Number.isSafeInteger(message?.id)) settle(message.id, message); });
+    current.onMessage(message => {
+      if (worker !== current || !pending.has(message?.id)) return;
+      settle(message.id, message);
+      timeFirstRequest();
+    });
     current.onExit(code => {
       if (worker !== current) return;
       worker = null;
@@ -108,11 +125,8 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
       const id = nextId++;
       const seconds = samples.length / SAMPLE_RATE;
       return new Promise((resolve, reject) => {
-        const timer = setTimer(() => {
-          settle(id, { error: "Transcribing took too long, so it was stopped. Try a shorter recording." });
-          stop();
-        }, LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS);
-        pending.set(id, { resolve, reject, timer });
+        pending.set(id, { resolve, reject, timer: null, timeoutMs: LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS });
+        timeFirstRequest();
         send({ id, type: "transcribe", samples, paths, sampleRate: SAMPLE_RATE, threads });
       });
     },
