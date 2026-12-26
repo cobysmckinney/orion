@@ -12,6 +12,7 @@ import { recordDiagnostic } from '../diagnostics.js';
 import { LAUNCHED_AT_ENV } from './launch-timings.js';
 import { isEntryPoint } from '../entry-point.js';
 import { downloadRelease, extractZip, extractZipAsync, hashFile } from '../update/updater.js';
+import { isPlainDirectory } from '../update/versions.js';
 import { POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, powerShellHost, standardMachineFolders, windowsSystemTool } from '../windows-system.js';
 import { asNodeEnvironment, isElectronExecutable } from '../launcher-executable.js';
 import { deleteEnv, envSource, readEnv, setEnv } from '../env-names.js';
@@ -374,18 +375,22 @@ export async function prepareElectronRuntime(manifestPath, { env = process.env, 
 // Windows and is left for next time.
 export function pruneElectronRuntimes(manifestPaths, { env = process.env, platform = process.platform,
   cacheDirectory = resolveDefaultCacheDirectory(env, platform) } = {}) {
-  if (platform !== 'win32') return [];
+  if (platform !== 'win32' || !isPlainDirectory(cacheDirectory)) return [];
   const keep = new Set();
   for (const path of manifestPaths) {
-    try { const manifest = readRuntimeManifest(path); if (manifest) keep.add(basename(runtimeFolder(cacheDirectory, manifest))); }
-    catch { /* an unreadable manifest keeps nothing */ }
+    // A single missing manifest can belong to the rollback release.
+    try {
+      const manifest = readRuntimeManifest(path);
+      if (!manifest) return [];
+      keep.add(runtimeFolderName(manifest));
+    } catch { return []; }
   }
   // Nothing to compare against: never delete everything by mistake.
   if (!keep.size) return [];
-  let names = [];
+  let names;
   try { names = readdirSync(cacheDirectory); } catch { return []; }
   const removed = [];
-  for (const name of names.filter(name => /^win32-x64-v\d/.test(name) && !keep.has(name))) {
+  for (const name of names.filter(name => /^win32-x64-v\d+\.\d+\.\d+-[0-9a-f]{12}$/.test(name) && !keep.has(name))) {
     // Checked before deleting anything, so a running runtime is never left
     // half-removed.
     if (executableInUse(join(cacheDirectory, name, 'electron.exe'))) continue;

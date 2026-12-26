@@ -155,7 +155,7 @@ async function updateInstalled(root, channel, common) {
   const unlock = lockStaging(root);
   if (!unlock) throw new Error("Orion is downloading an update into this folder right now. Run this again when it has finished.");
   try {
-    const before = readActive(root);
+    const before = readActive(root, { forUpdate: true });
     const followed = channel ?? before.channel;
     const { latest, installed: current, held, available } = await checkChannel(root, followed, common);
     // Nothing is downloaded for a release this Node.js could not start (#833).
@@ -173,7 +173,9 @@ async function updateInstalled(root, channel, common) {
     // Keep it through this update without reading any user's boot records.
     const reserve = common.retainRollback && before.previous[followed];
     const remaining = pruneVersions(root, { keep: reserve ? [...keep, reserve] : keep });
-    try { pruneRuntimes?.([...remaining, root].map((directory) => join(directory, "src", "desktop", "electron-runtime.json"))); } catch { /* next time */ }
+    if (remaining) {
+      try { pruneRuntimes?.([...remaining, root].map((directory) => join(directory, "src", "desktop", "electron-runtime.json"))); } catch { /* next time */ }
+    }
     return { status: "updated", directory: root, channel: followed, version: latest.version, commit: latest.commit, from: current.version ?? null,
       dependencies: staged.reused ? "on disk" : staged.modules };
   } finally { unlock(); }

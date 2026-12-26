@@ -10,7 +10,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
-import { probeWindowsLaunch, relaunchCommand, resolveElectronExecutable, createGracefulStop, unpackElectronArchive } from '../src/desktop/launch.js';
+import { probeWindowsLaunch, relaunchCommand, resolveElectronExecutable, createGracefulStop, unpackElectronArchive,
+  pruneElectronRuntimes, runtimeFolderName } from '../src/desktop/launch.js';
 import { isEntryPoint } from '../src/entry-point.js';
 import { extractZip } from '../src/update/updater.js';
 import { machineFolders, powerShellHost, powerShellPath, windowsFolder, windowsPowerShell, windowsSystemTool } from '../src/windows-system.js';
@@ -68,6 +69,25 @@ function runtimeFixture(t) {
 
 // electron.exe.verified: the size and time the executable had when its hash last matched.
 const RUNTIME_FILES = ['chrome_100_percent.pak', 'electron.exe', 'electron.exe.sha256', 'electron.exe.verified', 'version'];
+
+test('cleanup needs the runtime manifest of every retained release', t => {
+  const { options, cacheDirectory } = runtimeFixture(t);
+  const manifest = JSON.parse(readFileSync(options.manifestPath, 'utf8'));
+  const second = join(dirname(options.manifestPath), 'previous.json');
+  const first = runtimeFolderName(manifest);
+  const other = runtimeFolderName({ ...manifest, sha256: 'b'.repeat(64) });
+  const spare = 'win32-x64-v1-not-a-runtime';
+  for (const name of [first, other, spare]) mkdirSync(join(cacheDirectory, name), { recursive: true });
+  const prune = () => pruneElectronRuntimes([options.manifestPath, second], options);
+  assert.deepEqual(prune(), [], 'the previous manifest cannot be found');
+  writeFileSync(second, '{');
+  assert.deepEqual(prune(), [], 'the previous manifest cannot be read');
+  assert.ok(existsSync(join(cacheDirectory, other)));
+  copyFileSync(options.manifestPath, second);
+  assert.deepEqual(prune(), [other], 'the same runtime now serves both releases');
+  assert.ok(existsSync(join(cacheDirectory, first)));
+  assert.ok(existsSync(join(cacheDirectory, spare)));
+});
 
 test('a launch whose download ends after another launch prepared the runtime uses that runtime untouched', async t => {
   const { calls, cacheDirectory, download, options } = runtimeFixture(t);

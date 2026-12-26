@@ -229,6 +229,9 @@ test("checking a channel verifies its manifest and picks the newer of beta and s
   assert.equal(await channelManifest("stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
   assert.equal(await channelManifest("beta", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
   await assert.rejects(checkChannel(root, "stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), /No Orion release has been published/);
+  mkdirSync(join(root, "versions"), { recursive: true });
+  writeFileSync(join(root, "versions", "active.json"), "{");
+  await assert.rejects(checkChannel(root, "stable", options), /active\.json/, "do not compare with a different installed release");
   assert.match(installBlocker({ checkout: true }, { EDITH_NODE: "node" }), /git checkout/);
   assert.match(installBlocker({ checkout: false }, {}), /shortcut/);
 });
@@ -398,16 +401,127 @@ test("cancellation during runtime preparation cannot publish or restamp a releas
   assert.equal(readFileSync(join(folder, "release.json"), "utf8"), original);
 });
 
+function completeRelease(root, commit) {
+  const directory = versionPath(root, commit);
+  mkdirSync(join(directory, "src"), { recursive: true });
+  writeFileSync(join(directory, "src", "main.js"), "");
+  writeFileSync(join(directory, ".complete"), "");
+  return directory;
+}
+
+function pruningFixture(t) {
+  const root = temporaryFolder("orion-pruning-", t);
+  const directory = join(root, "versions");
+  const stable = completeRelease(root, "aaaaaaaaaaaa");
+  const previous = completeRelease(root, "bbbbbbbbbbbb");
+  const modules = join(directory, "modules");
+  const dependencies = join(modules, "f".repeat(64), "node_modules");
+  mkdirSync(dependencies, { recursive: true });
+  symlinkSync(dependencies, join(previous, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  mkdirSync(join(directory, "running"));
+  writeActive(root, { channel: "stable", stable: "aaaaaaaaaaaa", previous: { stable: "bbbbbbbbbbbb" } });
+  return { root, directory, stable, previous, modules, dependencies, selection: join(directory, "active.json") };
+}
+
+test("an unreadable release selection never authorizes cleanup or a channel change", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  const original = readFileSync(selection, "utf8");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === selection) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      return read(file, ...args);
+    });
+    assert.equal(activeVersionEntry(root), null, "startup can still use the original launcher");
+    pruneVersions(root);
+    for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
+    assert.throws(() => selectChannel(root, "beta"), /active\.json/);
+  } finally { restore(); }
+  assert.equal(readFileSync(selection, "utf8"), original);
+});
+
+test("a missing or damaged release selection keeps all releases and their dependencies", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  unlinkSync(selection);
+  for (const damaged of [null, "{", "[]", "{}", '{"channel":"stable","stable":"not a commit"}',
+    '{"channel":"stable","stable":"aaaaaaaaaaaa","previous":{"stable":"invalid"}}']) {
+    if (damaged) writeFileSync(selection, damaged);
+    pruneVersions(root);
+    for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
+    if (damaged) {
+      assert.throws(() => activateVersion(root, "stable", { commit: "cccccccccccc" }, { resultPath: null }), /active\.json/);
+      assert.equal(readFileSync(selection, "utf8"), damaged);
+    }
+  }
+});
+
+test("an incomplete inventory cannot remove shared dependencies or authorize runtime cleanup", t => {
+  const { root, directory, previous, dependencies } = pruningFixture(t);
+  for (const [method, read, blocked] of [
+    ["readdirSync", readdirSync, directory],
+    ["realpathSync", realpathSync, join(previous, "node_modules")],
+  ]) {
+    const { spy, restore } = spyOnFs(t, method);
+    try {
+      spy.mock.mockImplementation((file, ...args) => {
+        if (file === blocked) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+        return read(file, ...args);
+      });
+      const remaining = pruneVersions(root);
+      assert.ok(existsSync(dependencies), method);
+      if (method === "readdirSync") assert.equal(remaining, null, "skip runtime cleanup");
+    } finally { restore(); }
+  }
+  unlinkSync(join(previous, ".complete"));
+  assert.equal(pruneVersions(root), null);
+  assert.ok(existsSync(dependencies));
+});
+
+test("a release missing its entry point keeps other fallback candidates", t => {
+  const { root, stable } = pruningFixture(t);
+  const fallback = completeRelease(root, "cccccccccccc");
+  unlinkSync(join(stable, "src", "main.js"));
+  assert.equal(pruneVersions(root), null);
+  assert.ok(existsSync(fallback));
+});
+
+test("a listing that omits the previous release cannot orphan its shared dependencies", t => {
+  const { root, directory, dependencies } = pruningFixture(t);
+  const read = readdirSync;
+  const { spy, restore } = spyOnFs(t, "readdirSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      const names = read(path, ...args);
+      return path === directory ? names.filter(name => name !== "bbbbbbbbbbbb") : names;
+    });
+    assert.equal(pruneVersions(root), null);
+    assert.ok(existsSync(dependencies));
+  } finally { restore(); }
+});
+
+test("cleanup keeps unrelated folders and never lists dependencies through a linked parent", t => {
+  const { root, directory, modules } = pruningFixture(t);
+  const other = join(directory, "other");
+  mkdirSync(join(modules, "notes"));
+  mkdirSync(join(modules, "e".repeat(64)));
+  const archive = join(modules, `.staging-${"d".repeat(64)}.modules.zip`);
+  writeFileSync(archive, "");
+  pruneVersions(root);
+  assert.ok(existsSync(join(modules, "notes")));
+  assert.equal(existsSync(join(modules, "e".repeat(64))), false);
+  assert.equal(existsSync(archive), false, "remove a dependency archive left by an interrupted update");
+  removeTree(modules);
+  mkdirSync(join(other, "d".repeat(64)), { recursive: true });
+  symlinkSync(other, modules, process.platform === "win32" ? "junction" : "dir");
+  pruneVersions(root);
+  assert.ok(existsSync(join(other, "d".repeat(64))));
+});
+
 test("channels keep their own release, the launcher picks the active one, and unused releases are pruned", (t) => {
   const root = temporaryFolder("orion-update-versions-", t);
   installedCopy(root);
-  const fakeVersion = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const fakeVersion = commit => completeRelease(root, commit);
   assert.equal(activeVersionEntry(root), null, "no update yet: the install folder runs itself");
   const stableDir = fakeVersion("aaaaaaaaaaaa");
   const betaDir = fakeVersion("bbbbbbbbbbbb");
@@ -467,13 +581,7 @@ test("channels keep their own release, the launcher picks the active one, and un
 // folder that is no longer the recorded one) removes no release in that run.
 test("without running records to rely on, pruning removes no release", (t) => {
   const root = temporaryFolder("orion unknown running ", t);
-  const release = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const release = commit => completeRelease(root, commit);
   const old = release("aaaaaaaaaaaa"), older = release("cccccccccccc"), current = release("bbbbbbbbbbbb");
   writeActive(root, { channel: "stable", stable: "bbbbbbbbbbbb", beta: null });
   mkdirSync(join(root, "versions", ".staging-1"), { recursive: true });
@@ -518,13 +626,7 @@ test("without running records to rely on, pruning removes no release", (t) => {
 
 test("a desktop process started detached keeps its release installed until it exits (#381)", (t) => {
   const root = temporaryFolder("orion detached ", t);
-  const release = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const release = commit => completeRelease(root, commit);
   const oldRelease = release("aaaaaaaaaaaa");
   const newRelease = release("bbbbbbbbbbbb");
   assert.equal(releaseCommitOf(oldRelease), "aaaaaaaaaaaa");
@@ -733,6 +835,21 @@ function controllerFor(t, overrides = {}) {
     ...overrides });
   return { root, latest, staged, controller, settle: () => new Promise((done) => setTimeout(done, 30)) };
 }
+
+test("the desktop reports a damaged selection before checking the wrong release channel", async t => {
+  const checks = [];
+  const { root, controller, staged } = controllerFor(t, { check: async (_, channel) => checks.push(channel) });
+  t.after(() => controller.dispose());
+  const selection = join(root, "versions", "active.json");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(selection, "{");
+  const view = await controller.checkNow();
+  assert.equal(view.phase, "error");
+  assert.match(view.error, /active\.json/);
+  assert.deepEqual(checks, []);
+  assert.deepEqual(staged, []);
+  assert.equal(readFileSync(selection, "utf8"), "{");
+});
 
 test("an update that cannot take the staging lock says why instead of failing silently", async (t) => {
   const { root, staged, controller, settle } = controllerFor(t);
@@ -1116,6 +1233,28 @@ test("a run of the task already going is followed, then the task is started once
   assert.equal(stand.calls.start, 2);
   assert.deepEqual([controller.view().phase, controller.view().available], ["idle", false]);
   controller.dispose();
+});
+
+test("a damaged selection after checking blocks manual and automatic installation", async t => {
+  const stand = taskStandIn({ query: { exists: false } });
+  const elevations = [];
+  const { root, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
+    elevate: async ({ args }) => { elevations.push(args[1]); return { approved: true, exitCode: 0 }; } });
+  t.after(() => controller.dispose());
+  await controller.checkNow();
+  await taskSettled(controller);
+  mkdirSync(join(root, "versions"), { recursive: true });
+  writeFileSync(join(root, "versions", "active.json"), "{");
+  const manual = await controller.install();
+  assert.equal(manual.phase, "error");
+  assert.match(manual.error, /active\.json/);
+  assert.deepEqual(elevations, []);
+  stand.query = { exists: true, enabled: true };
+  await controller.turnOnAutomatic();
+  await taskSettled(controller);
+  assert.deepEqual(elevations, ["update-task"], "the requested task was enabled");
+  assert.equal(stand.calls.start, 0, "the task did not start an update");
+  assert.match(controller.view().error, /active\.json/);
 });
 
 test("until the task is on, Install update; Turn on automatic updates runs update-task on as an administrator, once", async (t) => {

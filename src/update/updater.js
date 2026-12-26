@@ -24,7 +24,7 @@ import { verifyRelease, MAX_SIGNATURE_CHARS } from "./signing.js";
 import { currentRelease, isExpired, isNewer, parseChannelManifest, sameCommit, MAX_CHANNEL_MANIFEST_BYTES } from "./release.js";
 import { readEnvelope, updateSources, MAX_ENVELOPE_BYTES } from "./release-envelope.js";
 import { outranksAcrossChannels, preferredRelease } from "./version-scheme.js";
-import { CHANNELS, channelCommit, COMPLETE_MARKER, isCompleteVersion, readActive, runningCommits, validCommit, versionPath, versionsDir, writeActive } from "./versions.js";
+import { CHANNELS, channelCommit, COMPLETE_MARKER, isCompleteVersion, isPlainDirectory, readActive, runningCommits, validCommit, versionPath, versionsDir, writeActive } from "./versions.js";
 import { readEnv } from "../env-names.js";
 import { launcherNodeVersion, releaseNodeHold } from "../node-floor.js";
 
@@ -353,7 +353,7 @@ export function isUpdate(latest, installed) {
 
 // The folder a channel runs from: its complete release, else the install
 // folder's own copy.
-export function channelRoot(root, channel, active = readActive(root)) {
+export function channelRoot(root, channel, active = readActive(root, { forUpdate: true })) {
   const commit = channelCommit(active, channel);
   const directory = commit ? versionPath(root, commit) : null;
   return directory && isCompleteVersion(directory) ? directory : resolve(root);
@@ -727,7 +727,7 @@ function withPrevious(before, after) {
 // beta user receives (it was newer than beta) also becomes stable's. The
 // release each changed channel ran until now is kept as its previous one.
 export function activateVersion(root, channel, manifest, { resultPath = LAST_UPDATE_PATH } = {}) {
-  const before = readActive(root);
+  const before = readActive(root, { forUpdate: true });
   const active = { ...before };
   active[channel] = manifest.commit;
   if (manifest.channel === "stable") active.stable = manifest.commit;
@@ -743,7 +743,8 @@ export function activateVersion(root, channel, manifest, { resultPath = LAST_UPD
 }
 
 export function selectChannel(root, channel) {
-  return writeActive(root, withoutOvertakenBeta(root, { ...readActive(root), channel }), renameWithRetry);
+  const active = readActive(root, { forUpdate: true });
+  return writeActive(root, withoutOvertakenBeta(root, { ...active, channel }), renameWithRetry);
 }
 
 // Removes releases no channel uses or used last, and no live process runs,
@@ -751,32 +752,55 @@ export function selectChannel(root, channel) {
 // keep. A copy without running records to rely on
 // cannot tell which releases are in use, so no release is removed in that
 // run: disk space is cheaper than removing one a user runs. Returns the
-// folders of the releases that remain. Call it while holding lockStaging.
+// folders of the releases that remain, or null if the list is uncertain
+// and runtime cleanup must wait too. Call it while holding lockStaging.
 export function pruneVersions(root, { keep = [], isAlive } = {}) {
-  const active = readActive(root);
+  if (!isPlainDirectory(versionsDir(root))) return null;
+  let active, names;
+  try {
+    active = readActive(root, { forUpdate: true });
+    if (!active.stable && !active.beta) return null;
+    names = readdirSync(versionsDir(root));
+  } catch { return null; }
   const running = runningCommits(root, { isAlive, requireKnown: true });
-  const kept = new Set([active.stable, active.beta, active.previous.stable, active.previous.beta,
-    ...(running ?? []), ...keep].filter(Boolean));
-  let names = [];
-  try { names = readdirSync(versionsDir(root)); } catch { return []; }
+  const selected = [active.stable, active.beta, active.previous.stable, active.previous.beta].filter(Boolean);
+  // Inventory rollback releases too, before removing any possible fallback.
+  if (selected.some(commit => !names.includes(commit) || !isCompleteVersion(versionPath(root, commit)))) return null;
+  const kept = new Set([...selected, ...(running ?? []), ...keep]);
+  const remaining = [];
   for (const name of names) {
-    if ((running !== null && validCommit(name) && !kept.has(name)) || name.startsWith(".staging-")) {
-      try { removeTree(versionPath(root, name)); } catch { /* in use: next time */ }
+    const directory = versionPath(root, name);
+    if ((running !== null && validCommit(name) && !kept.has(name)) || /^\.staging-[0-9a-f]+(?:\.zip)?$/.test(name)) {
+      try { removeTree(directory); continue; } catch { /* in use: count it below */ }
     }
+    if (!validCommit(name)) continue;
+    if (!isCompleteVersion(directory)) return null;
+    remaining.push(directory);
   }
-  const remaining = completeVersions(root);
+  pruneModules(root, remaining);
+  return remaining;
+}
+
+function pruneModules(root, remaining) {
+  const modules = modulesRoot(root);
+  if (!isPlainDirectory(modules)) return;
   const usedModules = new Set();
   for (const directory of remaining) {
-    try { usedModules.add(basename(dirname(realpathSync(join(directory, "node_modules"))))); } catch { /* none */ }
-  }
-  let sets = [];
-  try { sets = readdirSync(modulesRoot(root)); } catch { /* none */ }
-  for (const name of sets) {
-    if (!usedModules.has(name)) {
-      try { removeTree(join(modulesRoot(root), name)); } catch { /* in use: next time */ }
+    const path = join(directory, "node_modules");
+    try { usedModules.add(basename(dirname(realpathSync(path)))); }
+    catch (error) {
+      // Some releases have no dependencies. A link we cannot resolve, or
+      // a release with a lockfile, is not evidence of an unused set.
+      if (error.code !== "ENOENT" || isLink(path) || existsSync(join(directory, "package-lock.json"))) return;
     }
   }
-  return remaining;
+  let sets;
+  try { sets = readdirSync(modules); } catch { return; }
+  for (const name of sets) {
+    if (/^(?:[0-9a-f]{64}|\.staging-[0-9a-f]{64}(?:\.modules\.zip)?)$/.test(name) && !usedModules.has(name)) {
+      try { removeTree(join(modules, name)); } catch { /* in use: next time */ }
+    }
+  }
 }
 
 export function lastUpdateResult(path = LAST_UPDATE_PATH) {

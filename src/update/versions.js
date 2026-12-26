@@ -72,12 +72,26 @@ export function releaseCommitOf(packageRoot) {
   return basename(dirname(directory)) === "versions" ? validCommit(basename(directory)) : null;
 }
 
-const readSaved = (root) => {
+function validSelection(saved) {
+  if (!CHANNELS.includes(saved?.channel)) return false;
+  const previous = saved.previous;
+  if (previous != null && (typeof previous !== "object" || Array.isArray(previous))) return false;
+  const valid = value => value == null || validCommit(value) !== null;
+  return CHANNELS.every(channel => valid(saved[channel]) && valid(previous?.[channel]));
+}
+
+// A launcher can fall back to the original copy. An update must not take
+// the same fallback as permission to overwrite a selection or prune files.
+function readSaved(root, forUpdate) {
   try {
     const saved = JSON.parse(readFileSync(activePath(root), "utf8"));
+    if (forUpdate && !validSelection(saved)) throw new Error("Invalid release selection");
     return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : null;
-  } catch { return null; }
-};
+  } catch (error) {
+    if (!forUpdate || error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw new Error("Orion could not read the release selection in versions/active.json. The selection was left unchanged.", { cause: error });
+  }
+}
 
 // Each channel's release before its current one, for the boot guard
 // (src/update/boot-guard.js) to fall back to. Releases up to 6.4 drop it when
@@ -87,8 +101,8 @@ const readPrevious = (value) => ({ stable: validCommit(value?.stable), beta: val
 // { channel, stable, beta, previous: { stable, beta } }: the chosen channel,
 // each channel's release (null: the install folder's own copy) and the one
 // each channel ran before it.
-export function readActive(root) {
-  const saved = readSaved(root);
+export function readActive(root, { forUpdate = false } = {}) {
+  const saved = readSaved(root, forUpdate);
   return {
     channel: CHANNELS.includes(saved?.channel) ? saved.channel : "stable",
     stable: validCommit(saved?.stable), beta: validCommit(saved?.beta),
@@ -100,7 +114,7 @@ export function readActive(root) {
 // are, so a newer release's record survives this one's writes. previous
 // comes from `active` when it has one, else from the file.
 export function writeActive(root, active, rename = renameSync) {
-  const saved = readSaved(root) ?? {};
+  const saved = readSaved(root, true) ?? {};
   const value = { channel: CHANNELS.includes(active.channel) ? active.channel : "stable",
     stable: validCommit(active.stable), beta: validCommit(active.beta),
     previous: readPrevious(active.previous ?? saved.previous) };
