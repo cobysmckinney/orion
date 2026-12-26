@@ -26,12 +26,16 @@ import { adoptStatedLimit } from "./context-budget.js";
 
 const MAX_PROTOCOL_RETRIES = 3;
 
+// A revised task starts fresh for both consecutive calls and longer cycles.
+export function repetitionState() {
+  return { repeat: null, recentCalls: [], failureStop: "" };
+}
+
 // Per-run state every frame starts with.
 export function frameState() {
   return {
-    repeat: null,
+    ...repetitionState(),
     pendingImages: [],
-    failureStop: "",
     protocolRetries: 0,
     ranTools: false,
     clarifiedAccess: false,

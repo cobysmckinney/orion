@@ -38,7 +38,7 @@ export function installCommands(ctx) {
   }
 
   // A correction to the running task, applied before its next action. Only
-  // a task turn (ctx.operation.turn: a message, /continue, /learn) applies
+  // a task turn (a message, /continue, /author-skill or /learn) applies
   // one; /models, /tools test or /skills curate would leave it queued.
   function updateCommand(argument) {
     const { message, error } = activeTaskMessage(argument);
@@ -312,7 +312,7 @@ export function installCommands(ctx) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;
-    return startMessage(offered, { kind: "author_skill", state: "Authoring skill", checkpointAfter: true,
+    return startMessage(offered, { kind: "author_skill", state: "Authoring skill", taskTurn: true, checkpointAfter: true,
       run: (current, files) => ctx.authorSkillCommand(argument, current, files) });
   }
 
