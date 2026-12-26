@@ -263,6 +263,7 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   assert.match(all.draft, /node scripts\/release-github\.js draft --release release\/build\/release --deps release\/build\/deps/);
   for (const job of ["candidate-linux", "candidate-windows"]) {
     assert.match(all[job], /node scripts\/release-candidate\.js serve --release release\/build\/release --deps release\/build\/deps/);
+    assert.match(all[job], /\[ -s "\$RUNNER_TEMP\/base" \] \|\| \{ echo "::error::[^"]+"; exit 1; \}[\s\S]*node site\/public\/install\.mjs/);
     assert.match(all[job], /node site\/public\/install\.mjs --dir "\$RUNNER_TEMP\/candidate" --channel "\$CHANNEL" --base/);
     assert.match(all[job], /node scripts\/verify-install\.js --dir "\$RUNNER_TEMP\/candidate" --commit "\$SHA"/);
   }
