@@ -1,0 +1,7 @@
+{
+  "tag": "nightly-20261226-6d9c45d",
+  "files": {
+    "source/3206c17f02fd6548f9f8d8359f0db41ad6d77fcfa5d9f3358375a27246aa4ced.zip": "source-3206c17f02fd6548f9f8d8359f0db41ad6d77fcfa5d9f3358375a27246aa4ced.zip",
+    "modules/9d090001d95ab43aa27147827289513872f552b940b00503227ea27713cf9a88-win32-x64-d8ce420bf14f9555.zip": "deps-9d090001d95a-r4/modules-win32-x64-d8ce420bf14f9555.zip"
+  }
+}
