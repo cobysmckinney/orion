@@ -70,3 +70,27 @@ export function releaseProfile(profilePath, { pid = process.pid, startedAt = PRO
   const path = profileOwnerPath(profilePath);
   if (sameProcess(readOwner(path), pid, startedAt)) rmSync(path, { force: true });
 }
+
+// Chromium keeps a profile until the process exits, even if its browser
+// manager was disposed. One timer and exit hook own just the paths.
+const heldProfiles = new Set();
+
+export function holdProfile(profilePath) {
+  if (!claimProfile(profilePath)) return false;
+  if (!heldProfiles.size) {
+    const timer = setInterval(() => {
+      for (const path of heldProfiles) {
+        try { refreshProfileClaim(path); } catch { /* the next refresh tries again */ }
+      }
+    }, PROFILE_REFRESH_MS);
+    timer.unref?.();
+    process.once("exit", () => {
+      clearInterval(timer);
+      for (const path of heldProfiles) {
+        try { releaseProfile(path); } catch { /* replaced by the next owner */ }
+      }
+    });
+  }
+  heldProfiles.add(profilePath);
+  return true;
+}

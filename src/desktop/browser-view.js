@@ -33,7 +33,7 @@ import { pageRequestNotes } from "../browser/page-requests.js";
 import { refuseBluetoothChoice, refuseDevicePermissions } from "../browser/devices.js";
 import { hardenedPagePreferences } from "./page-hardening.js";
 import { createScreenshotStore } from "../browser/screenshots.js";
-import { claimProfile, refreshProfileClaim, releaseProfile, PROFILE_REFRESH_MS, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
+import { holdProfile, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
 import { browserUserAgent, addressToUrl, safeFileName, uniquePath, downloadPathTaken, trimDownloads, nextPageZoom, linkAddress } from "../browser/addresses.js";
 import { parseBookmarksHtml, looksLikeBookmarksFile, MAX_IMPORT_BYTES } from "../browser/bookmark-import.js";
 import { certificateChoices, certificateSite, certificateWaitNote, checkCertificateAnswer, MAX_CERTIFICATE_CHOICES } from "../browser/client-certificates.js";
@@ -147,10 +147,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     mkdirSync(profilePath, { recursive: true, mode: 0o700 });
     // One Orion process at a time opens the profile (src/browser/profile-owner.js):
     // another one's browser has no tabs until this one has exited.
-    if (!claimProfile(profilePath)) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
-    // The profile stays open until this process exits, and so does the claim.
-    setInterval(() => { try { refreshProfileClaim(profilePath); } catch { /* the next refresh tries again */ } }, PROFILE_REFRESH_MS).unref?.();
-    process.once("exit", () => { try { releaseProfile(profilePath); } catch { /* replaced by the next owner */ } });
+    if (!holdProfile(profilePath)) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
     claimed = true;
   }
 
@@ -239,6 +236,23 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     tab.view.setBounds(target === mainWindow ? panelBounds : { x: 0, y: 0, ...HOLDER_SIZE });
   }
   const placeAll = () => { for (const tab of tabs.values()) place(tab); };
+
+  // The window whose Browser panel shows the active tab (null: none).
+  const placementEvents = ["minimize", "restore", "hide", "show"];
+  const windowClosed = () => attachWindow(null);
+  function attachWindow(window) {
+    if (mainWindow) {
+      for (const name of placementEvents) mainWindow.off(name, placeAll);
+      mainWindow.off("closed", windowClosed);
+    }
+    mainWindow = disposed ? null : window;
+    if (!mainWindow) panelBounds = null;
+    else {
+      for (const name of placementEvents) mainWindow.on(name, placeAll);
+      mainWindow.once("closed", windowClosed);
+    }
+    if (!disposed) placeAll();
+  }
 
   function tabView(tab) {
     // An unloaded tab loads again as its chat comes into view; until then
@@ -582,7 +596,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function adopt(viewInstance, { activate = true, owner = "user", scope = "", run = null, fromPage = false, opening = false } = {}) {
     const tab = { id: `t${nextTab++}`, view: viewInstance, host: null, owner, scope, run, handoff: null, agentAt: 0, agentRunning: 0, crashed: false, queue: Promise.resolve(), lastStatus: 0, opening,
       // Orion's actions running in the tab, and when the last one ended.
-      acting: 0, actedAt: 0, refusedRequests: new Set(),
+      acting: 0, actedAt: 0, refusedRequests: new Set(), pendingOperations: 0,
+      // A ref from a previous page must never name a new control, even
+      // after unloading this tab and replacing its page driver.
+      refSequence: { next: 1 },
       // Page loads so far: what was asked of one page is not given to the next.
       loads: 0, certificateRequests: [],
       // When the user or Orion last used it, for unloading (#810); and
@@ -609,6 +626,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     tab.view = viewInstance;
     tab.host = null;
     const contents = viewInstance.webContents;
+    // Chromium can still report events while a replaced page is closing.
+    const current = () => livePage(tab, viewInstance);
+    const onPage = (name, handler) => contents.on(name, (...args) => { if (current()) handler(...args); });
     // Waking a tab or signing out of sites reloads a page on Orion's
     // initiative. Follow that one navigation through server redirects,
     // without re-adding a cleared visit or changing who made it.
@@ -617,8 +637,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       restoring = { url: url ?? contents.getURL(), started: false };
       return url ? contents.loadURL(url) : contents.reload();
     };
-    tab.driver = createPageDriver(contents, { isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable, onDialogChange: () => dialogChanged(tab),
-      waitingForUser: () => tab.certificateRequests.length > 0, onPageRequest: (request) => pageRequested(tab, request) });
+    tab.driver = createPageDriver(contents, { refSequence: tab.refSequence, isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable,
+      onDialogChange: () => { if (current()) dialogChanged(tab); }, waitingForUser: () => tab.certificateRequests.length > 0,
+      onPageRequest: (request) => { if (current()) pageRequested(tab, request); } });
     // The page connection needs a document to attach to. A new tab waits for
     // its blank page. A window a page opened has one from the start and is
     // connected as soon as it exists, while its first load waits
@@ -626,7 +647,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // window of the system's. Not sooner: inside the call that creates the
     // window, Chromium answers nothing until that first page has loaded.
     // Everything else in the tab waits for the connection.
-    const prepare = () => livePage(tab, viewInstance) ? tab.driver.prepare() : undefined;
+    const prepare = () => current() ? tab.driver.prepare() : undefined;
     const firstDocument = () => new Promise((resolve) => { contents.once("dom-ready", resolve); setTimeout(resolve, 3_000).unref?.(); })
       .then(prepare);
     // Settles either way: whether the window was connected before its page.
@@ -636,6 +657,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     contents.setBackgroundThrottling(false);
     if (windowless) contents.setAudioMuted(true);
     contents.setWindowOpenHandler(({ url }) => {
+      if (!current()) return { action: "deny" };
       // The new tab belongs to whoever made the page open it: Orion when its
       // action here did, the user when their own click did. The opener's
       // owner says nothing about that (Orion also works in the user's tabs).
@@ -646,7 +668,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       const run = tab.run ?? null;
       const owner = run || agentCaused(tab) ? "agent" : "user";
       // Only what Orion opens counts toward its limit in the chat.
-      const refused = !isWebUrl(url) ? "not_web" : owner === "agent" && agentOpened(tab.scope) >= maxChatTabs ? "tab_limit" : !makeRoom() ? "loaded_limit" : null;
+      const refused = !isWebUrl(url) ? "not_web" : owner === "agent" && agentOpened(tab.scope) >= maxChatTabs ? "tab_limit" : !makeRoom(tab) ? "loaded_limit" : null;
       if (refused) { refusePageRequest(tab, refused); return { action: "deny" }; }
       // A link or popup the page opens becomes a tab, still tied to its opener
       // (sign-in popups report back to the page that opened them). Electron
@@ -657,14 +679,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
           webPreferences: { ...options.webPreferences, session: profiles.session(tab.scope), ...TAB_PREFERENCES } }), { owner, scope: tab.scope, run, activate: !run, fromPage: true }).view.webContents };
     });
     // No Bluetooth device is chosen for a page (Electron would pick the first one found).
-    refuseBluetoothChoice(contents, () => refusePageRequest(tab, "bluetooth"));
+    refuseBluetoothChoice(contents, () => { if (current()) refusePageRequest(tab, "bluetooth"); });
     contents.on("will-navigate", blockUnlessWeb);
     contents.on("will-redirect", blockUnlessWeb);
     // A page's "leave this page?" prompt must not strand a tab: leaving goes ahead.
     contents.on("will-prevent-unload", (event) => event.preventDefault());
     // A new page load replaces the one that was waiting for a certificate,
     // and the message about one that failed.
-    contents.on("did-start-navigation", (details) => {
+    onPage("did-start-navigation", (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       if (restoring && details.url !== BLANK) {
         if (restoring.started || details.url !== restoring.url) restoring = null;
@@ -684,7 +706,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // The link under the pointer or keyboard focus, for the line under the
     // page. Orion's own pointer moves fire it too, while its action runs.
     tab.link = null;
-    contents.on("update-target-url", (_event, url) => {
+    onPage("update-target-url", (_event, url) => {
       const address = linkAddress(url);
       // The event can arrive just after Orion's action ended: a link that
       // shows up within a moment of it is still under Orion's pointer.
@@ -697,14 +719,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // How far the page's load has come, for the loading line in stages.
     tab.loadStage = null;
     const stage = (name) => () => { tab.loadStage = name; publishSoon(); };
-    contents.on("did-start-loading", stage("start"));
-    contents.on("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
-    contents.on("did-stop-loading", stage(null));
+    onPage("did-start-loading", stage("start"));
+    onPage("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
+    onPage("did-stop-loading", stage(null));
     // Ctrl and the mouse wheel in the page zoom it, as in other browsers.
-    contents.on("zoom-changed", (_event, direction) => { if (direction === "in" || direction === "out") zoomTab(tab, direction); });
+    onPage("zoom-changed", (_event, direction) => { if (direction === "in" || direction === "out") zoomTab(tab, direction); });
     // The page could not be loaded (no such site, no connection, a bad
     // certificate): the panel says so instead of showing an empty page.
-    contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    onPage("did-fail-load", (_event, code, description, url, isMainFrame) => {
       if (isMainFrame && restoring?.url === url) restoring = null;
       if (!isMainFrame || code === LOAD_ABORTED) return;
       tab.opening = false;
@@ -714,13 +736,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       place(tab);
       publish();
     });
-    contents.on("found-in-page", (_event, result) => foundInPage(tab, result));
+    onPage("found-in-page", (_event, result) => foundInPage(tab, result));
     // The user's right-click in the page they are looking at.
-    contents.on("context-menu", (_event, params) => {
-      if (disposed || agentCaused(tab) || tab.agentRunning || !displayed(tab)) return;
-      showPageMenu(tab, params, mainWindow, value => user.open(value));
+    onPage("context-menu", (_event, params) => {
+      if (agentCaused(tab) || tab.agentRunning || !displayed(tab)) return;
+      showPageMenu(tab, params, mainWindow, value => { if (current() && displayed(tab)) user.open(value); });
     });
-    contents.on("did-navigate", (_event, url, status) => {
+    onPage("did-navigate", (_event, url, status) => {
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
       if (url !== BLANK) {
         if (!restoring?.started && restoring?.url !== url) visited(tab, url);
@@ -729,10 +751,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (tab.loadStage) tab.loadStage = "response";
       publishSoon();
     });
-    contents.on("did-navigate-in-page", publishSoon);
-    contents.on("page-title-updated", () => { retitled(tab); publishSoon(); });
-    contents.on("render-process-gone", (_event, details) => {
-      if (details.reason === "clean-exit" || disposed || tab.unloaded || tab.view !== viewInstance) return;
+    onPage("did-navigate-in-page", publishSoon);
+    onPage("page-title-updated", () => { retitled(tab); publishSoon(); });
+    onPage("render-process-gone", (_event, details) => {
+      if (details.reason === "clean-exit") return;
       tab.crashed = true;
       tab.opening = false;
       tab.loadStage = null;
@@ -742,7 +764,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       recordDiagnostic("browser_tab_gone", { kind: String(details.reason).slice(0, 40) });
       publish();
     });
-    contents.on("before-input-event", (event, input) => { if (shortcut(tab, input)) event.preventDefault(); });
+    onPage("before-input-event", (event, input) => { if (shortcut(tab, input)) event.preventDefault(); });
     openPages.add(contents);
     // A page unloaded here is not the tab going away.
     contents.once("destroyed", () => {
@@ -1025,6 +1047,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       tab.pendingAddress = null;
       tab.opening = false;
       tab.view.webContents.stop();
+      // A stopped restore need not settle its loadURL promise.
+      tab.reloading?.loaded.resolve();
       dropCertificateRequests(tab);
       publishSoon();
       return true;
@@ -1390,6 +1414,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // operation before it.
   function inTab(tab, signal, work, { acts = false, holdDeadline } = {}) {
     const before = tab.queue;
+    // An operation queued behind setup or another call also needs its page.
+    tab.pendingOperations++;
     const run = waitOrAbort(before, signal).then(async () => {
       signal?.throwIfAborted();
       const paused = await whileTakenOver(tab, signal, holdDeadline);
@@ -1413,7 +1439,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         tab.agentRunning--;
         if (acts) { tab.acting--; tab.actedAt = Date.now(); }
       }
-    });
+    }).finally(() => { tab.pendingOperations--; });
     tab.queue = run.then(() => undefined, () => before);
     return run;
   }
@@ -1473,8 +1499,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         return { ok: true, satisfied: false, tab_closed: true, elapsed_ms: Date.now() - started, ...(entry ? { download: agentDownload(entry) } : {}),
           note: `This tab closed while waiting${entry ? "; the download goes on: use operation downloads to see when it is done" : ", and no download had started in it"}. Use operation tabs for the tabs still open.` };
       }
-      if (Date.now() - started + DOWNLOAD_POLL_MS > timeoutMs) break;
-      await abortableSleep(DOWNLOAD_POLL_MS, signal);
+      const left = timeoutMs - (Date.now() - started);
+      if (left <= 0) break;
+      await abortableSleep(Math.min(DOWNLOAD_POLL_MS, left), signal);
     }
     const entry = newest();
     return { ok: true, satisfied: false, timed_out: true, elapsed_ms: Date.now() - started, ...(entry ? { download: agentDownload(entry) } : {}), ...where(),
@@ -1656,19 +1683,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // Screenshots that processes which are gone left behind go soon after the
   // start, off its busiest moment. This process's own go when the browser
   // is disposed, and at the latest with the process, however it ends.
-  setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000).unref?.();
-  process.once("exit", () => screenshots.dispose());
+  const pruneTimer = setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000);
+  pruneTimer.unref?.();
+  const disposeScreenshots = () => screenshots.dispose();
+  process.once("exit", disposeScreenshots);
 
   return {
-    user, run, describe, pageSite, view, waitingChats, pausedChats, showChat,
+    user, run, describe, pageSite, view, waitingChats, pausedChats, showChat, attachWindow,
     clearBotProfile: profiles.clearBot,
-    // The window whose Browser panel shows the active tab (null: none).
-    attachWindow(window) {
-      mainWindow = window;
-      if (!window) { panelBounds = null; placeAll(); return; }
-      for (const name of ["minimize", "restore", "hide", "show"]) window.on(name, placeAll);
-      window.once("closed", () => { if (mainWindow === window) { mainWindow = null; panelBounds = null; if (!disposed) placeAll(); } });
-    },
     // A run ended (src/browser/run-channel.js): the tabs it opened close.
     endRun(run) {
       if (!run || disposed) return;
@@ -1707,6 +1729,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     dispose() {
       if (disposed) return;
       disposed = true;
+      attachWindow(null);
+      clearTimeout(pruneTimer);
       for (const item of downloadItems.values()) {
         try { item.cancel(); } catch { /* the item ended meanwhile */ }
       }
@@ -1723,7 +1747,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (holder && !holder.isDestroyed()) holder.destroy();
       holder = null;
       profiles.dispose(trackDownload);
-      screenshots.dispose();
+      disposeScreenshots();
+      process.off("exit", disposeScreenshots);
     },
   };
 }

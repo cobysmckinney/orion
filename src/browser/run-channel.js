@@ -70,8 +70,15 @@ export function createRunBrowserHost({ channel = process, env = process.env, lim
     settle(message.id, message.result);
   }
   // Whether a call that was sent ran is not known once the desktop is gone.
+  const lostCall = id => settle(id, outcomeUnknown(`${DESKTOP_GONE}; whether this operation ran is unknown. Check before repeating it.`));
   function onDisconnect() {
-    for (const id of [...pending.keys()]) settle(id, outcomeUnknown(`${DESKTOP_GONE}; whether this operation ran is unknown. Check before repeating it.`));
+    for (const id of [...pending.keys()]) lostCall(id);
+  }
+  // A queued call must not start later just because the run gave up waiting.
+  function cancel(id) {
+    if (!take(id)) return false;
+    try { if (channel.connected) channel.send({ type: CANCEL, id }, () => {}); } catch { /* the desktop is gone */ }
+    return true;
   }
 
   function run(operation, args, { signal } = {}) {
@@ -83,18 +90,16 @@ export function createRunBrowserHost({ channel = process, env = process.env, lim
     signal?.throwIfAborted();
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => settle(id, outcomeUnknown("The desktop app did not answer in time; whether this operation ran is unknown. Check before repeating it.")), limitMs);
+      const timer = setTimeout(() => {
+        if (cancel(id)) resolve(outcomeUnknown("The desktop app did not answer in time; whether this operation ran is unknown. Check before repeating it."));
+      }, limitMs);
       timer.unref?.();
-      const onAbort = () => {
-        if (!take(id)) return;
-        try { if (channel.connected) channel.send({ type: CANCEL, id }); } catch { /* the desktop is gone */ }
-        reject(signal.reason);
-      };
+      const onAbort = () => { if (cancel(id)) reject(signal.reason); };
       const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); };
       if (!pending.size) { channel.on("message", onMessage); channel.on("disconnect", onDisconnect); }
       pending.set(id, { resolve, finish });
       signal?.addEventListener("abort", onAbort, { once: true });
-      try { channel.send({ type: CALL, id, operation: call.operation, args: call.args }); }
+      try { channel.send({ type: CALL, id, operation: call.operation, args: call.args }, error => { if (error) lostCall(id); }); }
       catch { settle(id, notExecuted(`${DESKTOP_GONE}. Nothing was done.`)); }
     });
   }
@@ -114,7 +119,7 @@ export function serveRunBrowser(child, { browser, runId, computer = null }) {
   let ended = false;
 
   const reply = (id, result) => {
-    try { if (!ended && child.connected) child.send({ type: RESULT, id, result }); } catch { /* the run is gone */ }
+    try { if (!ended && child.connected) child.send({ type: RESULT, id, result }, () => {}); } catch { /* the run is gone */ }
   };
   const refuse = (kind) => recordDiagnostic("browser_run_call_refused", { kind });
 
@@ -133,7 +138,7 @@ export function serveRunBrowser(child, { browser, runId, computer = null }) {
     try { result = await browser().run(call.operation, call.args, { signal: controller.signal, run: runId, unattended: true, ...(computer ? { computer } : {}) }); }
     catch (error) { result = controller.signal.aborted ? null : { error: error.message }; }
     finally { calls.delete(id); }
-    if (result) reply(id, result);
+    if (result && !controller.signal.aborted) reply(id, result);
   }
 
   function onMessage(message) {
@@ -150,12 +155,15 @@ export function serveRunBrowser(child, { browser, runId, computer = null }) {
     if (ended) return;
     ended = true;
     child.off?.("message", onMessage);
+    child.off?.("disconnect", end);
+    child.off?.("exit", end);
     for (const controller of calls.values()) controller.abort();
     calls.clear();
     try { browser()?.endRun(runId); } catch { /* the browser closed first */ }
   }
 
   child.on("message", onMessage);
+  child.once("disconnect", end);
   child.once("exit", end);
   return end;
 }

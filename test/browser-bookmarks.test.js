@@ -226,6 +226,19 @@ function bookmarkBrowser(name) {
   return { browser, store, lists, tabOf };
 }
 
+test("one malformed saved date cannot prevent Orion listing the other bookmarks", { skip }, async () => {
+  writeFileSync(join(fixture, "saved-dates.json"), JSON.stringify({ bookmarks: [
+    { id: "b1", url: "https://first.example/", savedAt: 2026 },
+    { id: "b2", url: "https://second.example/", savedAt: "2026-12-01T00:00:00.000Z" },
+  ] }));
+  const { browser } = bookmarkBrowser("saved-dates");
+  try {
+    const result = await browser.run("bookmarks", {});
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.bookmarks.map(item => item.saved), ["1970-01-01", "2026-12-01"]);
+  } finally { browser.dispose(); }
+});
+
 test("the user and Orion save pages to one list", { skip }, async () => {
   const { browser, store, lists, tabOf } = bookmarkBrowser("one-list");
   try {

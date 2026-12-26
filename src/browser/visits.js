@@ -43,8 +43,9 @@ const plainLine = (value, max) => String(value ?? "").replace(/[\p{Cc}\p{Zl}\p{Z
 // A stored entry as a visit, or null when it is not one.
 function visitOf(entry) {
   const url = visitUrl(entry?.url);
-  const at = Date.parse(entry?.at);
-  if (!url || !Number.isFinite(at)) return null;
+  if (!url || typeof entry.at !== "string") return null;
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at)) return null;
   return { url, title: plainLine(entry.title, MAX_TITLE_CHARS), at: new Date(at).toISOString(), by: VISITORS.has(entry.by) ? entry.by : "user",
     chat: typeof entry.chat === "string" && CHAT_ID.test(entry.chat) ? entry.chat : "" };
 }

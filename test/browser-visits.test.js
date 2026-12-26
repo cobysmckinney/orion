@@ -79,6 +79,7 @@ test(`visits older than ${VISIT_DAYS} days are dropped, and a damaged entry is s
     { url: "https://old.example/", title: "Old", at: new Date(now - (VISIT_DAYS + 1) * DAY).toISOString(), by: "user" },
     { url: "javascript:alert(1)", at: new Date(now).toISOString() },
     { url: "https://no-time.example/" },
+    { url: "https://bad-time.example/", at: { toString: "not a timestamp" } },
     "not a visit",
   ] }));
   const visits = createVisitStore({ path, now: () => now, writeDelayMs: 60_000 });

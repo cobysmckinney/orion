@@ -38,15 +38,15 @@ export function createTabLifecycle({ tabs, downloads, maxLoadedTabs, viewScope, 
   function unloadable(tab) {
     if (tab.unloaded || tab.run || tab.view.webContents.isDestroyed() || tab.scope === viewScope()) return false;
     if (tab.scope.startsWith("chat:") && chatWorking(tab.scope.slice(5))) return false;
-    return !tab.agentRunning && !tab.connecting && !tab.reloading && !tab.handoff && !tab.takenOver && !tab.certificateRequests.length && !tab.driver.pendingDialog() && !downloading(tab);
+    return !tab.pendingOperations && !tab.connecting && !tab.reloading && !tab.handoff && !tab.takenOver && !tab.certificateRequests.length && !tab.driver.pendingDialog() && !downloading(tab);
   }
 
   // Makes room for one more loaded page: unloads the least recently used
   // tabs that may be unloaded. False when none may be and there is no room.
-  function makeRoom() {
+  function makeRoom(opener = null) {
     let loaded = loadedCount();
     while (loaded >= maxLoadedTabs) {
-      const oldest = [...tabs.values()].filter(unloadable).sort((a, b) => a.usedAt - b.usedAt)[0];
+      const oldest = [...tabs.values()].filter(tab => tab !== opener && unloadable(tab)).sort((a, b) => a.usedAt - b.usedAt)[0];
       if (!oldest) return false;
       unload(oldest);
       loaded--;

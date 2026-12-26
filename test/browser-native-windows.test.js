@@ -240,6 +240,28 @@ test("a page cannot pile up held dialogs: past the cap each is declined at once 
   assert.equal(driver.pendingDialog().message, "m0", "the oldest still waits for its answer");
 });
 
+test("a dialog holding a navigation is reported while the load still needs its answer", async () => {
+  const tab = standInTab();
+  const driver = createPageDriver(tab.webContents);
+  await driver.prepare();
+  const token = /"([a-f0-9]{24})"/.exec(tab.sent.find(command => command.method === "Page.addScriptToEvaluateOnNewDocument").params.source)[1];
+  const question = { type: "confirm", message: "Continue?" };
+  const request = { url: `https://shop.example${DIALOG_PATH}${token}?d=${encodeURIComponent(JSON.stringify(question))}` };
+  const load = Promise.withResolvers();
+  tab.webContents.loadURL = () => {
+    setImmediate(() => tab.emit("Fetch.requestPaused", { requestId: "during-load", request }));
+    return load.promise;
+  };
+  try {
+    const result = await driver.navigate("https://shop.example/", AbortSignal.timeout(1_500));
+    assert.deepEqual(result.dialog, question);
+    assert.match(result.note, /answer.*dialog/i);
+    assert.equal(tab.sent.some(command => command.method === "Fetch.fulfillRequest"), false);
+    const answered = await driver.run("dialog", { accept: false });
+    assert.deepEqual(answered.answered, { type: "confirm", accepted: false });
+  } finally { load.resolve(); driver.dispose(); }
+});
+
 test("each held dialog has an id of its own, so the same question asked twice is a new card (#997)", async () => {
   const tab = standInTab();
   const driver = createPageDriver(tab.webContents);

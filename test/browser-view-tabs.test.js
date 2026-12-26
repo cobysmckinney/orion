@@ -177,7 +177,10 @@ test("wait_for download after a second action cannot return the first action's f
     const progressing = await wait();
     assert.equal(progressing.download.name, "second.csv");
     assert.equal(progressing.satisfied, false);
+    const finishing = browser.run("wait_for", { tab, download: true, timeout_ms: 150 }, caller);
+    await settle(2);
     second.emit("done", {}, "completed");
+    assert.equal((await finishing).satisfied, true, "a download can finish inside a shorter wait than one poll");
     await browser.run("tabs", {}, caller);
     assert.equal((await wait()).download.name, "second.csv");
     assert.deepEqual((await browser.run("downloads", {}, caller)).downloads.map(item => item.name), ["second.csv", "first.csv"]);
@@ -504,6 +507,87 @@ test("past the loaded limit an idle chat's least recently used tab out of view i
     browser.showChat(busy.chat);
     assert.equal(contentsOf("https://busy.example/").isDestroyed(), false);
     assert.ok(busyTab);
+  } finally { browser.dispose(); }
+});
+
+test("a tab's refs cannot name different controls when its page is unloaded and restored", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "restore-refs"), maxLoadedTabs: 1 });
+  const caller = { chat: "restore" }, url = "https://restore.example/";
+  const outline = async (tab) => {
+    contentsOf(url).onCommand = async (method, params) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "root" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "Runtime.evaluate" && params.expression.includes('"method":"outline"')) {
+        const first = Number(/"firstRef":(\d+)/.exec(params.expression)[1]);
+        return { result: { value: { result: { lines: [`[e${first}] button`] }, nextRef: first + 1 } } };
+      }
+      return {};
+    };
+    return (await browser.run("snapshot", { tab }, caller)).content;
+  };
+  try {
+    browser.showChat(caller.chat);
+    const tab = browser.user.open(url);
+    await settle(3);
+    assert.equal(await outline(tab), "[e1] button");
+    const old = contentsOf(url);
+    browser.showChat("other");
+    browser.user.open("");
+    assert.equal(old.isDestroyed(), true);
+    browser.showChat(caller.chat);
+    await settle(3);
+    assert.equal(await outline(tab), "[e2] button");
+  } finally { browser.dispose(); }
+});
+
+test("events from an unloaded page cannot change the restored tab or open a new one", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "restore-late"), maxLoadedTabs: 1 });
+  let finish;
+  try {
+    browser.showChat("restore");
+    const url = "https://current.example/", late = "https://late.example/";
+    browser.user.open(url);
+    await settle(3);
+    const old = contentsOf(url);
+    finish = old.close.bind(old);
+    old.close = () => {}; // The old page has yet to send destroyed.
+    browser.showChat("other");
+    browser.user.open("");
+    browser.showChat("restore");
+    await settle(3);
+    assert.notEqual(contentsOf(url), old);
+    const history = browser.user.history({});
+    old.emit("did-navigate", {}, late, 503);
+    old.emit("did-fail-load", {}, -105, "ERR_NAME_NOT_RESOLVED", late, true);
+    assert.equal(browser.view().tabs[0].failed, null);
+    assert.deepEqual(browser.user.history({}), history);
+    assert.equal(old.openHandler({ url: late }).action, "deny");
+  } finally { finish?.(); browser.dispose(); }
+});
+
+test("a background page cannot unload its own opener to make room for a popup", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "popup-opener"), maxLoadedTabs: 1 });
+  try {
+    browser.showChat("first");
+    browser.user.open("https://opener.example/");
+    await settle(3);
+    const opener = contentsOf("https://opener.example/");
+    browser.showChat("other");
+    assert.equal(opener.openHandler({ url: "https://popup.example/" }).action, "deny");
+    assert.equal(opener.isDestroyed(), false);
+  } finally { browser.dispose(); }
+});
+
+test("an operation waiting for its tab to connect keeps it loaded", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "pending-open"), maxLoadedTabs: 1 });
+  try {
+    const [first, second] = await Promise.all([
+      browser.run("open", { url: "https://first.example/" }, { chat: "first" }),
+      browser.run("open", { url: "https://second.example/" }, { chat: "second" }),
+    ]);
+    assert.equal(first.url, "https://first.example/");
+    assert.equal(second.not_executed, true);
+    assert.match(second.error, /in use/);
   } finally { browser.dispose(); }
 });
 
