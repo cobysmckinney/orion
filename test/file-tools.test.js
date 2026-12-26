@@ -11,7 +11,7 @@ import fs, {
 import { syncBuiltinESMExports } from "node:module";
 import crypto from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, sep } from "node:path";
 import { fixtureHome, baseConfig, modelEnv, removeTree, fileWriter, spyOnFs } from "./helpers/fixture-home.js";
 
 // Isolate the home folder and the start directory before any module reads them.
@@ -19,6 +19,7 @@ const { root: fixture, workspace } = fixtureHome("file-tools", { workspace: "hom
 
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { atomicWriteFile } = await import("../src/file-writes.js");
+const { deleteApprovalDetail, overwriteApprovalDetail } = await import("../src/file-change-preview.js");
 const constants = await import("../src/constants.js");
 const { editFileTool, readFileTool, TOOL_REGISTRY, READ_MAX_CHARS } = await import("../src/tools.js");
 const { boundToolResult } = await import("../src/tool-results.js");
@@ -290,6 +291,59 @@ test("binary files alone do not make a text search incomplete, and a clean tree 
   assert.equal(withBinary.complete, true);
   assert.deepEqual(withBinary.skipped, { binary_files: 1 });
   assert.match(withBinary.note, /1 binary file \(extract_document reads PDF and Office files\)/);
+});
+
+test("search reports a failed read as unreadable, never a complete search of binary files", t => {
+  const root = folder("unreadable");
+  const path = join(root, "notes.txt");
+  writeFileSync(path, "needle");
+  const open = fs.openSync;
+  const restore = mockFs(t, "openSync", (file, ...options) => {
+    if (file === path) throw Object.assign(new Error("access denied"), { code: "EACCES" });
+    return open(file, ...options);
+  });
+  try {
+    const result = searchFilesTool({ path: root, pattern: "needle" });
+    assert.deepEqual(result.skipped, { unreadable: 1 });
+    assert.equal(result.complete, false);
+    assert.equal(result.files_scanned, 0);
+    const named = searchFilesTool({ path, pattern: "needle" });
+    assert.equal(named.complete, false);
+    assert.match(named.error, /access denied/);
+  } finally { restore(); }
+});
+
+test("find_files applies the same privacy rules to named and recursive searches", async () => {
+  mkdirSync(join(constants.SESSION_DIR, "hidden", "node_modules"), { recursive: true });
+  const path = join(constants.SESSION_DIR, "private-session-name.json");
+  writeFileSync(path, "private");
+  for (const root of [path, constants.SESSION_DIR]) {
+    assert.match(findFilesTool({ path: root, pattern: "*" }).error, /private/);
+  }
+  const fromParent = await boundedFindFilesTool({ path: CONFIG_DIR, pattern: "*.json" });
+  assert.ok(!fromParent.error, fromParent.error);
+  assert.ok(!fromParent.files.includes(path));
+  for (const result of [fromParent, searchFilesTool({ path: CONFIG_DIR, pattern: "absent" })]) {
+    assert.doesNotMatch(JSON.stringify(result), /hidden/);
+  }
+});
+
+test("a search deadline still stops the walk inside a single folder", t => {
+  const root = folder("budget");
+  writeFileSync(join(root, "sample.txt"), "needle");
+  const readdir = fs.readdirSync;
+  let expired = false;
+  t.mock.method(Date, "now", () => expired ? SEARCH_WORK_BUDGET_MS + 1 : 0);
+  const restore = mockFs(t, "readdirSync", (path, ...args) => {
+    if (path === root) expired = true;
+    return readdir(path, ...args);
+  });
+  try {
+    const result = findFilesTool({ path: root, pattern: "*" });
+    assert.equal(result.complete, false);
+    assert.equal(result.truncated, true);
+    assert.deepEqual(result.files, []);
+  } finally { restore(); }
 });
 
 test("search_files shows the match on wide lines and keeps Unicode and line boundaries intact", () => {
@@ -567,6 +621,10 @@ test("read_file pages below the result budget with exact next_start, and accepts
   assert.equal(huge.returned_lines, 0);
   assert.equal(huge.content.length, READ_MAX_CHARS);
   assert.match(huge.note, /not complete/);
+  assert.doesNotMatch(huge.note, /start_line 2/);
+  const crlf = readFileTool({ path: file("long-crlf.txt", "q".repeat(READ_MAX_CHARS - 1) + "\r\nnext") });
+  assert.equal(crlf.content, "q".repeat(READ_MAX_CHARS - 1));
+  assert.equal(crlf.next_start, 2);
   assert.equal(readFileTool({}).error, "read_file needs a path.");
 });
 
@@ -597,7 +655,7 @@ test("read_file pages across index blocks with mixed line endings, trailing newl
 test("read_file reuses its line index until the file changes", (t) => {
   const path = file("cached.txt", "a\nb\n");
   readFileTool({ path });
-  const reads = spyOnFs(t, "readFileSync");
+  const reads = spyOnFs(t, "openSync");
   try {
     assert.equal(readFileTool({ path, start_line: 2 }).content, "b\n");
     assert.equal(reads.spy.mock.callCount(), 0);
@@ -606,13 +664,57 @@ test("read_file reuses its line index until the file changes", (t) => {
   assert.equal(readFileTool({ path, start_line: 2 }).content, "changed and longer\n");
 });
 
+test("read_file and search_files read once in bounded chunks, including short UTF-16 reads", t => {
+  const text = "hello\r\n".repeat(10_000) + "needle";
+  const bytes = Buffer.from("\ufeff" + text, "utf16le");
+  const path = file("short-reads.txt", bytes);
+  const read = fs.readSync;
+  let readBytes = 0, largest = 0;
+  const restore = mockFs(t, "readSync", (fd, data, offset, length, position) => {
+    largest = Math.max(length, largest);
+    const n = read(fd, data, offset, Math.min(length, readBytes ? 1023 : 1), position);
+    readBytes += n;
+    return n;
+  });
+  try {
+    assert.equal(readFileTool({ path, start_line: 10_001 }).content, "needle");
+    assert.equal(readBytes, bytes.length);
+    assert.equal(readFileTool({ path, max_lines: 1 }).content, "hello\r\n");
+    assert.equal(readBytes, bytes.length, "a cached page does not reopen the file to sample it");
+    readBytes = 0;
+    const result = searchFilesTool({ path, pattern: "needle" });
+    assert.deepEqual(result.matches, [{ file: path, line: 10_001, text: "needle" }]);
+    assert.equal(readBytes, bytes.length);
+    assert.ok(largest <= 64 * 1024);
+  } finally { restore(); }
+});
+
+test("read_file refuses a file growing past the checked size and does not cache a partial read", t => {
+  const path = file("growing.txt", "first");
+  const read = fs.readSync;
+  let appended = false;
+  const restore = mockFs(t, "readSync", (...args) => {
+    const n = read(...args);
+    if (!appended) {
+      appended = true;
+      fs.appendFileSync(path, " second");
+    }
+    return n;
+  });
+  let result;
+  try { result = readFileTool({ path }); } finally { restore(); }
+  assert.ok(appended);
+  assert.match(result.error, /changed/i);
+  assert.equal(readFileTool({ path }).content, "first second");
+});
+
 test("read_file reuses a large file's index across pages within a shared size limit", (t) => {
   // Four 8.1 MB files exceed the total, even though the cache normally keeps four.
   const content = ("x".repeat(99) + "\n").repeat(81_000);
   const paths = [0, 1, 2, 3].map(i => file(`paged-${i}.log`, content));
   const page = path => readFileTool({ path, start_line: 60_000, max_lines: 1 });
   for (const path of paths) assert.equal(page(path).content, content.slice(0, 100));
-  const reads = spyOnFs(t, "readFileSync");
+  const reads = spyOnFs(t, "openSync");
   try {
     assert.equal(page(paths[1]).content, content.slice(0, 100));
     assert.equal(reads.spy.mock.callCount(), 0, "the second large file still fits");
@@ -1057,6 +1159,8 @@ test("a cross-volume move works when cp refuses every existing destination, incl
   const source = join(root, "source"), destination = join(root, "destination");
   mkdirSync(join(source, "empty"), { recursive: true });
   writeFileSync(join(source, "file.txt"), "payload");
+  const modified = new Date("2025-07-01T10:15:00.000Z");
+  fs.utimesSync(source, modified, modified);
   const restoreRename = crossVolumes(t, source);
   const copy = fs.cpSync;
   const restoreCopy = mockFs(t, "cpSync", (from, to, options) => {
@@ -1071,7 +1175,65 @@ test("a cross-volume move works when cp refuses every existing destination, incl
   assert.deepEqual(readdirSync(root), ["destination"]);
   assert.deepEqual(readdirSync(join(destination, "empty")), []);
   assert.equal(readFileSync(join(destination, "file.txt"), "utf8"), "payload");
+  assert.equal(statSync(destination).mtimeMs, modified.getTime());
 });
+
+for (const directory of [false, true]) {
+  test(`stopping a cross-volume ${directory ? "folder" : "file"} move during copying leaves only the original`, async t => {
+    const root = folder("cancel-move");
+    const source = join(root, "source"), destination = join(root, "destination");
+    if (directory) mkdirSync(source);
+    const path = directory ? join(source, "file.txt") : source;
+    writeFileSync(path, "original");
+    const restore = crossVolumes(t, source);
+    const stop = new AbortController();
+    let result;
+    try {
+      const pending = movePathTool({ source, destination }, { signal: stop.signal });
+      stop.abort();
+      result = await pending;
+    } finally { restore(); }
+    assert.match(result.error ?? "", /move cancelled/i);
+    assert.deepEqual(readdirSync(root), ["source"]);
+    assert.equal(readFileSync(path, "utf8"), "original");
+  });
+}
+
+test("a cross-volume folder move cannot turn a private hard link into a readable copy", t => {
+  const root = folder("move-private");
+  const source = join(root, "source"), destination = join(root, "destination");
+  mkdirSync(source);
+  try { linkSync(CONFIG_PATH, join(source, "settings")); } catch { return t.skip("hard links unavailable"); }
+  const restore = crossVolumes(t, source);
+  let result;
+  try { result = movePathTool({ source, destination }); } finally { restore(); }
+  assert.match(result.error ?? "", /private/);
+  assert.deepEqual(readdirSync(root), ["source"]);
+  assert.ok(existsSync(join(source, "settings")));
+});
+
+for (const changed of ["source", "destination"]) {
+  test(`a cross-volume move preserves the source when the ${changed} changes at folder publication`, t => {
+    const root = folder("changed-on-publish");
+    const source = join(root, "source"), destination = join(root, "destination");
+    mkdirSync(source);
+    writeFileSync(join(source, "original"), "original");
+    const rename = fs.renameSync;
+    const restore = mockFs(t, "renameSync", (from, to) => {
+      if (from === source && to === destination) return failing("EXDEV")();
+      rename(from, to);
+      if (to === destination) {
+        if (changed === "source") writeFileSync(join(source, "later"), "new work");
+        else rename(destination, join(root, "replaced"));
+      }
+    });
+    let result;
+    try { result = movePathTool({ source, destination }); } finally { restore(); }
+    assert.match(result.error ?? "", /not removed|check both/i);
+    assert.equal(readFileSync(join(source, "original"), "utf8"), "original");
+    if (changed === "source") assert.equal(readFileSync(join(source, "later"), "utf8"), "new work");
+  });
+}
 
 test("a failed cross-volume folder copy removes its own partial output and keeps the source", (t) => {
   const root = folder("failed-move");
@@ -1174,6 +1336,20 @@ test("moving a single file across volumes preserves the file and its modificatio
   assert.equal(statSync(destination).mtimeMs, modified.getTime());
 });
 
+test("an agent's staged cross-volume file move verifies and publishes the complete file", async t => {
+  const root = folder("staged-move");
+  const source = join(root, "source"), destination = join(root, "destination");
+  const bytes = crypto.randomBytes(150_089);
+  writeFileSync(source, bytes);
+  const restore = crossVolumes(t, source);
+  let result;
+  try { result = await movePathTool({ source, destination }, { signal: new AbortController().signal }); }
+  finally { restore(); }
+  assert.equal(result.action, "moved", result.error);
+  assert.deepEqual(readFileSync(destination), bytes);
+  assert.deepEqual(readdirSync(root), ["destination"]);
+});
+
 test("a cross-volume move of a hard link copies its bytes and leaves its other name alone", t => {
   const root = folder("move-linked-copy");
   const source = join(root, "source"), destination = join(root, "destination"), other = join(root, "other");
@@ -1213,6 +1389,25 @@ test("a cross-volume move of a dangling link preserves the link text", (t) => {
   assert.equal(result.action, "moved", JSON.stringify(result));
   assert.equal(lstatSync(source, { throwIfNoEntry: false }), undefined);
   assert.equal(fs.readlinkSync(destination), "absent.txt");
+});
+
+test("replacing a just-copied link across volumes keeps the source link", t => {
+  const root = folder("link-move-race");
+  const source = join(root, "source"), destination = join(root, "destination");
+  try { symlinkSync("original.txt", source); }
+  catch (error) { if (error.code === "EPERM") return t.skip("file symlinks require permission"); throw error; }
+  const restore = crossVolumes(t, source);
+  const symlink = fs.symlinkSync;
+  const restoreLink = mockFs(t, "symlinkSync", (target, path) => {
+    symlink(target, path);
+    fs.unlinkSync(path);
+    symlink("replacement.txt", path);
+  });
+  let result;
+  try { result = movePathTool({ source, destination }); } finally { restoreLink(); restore(); }
+  assert.match(result.error ?? "", /destination changed/i);
+  assert.equal(fs.readlinkSync(source), "original.txt");
+  assert.equal(fs.readlinkSync(destination), "replacement.txt");
 });
 
 test("move_path falls back to copy and delete across volumes", (t) => {
@@ -1379,6 +1574,79 @@ test("a link inside Orion's folder is protected wherever it points, and workspac
   assert.ok(existsSync(join(dotfiles, "linked.md")));
 });
 
+for (const suffix of [sep, sep + "."]) {
+  test(`deleting a directory link ending in ${JSON.stringify(suffix)} never traverses its target`, () => {
+    const root = folder("link-delete");
+    const target = join(root, "keep"), link = join(root, "link");
+    mkdirSync(target);
+    writeFileSync(join(target, "notes"), "keep");
+    symlinkSync(target, link, "junction");
+    const args = { path: link + suffix, recursive: true };
+    const review = deleteApprovalDetail(args);
+    const result = deletePathTool(args);
+    assert.equal(readFileSync(join(target, "notes"), "utf8"), "keep");
+    assert.equal(review, null, "no count of the target's contents");
+    assert.ok(result.error || !existsSync(link));
+  });
+}
+
+test("a directory link with a trailing slash is never moved across volumes as its target", { skip: windows }, t => {
+  const root = folder("link-move");
+  const target = join(root, "keep"), link = join(root, "link"), destination = join(root, "destination");
+  mkdirSync(target);
+  writeFileSync(join(target, "notes"), "keep");
+  symlinkSync(target, link, "dir");
+  const rename = fs.renameSync;
+  const restore = mockFs(t, "renameSync", (from, to) => {
+    if (from === link || from === link + sep) return failing("EXDEV")();
+    rename(from, to);
+  });
+  let result;
+  try { result = movePathTool({ source: link + sep, destination }); } finally { restore(); }
+  assert.equal(readFileSync(join(target, "notes"), "utf8"), "keep");
+  assert.equal(result.action, "moved", result.error);
+  assert.equal(fs.readlinkSync(destination), target);
+});
+
+test("a cancelled deletion leaves every file alone", () => {
+  const path = folder("cancelled-delete");
+  writeFileSync(join(path, "notes"), "keep");
+  const result = deletePathTool({ path, recursive: true }, { signal: AbortSignal.abort() });
+  assert.equal(result.not_executed, true);
+  assert.equal(readFileSync(join(path, "notes"), "utf8"), "keep");
+});
+
+test("a cancelled make_directory leaves missing parent folders alone", () => {
+  const parent = join(folder("cancelled-mkdir"), "missing");
+  const result = makeDirectoryTool({ path: join(parent, "child") }, { signal: AbortSignal.abort() });
+  assert.equal(result.not_executed, true);
+  assert.equal(existsSync(parent), false);
+});
+
+test("a filesystem silently dropping permission bits cannot change a file during an edit", { skip: windows }, t => {
+  const path = file("keep-mode.sh", "before");
+  fs.chmodSync(path, 0o750);
+  const restore = mockFs(t, "fchmodSync", () => {});
+  let result;
+  try { result = editFileTool({ path, old_str: "before", new_str: "after" }); } finally { restore(); }
+  assert.match(result.error ?? "", /preserve.*permissions/i);
+  assert.equal(readFileSync(path, "utf8"), "before");
+  assert.equal(statSync(path).mode & 0o777, 0o750);
+});
+
+test("a whole-file approval calls out a final line ending that would be lost", () => {
+  const path = file("final-newline.txt", "notes\r\n");
+  const preview = overwriteApprovalDetail({ path, overwrite: true, new_str: "notes" });
+  assert.match(preview.approval_text, /removes the final line ending/i);
+  assert.doesNotMatch(preview.approval_text, /same text/);
+});
+
+test("a whole-file approval distinguishes a mixed-ending rewrite from an unchanged CRLF file", () => {
+  const overwrite = path => overwriteApprovalDetail({ path, overwrite: true, new_str: "one\ntwo\n" }).approval_text;
+  assert.match(overwrite(file("mixed-approval.txt", "one\r\ntwo\n")), /changes line endings/i);
+  assert.match(overwrite(file("uniform-approval.txt", "one\r\ntwo\r\n")), /same text/);
+});
+
 test("an edit_file refusal before writing is marked not_executed; a write is not", () => {
   const target = join(workspace, "refusal.txt");
   writeFileSync(target, "alpha\n");
@@ -1391,4 +1659,59 @@ test("an edit_file refusal before writing is marked not_executed; a write is not
   assert.equal(done.action, "modified");
   assert.equal(done.not_executed, undefined);
   rmSync(target);
+});
+
+test("an overlapping exact edit is ambiguous, while replace_all keeps non-overlapping semantics", () => {
+  const path = file("overlap.txt", "ababa");
+  const args = { path, old_str: "aba", new_str: "$&" };
+  const refused = editFileTool(args);
+  assert.equal(refused.action, "multiple_matches");
+  assert.equal(refused.not_executed, true);
+  assert.equal(readFileSync(path, "utf8"), "ababa");
+  assert.equal(editFileTool({ ...args, replace_all: true }).replacements, 1);
+  assert.equal(readFileSync(path, "utf8"), "$&ba");
+});
+
+test("large replace_all keeps literal replacements, line counts and UTF-16 byte order across batches", () => {
+  const path = file("many-replacements.txt", Buffer.from("\ufeff" + "x\r\n".repeat(10_000), "utf16le").swap16());
+  const result = editFileTool({ path, old_str: "x", new_str: "$&🚀\ny", replace_all: true });
+  assert.equal(result.replacements, 10_000);
+  assert.equal(result.line_delta, 10_000);
+  const expected = Buffer.from("\ufeff" + "$&🚀\r\ny\r\n".repeat(10_000), "utf16le").swap16();
+  assert.equal(result.bytes_written, expected.length);
+  assert.deepEqual(readFileSync(path), expected);
+});
+
+test("edit_file rejects broken Unicode without splitting a character or writing replacement bytes", () => {
+  const path = file("unicode.txt", "🚀");
+  for (const [old_str, new_str] of [["\ud83d", "x"], ["🚀", "\udc00"]]) {
+    const result = editFileTool({ path, old_str, new_str });
+    assert.equal(result.not_executed, true);
+    assert.match(result.error, /Unicode/);
+    assert.equal(readFileSync(path, "utf8"), "🚀");
+  }
+});
+
+test("edit_file bounds both source reads and replace_all expansion before writing", () => {
+  const path = file("sparse-edit.txt", "x".repeat(8_000));
+  truncateSync(path, 32_000_001);
+  const refused = editFileTool({ path, old_str: "x", new_str: "a" });
+  assert.match(refused.error, /32 MB/);
+  assert.equal(refused.not_executed, true);
+  assert.equal(statSync(path).size, 32_000_001);
+  const repeated = file("expanding.txt", "x".repeat(2_000));
+  const large = editFileTool({ path: repeated, old_str: "x", new_str: "🔥".repeat(4_001), replace_all: true });
+  assert.match(large.error, /32 MB/);
+  assert.equal(large.not_executed, true);
+  assert.equal(readFileSync(repeated, "utf8"), "x".repeat(2_000));
+});
+
+test("cancelling an edit before it starts avoids opening the file", async t => {
+  const path = file("cancelled-before-read.txt", "old");
+  const opened = spyOnFs(t, "openSync");
+  try {
+    await assert.rejects(editFileTool({ path, old_str: "old", new_str: "new" }, { signal: AbortSignal.abort() }), { name: "AbortError" });
+    assert.equal(opened.spy.mock.callCount(), 0);
+  } finally { opened.restore(); }
+  assert.equal(readFileSync(path, "utf8"), "old");
 });

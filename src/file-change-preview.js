@@ -5,11 +5,11 @@
 // and time, and return nothing (the usual approval text) when they cannot
 // tell: a protected or private path, a file that is too large or not text,
 // a path that is not there.
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { resolveAbsPath, describeProtection, describeDestructivePath } from "./paths.js";
-import { isProbablyBinaryFile, decodeText } from "./binary.js";
+import { readTextBytes, decodeText, lineEndingStyle } from "./binary.js";
 import { boundedDiff, diffHunks } from "./core/line-diff.js";
 
 // The current file is compared only up to this size.
@@ -46,9 +46,9 @@ export function lineDiff(before, after) {
 }
 
 // Show only the bounded review, even for a whole-file replacement.
-export function formatDiff(steps) {
+export function formatDiff(steps, ending = "") {
   const { added, removed, hunks } = diffHunks(steps, CONTEXT_LINES);
-  if (!hunks.length) return "Replaces the whole file with the same text.";
+  if (!hunks.length) return ending || "Replaces the whole file with the same text.";
   const lines = [`Replaces the whole file: ${plural(removed, "line")} removed, ${plural(added, "line")} added, ${plural(steps.length - added - removed, "line")} unchanged.`];
   let total = 0;
   for (const { start, end, oldLine } of hunks) {
@@ -57,6 +57,7 @@ export function formatDiff(steps) {
     for (let i = start; i < end && lines.length <= MAX_SHOWN_LINES; i++) lines.push(steps[i].join(" "));
   }
   if (total > MAX_SHOWN_LINES) lines.push(`... (${total - MAX_SHOWN_LINES} more lines of the comparison, truncated for review)`);
+  if (ending) lines.push(ending);
   return lines.join("\n");
 }
 
@@ -70,10 +71,20 @@ export function overwriteApprovalDetail(args = {}) {
     const target = realpathSync(fullPath);
     if (describeProtection(target)) return null;
     const stats = statSync(target);
-    if (!stats.isFile() || stats.size > MAX_COMPARED_BYTES || isProbablyBinaryFile(target)) return null;
-    const decoded = decodeText(readFileSync(target));
+    if (!stats.isFile() || stats.size > MAX_COMPARED_BYTES) return null;
+    const bytes = readTextBytes(target, stats);
+    if (!bytes) return null;
+    const decoded = decodeText(bytes);
     if (decoded.encoding !== "utf-8" && !decoded.encoding.startsWith("utf-16")) return null;
-    return { approval_text: formatDiff(lineDiff(splitLines(decoded.text), splitLines(args.new_str))) };
+    // A uniform file keeps its original endings. An overwrite of a mixed
+    // file uses the new text verbatim, which a line-only diff can hide.
+    if (decoded.text !== args.new_str && lineEndingStyle(decoded.text) === "mixed" &&
+        decoded.text.replace(/\r\n/g, "\n") === args.new_str.replace(/\r\n/g, "\n")) {
+      return { approval_text: "Changes line endings in a file with mixed line endings." };
+    }
+    const finalLf = args.new_str.endsWith("\n");
+    const ending = finalLf === decoded.text.endsWith("\n") ? "" : finalLf ? "Adds a final line ending." : "Removes the final line ending.";
+    return { approval_text: formatDiff(lineDiff(splitLines(decoded.text), splitLines(args.new_str)), ending) };
   } catch {
     return null;
   }
@@ -123,13 +134,16 @@ export function describeMeasure(total) {
 // identity and modification times so a replacement of the same size and a
 // change deep in a folder both invalidate the review. Never open file contents.
 const reviewedDeletes = new WeakMap();
-function inspectTree(target, recursive, { maxEntries, budgetMs } = {}) {
+function inspectTree(target, recursive, { maxEntries, budgetMs, renamedRoot = false } = {}) {
   const hash = createHash("sha256");
   let checked = true;
   const observe = (path, stats) => {
     if (!stats) checked = false;
-    hash.update(path).update("\0");
-    hash.update(stats ? `${stats.dev}:${stats.ino}:${stats.mode}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}\0` : "?\0");
+    // A staged tree changes its prefix and its root's ctime on publication.
+    // Its contents, including the identity of every entry, must survive.
+    hash.update(renamedRoot ? relative(target, path) : path).update("\0");
+    const ctime = renamedRoot && path === target ? "" : stats?.ctimeNs;
+    hash.update(stats ? `${stats.dev}:${stats.ino}:${stats.mode}:${stats.size}:${stats.mtimeNs}:${ctime}\0` : "?\0");
   };
   const root = lstatSync(target, { bigint: true });
   observe(target, root);
@@ -141,8 +155,8 @@ function inspectTree(target, recursive, { maxEntries, budgetMs } = {}) {
 
 // A move that falls back to copy and delete must check the whole source.
 // A bounded sample of a large folder could miss a later edit or arrival.
-export function moveSourceRevision(target) {
-  const { total, checked, digest } = inspectTree(target, true, { maxEntries: Infinity, budgetMs: Infinity });
+export function moveSourceRevision(target, { renamedRoot = false } = {}) {
+  const { total, checked, digest } = inspectTree(target, true, { maxEntries: Infinity, budgetMs: Infinity, renamedRoot });
   if (!checked || total?.unreadable) throw new Error("Could not check every entry in the source folder.");
   return digest;
 }
@@ -155,13 +169,25 @@ export function deleteApprovalChanged(args, target) {
   catch { return true; }
 }
 
+// A trailing separator or "/." can make lstat follow a directory link.
+// Review and remove the entry itself. Refuse ambiguous ".." across a
+// symlink instead of walking a different tree after path normalization.
+export function destructiveTarget(path) {
+  const requested = resolveAbsPath(path);
+  const target = resolve(requested);
+  if (requested !== target && (basename(requested) === ".." || realpathSync.native(requested) !== realpathSync.native(target))) {
+    throw new Error("The path is ambiguous. Use the exact file or folder name.");
+  }
+  return target;
+}
+
 // A single file still has the usual path-only prompt. Recursive deletes
 // also show how many entries and how much data go with the folder.
 export function deleteApprovalDetail(args = {}) {
   if (typeof args.path !== "string" || !args.path.trim()) return null;
   reviewedDeletes.set(args, null);
   try {
-    const target = resolveAbsPath(args.path);
+    const target = destructiveTarget(args.path);
     if (describeDestructivePath(target)) return null;
     const review = inspectTree(target, args.recursive === true);
     reviewedDeletes.set(args, review);

@@ -33,7 +33,7 @@ export function readFileRevision(fd, size) {
 }
 
 export function fileRevisionOnDisk(path, expected) {
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const opened = fstatSync(fd);
     checkTarget(opened, expected);
@@ -152,6 +152,15 @@ export function atomicWriteFile(target, content, previous = null) {
       fchmodSync(fd, previous.mode & 0o7777);
     } else fchmodSync(fd, 0o666 & ~process.umask());
     fsyncSync(fd);
+    // An undo receipt must belong to the file we installed. The name may
+    // already refer to another save when the caller resumes after an await.
+    const identity = previous ? fstatSync(fd, { bigint: true }) : undefined;
+    // Some filesystems silently clear permission bits, even when chmod
+    // succeeds. Check the replacement while the original is still intact.
+    if (previous && process.platform !== "win32" && (Number(identity.mode) !== previous.mode ||
+        Number(identity.uid) !== previous.uid || Number(identity.gid) !== previous.gid)) {
+      throw new Error("Cannot preserve file ownership and permissions. The original file was not changed.");
+    }
     // Forget the descriptor before closing it: a close that fails has still
     // released the number, which another open may already reuse.
     const written = fd;
@@ -164,6 +173,7 @@ export function atomicWriteFile(target, content, previous = null) {
       installNewFile(temporary, target, content);
     }
     succeeded = true;
+    return identity;
   } finally {
     // Cleanup failures must not hide the error that is already propagating.
     if (fd !== undefined) try { closeSync(fd); } catch (err) { if (succeeded) throw err; }

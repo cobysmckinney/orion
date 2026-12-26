@@ -23,9 +23,10 @@ const unavailable = () => new UndoProblem("This file change is no longer availab
 // Include exact file identity (NTFS can exceed Number's safe range), mode,
 // ownership and modification time in addition to checking the bytes. A file
 // re-created by somebody else with the same text must also be left alone.
-function stamp(path, links = 1n) {
+function stamp(path, links = 1n, written) {
   const stats = lstatSync(path, { bigint: true });
   if (!stats.isFile() || stats.nlink !== links || !stats.ino || stats.size > MAX_UNDO_FILE_BYTES) throw changed();
+  if (written && (stats.dev !== written.dev || stats.ino !== written.ino)) throw changed();
   return fileRevision([stats.dev, stats.ino, stats.birthtimeNs, stats.mtimeNs, stats.size, stats.uid, stats.gid, stats.mode].join(":"));
 }
 
@@ -36,8 +37,8 @@ function folderStamp(path) {
   return fileRevision([stats.dev, stats.ino, stats.birthtimeNs].join(":"));
 }
 
-function inspect(path) {
-  const key = stamp(path);
+function inspect(path, written) {
+  const key = stamp(path, 1n, written);
   const stats = lstatSync(path);
   const revision = fileRevisionOnDisk(path, stats);
   if (stamp(path) !== key || realpathSync.native(path) !== path) throw changed();
@@ -68,13 +69,13 @@ export function beforeFileChange(context, path, before) {
   } catch { return null; }
 }
 
-export async function rememberFileChange(pending, result) {
+export async function rememberFileChange(pending, result, written) {
   if (!pending) return result;
   try {
     const { before, ...entry } = pending;
     const move = entry.kind === "move";
     const path = move ? realpathSync.native(result.destination) : entry.path;
-    const { key, revision } = inspect(path);
+    const { key, revision } = inspect(path, written);
     if (move) {
       if (entry.beforeStamp !== key || entry.revision !== revision || lstatSync(entry.originalPath, { throwIfNoEntry: false })) return result;
     } else if (revision !== result.revision || revision === entry.beforeRevision) return result;
@@ -164,7 +165,7 @@ function restore(entry) {
   let bytes;
   try { bytes = readBefore(entry); }
   catch { throw new UndoProblem("The backup is missing or changed. Orion left the current file alone."); }
-  atomicWriteFile(entry.path, bytes, { ...current.stats, revision: entry.revision });
+  return atomicWriteFile(entry.path, bytes, { ...current.stats, revision: entry.revision });
 }
 
 export async function undoFileChange(scope, id, review) {
@@ -175,12 +176,13 @@ export async function undoFileChange(scope, id, review) {
       checkReview(review, entries, scope);
       const entry = entries.find(item => item.id === id && belongsTo(item, scope));
       if (!entry || entry.undoneAt !== undefined) throw unavailable();
-      runInWorkspace(scope, () => restore(entry));
+      const written = runInWorkspace(scope, () => restore(entry));
       undoneAt = Date.now();
       entry.undoneAt = undoneAt;
       // Atomic replacement creates a new file id. A preceding edit in this
       // chat can follow only if it produced the exact file we just restored.
-      const restored = inspect(entry.originalPath ?? entry.path);
+      const restored = inspect(entry.originalPath ?? entry.path, written);
+      if (entry.kind === "move" && restored.key !== entry.beforeStamp) throw changed();
       if (restored.revision !== (entry.beforeRevision ?? entry.revision)) throw changed();
       const prior = entries.find(item => item.undoneAt === undefined && belongsTo(item, scope)
         && item.path === (entry.originalPath ?? entry.path) && item.afterStamp === entry.beforeStamp && item.revision === restored.revision);

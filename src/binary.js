@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { openSync, readSync, closeSync, readFileSync } from "node:fs";
+import { openSync, readSync, closeSync, readFileSync, fstatSync, constants } from "node:fs";
 import { TextDecoder } from "node:util";
 import { MAX_BINARY_SAMPLE_BYTES } from "./constants.js";
 
@@ -18,6 +18,21 @@ const BINARY_EXTENSIONS = new Set([
 
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 export const LEGACY_TEXT_ENCODING = "windows-1252";
+export const MAX_TEXT_FILE_BYTES = 32_000_000;
+
+// File metadata and edit counts include an empty line after a final LF.
+// Counting a prefix gives the one-based line containing its next character.
+export function lineCount(text, end = text.length) {
+  let lines = 1;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  return lines;
+}
+
+export function lineEndingStyle(content) {
+  const crlf = content.includes("\r\n");
+  const lf = /(?<!\r)\n/.test(content);
+  return crlf && lf ? "mixed" : crlf ? "CRLF" : lf ? "LF" : "none";
+}
 
 // The byte order mark, if any: UTF-16 files written by Windows PowerShell 5.1
 // redirection start with FF FE and contain NUL bytes in every ASCII character.
@@ -28,9 +43,56 @@ export function detectBom(bytes) {
   return null;
 }
 
-function decodeUtf16Sample(sample, encoding) {
-  const even = sample.subarray(0, sample.length - (sample.length % 2));
-  return new TextDecoder(encoding).decode(even);
+function binarySample(sample) {
+  const bom = detectBom(sample);
+  if (bom === "utf-16le" || bom === "utf-16be") {
+    // UTF-16 text has NUL bytes but no NUL characters.
+    const even = sample.subarray(0, sample.length - (sample.length % 2));
+    return new TextDecoder(bom).decode(even).includes("\0");
+  }
+  return sample.includes(0);
+}
+
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+const changed = () => new Error("File changed while being read. Read it again.");
+
+function readTo(fd, bytes, offset, end) {
+  while (offset < end) {
+    const n = readSync(fd, bytes, offset, Math.min(64 * 1024, end - offset), null);
+    if (!n) break;
+    offset += n;
+  }
+  return offset;
+}
+
+function checkRead(fd, expected) {
+  const current = fstatSync(fd);
+  if (!current.isFile() || current.dev !== expected.dev || current.ino !== expected.ino ||
+      current.size !== expected.size || current.mtimeMs !== expected.mtimeMs || current.ctimeMs !== expected.ctimeMs) throw changed();
+}
+
+// Sample and read from the same regular file, including on a short read.
+// Keep the size checked by the caller as a hard bound even if the file is
+// replaced or another program keeps appending. Only binary data returns
+// null. An I/O failure means a search was incomplete.
+export function readTextBytes(path, expected) {
+  if (BINARY_EXTENSIONS.has(extname(path).toLowerCase())) return null;
+  if (!expected.isFile() || expected.size > MAX_TEXT_FILE_BYTES) throw new Error("Expected a regular file up to 32 MB.");
+  const fd = openSync(path, READ_FLAGS);
+  try {
+    checkRead(fd, expected);
+    const sample = Buffer.allocUnsafe(Math.min(MAX_BINARY_SAMPLE_BYTES, expected.size));
+    if (readTo(fd, sample, 0, sample.length) !== sample.length) throw changed();
+    if (binarySample(sample)) return null;
+    let bytes = sample;
+    if (expected.size > sample.length) {
+      bytes = Buffer.allocUnsafe(expected.size);
+      sample.copy(bytes);
+      if (readTo(fd, bytes, sample.length, bytes.length) !== bytes.length) throw changed();
+    }
+    checkRead(fd, expected);
+    return bytes;
+  } finally { closeSync(fd); }
 }
 
 export function isProbablyBinaryFile(fullPath) {
@@ -38,15 +100,9 @@ export function isProbablyBinaryFile(fullPath) {
 
   let handle;
   try {
-    handle = openSync(fullPath, "r");
-    const buffer = Buffer.alloc(MAX_BINARY_SAMPLE_BYTES);
-    const sample = buffer.subarray(0, readSync(handle, buffer, 0, buffer.length, 0));
-    const bom = detectBom(sample);
-    if (bom === "utf-16le" || bom === "utf-16be") {
-      // UTF-16 text has NUL bytes but no NUL characters.
-      return decodeUtf16Sample(sample, bom).includes("\0");
-    }
-    return sample.includes(0);
+    handle = openSync(fullPath, READ_FLAGS);
+    const buffer = Buffer.allocUnsafe(MAX_BINARY_SAMPLE_BYTES);
+    return binarySample(buffer.subarray(0, readTo(handle, buffer, 0, buffer.length)));
   } catch {
     // An unreadable file is treated as unsafe to decode.
     return true;

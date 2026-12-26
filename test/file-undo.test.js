@@ -2,7 +2,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
-  existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree, spyOnFs } from "./helpers/fixture-home.js";
@@ -139,6 +139,22 @@ test("an identical whole-file overwrite keeps the preceding edit undoable", asyn
   assert.equal(readFileSync(path, "utf8"), "before\r\n");
 });
 
+test("undo of an edit through a file link restores the target and leaves the link in place", async t => {
+  const target = file("linked-original.txt"), link = file("editable-link.txt");
+  writeFileSync(target, "before", { mode: 0o640 });
+  const mode = statSync(target).mode;
+  try { symlinkSync(target, link, "file"); }
+  catch (error) { if (error.code === "EPERM") return t.skip("creating file links requires permission"); throw error; }
+  assert.equal((await edit(link)).action, "modified");
+  assert.equal(readFileSync(target, "utf8"), "after");
+  const [entry] = await list();
+  assert.equal(entry?.path, target);
+  await undo(entry.id);
+  assert.equal(readFileSync(link, "utf8"), "before");
+  assert.equal(statSync(target).mode, mode);
+  assert.ok(lstatSync(link).isSymbolicLink());
+});
+
 test("no deletion is offered for created files, no-op edits, failed writes, folders, or oversized files", async () => {
   await edit("created.txt", "", "new");
   await edit("created.txt", "new", "new");
@@ -162,6 +178,39 @@ test("another program's replacement and in-place changes survive even when the f
     await assert.rejects(undo(entry.id), /changed/);
     assert.equal(readFileSync(path, "utf8"), text);
   }
+});
+
+test("undo never takes ownership of an identical save between writing and recording an edit", async () => {
+  const path = "replaced-before-receipt.txt";
+  writeFileSync(path, "before");
+  const pending = edit(path);
+  renameSync(path, "actual-edit.txt");
+  writeFileSync(path, "after");
+  assert.equal((await pending).action, "modified");
+  const [entry] = await list();
+  if (entry) await assert.rejects(undo(entry.id), /changed/);
+  assert.equal(readFileSync(path, "utf8"), "after");
+  assert.equal(readFileSync("actual-edit.txt", "utf8"), "after");
+});
+
+test("undo cannot pass a replacement at restore time to a preceding edit", async t => {
+  const path = file("restore-race.txt");
+  writeFileSync(path, "before");
+  await edit(path);
+  await edit(path, "after", "later");
+  const [last, previous] = await list();
+  const rename = renameSync;
+  const { spy, restore } = spyOnFs(t, "renameSync");
+  spy.mock.mockImplementation((from, to) => {
+    rename(from, to);
+    if (to === path) {
+      rename(path, file("restored.txt"));
+      writeFileSync(path, "after");
+    }
+  });
+  try { await assert.rejects(undo(last.id), /could not be confirmed/); } finally { restore(); }
+  await assert.rejects(undo(previous.id), /changed/);
+  assert.equal(readFileSync(path, "utf8"), "after");
 });
 
 test("a changed edit policy blocks restore and concurrent requests can restore a revision only once", async () => {

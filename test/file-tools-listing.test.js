@@ -7,7 +7,7 @@ import promises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync,
-  utimesSync, linkSync, symlinkSync, readlinkSync,
+  utimesSync, linkSync, symlinkSync, readlinkSync, statSync, chmodSync,
 } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
@@ -80,6 +80,19 @@ test("list_files orders by date or size on request", () => {
   assert.throws(() => validateToolArguments("list_files", { path: root, sort: "newest" }), /sort/);
   assert.throws(() => validateToolArguments("list_files", { path: root, max_items: 501 }), /max_items/);
   assert.doesNotThrow(() => validateToolArguments("list_files", { path: root, sort: "size", start: 2, max_items: 500 }));
+});
+
+test("list_files orders saves within a second by their full modification times before paging", () => {
+  const root = folder("quick-saves");
+  for (const [name, ms] of [["alpha", 100], ["beta", 900]]) {
+    const path = join(root, name);
+    writeFileSync(path, name);
+    const time = new Date(1_700_000_000_000 + ms);
+    utimesSync(path, time, time);
+  }
+  const first = listFilesTool({ path: root, sort: "modified", max_items: 1 });
+  assert.deepEqual(namesOf(first), ["beta"]);
+  assert.deepEqual(namesOf(listFilesTool({ path: root, sort: "modified", start: first.next_start })), ["alpha"]);
 });
 
 test("list_files is bounded and pages with start and next_start", () => {
@@ -191,6 +204,16 @@ test("copy_path copies a folder with everything in it", async () => {
   const inside = join(source, "docs", "again");
   assert.ok((await copyPathTool({ source, destination: inside })).error);
   assert.equal(existsSync(inside), false);
+});
+
+test("copy_path keeps a private folder private", { skip: windows }, async () => {
+  const root = folder("copy-mode");
+  const source = join(root, "private"), destination = join(root, "copy");
+  mkdirSync(source);
+  chmodSync(source, 0o700);
+  writeFileSync(join(source, "notes"), "personal notes", { mode: 0o644 });
+  assert.equal((await copyPathTool({ source, destination })).action, "copied");
+  assert.equal(statSync(destination).mode & 0o777, 0o700);
 });
 
 test("copy_path follows the read rules for its source and the write rules for its destination", async (t) => {
