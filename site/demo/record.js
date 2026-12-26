@@ -16,7 +16,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { SCENARIOS } from './scenarios.js';
-import { assertRecordingPrivate } from './recording-privacy.js';
+import { assertRecordingPrivate, assertRecordingOutcomes } from './recording-checks.js';
+
+if (process.platform !== 'win32') {
+  console.error('Record the demo on Windows. The file and cleanup scenarios run PowerShell commands.');
+  app.exit(1);
+}
 
 const OUTPUT = fileURLToPath(new URL('./recorded.json', import.meta.url));
 const MODEL = 'qwen3-235b-a22b';
@@ -269,6 +274,7 @@ try {
   const text = `${JSON.stringify(recording)}\n`;
   if (process.env.ORION_TEST_RECORD_REJECTED) writeFileSync(process.env.ORION_TEST_RECORD_REJECTED, text);
   assertRecordingPrivate(text, { home: realHome, user: realUser, temp: realTemp, fixture });
+  assertRecordingOutcomes(recording.scenarios);
   writeFileSync(OUTPUT, text);
   console.log(`Saved ${scenarios.length} scenarios and ${Object.keys(data).length} data views to ${OUTPUT} (${(text.length / 1024).toFixed(0)} KB).`);
   status = 0;

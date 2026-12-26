@@ -19,7 +19,7 @@ import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powersh
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
-import { assertRecordingPrivate } from "../site/demo/recording-privacy.js";
+import { assertRecordingPrivate, assertRecordingOutcomes } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -994,17 +994,25 @@ test("the demo rejects local paths in serialized JSON regardless of slash direct
 });
 
 test("the demo recording covers every scenario and holds no local details", () => {
+  assertRecordingOutcomes(recording.scenarios);
   for (const scenario of SCENARIOS) {
     for (const branch of scenario.branches ?? [null]) {
       const recorded = recording.scenarios.find((item) => item.id === scenario.id && item.branch === branch);
       assert.ok(recorded, `${scenario.id} ${branch ?? ""} is recorded`);
       assert.equal(recorded.request, scenario.request, `${scenario.id} was recorded from the current request; run npm run site:record`);
-      assert.equal(recorded.events.at(-1).event.type === "finished" || recorded.events.some(({ event }) => event.type === "finished"), true);
     }
   }
   const text = JSON.stringify(recording);
   assert.doesNotMatch(text, /[A-Z]:\\\\Users\\\\(?!alex\\\\|alex")/i, "only the demo user's home appears");
   assert.doesNotMatch(text, /127\.0\.0\.1|AppData|\\\\Temp\\\\/);
+});
+
+test("the recorder refuses a blocked task even when the renderer finished the turn", () => {
+  const run = { id: "cleanup", events: [{ event: { type: "finished", outcome: "Blocked" } }] };
+  assert.doesNotThrow(() => assertRecordingOutcomes([{ ...run, branch: "deny" }]));
+  for (const scenario of [run, { ...run, branch: "approve" }, { ...run, events: [] }]) {
+    assert.throws(() => assertRecordingOutcomes([scenario]), /Unexpected result recording cleanup/);
+  }
 });
 
 // Replays every scenario through the backend into the renderer's own store.
