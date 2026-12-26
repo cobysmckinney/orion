@@ -17,7 +17,8 @@ import { toolStepSummary } from "../tool-presentation.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { WAITING_FOR_ANSWER, MAX_APPROVAL_LABEL } from "../approval-wording.js";
 import { formatToolApproval } from "../ui-helpers.js";
-import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, describeRule, preflightShell, deniedEverywhere, approvalEffect, modelReason } from "../approvals.js";
+import { loadApprovalRules, decideApproval, addApprovalRuleAsync, alwaysAllowOffer, describeRule,
+  waitForApprovalRules, approvalRulesUnchanged, preflightShell, deniedEverywhere, approvalEffect, modelReason } from "../approvals.js";
 import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { BOOKKEEPING_TOOLS } from "../task-evidence.js";
@@ -333,6 +334,7 @@ export function installToolDispatch(ctx) {
       if (overrides) warnOnce(sink, `A block rule in ${APPROVALS_PATH} stopped ${tool.name} although an earlier rule there matches it: block rules apply wherever they are in the list.`);
       return { error: `Blocked by an approval rule in ${APPROVALS_PATH}; nothing executed. Do not retry; ask the user if this is needed.`, denied: true };
     }
+    let remember;
     if (decision === "ask") {
       if (source === "always" && isHeadless()) return headlessAlwaysConfirmDenial(tool, elevated);
       if (risk && isHeadless()) return headlessRiskDenial(risk);
@@ -375,21 +377,12 @@ export function installToolDispatch(ctx) {
       if (superseded) return superseded;
       if (approved === "always" && offer?.rule) {
         try {
-          // The desktop runs chats in its main process: the save waits for
-          // another process's lock without holding up the window.
-          let refusal;
-          const rule = await addApprovalRuleAsync(offer.rule, APPROVALS_PATH, () => {
-            refusal = proposalRefusal();
-            return !refusal;
-          });
-          if (refusal) return refusal;
-          sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(rule)}`);
-          ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${offer.scope}. `
-            + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
-        } catch (err) {
+          await waitForApprovalRules();
+          remember = offer;
+        } catch {
           const refusal = proposalRefusal();
           if (refusal) return refusal;
-          ctx.ui.message("SYSTEM", `The approval was applied once, but the rule was not saved: ${err.message}`);
+          return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
         }
       } else if (approved !== true) {
         return { error: "User denied this operation; nothing executed. Do not retry without new user direction.", denied: true };
@@ -406,6 +399,9 @@ export function installToolDispatch(ctx) {
     const result = await awaitWithSignal(Promise.resolve().then(() => {
       const refusal = proposalRefusal();
       if (refusal) return refusal;
+      if (decision === "ask" && !approvalRulesUnchanged(approvalRules)) {
+        return { error: "The approval rules changed while you were reviewing the action. Review it again. Nothing ran.", not_executed: true };
+      }
       // Features recheck what their claim bound before approval.
       const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
         hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
@@ -423,6 +419,23 @@ export function installToolDispatch(ctx) {
         return call;
       } catch (error) { finished(); throw error; }
     }), context.signal);
+    // An approved proposal can still fail its final checks in the handler.
+    // Never turn a refusal or an uncertain outcome into lasting permission.
+    if (remember && result && !isToolFailure(result) && !result.denied && !result.not_executed && !result.outcome_unknown) {
+      let saved;
+      try {
+        saved = await addApprovalRuleAsync(remember.rule, APPROVALS_PATH, () =>
+          isCurrent(current) && !turn.signal.aborted && !current.pendingUpdate
+          && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules));
+      } catch (error) {
+        ctx.ui.message("SYSTEM", `The approval was applied once, but the rule was not saved: ${error.message}`);
+      }
+      if (saved) {
+        sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
+        ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${remember.scope}. `
+          + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
+      }
+    }
     if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
     return result;
   }

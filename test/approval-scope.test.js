@@ -190,6 +190,34 @@ test("a failed prompt or a late Always allow after cancellation does not save a 
   }
 });
 
+test("an action refused after approval does not leave a folder-wide Always allow rule", async () => {
+  await askBefore("delete_path");
+  const before = readFileSync(APPROVALS_PATH, "utf8");
+  const path = join(workspace, "changing.txt");
+  writeFileSync(path, "before");
+  const { ui, result } = await runTool("delete_path", { path }, () => {
+    writeFileSync(path, "changed during approval");
+    return "always";
+  });
+  assert.equal(ui.approvals[0].options.allowAlways, true);
+  assert.equal(result.not_executed, true);
+  assert.equal(readFileSync(path, "utf8"), "changed during approval");
+  assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
+  assert.equal((await runTool("delete_path", { path })).result.denied, true);
+});
+
+test("a new block rule while the prompt is open supersedes Always allow", async () => {
+  await askBefore("make_directory");
+  const path = join(workspace, "blocked-during-approval");
+  const { result } = await runTool("make_directory", { path }, () => {
+    addApprovalRule({ decision: "deny", tool: "make_directory" });
+    return "always";
+  });
+  assert.equal(result.not_executed, true);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(loadApprovalRules().rules.map(rule => rule.decision), ["deny", "ask"]);
+});
+
 test("Always allow on an edit with an ask rule states the folder scope, saves that rule, and later edits outside the folder ask", async () => {
   await askBefore("edit_file");
   const first = await runTool("edit_file", { path: "first.txt", old_str: "", new_str: "one" }, "always");

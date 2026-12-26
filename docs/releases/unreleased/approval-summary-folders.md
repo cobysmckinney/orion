@@ -2,4 +2,6 @@ File approvals show both ends of a copy and the new name when a move also
 renames a file. Shell approvals distinguish moves from deletions and leave
 uncertain counts out. Always allow uses the folder shown in the prompt, and
 Orion picks up edits to the rules file even when its size and modification
-time stay the same.
+time stay the same. A change to the rules while you review an action stops
+it for another review. Orion saves an Always allow rule only after the
+action succeeds. Copy and move steps show both paths in the chat.

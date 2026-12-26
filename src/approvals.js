@@ -268,6 +268,18 @@ export function loadApprovalRules(path = APPROVALS_PATH) {
   }
 }
 
+// An Always allow choice must wait for an in-progress edit before the
+// action starts. Release the lock before running the tool, then check the
+// same snapshot again under the save lock if the action succeeded.
+export function waitForApprovalRules(path = APPROVALS_PATH) {
+  return approvalsStore(path).updateAsync(() => undefined);
+}
+
+export function approvalRulesUnchanged(snapshot, path = APPROVALS_PATH) {
+  try { return fileStamp(path) === (snapshot.stamp ?? null); }
+  catch { return false; }
+}
+
 // Local files a call reads under another name: what the graph tool uploads
 // or attaches, what the browser tool puts in a file input. A deny or ask rule
 // guards its folder against these too.
