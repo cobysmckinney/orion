@@ -330,6 +330,33 @@ test(`the runtime check removes only its own output when Windows reuses a proces
   assert.equal(readFileSync(join(temp, earlier), 'utf8').trim(), 'earlier');
 });
 
+test(`the runtime check retries a log Windows still has open after exit (${host.image})`, windowsOnly, (t) => {
+  const root = fakeInstalledCopy(t);
+  const temp = temporaryFolder('orion setup logs ', t);
+  const wrapper = join(root, 'check.ps1');
+  // Deny deletion for exactly the first attempt, without racing a timer against setup.
+  writeFileSync(wrapper, [
+    "$ErrorActionPreference = 'Stop'",
+    'function Remove-Item {',
+    '  [CmdletBinding()] param([string[]]$LiteralPath, [switch]$Force)',
+    "  $log = $LiteralPath -like '*.err'",
+    '  if ($log -and -not $script:held) {',
+    "    $script:held = [IO.File]::Open($log[0], 'Open', 'Read', 'ReadWrite')",
+    "    Write-Host 'Held the setup log'",
+    '    try { Microsoft.PowerShell.Management\\Remove-Item @PSBoundParameters } finally { $script:held.Dispose() }',
+    '  } else { Microsoft.PowerShell.Management\\Remove-Item @PSBoundParameters }',
+    '}',
+    '& (Join-Path $PSScriptRoot "scripts\\install-orion.ps1") -Runtime $args[0] -PerUser -SkipShortcuts -ShortcutDirectories $PSScriptRoot',
+    'exit $LASTEXITCODE',
+  ].join('\r\n'));
+  const result = spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper, process.execPath],
+    { encoding: 'utf8', cwd: root, env: { ...testEnvironment, TEMP: temp, TMP: temp } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Held the setup log/);
+  assert.match(result.stdout, /Desktop runtime {2}starts/);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
 // Setup is for every user unless -PerUser: the runtime then goes under
 // Program Files, which needs an administrator.
 test(`the Windows installer sets up for every user by default, and refuses without administrator rights (${host.image})`, windowsOnly, (t) => {

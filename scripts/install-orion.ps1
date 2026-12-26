@@ -271,6 +271,20 @@ function Restore-NodeEnvironment([hashtable]$Previous) {
   }
 }
 
+# Windows can keep a redirect open briefly after exit. Give both files a
+# single five-second retry budget and never hide the runtime's own result.
+function Remove-SetupLogs([string]$Log) {
+  $pending = @("$Log.out", "$Log.err")
+  for ($attempt = 0; $pending.Count -and $attempt -le 50; $attempt++) {
+    if ($attempt) { Start-Sleep -Milliseconds 100 }
+    $pending = @(foreach ($path in $pending) {
+      try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+      catch [IO.IOException] { $path }
+      catch { }
+    })
+  }
+}
+
 # Runs a script with the desktop runtime as Node.js (ELECTRON_RUN_AS_NODE),
 # with its output captured, redrawing the step's line while it works. Returns
 # ExitCode and what it wrote (Output, Errors). -Follow shows the last line it
@@ -301,6 +315,15 @@ function Invoke-Node([string]$Label, [string]$Waiting, [string]$Program, [string
       Write-RunningLine $Label "$status  $([int]((Get-Date) - $started).TotalSeconds)s" $percent
       Start-Sleep -Milliseconds 100
     }
+    # Only parameterless WaitForExit drains asynchronous output. Bound the
+    # wait in case a descendant kept a pipe open. Cleanup also works in
+    # Constrained Language, where the method call can be forbidden.
+    if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+      try {
+        $drain = [Delegate]::CreateDelegate([Action], $process, 'WaitForExit')
+        $null = [Threading.Tasks.Task]::Run($drain).Wait(500)
+      } catch { }
+    }
     Clear-RunningLine
     return @{
       ExitCode = $process.ExitCode
@@ -311,7 +334,7 @@ function Invoke-Node([string]$Label, [string]$Waiting, [string]$Program, [string
     }
   } finally {
     # Windows can create both files before it refuses to start the runtime.
-    Remove-Item -LiteralPath "$log.out", "$log.err" -Force -ErrorAction SilentlyContinue
+    Remove-SetupLogs $log
   }
 }
 
