@@ -3,6 +3,7 @@
 import { settlesWithin } from "../core/wait.js";
 import { runtimeKind } from "../model-runtimes/common.js";
 import { makeSessionId, pruneRecoverySessions } from "../sessions.js";
+import { discardStagedAttachments } from "../attachments.js";
 import { CONFIG_PATH, TOOLS_DIR } from "../constants.js";
 import { botKnowledge } from "../bot-knowledge.js";
 import { loadConfig, readSavedConfig, normalizeToolMode } from "../config.js";
@@ -19,6 +20,7 @@ export function installLifecycle(ctx) {
     ctx.cancelSideQuestion();
     ctx.releaseCheckpoint();
     ctx.closed = true;
+    discardStagedAttachments(ctx.stagedAttachments);
     ctx.operation?.controller.abort(new DOMException("Orion is closing.", "AbortError"));
     runtimeSessions.close();
     quitPromise = Promise.allSettled([disposeFeatureStates(ctx.featureStates)]).then(() => undefined);
@@ -42,6 +44,7 @@ export function installLifecycle(ctx) {
     ctx.conversationId = makeSessionId();
     ctx.resumeNotice = "";
     ctx.generation++;
+    discardStagedAttachments(ctx.stagedAttachments);
     const old = ctx.operation;
     ctx.operation = null;
     ctx.conversation = [];

@@ -151,7 +151,8 @@ export function installCommands(ctx) {
   // Check every file before starting a request. A failed read must not
   // change the outcome of the previous task or consume a draft.
   function startMessage(offered, request) {
-    const attachments = [...ctx.stagedAttachments, ...offered.attachments];
+    const staged = [...ctx.stagedAttachments.values()];
+    const attachments = [...staged, ...offered.attachments];
     if (attachments.length > MAX_ATTACHMENTS) {
       return display("Attach", `At most ${MAX_ATTACHMENTS} attachments per message. Remove some files and try again.`);
     }
@@ -161,7 +162,8 @@ export function installCommands(ctx) {
       attachmentText = describeAttachments(attachments);
     } catch (error) { return display("Attach", error.message); }
     const accepted = () => {
-      ctx.stagedAttachments = [];
+      // History now owns these copies, even if the request later fails.
+      for (const file of staged) ctx.stagedAttachments.delete(file.id);
       offered.onMessageAccepted?.();
     };
     return ctx.startRequest({ ...request, run: current => request.run(current, { attachments, attachmentText, accepted }) });
@@ -243,7 +245,11 @@ export function installCommands(ctx) {
   }
 
   async function skillsCommand(argument, { raw, offered }) {
+    const generation = ctx.generation;
     await ctx.refreshExtensions();
+    // A delayed /skills run must never submit into a replacement conversation
+    // or take the files staged there while extensions were loading.
+    if (ctx.closed || generation !== ctx.generation) return;
     const arg = (argument || "list").toLowerCase();
     if (arg === "path") return display("Skills Path", `Built-in skills ship with Orion. User skills: ${botKnowledge().skills}`);
     if (/^run\s/.test(arg)) return runSkillCommand(argument, offered);
@@ -319,7 +325,7 @@ export function installCommands(ctx) {
   // /learn <source>: read a folder, document, page or described workflow and
   // save what it says as skills. Attached files count as the source too.
   function startLearn(argument, { raw, offered }) {
-    const attached = ctx.stagedAttachments.length + offered.attachments.length > 0;
+    const attached = ctx.stagedAttachments.size + offered.attachments.length > 0;
     const source = argument.trim() || (attached ? "the attached files" : "");
     if (!source) {
       return display("Learn", "Usage: /learn <what to learn from>\n" +

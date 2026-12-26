@@ -69,8 +69,9 @@ function initialState() {
     taskNotes: [],
     // Images queued by tools (view_image) for the next model request.
     queuedImages: [],
-    // Files staged with /attach for the next message.
-    stagedAttachments: [],
+    // Only unsent copies made by /attach in this conversation. Files
+    // offered by a host stay in that host's own draft until accepted.
+    stagedAttachments: new Map(),
     activeTaskEvidence: null,
     latestTaskUpdate: null,
   };

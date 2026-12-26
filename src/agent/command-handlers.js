@@ -28,7 +28,7 @@ import { ownerOf } from "../bot-tasks.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
-import { storeAttachmentFromPath, MAX_ATTACHMENTS } from "../attachments.js";
+import { discardStagedAttachments, stageAttachmentsFromPaths } from "../attachments.js";
 import { historyEntries, interruptedOperations, resumeSummary } from "./history-view.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 
@@ -44,8 +44,8 @@ export function installCommandHandlers(ctx) {
         if (argument) throw new Error("Usage: /save");
         // A save the user asks for pins the conversation (Pin; "kept" in stored data): History's
         // budget never removes it, and its later records are kept too.
-        ctx.conversationKept = true;
         const saved = saveSession({ ...ctx.sessionState(), kept: true });
+        ctx.conversationKept = true;
         ctx.noteConversationSaved(saved.id);
         ui.activity(`Conversation saved to ${saved.file}`);
         return display("Sessions", `Conversation saved as ${saved.id}.`);
@@ -82,6 +82,7 @@ export function installCommandHandlers(ctx) {
       ctx.releaseCheckpoint();
       ctx.cancelSideQuestion();
       ctx.generation++;
+      discardStagedAttachments(ctx.stagedAttachments);
       ctx.conversation = restored;
       ctx.restoreTaskState(saved);
       // The conversation continues in the folder it worked in (the default
@@ -446,18 +447,18 @@ export function installCommandHandlers(ctx) {
 
   function attachCommand(argument) {
     if (!argument) {
-      return display("Attach", ctx.stagedAttachments.length
-        ? `Attached to your next message:\n${ctx.stagedAttachments.map((attachment) => `- ${attachment.name} (${attachment.kind})`).join("\n")}\n/attach clear removes them.`
+      const files = [...ctx.stagedAttachments.values()];
+      return display("Attach", files.length
+        ? `Attached to your next message:\n${files.map((attachment) => `- ${attachment.name} (${attachment.kind})`).join("\n")}\n/attach clear removes them.`
         : "Usage: /attach <path>  Attach a file to your next message. /attach clear removes staged files.");
     }
     if (argument === "clear") {
-      ctx.stagedAttachments = [];
+      discardStagedAttachments(ctx.stagedAttachments);
       return display("Attach", "Staged attachments removed.");
     }
-    if (ctx.stagedAttachments.length >= MAX_ATTACHMENTS) return display("Attach", `At most ${MAX_ATTACHMENTS} attachments per message.`);
     try {
-      const attachment = storeAttachmentFromPath(argument.replace(/^(["'])(.*)\1$/, "$2"));
-      ctx.stagedAttachments.push(attachment);
+      const path = argument.replace(/^(["'])(.*)\1$/, "$2");
+      const [attachment] = stageAttachmentsFromPaths(ctx.stagedAttachments, [path]);
       return display("Attach", `${attachment.name} will be attached to your next message.`);
     } catch (err) { return display("Attach", err.message); }
   }
