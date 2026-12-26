@@ -185,6 +185,7 @@ test("a failed prompt or a late Always allow after cancellation does not save a 
     await agent.start();
     await agent.submit("Make a folder");
     assert.equal(ui.approvals.length, 1);
+    assert.ok(!ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
     assert.equal(existsSync(join(workspace, scenario)), false);
     assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
   }
@@ -201,6 +202,7 @@ test("an action refused after approval does not leave a folder-wide Always allow
   });
   assert.equal(ui.approvals[0].options.allowAlways, true);
   assert.equal(result.not_executed, true);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
   assert.equal(readFileSync(path, "utf8"), "changed during approval");
   assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
   assert.equal((await runTool("delete_path", { path })).result.denied, true);
@@ -209,11 +211,12 @@ test("an action refused after approval does not leave a folder-wide Always allow
 test("a new block rule while the prompt is open supersedes Always allow", async () => {
   await askBefore("make_directory");
   const path = join(workspace, "blocked-during-approval");
-  const { result } = await runTool("make_directory", { path }, () => {
+  const { result, ui } = await runTool("make_directory", { path }, () => {
     addApprovalRule({ decision: "deny", tool: "make_directory" });
     return "always";
   });
   assert.equal(result.not_executed, true);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
   assert.equal(existsSync(path), false);
   assert.deepEqual(loadApprovalRules().rules.map(rule => rule.decision), ["deny", "ask"]);
 });

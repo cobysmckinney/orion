@@ -90,6 +90,34 @@ test("a deny rule blocks a tool even in autonomous mode, and 'always' saves a na
   second.quit();
 });
 
+for (const [scenario, execute, expected] of [
+  ["a nonzero exit", () => ({ exit_code: 7 }), { exit_code: 7 }],
+  ["an uncertain outcome", () => ({ outcome_unknown: true }), { outcome_unknown: true }],
+  ["a thrown error", () => { throw new Error("fixture failed"); }, { error: /fixture failed/ }],
+  ["a rule change during a successful call", async () => {
+    await askBefore("fixture_action", "edit_file");
+    return { ok: true };
+  }, { ok: true }],
+]) {
+  test(`Always allow reports an unsaved rule after ${scenario}`, async t => {
+    await askBefore("fixture_action");
+    const ui = mockUi();
+    ui.confirmTool = async () => "always";
+    const provider = recordingProvider(callsWith(["fixture_action"]), final());
+    const { agent } = await agentWith(provider.api, [custom("fixture_action", execute)], ui);
+    t.after(() => agent.quit());
+    await agent.submit("Run the fixture");
+    const notices = ui.events.filter(([type, role, text]) =>
+      type === "message" && role === "SYSTEM" && /didn't save.*Always allow/.test(text));
+    assert.equal(notices.length, 1);
+    const [result] = toolResults(agent);
+    if (expected.error) assert.match(result.error, expected.error);
+    else assert.partialDeepStrictEqual(result, expected);
+    assert.deepEqual(loadApprovalRules().rules.map(rule => rule.decision), expected.ok ? ["ask", "ask"] : ["ask"]);
+    assert.doesNotMatch(JSON.stringify(agent.conversation), /didn't save.*Always allow/, "only the user sees the notice");
+  });
+}
+
 test("a tool with several operations can say which of them never ask", async () => {
   const ran = [];
   const shelf = custom("shelf", (args) => { ran.push(args.operation); return { ok: true }; });

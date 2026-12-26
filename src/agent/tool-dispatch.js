@@ -334,7 +334,6 @@ export function installToolDispatch(ctx) {
       if (overrides) warnOnce(sink, `A block rule in ${APPROVALS_PATH} stopped ${tool.name} although an earlier rule there matches it: block rules apply wherever they are in the list.`);
       return { error: `Blocked by an approval rule in ${APPROVALS_PATH}; nothing executed. Do not retry; ask the user if this is needed.`, denied: true };
     }
-    let remember;
     if (decision === "ask") {
       if (source === "always" && isHeadless()) return headlessAlwaysConfirmDenial(tool, elevated);
       if (risk && isHeadless()) return headlessRiskDenial(risk);
@@ -373,71 +372,92 @@ export function installToolDispatch(ctx) {
         : { allowAlways: false, ...(offer?.unavailable ? { alwaysUnavailable: offer.unavailable } : {}) };
       const approved = await confirmCall(turn, request, { ...context, ...always, ...(request.risk ? { risk: request.risk } : {}),
         ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) });
+      if (approved === "always" && offer?.rule) return rememberAfterSuccess(offer);
       const superseded = proposalRefusal();
       if (superseded) return superseded;
-      if (approved === "always" && offer?.rule) {
-        try {
-          await waitForApprovalRules();
-          remember = offer;
-        } catch {
-          const refusal = proposalRefusal();
-          if (refusal) return refusal;
-          return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
-        }
-      } else if (approved !== true) {
+      if (approved !== true) {
         return { error: "User denied this operation; nothing executed. Do not retry without new user direction.", denied: true };
       }
     }
-    const stale = proposalRefusal();
-    if (stale) return stale;
-    // A subagent runs inside the calling frame, so delegation is the engine's
-    // own handler rather than a registry entry.
-    const handler = tool.name === DELEGATE_TOOL_NAME
-      ? (args, callContext) => ctx.runSubagent(args, callContext, turn, tool)
-      : toolset.registry[tool.name];
-    if (typeof handler !== "function") throw new Error(`Tool handler for ${tool.name} is not implemented.`);
-    const result = await awaitWithSignal(Promise.resolve().then(() => {
-      const refusal = proposalRefusal();
-      if (refusal) return refusal;
-      if (decision === "ask" && !approvalRulesUnchanged(approvalRules)) {
-        return { error: "The approval rules changed while you were reviewing the action. Review it again. Nothing ran.", not_executed: true };
-      }
-      // Features recheck what their claim bound before approval.
-      const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
-        hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
-      if (featureRefusal) return featureRefusal;
-      onDispatch();
-      // The watchdog names the tool running during a stall (src/watchdog.js).
-      const finished = toolStarted(tool.name);
-      // Parameters a feature added (a batch_link) are its hooks', not the tool's.
-      try {
-        const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), context)).finally(finished);
-        // A stop or the deadline gives up on the call, not the tool: until
-        // it returns, its change counts as running (src/task-evidence.js).
-        const actionId = actionIds.get(tool);
-        if (actionId && !/^(?:blocked|running):/.test(actionId)) turn.taskEvidence?.untilReturned?.(actionId, call);
-        return call;
-      } catch (error) { finished(); throw error; }
-    }), context.signal);
-    // An approved proposal can still fail its final checks in the handler.
-    // Never turn a refusal or an uncertain outcome into lasting permission.
-    if (remember && result && !isToolFailure(result) && !result.denied && !result.not_executed && !result.outcome_unknown) {
+    return runAction();
+
+    // An explicit Always allow choice needs a visible outcome even when a
+    // final check refuses the action, the handler throws or the task changes.
+    // Keep the notice out of the tool result and out of replacement chats.
+    async function rememberAfterSuccess(offer) {
+      const active = () => isCurrent(current) && !turn.signal.aborted;
       let saved;
+      let reason = "The task changed before the action ran.";
       try {
-        saved = await addApprovalRuleAsync(remember.rule, APPROVALS_PATH, () =>
-          isCurrent(current) && !turn.signal.aborted && !current.pendingUpdate
-          && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules));
-      } catch (error) {
-        ctx.ui.message("SYSTEM", `The approval was applied once, but the rule was not saved: ${error.message}`);
-      }
-      if (saved) {
-        sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
-        ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${remember.scope}. `
-          + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
+        const superseded = proposalRefusal();
+        if (superseded) return superseded;
+        try { await waitForApprovalRules(); }
+        catch {
+          const refusal = proposalRefusal();
+          if (refusal) return refusal;
+          reason = "Orion couldn't check the approval rules.";
+          return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
+        }
+        reason = "Orion couldn't confirm that the action succeeded.";
+        const result = await runAction();
+        if (result?.not_executed || result?.denied) {
+          reason = "The action didn't run.";
+          return result;
+        }
+        if (!result || isToolFailure(result) || result.outcome_unknown) return result;
+        reason = "The task or approval rules changed.";
+        try {
+          saved = await addApprovalRuleAsync(offer.rule, APPROVALS_PATH, () =>
+            active() && !current.pendingUpdate && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules));
+        } catch (error) {
+          reason = `Orion couldn't update the approval rules. ${error.message}`;
+        }
+        if (saved && active()) {
+          sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
+          ctx.ui.message("SYSTEM", `Saved an approval rule: this prompt is skipped from now on for ${offer.scope}. `
+            + `Change or remove it in Settings, Rules (${APPROVALS_PATH}).`);
+        }
+        return result;
+      } finally {
+        if (!saved && active()) ctx.ui.message("SYSTEM", `Orion didn't save your “Always allow” choice. ${reason}`);
       }
     }
-    if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
-    return result;
+
+    async function runAction() {
+      const stale = proposalRefusal();
+      if (stale) return stale;
+      // A subagent runs inside the calling frame, so delegation is the engine's
+      // own handler rather than a registry entry.
+      const handler = tool.name === DELEGATE_TOOL_NAME
+        ? (args, callContext) => ctx.runSubagent(args, callContext, turn, tool)
+        : toolset.registry[tool.name];
+      if (typeof handler !== "function") throw new Error(`Tool handler for ${tool.name} is not implemented.`);
+      const result = await awaitWithSignal(Promise.resolve().then(() => {
+        const refusal = proposalRefusal();
+        if (refusal) return refusal;
+        if (decision === "ask" && !approvalRulesUnchanged(approvalRules)) {
+          return { error: "The approval rules changed while you were reviewing the action. Review it again. Nothing ran.", not_executed: true };
+        }
+        // Features recheck what their claim bound before approval.
+        const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
+          hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
+        if (featureRefusal) return featureRefusal;
+        onDispatch();
+        // The watchdog names the tool running during a stall (src/watchdog.js).
+        const finished = toolStarted(tool.name);
+        // Parameters a feature added (a batch_link) are its hooks', not the tool's.
+        try {
+          const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), context)).finally(finished);
+          // A stop or the deadline gives up on the call, not the tool: until
+          // it returns, its change counts as running (src/task-evidence.js).
+          const actionId = actionIds.get(tool);
+          if (actionId && !/^(?:blocked|running):/.test(actionId)) turn.taskEvidence?.untilReturned?.(actionId, call);
+          return call;
+        } catch (error) { finished(); throw error; }
+      }), context.signal);
+      if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
+      return result;
+    }
   }
 
   // Runs a reply's tool calls in batches (read-only calls together, each
