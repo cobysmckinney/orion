@@ -20,6 +20,20 @@ test("a nightly is cut from next unless either channel already serves the commit
   assert.equal(again.tag, "nightly-20261201-0123456");
 });
 
+test("the schedule respects a beta withdrawal until a new commit or an explicit release", () => {
+  for (const action of ["pause", "rollback"]) {
+    const args = { commit, today: "20261201", manifests: { stable: null, beta: other },
+      betaHistory: [{ action: "publish", raw: other }, { action: "publish", raw: served },
+        { action: "renew", raw: served }, { action, raw: other }, { action: "renew", raw: other }] };
+    const plan = planRelease({ ...args, event: "schedule" });
+    assert.deepEqual([plan.tag, plan.channel, plan.publish], ["", "beta", false], action);
+    assert.match(plan.reason, /withdrawn/);
+    assert.equal(planRelease({ ...args, event: "schedule", commit: "a".repeat(40) }).publish, true);
+    assert.equal(planRelease({ ...args, event: "workflow_dispatch" }).publish, true);
+    assert.equal(planRelease({ ...args, event: "push", refName: "v6.1.1" }).publish, true);
+  }
+});
+
 test("a pushed tag publishes its channel, or only records a release published by hand (#540)", () => {
   const stable = planRelease({ event: "push", refName: "v6.2.0", commit, manifests: { stable: other, beta: served } });
   assert.deepEqual([stable.tag, stable.channel, stable.publish], ["v6.2.0", "stable", true]);

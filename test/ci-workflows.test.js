@@ -135,6 +135,7 @@ test("the nightly reads each run's report, as artifacts download them", (t) => {
 });
 
 test("the nightly beta waits for a green scheduled nightly of the last day, and takes its commit", () => {
+  assert.match(read("release.yml"), /EVENT="\$GITHUB_EVENT_NAME" STATE_DIR=state SHA="\$SHA" node scripts\/release-plan\.js/);
   const now = Date.parse("2026-12-12T11:17:00Z");
   const run = { status: "completed", conclusion: "success", head_sha: "a".repeat(40), created_at: "2026-12-12T08:17:00Z", html_url: "https://example.test/run" };
   assert.deepEqual(nightlyGate({ workflow_runs: [run] }, now), { green: true, sha: "a".repeat(40), reason: "the nightly (https://example.test/run) passed" });
