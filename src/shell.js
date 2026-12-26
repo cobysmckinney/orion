@@ -345,17 +345,44 @@ export function cleanStderr(text) {
   return text.slice(0, marker) + rest;
 }
 
+// A pipe can split even the short CLIXML markers across reads. Keep at
+// most one unfinished marker, never the contents of the XML document.
+function markerTail(text, inXml) {
+  for (const marker of inXml ? ["</Objs>"] : ["#< CLIXML\r\n", "<Objs>"]) {
+    const start = text.lastIndexOf(marker[0]);
+    if (start >= 0 && text.length - start < marker.length && marker.startsWith(text.slice(start))) return text.slice(start);
+  }
+  return "";
+}
+
 // Forwards a command's output as it arrives to context.onOutput (the user's
 // live view of the step), never into the result. Windows PowerShell's CLIXML
 // error envelope is left out; the cleaned stderr is in the final result.
 export function liveShellOutput(onOutput) {
   if (typeof onOutput !== "function") return () => {};
-  let clixml = false;
-  return (stream, text) => {
+  let inXml = false, pending = "";
+  const show = text => {
     if (!text) return;
-    if (stream === "stderr" && (clixml || text.startsWith("#< CLIXML") || text.includes("<Objs "))) { clixml = true; return; }
     try { onOutput(text); } catch { /* display only */ }
   };
+  function forward(stream, text) {
+    if (stream !== "stderr") return show(text);
+    let rest = pending + text;
+    for (;;) {
+      const marker = (inXml ? /<\/Objs>/ : /#< CLIXML\r?\n|<Objs[\s>]/).exec(rest);
+      if (!marker) break;
+      if (!inXml) show(rest.slice(0, marker.index));
+      inXml = marker[0].startsWith("<Objs");
+      rest = rest.slice(marker.index + marker[0].length);
+    }
+    pending = markerTail(rest, inXml);
+    if (!inXml) show(rest.slice(0, rest.length - pending.length));
+  }
+  forward.flush = () => {
+    if (!inXml && !pending.startsWith("#< CLIXML")) show(pending);
+    pending = "";
+  };
+  return forward;
 }
 
 // Cancellation is cooperative: the caller passes the request's AbortSignal, and
@@ -429,6 +456,7 @@ export function runShellTool(args = {}, context = {}, dependencies = {}) {
       }
       flushStdout();
       flushStderr();
+      live.flush?.();
       const result = {
         command,
         shell: shell.label,

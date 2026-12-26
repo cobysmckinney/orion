@@ -820,6 +820,7 @@ export class PowerShellSession {
     } catch (err) {
       // Closed meanwhile: the one-off fallback must not run the command.
       if (this.#disposed) return { command, error: CLOSED_BEFORE, not_executed: true };
+      if (signal?.aborted && this.#options.launcher === launchLocalHost) return { command, error: CANCELLED_BEFORE };
       begin();
       return this.#options.onStartFailure(err, args, signal, onOutput);
     }
@@ -868,6 +869,7 @@ export class PowerShellSession {
         host.onExit = null;
         host.stdout.release();
         host.stderr.release();
+        live.flush?.();
         if (reply?.cwd) this.#cwd = reply.cwd;
         this.#cwdKnown = Boolean(reply?.cwd) && reply.filesystem !== false;
         const result = {

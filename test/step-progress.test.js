@@ -258,6 +258,24 @@ test("a failing onOutput never affects the command, and CLIXML stderr stays out 
   assert.doesNotThrow(() => liveShellOutput(undefined)("stdout", "x"));
 });
 
+test("live stderr keeps native messages around PowerShell metadata at every chunk boundary", () => {
+  const input = 'first\n#< CLIXML\r\nsecond\n<Objs Version="1"><S S="Error">hidden</S></Objs>third\n<Objs></Objs>last#';
+  for (let split = 0; split <= input.length; split++) {
+    const seen = [];
+    const forward = liveShellOutput(text => seen.push(text));
+    forward("stderr", input.slice(0, split));
+    forward("stderr", input.slice(split));
+    forward.flush?.();
+    assert.equal(seen.join(""), "first\nsecond\nthird\nlast#", `boundary ${split}`);
+  }
+  const seen = [];
+  const forward = liveShellOutput(text => seen.push(text));
+  for (const char of '#< CLIXML\n<Objs>hidden') forward("stderr", char);
+  forward("stdout", "ordinary output");
+  forward("stderr", "</Objs>ready");
+  assert.equal(seen.join(""), "ordinary outputready");
+});
+
 test("run_remote streams ssh output with a host prefix when several hosts run", async () => {
   const hosts = { hosts: [
     { name: "web1", address: "web1.example.invalid", transport: "ssh", tags: [] },
