@@ -20,6 +20,17 @@ const childEnv = { ...process.env, HOME: home, USERPROFILE: home };
 const events = (name) => diagnosticEvents().filter((entry) => entry.event === name);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+test("releasing a daemon twice cannot give up a replacement's claim", async () => {
+  const path = join(fixture, "repeated-release.lock");
+  const release = await daemon.holdDaemon(path);
+  await release();
+  const replacement = await daemon.holdDaemon(path);
+  try {
+    await release();
+    assert.equal(daemon.runningDaemon(path)?.pid, process.pid);
+  } finally { await replacement(); }
+});
+
 // Runs a Node.js script from the fixture; resolves { code, stdout }.
 function runScript(name, source, args = []) {
   const path = join(fixture, name);

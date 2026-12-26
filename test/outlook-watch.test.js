@@ -2,7 +2,7 @@
 // with a disposable mailbox. No credentials, model or network access.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fixtureHome, removeTree } from './helpers/fixture-home.js';
 import { watchTiming } from '../src/outlook-watch.js';
 
@@ -14,6 +14,7 @@ const { outlookPicker, checkOutlook } = await import('../src/graph/outlook-watch
 const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs } = await import('../src/schedule.js');
 const { createBot, recentRuns, deleteBot } = await import('../src/bots.js');
 const { runDirectJobHere, startScheduler } = await import('../src/scheduler.js');
+const { LOCK_PATH } = await import('../src/scheduler-lock.js');
 const { listRunStems } = await import('../src/run-records.js');
 const { scheduleView } = await import('../src/desktop/data.js');
 const { reviewList } = await import('../src/desktop/run-review.js');
@@ -325,6 +326,28 @@ test('a watch that could not start at its deadline pauses instead of running eve
     assert.equal(findJob(job.id).enabled, false);
     assert.equal(findJob(job.id).runs, 1);
     assert.equal(listRunStems(job.id).length, 1);
+  } finally { scheduler.stop(); await scheduler.idle(); }
+});
+
+test('reclaiming a dead scheduler cannot replay the interrupted final check of a watch', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const due = new Date(box.start - minute).toISOString();
+  updateJobs(jobs => jobs.map(entry => ({ ...entry, next_run_at: due, last_run_at: due, last_status: 'running',
+    outlook: { ...entry.outlook, started: box.start - 2 * minute, deadline: Date.parse(due) } })));
+  writeFileSync(LOCK_PATH, JSON.stringify({ owner: 'dead', pid: 2147483647, started: due }));
+  const attempts = [], notices = [];
+  const scheduler = startScheduler({ notify: notice => notices.push(notice.result.outcome),
+    runJob: async entry => { attempts.push(entry.id); return { outcome: 'Crashed' }; } });
+  try {
+    await scheduler.tick();
+    await scheduler.tick();
+    assert.deepEqual(attempts, []);
+    assert.deepEqual(notices, ['Interrupted']);
+    const stopped = findJob(job.id);
+    assert.deepEqual([stopped.last_status, stopped.enabled, stopped.next_run_at], ['Interrupted', false, null]);
+    assert.equal(listRunStems(job.id).length, 1);
+    assert.equal(setJobEnabled(job.id, true).enabled, true, 'the user can still choose to resume');
   } finally { scheduler.stop(); await scheduler.idle(); }
 });
 

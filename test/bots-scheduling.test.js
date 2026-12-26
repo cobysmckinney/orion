@@ -74,7 +74,7 @@ test("after five runs the notebook as it was before run 2 can be viewed and rest
   // Each run carries the version it wrote.
   const runs = bots.recentRuns(bot.id);
   assert.deepEqual(runs.map((run) => run.notebookVersion), [5, 4, 3, 2, 1]);
-  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\)/);
+  assert.match(bots.runReportPost(runs[0]).text, /Notebook changed \(version 5\).*Notebook → Versions/);
   assert.doesNotMatch(bots.runReportPost({ outcome: "Finished", report: "x" }).text, /Notebook changed/);
   // Restore version 1 from the Bots page: a new version of its own.
   const restored = await botsData.botActionFromDesktop(bot.id, "restore-notebook-version", 1);
@@ -372,6 +372,9 @@ test("notification text: the opening of the report, bounded, with helper coverag
   assert.ok(opening.endsWith("end."), opening);
   assert.ok(scheduler.reportOpening("x".repeat(500)).length <= 200);
   assert.equal(scheduler.reportOpening("- **Flagged** [two](https://example.com) mails"), "Flagged two mails");
+  assert.equal(scheduler.reportOpening("x".repeat(198) + "📬new"), "x".repeat(198) + "…");
+  assert.equal(scheduler.reportOpening("# Inbox\n\n[Two messages](https://example.com/unfinished"), "Two messages");
+  assert.equal(scheduler.reportOpening("Due today.\n\n" + "[".repeat(24_000)), "Due today.");
 });
 
 // #920: a task's update refuses this; a bot's stored it with no next run.

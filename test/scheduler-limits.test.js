@@ -7,6 +7,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 agentFixture("scheduler-limits");
@@ -84,6 +85,43 @@ test("a run that finishes in time is not stopped", async () => {
   });
   assert.equal(cancelled, false);
   assert.equal(result.outcome, "Finished");
+});
+
+test("startup that exhausts the work budget never submits a new task", async () => {
+  const job = schedule.addJob({ name: "Delayed", schedule: "every 6h", prompt: "Check." });
+  const calls = [];
+  const result = await scheduler.runJobHere(job.id, {
+    limitMs: MINUTE,
+    createAgent: () => ({
+      async start() {},
+      async submit() { calls.push("submit"); },
+      async quit() { calls.push("quit"); },
+      sessionSnapshot: () => ({ messages: [] }),
+    }),
+  });
+  assert.deepEqual(calls, ["quit"]);
+  assert.equal(result.outcome, "Timed out");
+  assert.match(readFileSync(result.runRecord, "utf8"), /before .*start/i);
+});
+
+test("a run launched from a different folder uses and records its scheduled workspace", async () => {
+  const workspace = join(process.cwd(), "task-folder");
+  mkdirSync(workspace);
+  const job = schedule.addJob({ name: "Report", workspace, schedule: "every 6h", prompt: "Check." });
+  const { workspaceDirectory } = await import("../src/workspace.js");
+  const { lastRun } = await import("../src/run-records.js");
+  let folder;
+  const result = await scheduler.runJobHere(job.id, {
+    createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false, loadCustomTools: async () => [],
+      executeLlmCall: async () => {
+        folder = workspaceDirectory();
+        return finishReply({ role: "assistant", content: "Checked." }, "stop");
+      } }),
+  });
+  assert.equal(result.outcome, "Finished");
+  assert.equal(folder, workspace);
+  assert.equal(lastRun(job.id).workspace, workspace);
+  assert.notEqual(process.cwd(), workspace);
 });
 
 test("a timed-out run's note names the time the run was given", async () => {

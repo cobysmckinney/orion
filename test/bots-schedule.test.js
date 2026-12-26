@@ -8,7 +8,7 @@ import fs, { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, exists
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
-import { agentFixture } from "./helpers/fixture-home.js";
+import { agentFixture, spyOnFs } from "./helpers/fixture-home.js";
 
 agentFixture("bots-schedule");
 
@@ -319,6 +319,7 @@ test("running a completed one-off again does not turn completion into a manual p
   await tickOnce(finishedRun);
   const spent = schedule.findJob(finished.id);
   assert.deepEqual([spent.enabled, spent.next_run_at, spent.disabled_reason], [false, null, "completed"]);
+  assert.match(schedule.describeJob(spent), /next: none · last:/);
   assert.equal(schedule.updateJob(finished.id, { schedule: later }).next_run_at, slotOf(later));
 
   const queued = await spentOneOff("Queued");
@@ -511,6 +512,9 @@ test("a run that reported itself is not recorded or announced a second time", as
   assert.equal(runRecords(bot.id).length, 1);
   assert.equal(bots.recentRuns(bot.id)[0].report, "Two new orders.");
   assert.deepEqual(notifications, []);
+  assert.equal(bots.findBot(bot.id).last_status, "Finished");
+  assert.equal(bots.findBot(bot.id).last_session, "s1");
+  assert.equal(events.find((event) => event.type === "finished").result.outcome, "Finished");
   assert.ok(events.find((event) => event.type === "finished").result.runRecord.endsWith(runRecords(bot.id)[0]));
 });
 
@@ -931,6 +935,97 @@ test("a scheduled run rechecks for new notebook text under the lock", (t) => {
   assert.deepEqual(bots.writeRunNotebook(bot.id, "From run"), { changed: false, conflict: "From user" });
   assert.equal(bots.readNotebook(bot.id), "From user");
   assert.equal(bots.writeRunNotebook(bot.id, "From user and run").changed, true);
+});
+
+test("a failure while quitting cannot lose the run report or leave its bot active", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  for (const quit of [() => { throw new Error("Could not close."); }, async () => { throw new Error("Could not close."); }]) {
+    const result = await runJobHere(id, { createAgent: ui => ({
+      async start() {},
+      async submit() { ui.message("ORION", "Sorted mail."); ui.endRun("Finished"); },
+      sessionSnapshot: () => ({ messages: [{ role: "assistant", content: "Sorted mail." }] }),
+      quit,
+    }) });
+    assert.equal(bots.getActiveBotRun(), null);
+    assert.equal(result.outcome, "Finished");
+    assert.match(readFileSync(result.runRecord, "utf8"), /Sorted mail\./);
+  }
+});
+
+test("an unrelated notebook edit cannot settle the chat on behalf of a run that did not save", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  bots.recordChatExchange(id, { user: "Skip newsletters." });
+  const result = await runScripted(id, async () => {
+    bots.writeNotebook(id, "Sort by date.", { by: "user" });
+    return final("Nothing to sort.");
+  });
+  assert.equal(result.outcome, "Finished");
+  assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["Skip newsletters."]);
+});
+
+test("a run settles exactly the chat in its prompt, including messages received during startup", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  const say = user => bots.recordChatExchange(id, { user });
+  say("Sort by date.");
+  let prompt;
+  const result = await runJobHere(id, { createAgent: () => ({
+    async start() { say("Skip newsletters."); },
+    async submit(text) {
+      prompt = text;
+      say("New after the prompt.");
+      bots.writeRunNotebook(id, "Sort by date. Skip newsletters.");
+    },
+    sessionSnapshot: () => ({ messages: [{ role: "user", content: prompt }] }),
+    async quit() {},
+  }) });
+  assert.equal(result.outcome, "Finished");
+  assert.match(prompt, /Skip newsletters\./);
+  assert.doesNotMatch(prompt, /New after the prompt/);
+  assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the prompt."]);
+});
+
+test("a no-change review cannot settle a lesson against a notebook that has since changed", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  bots.writeNotebook(id, "Skip newsletters.");
+  bots.recordChatExchange(id, { user: "Skip newsletters." });
+  const result = await reviewBotChat(id, { callModel: async () => {
+    bots.writeNotebook(id, "Sort by date.", { by: "user" });
+    return { text: "NO CHANGE" };
+  } });
+  assert.equal(result.status, "conflict");
+  assert.equal(bots.readNotebook(id), "Sort by date.");
+  assert.equal(bots.pendingChat(id).length, 1);
+});
+
+test("a late review cannot clear a replacement queue after the clock moves back", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  const now = Date.now();
+  const [first] = bots.recordChatExchange(id, { user: "Earlier." }, now);
+  await reviewBotChat(id, { callModel: async () => {
+    bots.clearPendingChat(id, first.at);
+    bots.recordChatExchange(id, { user: "New after the review started." }, now - 1_000);
+    return { text: "NO CHANGE" };
+  } });
+  assert.deepEqual(bots.pendingChat(id).map(entry => entry.user), ["New after the review started."]);
+});
+
+test("an edit waiting for the schedule lock reports when the bot was deleted first", async () => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  const save = bots.updateBotAsync(id, { name: "Renamed" });
+  bots.deleteBot(id);
+  await assert.rejects(save, /no bot|no longer/i);
+  assert.equal(bots.findBot(id), null);
+});
+
+test("polling a bot with no reports to show skips its notebook history", t => {
+  const { id } = bots.createBot({ name: "Inbox", mission: "Sort mail." });
+  bots.writeNotebook(id, "Sort by date.");
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    assert.deepEqual(bots.unreportedRuns(id), { runs: [], earlier: 0 });
+    assert.deepEqual(bots.recentRuns(id), []);
+    assert.equal(spy.mock.calls.some(call => String(call.arguments[0]).includes(id + ".history")), false);
+  } finally { restore(); }
 });
 
 test("a chat review keeps the queued exchange if another writer wins the notebook lock", async (t) => {

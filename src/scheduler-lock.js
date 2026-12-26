@@ -8,6 +8,7 @@ import { join, dirname, basename, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { CONFIG_DIR } from "./constants.js";
 import { readJobs, updateJobs } from "./schedule.js";
+import { recordedResultSince } from "./run-records.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { processAlive, PROCESS_STARTED_AT, heartbeatStopped, beatStoppedTwice, touchLock } from "./process-owner.js";
 import { acquireLease } from "./core/lease.js";
@@ -20,7 +21,9 @@ export const INTERRUPTED_STATUS = "Interrupted";
 export const INTERRUPTED_NOTE = "Orion's scheduler stopped while this task was running. It was not retried; check its effects before running it again.";
 
 function readLock(path) {
-  return JSON.parse(readFileSync(path, "utf8"));
+  const lock = JSON.parse(readFileSync(path, "utf8"));
+  if (!Number.isSafeInteger(lock?.pid) || lock.pid < 1) throw new Error("Invalid scheduler lock.");
+  return lock;
 }
 
 // The lock records its acquisition time; for locks from older versions that
@@ -58,16 +61,32 @@ export const withoutChild = ({ child_pid, child_started, ...job }) => job;
 // reports them on the same check (reportInterruptedRuns).
 export const interruptedRuns = [];
 
-// The claimed slot was already consumed (next_run_at advanced) when the job
-// started, so marking it interrupted never replays it.
-function markInterruptedJobs() {
+// A crash can leave the lock file behind. A clean shutdown with a failed
+// result write can leave the same unfinished claim without a lock file.
+// Only the holder, between runs, may recover these. Leave live children
+// and results the holder is still trying to save alone.
+export function recoverInterruptedJobs(jobs, unfinished) {
+  const abandoned = job => job.last_status === "running" && !unfinished?.has(job.id) &&
+    !processAlive(job.child_pid, job.child_started);
+  if (!jobs.some(abandoned)) return jobs;
   const interrupted = [];
-  updateJobs((jobs) => jobs.map((job) => {
-    if (job.last_status !== "running") return job;
+  const recovered = updateJobs((entries) => entries.map((job) => {
+    if (!abandoned(job)) return job;
+    const saved = recordedResultSince(job.id, job.last_run_at);
+    // A claimed slot is already spent. A watch's final slot is the one
+    // exception: its next check is capped at the same deadline until the
+    // child closes the watch. Never repeat that check automatically.
+    const next = withoutChild(job);
+    if (job.kind === "outlook" && Date.parse(job.next_run_at) <= Date.parse(job.last_run_at)) {
+      next.enabled = false;
+      next.next_run_at = null;
+    }
+    if (saved) return { ...next, last_status: saved.outcome, last_session: saved.sessionId, runs: (job.runs ?? 0) + 1 };
     interrupted.push(job);
-    return { ...withoutChild(job), last_status: INTERRUPTED_STATUS, last_error: INTERRUPTED_NOTE };
+    return { ...next, last_status: INTERRUPTED_STATUS, last_session: null, last_error: INTERRUPTED_NOTE };
   }));
   interruptedRuns.push(...interrupted);
+  return recovered;
 }
 
 // Whether two reads of the lock show the same holding of it: one owner
@@ -109,7 +128,7 @@ function reclaimStaleLock(path, stale) {
   try {
     const current = readLock(path);
     if (!sameHolding(current, stale)) { rmSync(marker, { force: true }); return false; }
-    markInterruptedJobs();
+    recoverInterruptedJobs(runningJobs());
     unlinkSync(path);
   } catch (error) {
     rmSync(marker, { force: true });
@@ -237,7 +256,7 @@ function blockedReason(lock) {
   try { orphan = liveOrphanChild(runningJobs()); }
   catch { return `The scheduled tasks file is unreadable, so the previous scheduler's work cannot be checked. Fix ${DATA_DIR_LABEL}/schedule.json.`; }
   if (orphan) return `Interrupted task ${orphan.id} still has a running process (pid ${orphan.child_pid}). Stop it; Orion then clears the lock automatically.`;
-  return `The previous scheduler (pid ${lock.pid}) exited without releasing its lock. Orion reclaims it on its next check and marks any task it was running as interrupted, without re-running it.`;
+  return `The previous scheduler (pid ${lock.pid}) exited without releasing its lock. On its next check, Orion recovers any saved result or marks the unfinished run as interrupted. It does not repeat that run.`;
 }
 
 // { running, blocked, reason? , pid?, self?, since?, role? } where role is
