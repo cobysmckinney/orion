@@ -236,6 +236,43 @@ test("a crash during recovery does not permanently block the next save", async (
   assert.deepEqual(leftovers(), []);
 });
 
+for (const lock of [withStoreLock, withStoreLockAsync]) {
+  test(`${lock.name} keeps its wait budget when the recovery lock is briefly busy`, async t => {
+    const target = join(CONFIG_DIR, "recover-busy.json");
+    writeFileSync(target + ".lock", JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+    const write = fs.writeFileSync;
+    const { spy, restore } = spyOnFs(t, "writeFileSync");
+    let attempts = 0, saves = 0;
+    try {
+      spy.mock.mockImplementation((path, ...args) => {
+        if (path === target + ".lock.lock" && ++attempts === 1) throw busy("EPERM");
+        return write(path, ...args);
+      });
+      assert.equal(await lock(target, () => ++saves), 1);
+    } finally { restore(); }
+    assert.ok(attempts >= 2);
+    assert.deepEqual(leftovers(), []);
+  });
+}
+
+test("a persistent recovery refusal reports the file error without entering the store", async t => {
+  const target = join(CONFIG_DIR, "recover-refused.json");
+  const owner = JSON.stringify({ pid: 1, started: 1, token: "gone" });
+  writeFileSync(target + ".lock", owner);
+  const write = fs.writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      if (path === target + ".lock.lock") throw busy("EACCES");
+      return write(path, ...args);
+    });
+    assert.throws(() => withStoreLock(target, assert.fail, { waitMs: 0 }), { code: "EACCES" });
+    await assert.rejects(withStoreLockAsync(target, assert.fail, { waitMs: 50 }), { code: "EACCES" });
+  } finally { restore(); }
+  assert.equal(readFileSync(target + ".lock", "utf8"), owner);
+  assert.deepEqual(leftovers(), ["recover-refused.json.lock"]);
+});
+
 test("the store lock is released after a failure, taken over from a process that exited, and respected while its holder runs", async () => {
   const target = join(CONFIG_DIR, "locked.json");
   assert.throws(() => withStoreLock(target, () => { throw new Error("fixture failure"); }), /fixture failure/);

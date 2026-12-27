@@ -113,18 +113,23 @@ function lockAbandoned(lock, now) {
 // Two contenders could both check the same dead writer, then the later
 // unlink would delete the winner's new lock. Only recovery takes a second
 // lock, on the lock file itself. It follows the same crash recovery rules.
-function removeAbandonedLock(lockPath, lock) {
+function removeAbandonedLock(lockPath, lock, waiter) {
   try {
     return withStoreLock(lockPath, () => {
       const current = readLockFile(lockPath);
       // A new writer may still be filling a file that was empty before.
       if (current?.text !== lock.text || current.modified !== lock.modified) return false;
-      try { unlinkSync(lockPath); return true; }
-      catch (error) { return error.code === "ENOENT"; }
+      unlinkSync(lockPath);
+      return true;
     }, { waitMs: 0 });
   } catch (error) {
     if (error.code === "ELOCKED") return false;
-    throw error;
+    if (error.code === "ENOENT") return true;
+    // The recovery lock itself never waits. Let the original caller retry
+    // a sharing violation on its own schedule and keep the cause on timeout.
+    if (!BUSY_CODES.has(error.code)) throw error;
+    waiter.recoveryError = error;
+    return false;
   }
 }
 
@@ -142,8 +147,9 @@ function createLockFile(lockPath, text) {
 // True after clearing an abandoned lock. Fail early on repeated refusals
 // unrelated to an existing writer.
 function clearAbandonedLock(lockPath, refused, waiter) {
+  waiter.recoveryError = null;
   const held = readLockFile(lockPath);
-  if (held && held !== UNREADABLE && lockAbandoned(held, Date.now())) return removeAbandonedLock(lockPath, held);
+  if (held && held !== UNREADABLE && lockAbandoned(held, Date.now())) return removeAbandonedLock(lockPath, held, waiter);
   // Refused several times in a row with no lock file there: the folder
   // cannot be written, and waiting will not change that.
   waiter.unexplained = !held && refused.code !== "EEXIST" ? waiter.unexplained + 1 : 0;
@@ -174,6 +180,7 @@ function tryLock(lockPath, path, waitMs, waiter) {
     }
   }
   if (time - waiter.began >= waitMs) {
+    if (waiter.recoveryError) throw waiter.recoveryError;
     // A caller that cannot wait may see only one Windows refusal. Without
     // evidence of another writer, preserve the actual filesystem error.
     if (refused.code !== "EEXIST") {
