@@ -141,6 +141,52 @@ test("Graph batch evidence matches request ids, including missing, duplicated an
   }
 });
 
+test("a Microsoft brief stays partial until it sees each next page from the same query", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const readPage = (path, result, query) => brief.observe({ name: "graph_request", args: { path, query } },
+    { status: 200, items: [], ...result });
+  const next = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=opaque%2Bvalue";
+  readPage("/me/messages", { items: [{ id: "fixture" }], next_link: next });
+  readPage("/me/calendarView");
+  readPage("/me/messages?$skip=10");
+  readPage("/beta/me/messages?$skiptoken=opaque%2Bvalue");
+  assert.deepEqual(brief.report().checks.map(c => c.status), ["partial", "checked"]);
+  assert.match(brief.report().text, /More results/);
+  assert.doesNotMatch(JSON.stringify(brief.report()), /graph\.microsoft|skiptoken|opaque|fixture/);
+  readPage(next, { next_link: "https://graph.microsoft.com/v1.0/me/messages?%24skip=30" });
+  assert.equal(brief.report().partial, true);
+  readPage("/me/messages", { status: 403 }, { $skip: 30 });
+  assert.equal(brief.report().partial, true);
+  assert.match(brief.report().text, /read access to Mail/);
+  readPage("/me/messages", {}, { $skip: 30 });
+  assert.equal(brief.report().partial, false);
+});
+
+test("Graph batch next links and standalone pages share coverage, including retries and malformed links", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const batch = (url, next) => brief.observe({ name: "graph_request", args: { path: "/$batch", method: "POST",
+    body: { requests: [{ id: "page", method: "GET", url }] } } },
+  { status: 200, data: { responses: [{ id: "page", status: 200, body: { value: [], "@odata.nextLink": next } }] } });
+  const next = "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=second";
+  batch("/me/messages");
+  batch("/me/calendarView", next);
+  assert.equal(brief.report().partial, true);
+  assert.equal(brief.report().checks[1].reason, "limit");
+  brief.observe({ name: "graph_request", args: { path: next } }, { status: 200, items: [],
+    next_link: "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=third" });
+  assert.equal(brief.report().partial, true);
+  batch("/me/calendarView?$skiptoken=third");
+  assert.equal(brief.report().partial, false);
+  for (const link of ["", 42, "/me/messages", "https://outside.invalid/v1.0/me/calendarView?$skiptoken=bad"]) {
+    batch("/me/calendarView", link);
+    batch("/me/messages");
+    batch("/me/calendarView?$skiptoken=bad");
+    assert.equal(brief.report().partial, true);
+    batch("/me/calendarView");
+    assert.equal(brief.report().partial, false);
+  }
+});
+
 test("recovery reflects the host's account and permission evidence without exposing provider errors", () => {
   const brief = createBriefingRun(briefFields(), { connection: connected });
   const check = (path, result) => brief.observe({ name: "graph_request", args: { path } }, result);
@@ -187,6 +233,36 @@ test("a failed Graph read makes an otherwise successful reply partial with conne
   assert.match(result.notice.message, /^Partial: .*Calendar unavailable/);
   assert.equal((await reviewList()).items.length, 1);
 });
+
+for (const batched of [false, true]) {
+  test(`an unread ${batched ? "batch" : "direct"} Graph page sends the run to review until the complete query is read`, async t => {
+    const link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-cursor";
+    const mail = { value: [{ id: "test-mail" }], "@odata.nextLink": link };
+    const calendar = { value: [] };
+    const transport = mockGraph(t, url => {
+      if (url.pathname.endsWith("/$batch")) return Response.json({ responses: [
+        { id: "2", status: 200, body: calendar }, { id: "1", status: 200, body: mail },
+      ] });
+      return Response.json(url.pathname.endsWith("/messages") && !url.search ? mail : calendar);
+    });
+    const firstPages = () => batched ? [callsWith("graph_request", { method: "POST", path: "/$batch", body: {
+      requests: [{ id: "1", method: "GET", url: "/me/messages" }, { id: "2", method: "GET", url: "/me/calendarView" }],
+    } })] : [read("/me/messages"), read("/me/calendarView")];
+    const job = daily();
+    const incomplete = await run(job, scripted(...firstPages(), final("No urgent items.")));
+    assert.equal(transport.mock.callCount(), batched ? 1 : 2);
+    assert.equal(incomplete.outcome, "Partial", incomplete.reply);
+    assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["partial", "checked"]);
+    assert.match(incomplete.reply, /More results/);
+    const review = await reviewList();
+    assert.equal(review.items.length, 1);
+    assert.equal(review.items[0].outcome, "Partial");
+    assert.doesNotMatch(JSON.stringify(review), /private-cursor|test-mail/);
+    const complete = await run(job, scripted(...firstPages(), read(link), final("No urgent items.")));
+    assert.equal(complete.outcome, "Finished", complete.reply);
+    assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["checked", "checked"]);
+  });
+}
 
 test("a read-only helper cannot create drafts or replace a real mail check with a claim", async t => {
   const transport = mockGraph(t);

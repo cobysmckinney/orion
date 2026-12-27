@@ -79,7 +79,9 @@ On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` f
 
 Choose **Tasks → Set up a daily brief** on any bot, or create a **Briefing** bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
 
-The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it actually checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
+The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**.
+
+Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
 
 Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
 

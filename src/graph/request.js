@@ -554,14 +554,17 @@ export async function sendGraphRequest(args = {}, {
       ...(outcome.error ? { error: new Error("Incomplete Microsoft 365 batch") } : {}) });
     if (!response.ok) return failedResult(response, answer, { effect, permissions, required });
     // Internal metadata lookups never go to the model or an output file.
+    // Dropping a malformed continuation would make an incomplete read look
+    // complete, both in a daily brief and when checking a recipient list.
+    const next = answer.json?.["@odata.nextLink"];
+    const invalidPage = next != null && (typeof next !== "string" || !next.trim());
     // Review the full recipient list even when the tool's text budget is small.
     if (forReview && effect === "read") {
-      // Dropping a malformed continuation would make a partial check look complete.
-      const next = answer.json?.["@odata.nextLink"];
-      if (!answer.json || (next != null && (typeof next !== "string" || !next.trim()))) {
-        return { error: "The item could not be read for review." };
-      }
+      if (!answer.json || invalidPage) return { error: "The item could not be read for review." };
       return { status: response.status, ...shapeJson(answer.json) };
+    }
+    if (effect === "read" && Array.isArray(answer.json?.value) && invalidPage) {
+      return { status: response.status, error: "Microsoft 365 returned an invalid link to the next page. Narrow the search and try again." };
     }
     return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
   } catch (error) {

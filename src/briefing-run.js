@@ -2,6 +2,7 @@
 // the conversation, or a helper's account of what it did. Keep only status
 // and time in the summary. A successful empty list is a real check.
 import { sharedGraphConnection } from "./graph/connection.js";
+import { cloudNamed } from "./graph/clouds.js";
 import { appService } from "./apps/index.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
 
@@ -22,15 +23,17 @@ function collection(segments, username) {
   return null;
 }
 
-function graphReads(args, result, username, record) {
-  function check({ segments, search }, query, response) {
-    const source = collection(segments, username);
-    if (!source) return;
-    // This key lives only for this run. A retry may recover the same
-    // query. A different filter or folder cannot erase a failed one.
-    record(source, JSON.stringify([segments, search, query]), graphStatus(response));
-  }
-  const path = parseGraphPath(args.path);
+// Graph accepts the query in the URL, in a separate object or both. Keep
+// opaque cursors in memory only and distinguish versions, filters and folders.
+function pageKey({ version, segments, search }, query) {
+  const params = new URLSearchParams(search);
+  for (const [name, value] of Object.entries(query ?? {})) params.append(name, value);
+  params.sort();
+  return JSON.stringify([version, segments, params.toString()]);
+}
+
+function graphReads(args, result, check) {
+  const path = parseGraphPath(args.path, { version: args.version });
   const method = normalizeMethod(args.method);
   if (!isGraphBatch(path.segments)) {
     if (method === "GET") check(path, args.query, result);
@@ -43,12 +46,12 @@ function graphReads(args, result, username, record) {
   const usable = success(result?.status) && !result.truncated && Array.isArray(responses);
   for (const request of batchRequests(args.body)) {
     if (normalizeMethod(request.method) !== "GET") continue;
-    const inner = parseGraphPath(request.url, { relativeOnly: true });
+    const inner = parseGraphPath(request.url, { relativeOnly: true, version: path.version });
     const matching = usable ? responses.filter(entry => typeof entry?.id === "string" &&
       entry.id.toLowerCase() === request.id.toLowerCase()) : [];
     const entry = matching.length === 1 ? matching[0] : null;
     check(inner, undefined, entry
-      ? { status: entry.status, items: entry.body?.value, error: entry.body?.error }
+      ? { status: entry.status, items: entry.body?.value, error: entry.body?.error, next_link: entry.body?.["@odata.nextLink"] }
       : { ...result, items: undefined });
   }
 }
@@ -89,12 +92,39 @@ function microsoftSource(connection) {
   catch { status = { problem: true }; }
   const missing = status?.problem ? { status: "unavailable", reason: "sign-in" }
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
+  const account = status?.account;
+  const pending = new Map();
+  function observePage(path, query, response, record) {
+    const source = collection(path.segments, account?.username);
+    if (!source) return;
+    const key = pageKey(path, query);
+    const check = graphStatus(response);
+    pending.delete(key);
+    if (check.status !== "checked") return record(source, key, check);
+    // Only a successful read of the exact next page completes its parent.
+    // The new page can itself have a continuation or need a later retry.
+    for (const [parent, expected] of pending) {
+      if (expected === key) {
+        pending.delete(parent);
+        record(source, parent, check);
+      }
+    }
+    if (response.next_link == null) return record(source, key, check);
+    record(source, key, { status: "partial", reason: "limit" });
+    try {
+      const next = parseGraphPath(response.next_link, { origin: cloudNamed(account?.cloud).graph, version: path.version });
+      if (next.version === path.version && collection(next.segments, account?.username) === source) {
+        pending.set(key, pageKey(next));
+      }
+    } catch { /* an invalid next link leaves this page incomplete */ }
+  }
   return {
     name: "Microsoft 365", missing, recover: recoveryFor,
     instruction: "Load the graph tools. Check recent mail (including sent replies) with GET /me/messages " +
-      "and today's meetings with GET /me/calendarView for the local day.",
+      "and today's meetings with GET /me/calendarView for the local day. Follow next_link until done or report missing pages.",
     observe(tool, result, record) {
-      if (tool?.name === "graph_request") graphReads(tool.args, result, status?.account?.username, record);
+      if (tool?.name === "graph_request") graphReads(tool.args, result,
+        (path, query, response) => observePage(path, query, response, record));
     },
   };
 }
@@ -170,7 +200,8 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
     return coverageReport(Object.keys(sources).map(source => {
       const attempts = completed.filter(check => check.source === source);
       const missing = typeof provider.missing === "function" ? provider.missing(source) : provider.missing;
-      return attempts.find(check => check.status !== "checked") ?? attempts.at(-1) ?? { source, ...missing, at: null };
+      return attempts.find(check => check.status === "unavailable" || check.status === "unconfigured")
+        ?? attempts.find(check => check.status !== "checked") ?? attempts.at(-1) ?? { source, ...missing, at: null };
     }), provider);
   }
   const instruction = `This is a read-only daily brief. ${provider.instruction} Report any source you cannot check. Never change data, files, or settings.`;
