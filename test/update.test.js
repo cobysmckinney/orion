@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import childProcess, { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
@@ -561,6 +561,160 @@ test("staging cleanup leaves another writer's lock in place", t => {
   writeFileSync(path, "1234567");
   release();
   assert.equal(readFileSync(path, "utf8"), "1234567");
+});
+
+test("a busy staging lock is released without a restart, even after the first cleanup gives up", t => {
+  const root = temporaryFolder("orion-stage-held-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  let attempts = 0;
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === path) {
+        attempts++;
+        throw Object.assign(new Error("Sharing violation"), { code: "EPERM" });
+      }
+      return unlink(file);
+    });
+    release();
+    assert.ok(existsSync(path));
+    assert.ok(attempts > 0 && attempts < 20);
+  } finally { restore(); }
+  const next = lockStaging(root);
+  assert.equal(typeof next, "function");
+  release();
+  assert.equal(lockStaging(root), null, "a late retry cannot delete the next update's lock");
+  next();
+  assert.equal(existsSync(path), false);
+});
+
+test("staging cleanup checks ownership again after a sharing violation", t => {
+  const root = temporaryFolder("orion-stage-busy-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === path && !replaced) {
+        replaced = true;
+        unlink(path);
+        writeFileSync(path, "7654321", { flag: "wx" });
+        throw Object.assign(new Error("Busy"), { code: "EBUSY" });
+      }
+      return unlink(file);
+    });
+    release();
+    release();
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(path, "utf8"), "7654321");
+});
+
+test("staging can recover after a brief refusal to delete either lock", t => {
+  const root = temporaryFolder("orion-stage-recover-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  const blocked = new Set([path, path + ".lock"]);
+  try {
+    spy.mock.mockImplementation(file => {
+      if (blocked.delete(file)) throw Object.assign(new Error("Busy"), { code: "EPERM" });
+      return unlink(file);
+    });
+    const release = lockStaging(root, { isAlive: () => false });
+    assert.equal(typeof release, "function");
+    release();
+  } finally { restore(); }
+  assert.equal(blocked.size, 0);
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
+});
+
+test("staging retries busy creation of the lock and its recovery lock, but reports lasting errors", t => {
+  const root = temporaryFolder("orion-stage-open-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  const open = openSync;
+  const { spy, restore } = spyOnFs(t, "openSync");
+  const blocked = new Set([path, path + ".lock"]);
+  let denied = false, attempts = 0;
+  try {
+    spy.mock.mockImplementation((file, flags, ...args) => {
+      if (flags === "wx" && blocked.delete(file)) throw Object.assign(new Error("Busy"), { code: "EPERM" });
+      if (denied && file === path) {
+        attempts++;
+        throw Object.assign(new Error("Denied"), { code: "EACCES" });
+      }
+      return open(file, flags, ...args);
+    });
+    const release = lockStaging(root, { isAlive: () => false });
+    assert.equal(typeof release, "function");
+    release();
+    assert.equal(blocked.size, 0);
+    denied = true;
+    assert.throws(() => lockStaging(root), { code: "EACCES" });
+    assert.ok(attempts > 1 && attempts < 20);
+  } finally { restore(); }
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
+});
+
+test("a staging lock replaced during creation cannot authorize an update, even with the same PID", t => {
+  const root = temporaryFolder("orion-stage-write-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const close = closeSync;
+  const { spy, restore } = spyOnFs(t, "closeSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation(fd => {
+      close(fd);
+      if (!replaced) {
+        replaced = true;
+        renameSync(path, path + ".old");
+        writeFileSync(path, String(process.pid), { flag: "wx" });
+      }
+    });
+    assert.equal(lockStaging(root), null);
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(path, "utf8"), String(process.pid));
+});
+
+test("a staging lock held open after creation is cleaned up without another update", async t => {
+  const root = temporaryFolder("orion-stage-scan-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path) throw Object.assign(new Error("Sharing violation"), { code: "EBUSY" });
+      return read(file, ...args);
+    });
+    assert.throws(() => lockStaging(root), { code: "EBUSY" });
+    assert.ok(existsSync(path), "the first attempts could not verify ownership");
+  } finally { restore(); }
+  for (let n = 0; n < 100 && existsSync(path); n++) await new Promise(resolve => { setTimeout(resolve, 20); });
+  assert.equal(existsSync(path), false, "recheck the file and remove it once it can be read");
+});
+
+test("a failed PID write cannot leave a partial staging lock that looks like another process", t => {
+  const root = temporaryFolder("orion-stage-partial-", t);
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((fd, text) => {
+      assert.equal(typeof fd, "number");
+      write(fd, text.slice(0, -1));
+      throw Object.assign(new Error("Full"), { code: "ENOSPC" });
+    });
+    assert.throws(() => lockStaging(root), { code: "ENOSPC" });
+  } finally { restore(); }
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
 });
 
 test("a crash during staging recovery and a reused process ID still allow a later update", t => {

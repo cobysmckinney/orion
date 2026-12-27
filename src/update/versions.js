@@ -28,7 +28,7 @@
 // versions/<commit>/src/main.js. An installed copy keeps the launcher it was
 // first installed with, so this file uses Node built-ins only and its format
 // must stay readable by older launchers.
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
@@ -360,16 +360,32 @@ export function runningCommits(root, { isAlive = alive, requireKnown = false } =
 // release function, or null when another live process holds it.
 export function lockStaging(root, { isAlive = alive } = {}) {
   mkdirSync(versionsDir(root), { recursive: true });
-  return takeStagingLock(join(versionsDir(root), ".staging.lock"), isAlive);
+  return takeStagingLock(resolve(versionsDir(root), ".staging.lock"), isAlive);
+}
+
+// Windows can briefly refuse even exclusive creation while the previous
+// file is closing. Keep the synchronous part short on the desktop. This
+// file also runs in older launchers with only Node's built-ins available.
+const BUSY = new Set(["EACCES", "EBUSY", "EPERM"]);
+function retryBusy(action) {
+  for (let delay = 2; ; delay *= 2) {
+    try { return action(); }
+    catch (error) {
+      if (delay > 8 || !BUSY.has(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
 }
 
 function takeStagingLock(path, isAlive) {
-  const pid = String(process.pid);
+  const refused = pendingUnlocks.get(path)?.();
+  if (refused) throw refused;
   for (let attempt = 0; attempt < 2; attempt++) {
-    try { writeFileSync(path, pid, { flag: "wx" }); }
+    let fd;
+    try { fd = retryBusy(() => openSync(path, "wx")); }
     catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const seen = readLock(path);
+      const seen = retryBusy(() => readLock(path));
       if (seen === null) continue; // released meanwhile
       if (!staleLock(seen, isAlive)) return null;
       // Serialize the check and removal so two updaters recovering from a
@@ -377,21 +393,57 @@ function takeStagingLock(path, isAlive) {
       const release = takeStagingLock(`${path}.lock`, isAlive);
       if (!release) return null;
       try {
-        if (!sameLock(path, seen)) return null;
-        unlinkSync(path);
+        if (!removeLock(path, seen)) return null;
       } finally { release(); }
       continue;
     }
-    const ours = readLock(path);
-    if (ours?.text !== pid) return null;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      try { if (sameLock(path, ours)) unlinkSync(path); } catch { /* gone */ }
-    };
+    return claimCreatedLock(path, fd);
   }
   return null;
+}
+
+// Confirm the path still names the file we opened. If checking by name
+// fails, the handle still identifies which file cleanup may remove.
+function claimCreatedLock(path, fd) {
+  const text = String(process.pid);
+  let file, written = false;
+  try {
+    try {
+      file = fstatSync(fd, { bigint: true });
+      writeFileSync(fd, text);
+      written = true;
+    } finally { closeSync(fd); }
+    const current = retryBusy(() => readLock(path));
+    if (current?.text !== text || !sameFile(current.file, file)) return null;
+    return stagingRelease(path, current);
+  } catch (error) {
+    if (file) stagingRelease(path, { text, file, partial: !written })();
+    throw error;
+  }
+}
+
+// A scanner can deny deletion past the short retries. Try again in the
+// background and before the next update, without masking the stage result.
+const pendingUnlocks = new Map();
+const CLEANUP_DELAYS = [50, 250, 1000, 4000];
+function stagingRelease(path, ours) {
+  let released = false, timer, attempt = 0;
+  function release() {
+    if (released) return;
+    clearTimeout(timer);
+    try { removeLock(path, ours); }
+    catch (error) {
+      pendingUnlocks.set(path, release);
+      if (BUSY.has(error.code) && attempt < CLEANUP_DELAYS.length) {
+        timer = setTimeout(release, CLEANUP_DELAYS[attempt++]);
+        timer.unref();
+      }
+      return error;
+    }
+    released = true;
+    pendingUnlocks.delete(path);
+  }
+  return release;
 }
 
 function readLock(path) {
@@ -401,13 +453,28 @@ function readLock(path) {
     const text = readFileSync(path, "utf8");
     const current = lstatSync(path, { bigint: true });
     if (!sameFile(current, file) || file.mtimeNs !== current.mtimeNs) return null;
-    return { text, file };
-  } catch { return null; }
+    return { text, file, modified: file.mtimeNs };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
 }
 
-function sameLock(path, lock) {
-  const current = readLock(path);
-  return current?.text === lock.text && sameFile(current.file, lock.file) && current.file.mtimeNs === lock.file.mtimeNs;
+function removeLock(path, lock) {
+  return retryBusy(() => {
+    const current = readLock(path);
+    if (!current || !sameFile(current.file, lock.file)) return false;
+    // A failed write may have left only the first digits of our PID.
+    if (lock.partial ? !lock.text.startsWith(current.text) : current.text !== lock.text) return false;
+    // A stale empty lock may now have a writer. Only compare times from
+    // closed files, since Windows can update the timestamp on close.
+    if (lock.modified != null && current.modified !== lock.modified) return false;
+    try { unlinkSync(path); return true; }
+    catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  });
 }
 
 // The pid is written just after the file is created. A fresh empty lock
