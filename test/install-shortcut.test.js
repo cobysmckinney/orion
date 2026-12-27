@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { temporaryFolder } from './helpers/fixture-home.js';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { menuEntryRunsInstall, terminalCommandText } from '../src/desktop/app-identity.js';
 import { powerShellHost } from '../src/windows-system.js';
@@ -69,7 +69,7 @@ test('installer creates a Node.js shortcut for the desktop app and removes it ag
       'shortcut must not start inside the source tree');
   } else {
     const entry = readFileSync(join(dirs[0], name), 'utf8');
-    assert.match(entry, /^Exec=".*node.*" ".*src\/main\.js" desktop$/m);
+    assertLauncher(entry);
     assert.match(entry, /^Name=Gizmo$/m);
     assert.match(entry, /^Terminal=false$/m);
     assert.ok(entry.split('\n').includes(`Icon=${icon('png')}`), "Gizmo's icon");
@@ -118,14 +118,31 @@ test('the Linux menu entry carries the Electron the installer was given', { skip
     return readFileSync(join(dirs[0], 'edith.desktop'), 'utf8');
   };
   // The entry sets all names, so an older release's launcher finds it too (#762).
-  const all = /^Exec=env "GIZMO_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "ORION_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "WINGMAN_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "EDITH_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" ".*node.*" ".*src\/main\.js" desktop$/m;
-  assert.match(entry({ EDITH_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
-  assert.match(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
-  assert.match(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%', EDITH_ELECTRON_PATH: '/old' }), all);
-  assert.match(entry({ ORION_ELECTRON_PATH: '/opt/my electron/electron 100%', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
-  assert.match(entry({ GIZMO_ELECTRON_PATH: '/opt/my electron/electron 100%', ORION_ELECTRON_PATH: '/orion', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
-  assert.match(entry({ EDITH_ELECTRON_PATH: '' }), /^Exec=".*node.*" ".*src\/main\.js" desktop$/m);
+  const all = 'env ' + ['GIZMO', 'ORION', 'WINGMAN', 'EDITH']
+    .map(prefix => `"${prefix}_ELECTRON_PATH=/opt/my electron/electron 100%%" `).join('');
+  assertLauncher(entry({ EDITH_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
+  assertLauncher(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
+  assertLauncher(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%', EDITH_ELECTRON_PATH: '/old' }), all);
+  assertLauncher(entry({ ORION_ELECTRON_PATH: '/opt/my electron/electron 100%', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
+  assertLauncher(entry({ GIZMO_ELECTRON_PATH: '/opt/my electron/electron 100%', ORION_ELECTRON_PATH: '/orion', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
+  assertLauncher(entry({ EDITH_ELECTRON_PATH: '' }));
+  const alternate = join(root, 'JS "$HOME" 100%');
+  symlinkSync(process.execPath, alternate);
+  assertLauncher(entry({ GIZMO_NODE: alternate }), '', alternate);
 });
+
+// Decode both arguments. A runtime can have a different name, and even a
+// wrong binary in node_modules would match a check for the word "node".
+function assertLauncher(entry, environment = '', executable = process.execPath) {
+  const commands = entry.split('\n').filter(line => line.startsWith('Exec='));
+  assert.equal(commands.length, 1);
+  const prefix = 'Exec=' + environment;
+  assert.ok(commands[0].startsWith(prefix), commands[0]);
+  const args = /^(".*") (".*") desktop$/.exec(commands[0].slice(prefix.length));
+  assert.ok(args, commands[0]);
+  assert.equal(readExecArgument(args[1]), executable);
+  assert.equal(readExecArgument(args[2]), mainJs);
+}
 
 // What a launcher reads from Exec: first the string escapes of every value
 // (\\ \s \n \t \r), then the Exec quoting of one quoted argument.
@@ -423,6 +440,9 @@ test('the website installer prefers Gizmo settings and preserves other installat
   const bin = join(root, 'my commands'), menu = join(root, 'my menu'), other = join(root, 'other');
   const stubs = join(root, 'stubs');
   mkdirSync(stubs);
+  // Keep the fixture on the test runner's Node, even when it lives inside
+  // Electron and the machine has no standalone node in a system directory.
+  symlinkSync(process.execPath, join(stubs, 'node'));
   writeFileSync(join(stubs, 'curl'), [
     '#!/usr/bin/env bash',
     'while [[ $# -gt 0 && $1 != -o ]]; do shift; done',
@@ -431,7 +451,8 @@ test('the website installer prefers Gizmo settings and preserves other installat
   ].join('\n'), { mode: 0o755 });
   const installer = fileURLToPath(new URL('../site/public/install.sh', import.meta.url));
   const env = {
-    HOME: root, TMPDIR: root, PATH: `${stubs}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: root, TMPDIR: root, PATH: `${stubs}:/usr/bin:/bin`,
+    ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }),
     GIZMO_INSTALL_DIR: root, GIZMO_BIN_DIR: bin, GIZMO_CHANNEL: 'beta', GIZMO_SHORTCUT_DIRS: menu, GIZMO_ELECTRON_PATH: '/runtime/electron',
     ORION_INSTALL_DIR: other, ORION_BIN_DIR: other, ORION_CHANNEL: 'stable', ORION_SHORTCUT_DIRS: other, ORION_ELECTRON_PATH: '/old',
   };
