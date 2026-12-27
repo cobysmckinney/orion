@@ -7,18 +7,9 @@ import { waitOrAbort } from "../abortable-sleep.js";
 import { createPkce, createState } from "../graph/oauth.js";
 import { readLimited } from "../http-body.js";
 import { requestSignal } from "../request-signal.js";
+import { GOOGLE_PERMISSIONS } from "./directory.js";
 
-const PERMISSIONS = [
-  { id: "gmail", name: "Gmail", description: "Search mail and read messages.", scope: "gmail.readonly" },
-  { id: "calendar", name: "Calendar", description: "Read events on your calendars.", scope: "calendar.events.readonly" },
-  { id: "drive", name: "Drive", description: "Search file names and read file details.", scope: "drive.metadata.readonly" },
-  { id: "docs", name: "Docs", description: "Read text in Google documents.", scope: "documents.readonly" },
-  { id: "sheets", name: "Sheets", description: "Read spreadsheet tabs and cell values.", scope: "spreadsheets.readonly" },
-  { id: "slides", name: "Slides", description: "Read slide text in presentations.", scope: "presentations.readonly" },
-  { id: "tasks", name: "Tasks", description: "Read task lists and tasks.", scope: "tasks.readonly" },
-];
-export const GOOGLE_SCOPES = PERMISSIONS.map(({ id, name, description }) => ({ id, name, description }));
-const scopeUrls = new Map(PERMISSIONS.map(({ id, scope }) => [id, `https://www.googleapis.com/auth/${scope}`]));
+const scopeUrls = new Map(GOOGLE_PERMISSIONS.map(({ id, scope }) => [id, `https://www.googleapis.com/auth/${scope}`]));
 const SIGN_IN_MS = 10 * 60_000;
 const TOKEN_MS = 30_000;
 const REFRESH_EARLY_MS = 60_000;

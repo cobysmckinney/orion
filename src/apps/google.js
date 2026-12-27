@@ -1,8 +1,10 @@
 // The app transport owns bearer authentication and response limits. Neither
 // caller input nor any link from Google can choose a request destination.
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { documentText, header, list, messageBody, presentationText, text } from "./google-content.js";
-export { GOOGLE_SCOPES, googleAccess, googleSignIn } from "./google-oauth.js";
+export { GOOGLE_SCOPES } from "./directory.js";
+export { googleAccess, googleSignIn } from "./google-oauth.js";
 
 const USERINFO = "https://openidconnect.googleapis.com/v1/userinfo";
 const MAIL = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
@@ -228,8 +230,7 @@ async function openTasks({ parent, limit }, request) {
 }
 
 export const GOOGLE_APP = {
-  id: "google", name: "Google Workspace", category: "Google Workspace", auth: "bearer",
-  description: "Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks",
+  ...APP_INFO.google, auth: "bearer",
   setup: "In Google Cloud, enable the APIs you want, configure OAuth consent and add yourself as a test user if needed. Create a Desktop app OAuth client, download its JSON file and select it here.",
   help: "https://developers.google.com/identity/protocols/oauth2/native-app",
   hosts, check,

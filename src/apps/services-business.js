@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { action, array, get, item, label, link, list, numeric, one, segment } from "./services-common.js";
 
 const HUBSPOT = "https://api.hubapi.com/crm/objects/2026-09";
@@ -25,8 +26,7 @@ function crmRecords(resource, name, properties) {
 }
 
 export const hubspot = {
-  id: "hubspot", name: "HubSpot", category: "Business",
-  description: "Find contacts and deals in your CRM.",
+  ...APP_INFO.hubspot,
   setup: "Create a service key with crm.objects.contacts.read. Add crm.objects.deals.read to access deals.",
   help: "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys",
   hosts: ["api.hubapi.com"], auth: "bearer",
@@ -58,8 +58,7 @@ function timeEntry(row) {
 }
 
 export const toggl = {
-  id: "toggl", name: "Toggl Track", category: "Productivity",
-  description: "Review recent time entries and check the running timer.",
+  ...APP_INFO.toggl,
   setup: "Use your Toggl Track API token from Profile settings. It carries your account permissions.",
   help: "https://support.toggl.com/en-us/article/where-is-my-api-key-located-e9ki6p/",
   hosts: ["api.track.toggl.com"], auth: "basic-token",
@@ -90,8 +89,7 @@ function webflowPage(page) {
 }
 
 export const webflow = {
-  id: "webflow", name: "Webflow", category: "Development",
-  description: "Inspect sites, page paths, draft status and SEO metadata.",
+  ...APP_INFO.webflow,
   setup: "Generate a site API token with sites:read and pages:read for the site you want to use.",
   help: "https://developers.webflow.com/data/reference/authentication/site-token",
   hosts: ["api.webflow.com"], auth: "bearer",

@@ -4,7 +4,7 @@ Open **Settings → Accounts** and search for the app or the kind of work you wa
 
 - [Microsoft 365](microsoft-365.md) uses Microsoft sign-in. Review the permissions before connecting. It can also make changes with the applicable approvals.
 - [GitHub](guide/getting-started.md#connect-github) uses your installed GitHub CLI and its accounts.
-- Google Workspace and the token-based apps below have read-only tools. Expand **What Gizmo can read** to see the available operations. Some services issue tokens that allow more than Gizmo uses. Choose the narrowest permissions that cover your task.
+- Google Workspace and the token-based apps below have read-only tools. Select the Google services you want or expand **What Gizmo can read** for a token-based app. Some services issue tokens that allow more than Gizmo uses. Choose the narrowest permissions that cover your task.
 
 Any bot can request data from a connected app in chat. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
 
@@ -13,7 +13,7 @@ Any bot can request data from a connected app in chat. The results can be sent t
 1. In a Google Cloud project, enable the APIs for the services you need. Configure the consent screen. If the app is in testing, include the account you plan to use as a test user.
 2. [Create an OAuth client](https://developers.google.com/workspace/guides/create-credentials) of type **Desktop app** and download its JSON file. Your organization may need to approve access.
 3. Open **Settings → Accounts → Google Workspace**. Select one or more of Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks. Drive searches file names and metadata. Select the corresponding document app to read the contents.
-4. Choose **Choose client file and sign in**, select the downloaded JSON and finish consent in your browser. Check the account and allowed services shown in Gizmo. To change accounts or permissions, disconnect and sign in again.
+4. Click **Choose client file and sign in**, select the downloaded JSON and finish consent in your browser. Check the account and allowed services shown in Gizmo. To change accounts or permissions, disconnect and sign in again.
 
 Try “Which messages about tomorrow’s meetings still need my reply? Link each message and event.” For a [daily brief](bots-and-schedules.md#set-up-a-daily-brief), select Gmail and Calendar and allow scheduled reads.
 

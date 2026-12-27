@@ -51,7 +51,7 @@
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, prompt, holdDeadline, subagent, chatId };
+//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -81,8 +81,10 @@
 //                undefined: the workspace, as for every other tool. null: the
 //                tool has a current directory but it is not known; relative
 //                paths then count as outside the workspace.
-//   context():   optional { title, text } block for the model context, read
-//                once per turn (empty text is left out)
+//   context({ headless, allows }): optional { title, text } block for the
+//                model, read once per turn. For discovery, headless()
+//                identifies unattended runs and allows(name, args) checks
+//                host exclusions. Dispatch independently checks each call.
 //   guidance:    one line for the model's WORKFLOW FOCUS list, optional
 //   group:       { id, title, summary }, optional. Puts the feature's tools in an
 //                on-demand tool group (src/toolsets.js): requests leave them
@@ -410,11 +412,11 @@ export function featureRequiredGroups(states = {}, turn = {}, features = FEATURE
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
 // prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;
@@ -573,12 +575,12 @@ export function featureObservationKey(name, args, result) {
 }
 
 // Context blocks from features ({ TITLE: text }), skipping empty ones.
-export function featureContextCategories() {
+export function featureContextCategories(access = {}) {
   const categories = {};
   for (const feature of FEATURES) {
     if (typeof feature.context !== "function") continue;
     try {
-      const block = feature.context();
+      const block = feature.context(access);
       if (block?.title && String(block.text ?? "").trim()) categories[block.title] = block.text;
     } catch { /* context blocks are optional */ }
   }

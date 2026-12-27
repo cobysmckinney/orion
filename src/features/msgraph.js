@@ -262,7 +262,8 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     assess: { graph_request: assessRequest },
     // One line, and only while signed in, so the model knows the account is
     // reachable without a status call. The address stays out of the prompt.
-    context() {
+    context({ allows } = {}) {
+      if (allows && !allows("graph_status")) return null;
       const { signedIn, account } = session.status();
       return { title: "Microsoft 365", text: signedIn ? `Signed in (${publicCloudName(account.cloud)}). The user's mail, calendar, contacts, tasks and OneDrive are available through the graph tools (load_tools graph).` : "" };
     },

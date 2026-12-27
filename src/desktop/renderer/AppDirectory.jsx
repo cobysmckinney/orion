@@ -82,7 +82,24 @@ function ManageApp({ app, directory, run, busy }) {
   </div>;
 }
 
+function AppAccess({ app }) {
+  return <ul>{app.actions.map(action => <li key={action}>{action}</li>)}</ul>;
+}
+
+// The public demo never mounts a credential input, file chooser or sign-in form.
+function AppPreview({ app }) {
+  if (app.id === 'microsoft') return <p>Sign in with Microsoft. Your organization controls which permissions are available.</p>;
+  if (app.id === 'github') return <p>Gizmo uses GitHub CLI on your computer. You can switch accounts and review their permissions.</p>;
+  return <div className="connection-options">
+    <p>{app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
+      : 'Read-only access with a token'}</p>
+    <AppAccess app={app} />
+  </div>;
+}
+
 function AppContents({ app, directory, run, busy, onError }) {
+  if (directory?.demo) return <AppPreview app={app} />;
+  if (app.panel) return app.panel;
   const pending = directory.pending?.app === app.id && directory.pending.phase;
   return <>
     {app.problem && <FormError>{app.problem}</FormError>}
@@ -94,21 +111,21 @@ function AppContents({ app, directory, run, busy, onError }) {
     </div> : app.connection
       ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
       : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
-    {!app.connection?.removing && <details className="connection-options">
+    {!app.connection?.removing && (app.id !== 'google' || app.connection) && <details className="connection-options">
       <summary>What Gizmo can read</summary>
-      <ul>{app.actions.map((action, index) => <li key={index}>{action}</li>)}</ul>
+      <AppAccess app={app} />
     </details>}
   </>;
 }
 
-function AppRow({ app, expanded, onSelect, children }) {
+function AppRow({ app, expanded, onSelect, demo, children }) {
   const { id, name, connected, account, problem, waiting } = app;
-  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected' : 'Set up';
+  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected' : demo ? '' : 'Set up';
   return <li id={'settings-connection-' + id}>
     <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
       <AppMark id={id} />
       <span className="app-identity"><strong>{name}</strong><small>{account || app.description}</small></span>
-      <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>
+      {status && <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>}
       <Icon name="chevron" size={15} />
     </button>
     {expanded && <div className="app-details">{children}</div>}
@@ -141,12 +158,12 @@ export function AppDirectory({ nativeApps, onError }) {
     </div>
     <LoadError request={request} label="apps" />
     <FormError>{error}</FormError>
-    {data?.demo && <p className="settings-empty">Open Gizmo on your computer to connect Google Workspace, Slack, Notion and other apps.</p>}
+    {data?.demo && <p className="settings-empty">Browse permissions here. Connect accounts in the desktop app.</p>}
     {data && !visible.length && <p role="status" className="settings-empty">No matching apps.
       <Button small variant="text" onClick={() => { setFilter(''); setSearch(''); }}>Show all</Button></p>}
     <ul className="app-list">{visible.map(app =>
-      <AppRow key={app.id} app={app} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
-        {app.panel ?? <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />}
+      <AppRow key={app.id} app={app} demo={data?.demo} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
+        <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
       </AppRow>)}</ul>
   </div>;
 }

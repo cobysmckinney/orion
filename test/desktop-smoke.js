@@ -229,7 +229,7 @@ function artifactScript(messages, response) {
   return say(response, `Made the documents: ${refused}, PDF of ${pages} pages, ${warned}.`);
 }
 
-function fakeProvider(request, response, body) {
+function fakeProvider(request, response, body, models) {
   if (request.url.startsWith('/site/login') || request.url.startsWith('/site/account')) {
     const signIn = new URL(request.url, 'http://smoke').searchParams.get('user');
     const user = request.url.startsWith('/site/login') ? signIn : /smoke_user=(\w+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -250,10 +250,15 @@ function fakeProvider(request, response, body) {
   }
   if (request.url.endsWith('/models')) {
     response.writeHead(200, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify({ data: [{ id: 'fixture' }] }));
+    response.end(JSON.stringify({ data: models }));
     return;
   }
-  const messages = (() => { try { return JSON.parse(body).messages ?? []; } catch { return []; } })();
+  const { model, messages = [] } = (() => { try { return JSON.parse(body) ?? {}; } catch { return {}; } })();
+  if (model === 'fixture-gone') {
+    response.writeHead(404, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'model_not_found', message: 'This model is no longer available.' } }));
+    return;
+  }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
   if (lastText.includes('Ask a review question')) {
@@ -373,6 +378,8 @@ async function withOutlookMailbox(check) {
 
 async function runSmoke() {
 const setupMode = process.argv.includes('--setup');
+const listedModels = [{ id: 'fixture' }];
+if (setupMode) listedModels.push({ id: 'fixture-gone' });
 const osFocus = process.argv.includes('--os-focus');
 const windowInFront = process.argv.includes('--window-in-front');
 if (osFocus && windowInFront) throw new Error('--os-focus and --window-in-front contradict each other.');
@@ -389,7 +396,7 @@ for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_EN
 const server = createServer((request, response) => {
   let body = '';
   request.on('data', chunk => { body += chunk; });
-  request.on('end', () => fakeProvider(request, response, body));
+  request.on('end', () => fakeProvider(request, response, body, listedModels));
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 mkdirSync(join(fixture, '.edith'));
@@ -2268,7 +2275,21 @@ try {
     await until("document.getElementById('first-run-format')?.value === 'openai' && !!document.getElementById('first-run-url')");
     await fill('#first-run-url', endpoint);
     await fill('#first-run-key', 'smoke-fixture');
-    await until("[...(document.querySelector('select#first-run-model')?.options ?? [])].some(option => option.value === 'fixture')");
+    await until("[...(document.querySelector('select#first-run-model')?.options ?? [])].some(option => option.value === 'fixture-gone')");
+    // A model may be listed successfully but reject the first real call.
+    // The setup must stay on the form, without saving or celebrating it.
+    const savedChoice = "window.orion.providers().then(({ active, model, providers }) => [active, model, providers.map(p => p.id)])";
+    const beforeFailure = await js(savedChoice);
+    await fill('#first-run-model', 'fixture-gone');
+    await until("!!document.querySelector('.first-run .check-result.form-error[role=alert]')");
+    assert.equal(await js("document.querySelector('.first-run .check-result').textContent"), 'This model is unavailable. Choose another.');
+    await until("document.getElementById('first-run-continue')?.disabled");
+    await js("document.getElementById('first-run-continue').click()");
+    assert.equal(await js("!!document.getElementById('first-run-finish')"), false);
+    assert.deepEqual(await js(savedChoice), beforeFailure);
+    assert.equal(await js("!!document.querySelector('.first-run .check-result.form-ok')"), false);
+    await shot('setup-model-unavailable');
+    listedModels.pop();
     await fill('#first-run-model', 'fixture');
     await until("document.querySelector('.first-run .check-result.form-ok')?.textContent.includes('returned a native tool call')");
     assert.equal(await js("document.getElementById('first-run-model').value"), 'fixture');

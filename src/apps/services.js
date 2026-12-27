@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { action, get, item, label, list, link, numeric, one, text } from "./services-common.js";
 import { bitbucket, gitlab } from "./services-development.js";
@@ -24,8 +25,7 @@ function boxDetail(type) {
 }
 
 const box = {
-  id: "box", name: "Box", category: "Files",
-  description: "Browse folders and read file metadata.",
+  ...APP_INFO.box,
   setup: "Use a Box access token with root_readonly. Developer tokens for testing expire after 60 minutes.",
   help: "https://developer.box.com/guides/authentication/tokens/developer-tokens",
   hosts: ["api.box.com"], auth: "bearer",
@@ -61,8 +61,7 @@ function bookmark(row) {
 }
 
 const raindrop = {
-  id: "raindrop", name: "Raindrop.io", category: "Productivity",
-  description: "Explore bookmark collections, saved links, notes and tags.",
+  ...APP_INFO.raindrop,
   setup: "For your own account, use your app’s test token from Integrations. This token has access to your library.",
   help: "https://developer.raindrop.io/v1/authentication/token",
   hosts: ["api.raindrop.io"], auth: "bearer",

@@ -54,6 +54,24 @@ test("cold views share a single read, warm views read no reports and a rotating 
   } finally { restore(); }
 });
 
+test("a warm summary checks only the files that supplied it", t => {
+  const job = jobForTest();
+  writeRunRecord(job, record(0, "Failed"));
+  const json = path(job, 0, "json"), md = path(job, 0, "md");
+  const { spy, restore } = spyOnFs(t, "lstatSync");
+  function checkedFiles() {
+    spy.mock.resetCalls();
+    assert.equal(jobIssues(job)[0].summary, "Result 0");
+    return spy.mock.calls.map(call => call.arguments[0]).filter(file => file === json || file === md);
+  }
+  try {
+    assert.deepEqual(checkedFiles(), [json]);
+    rmSync(json);
+    jobIssues(job);
+    assert.deepEqual(checkedFiles(), [json, md], "a legacy summary must also detect a new JSON record");
+  } finally { restore(); }
+});
+
 test("a second process, in-place repairs, a legacy writer and deletion invalidate only the changed records", async () => {
   const job = jobForTest();
   writeRunRecord(job, record(0));
@@ -88,7 +106,8 @@ test("a second process, in-place repairs, a legacy writer and deletion invalidat
 
 test("a temporary read failure does not pin the Markdown fallback when the JSON returns unchanged", t => {
   const job = jobForTest();
-  writeRunRecord(job, record(0, "Failed"));
+  // The first read must hit disk. Writing in this process seeds a summary.
+  recordElsewhere(job, [record(0, "Failed")]);
   const json = path(job, 0, "json"), md = path(job, 0, "md");
   writeFileSync(md, readFileSync(md, "utf8").replace("Result 0", "Fallback"));
   const read = fs.readFileSync;

@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { action, get, item, label, link, list, numeric, one, segment } from "./services-common.js";
 
 const GITLAB = "https://gitlab.com/api/v4";
@@ -32,8 +33,7 @@ function workDetail(resource, name) {
 }
 
 export const gitlab = {
-  id: "gitlab", name: "GitLab.com", category: "Development",
-  description: "Find projects, issues and merge requests on GitLab.com.",
+  ...APP_INFO.gitlab,
   setup: "Create a GitLab.com personal access token with the read_api scope.",
   help: "https://docs.gitlab.com/user/profile/personal_access_tokens/",
   hosts: ["gitlab.com"], auth: "private-token",
@@ -68,8 +68,7 @@ function repository(row) {
 }
 
 export const bitbucket = {
-  id: "bitbucket", name: "Bitbucket Cloud", category: "Development",
-  description: "Browse workspaces and read repository details.",
+  ...APP_INFO.bitbucket,
   setup: "Use a user OAuth 2 access token with account and repository scopes. Replace it when it expires after one hour.",
   help: "https://developer.atlassian.com/cloud/bitbucket/rest/intro/#authentication",
   hosts: ["api.bitbucket.org"], auth: "bearer",

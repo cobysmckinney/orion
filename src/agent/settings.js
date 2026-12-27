@@ -28,6 +28,16 @@ export function installSettings(ctx) {
   const { ui, dependencies, agentToolHandlers, checkCurrent } = ctx;
   const managed = dependencies.machinePolicy ?? machinePolicy();
 
+  // Discovery should describe the same accounts this run may use. The
+  // dispatcher still enforces host policy for each actual tool call.
+  function featureAccess() {
+    return {
+      headless: () => ctx.isHeadless(),
+      allows: (name, args = {}) => ctx.combinedToolDefinitions.some(tool => tool.function.name === name)
+        && !dependencies.admitTool?.({ name, args }),
+    };
+  }
+
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
@@ -61,7 +71,7 @@ export function installSettings(ctx) {
     ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
       .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
       .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
-    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, headless: () => ctx.isHeadless(),
+    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.
@@ -283,5 +293,5 @@ export function installSettings(ctx) {
     settingsChanged();
   }
 
-  return { refreshExtensions, refreshSubagents, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
+  return { featureAccess, refreshExtensions, refreshSubagents, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
 }

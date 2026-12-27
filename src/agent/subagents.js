@@ -224,7 +224,7 @@ export function installSubagents(ctx) {
       ...(toolset.definitions.some((definition) => nameOf(definition) === "memory_search")
         ? { Memory: "Saved memories about the user (read one with memory_search):\n" + memoryIndexText() } : {}),
       // Read once per subagent, not every round (#532).
-      ...(child.featureContext ??= featureContextCategories()),
+      ...(child.featureContext ??= featureContextCategories(ctx.featureAccess())),
     };
     const turnState = { now: new Date(), plan: [], activeSkills: [], currentImages: [], toolGroups: toolset.activeGroups(),
       notes: unresolvedStepNotes(child.taskEvidence, { mode }) };

@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { isRecord } from "../is-record.js";
 import { account, action, items, key, text, unexpected } from "./work-common.js";
@@ -28,8 +29,7 @@ function cells(fields) {
 }
 
 export const airtable = {
-  id: "airtable", name: "Airtable", category: "Business",
-  description: "Browse bases and tables and preview records.",
+  ...APP_INFO.airtable,
   setup: "Create a personal access token with schema.bases:read and data.records:read. Grant it access only to the bases you need.",
   help: "https://support.airtable.com/docs/creating-personal-access-tokens",
   hosts: ["api.airtable.com"], auth: "bearer",
@@ -82,8 +82,7 @@ function metadata(row) {
 }
 
 export const dropbox = {
-  id: "dropbox", name: "Dropbox", category: "Files",
-  description: "Browse folders and find files by name without downloading them.",
+  ...APP_INFO.dropbox,
   setup: "Use a Dropbox OAuth access token with account_info.read and files.metadata.read. Replace short-lived tokens when they expire.",
   help: "https://docs.dropboxapi.com/dropbox-api/docs/oauth",
   hosts: ["api.dropboxapi.com"], auth: "bearer",

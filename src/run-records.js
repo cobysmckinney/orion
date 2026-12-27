@@ -108,7 +108,7 @@ function parseJsonRecord(source) {
 }
 
 // One run record, or null when it cannot be read. stem: from listRunStems.
-export function readRun(id, stem, { requireRecord = false, onReadError } = {}) {
+export function readRun(id, stem, { requireRecord = false, onReadError, beforeMarkdown } = {}) {
   if (!validJobId(id) || typeof stem !== "string" || stem.includes("/") || stem.includes("\\")) return null;
   const base = join(runsDirectory(id), stem);
   let run = null;
@@ -119,6 +119,7 @@ export function readRun(id, stem, { requireRecord = false, onReadError } = {}) {
     if (error.code && error.code !== "ENOENT") onReadError?.();
   }
   if (!run) {
+    beforeMarkdown?.();
     try { run = parseLegacyRunRecord(readFileSync(`${base}.md`, "utf8"), { requireRecord }); } catch { return null; }
     if (!run) return null;
   }
@@ -141,17 +142,14 @@ const summaries = new Map();
 const MAX_CACHED_JOBS = 100;
 
 function fileVersion(file) {
-  const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  return s ? [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") : "-";
+  try {
+    const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return s ? [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") : "-";
+  } catch { return null; } // A transient failure must not stick.
 }
 
-function recordVersion(base) {
-  try { return fileVersion(base + ".json") + "/" + fileVersion(base + ".md"); }
-  catch { return null; } // A transient failure must not stick.
-}
-
-function rememberSummary(id, stem, key, summary) {
-  if (!key || key === "-/-") return;
+function rememberSummary(id, stem, key, summary, markdown) {
+  if (!key || (!markdown && key === "-")) return;
   let cached = summaries.get(id);
   if (!cached) {
     cached = new Map();
@@ -166,20 +164,30 @@ function rememberSummary(id, stem, key, summary) {
     cached.delete(oldest);
   }
   // A substring can retain the entire report. Copy just the small view.
-  cached.set(stem, { key, summary: structuredClone(summary) });
+  cached.set(stem, { key, markdown, summary: structuredClone(summary) });
 }
 
 export function executionSummary(id, stem) {
   if (!validJobId(id) || !runStartedOf(stem)) return null;
   const base = join(runsDirectory(id), stem);
-  let key = recordVersion(base);
+  // The JSON is authoritative. A change to its human-readable copy
+  // matters only when the summary actually came from that copy.
+  let key = fileVersion(base + ".json");
   const cached = summaries.get(id)?.get(stem);
-  if (cached && key === cached.key) return cached.summary;
+  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.summary;
   summaries.get(id)?.delete(stem);
-  const run = readRun(id, stem, { requireRecord: true, onReadError: () => { key = null; } });
+  let markdown;
+  const run = readRun(id, stem, {
+    requireRecord: true,
+    onReadError: () => { key = null; },
+    beforeMarkdown: () => { markdown = fileVersion(base + ".md"); },
+  });
   if (!run) return null;
   const summary = summarizeRun(id, stem, run);
-  if (key && key === recordVersion(base)) rememberSummary(id, stem, key, summary);
+  if (key && key === fileVersion(base + ".json") &&
+      (markdown === undefined || (markdown && markdown !== "-" && markdown === fileVersion(base + ".md")))) {
+    rememberSummary(id, stem, key, summary, markdown);
+  }
   return summary;
 }
 
@@ -392,6 +400,6 @@ export function writeRunRecord(job, record) {
   pruneOldRuns(job);
   const stem = runStem(record.started);
   const run = runView({ ...full, report: reply, session: full.sessionId });
-  rememberSummary(job.id, stem, recordVersion(base), summarizeRun(job.id, stem, run));
+  rememberSummary(job.id, stem, fileVersion(base + ".json"), summarizeRun(job.id, stem, run));
   return `${base}.md`;
 }

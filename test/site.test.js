@@ -1015,6 +1015,19 @@ test("the comparison prices EU hosting conditionally and only the explicit prefe
   assert.throws(() => assertRecordingOutcomes([run]), /must not save a preference/);
 });
 
+test("the invoice replay catches duplicate, missing or unchanged rows even when the task finished", () => {
+  const check = rows => assertRecordingOutcomes([{ id: "invoices", events: [
+    { event: { type: "step-finish", ok: true, detail: "exit 0\n\n" + rows.join("\r\n") } },
+    { event: { type: "finished", outcome: "Finished" } },
+  ] }]);
+  const rows = Array.from({ length: 5 }, (_, n) => "scan " + n + ".pdf    -> vendor-" + n + ".pdf   $1.00");
+  assert.doesNotThrow(() => check(rows));
+  for (const invalid of [rows.slice(1), [...rows, rows[0]], [...rows.slice(1), rows[1]],
+    [...rows.slice(1), "vendor-0.pdf -> vendor-0.pdf   $1.00"]]) {
+    assert.throws(() => check(invalid), /five distinct invoice renames/);
+  }
+});
+
 test("the cleanup fixture keeps the recursive deletion warning and refuses unexpected approvals", () => {
   const home = "C:\\Users\\alex";
   const builds = home + "\\builds";
@@ -1114,6 +1127,22 @@ async function play(text, answer, now = Date.now) {
   }
   return { store: () => store, chat: store.chats[activeChatId], api, backend };
 }
+
+test("the website lists the real apps without collecting credentials or accepting sign-ins", async () => {
+  const { api } = createDemoBackend(recording);
+  const { apps, demo, pending, storage } = await api.connections.apps.status();
+  assert.equal(demo, true);
+  assert.equal(pending, null);
+  assert.equal(storage, null);
+  assert.equal(apps.length, 20);
+  assert.match(apps.find(app => app.id === "google").actions.join(" "), /Gmail.*Calendar/);
+  assert.match(apps.find(app => app.id === "slack").actions.join(" "), /public channels/);
+  for (const app of apps) {
+    assert.deepEqual(Object.keys(app).sort(), ["actions", "category", "description", "id", "name"]);
+  }
+  await assert.rejects(api.connections.apps.connect("slack", "fixture", false, false), /demo/);
+  await assert.rejects(api.connections.apps.google(["gmail"], false, false), /demo/);
+});
 
 test("demo shortcuts open the selected bot’s Tasks and Help without replaying a request", async () => {
   const { api } = createDemoBackend(recording);
@@ -1281,6 +1310,7 @@ test("the landing page describes Gizmo bots, scopes, commands and supported plat
   assert.match(page.split("<iframe")[0], /Interactive replay[\s\S]*real Gizmo interface with sample data, scripted responses and simulated search results/);
   assert.match(page, /can’t access your accounts or change your files/);
   assert.match(page, /Schedules by bot/);
+  assert.match(page, /Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts/);
   assert.match(page, /All bots run under your computer account/);
   assert.doesNotMatch(page, /Ask, Auto or Plan/);
   assert.doesNotMatch(page, /Asks first|Plans first/);

@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { fixtureHome } from "./helpers/fixture-home.js";
 import { appRequest } from "../src/apps/request.js";
 import { createAppService } from "../src/apps/service.js";
+import { APP_INFO, directoryEntry } from "../src/apps/directory.js";
 import { createAppConnections } from "../src/desktop/app-connections.js";
 import { matchingApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
 
@@ -63,9 +64,14 @@ test("a saved connection is verified, the UI never receives a key, and unattende
   assert.equal(readFileSync(join(directory, "accounts.json"), "utf8").includes(secret), false);
   assert.equal(secrets.size, 1);
   assert.equal(service.connected({ unattended: true }).length, 0);
+  const feature = createAppsFeature(service);
+  assert.match(feature.context().text, /Sample/);
+  assert.equal(feature.context({ headless: () => true }).text, "");
+  assert.equal(feature.context({ allows: () => false }).text, "");
   assert.equal((await service.read(args, { unattended: true })).reason, "disabled");
   assert.equal(calls.length, 1);
   await service.allowScheduled(app.id, true);
+  assert.match(feature.context({ headless: () => true }).text, /Sample/);
   const result = await service.read(args, { unattended: true });
   assert.equal(result.data.items[0].name, "Agenda");
   assert.ok(Date.parse(result.checked_at));
@@ -284,6 +290,23 @@ test("the whole directory connects through the real transport and exposes only g
   for (const entry of APP_CATALOG) await service.disconnect(entry.id);
   assert.equal(secrets.size, 0);
   assert.deepEqual(handlers.apps_list().apps, []);
+});
+
+test("the public directory matches installed adapters and uses account permissions, not API instructions", () => {
+  const { service } = sample({ catalog: APP_CATALOG });
+  const entries = service.directory().apps;
+  assert.deepEqual(entries.map(app => app.id).sort(), Object.keys(APP_INFO).sort());
+  for (const { id, setup, help, connection, ...fields } of entries) {
+    assert.deepEqual({ id, ...fields }, directoryEntry(APP_INFO[id]));
+    assert.ok(setup && help && !connection);
+    assert.ok(fields.actions.length);
+    assert.doesNotMatch(fields.actions.join(" "), /\b(?:parent|query|optional|omit)\b/i);
+  }
+  const calendarOnly = directoryEntry(APP_INFO.google, ["calendar"]);
+  assert.equal(calendarOnly.actions.length, 1);
+  assert.match(calendarOnly.actions[0], /Calendar/);
+  assert.deepEqual(directoryEntry(APP_INFO.google, []).actions, []);
+  assert.deepEqual(matchingApps(entries, "", "public channels").map(app => app.id), ["slack"]);
 });
 
 test("app IPC rejects unknown input shapes before use and app search stays local", () => {

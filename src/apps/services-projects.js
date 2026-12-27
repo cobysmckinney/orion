@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { action, array, get, item, label, link, list, numeric, one, segment, text } from "./services-common.js";
 
@@ -12,8 +13,7 @@ function folders(resource, description) {
 }
 
 export const figma = {
-  id: "figma", name: "Figma", category: "Files",
-  description: "Explore team folders, design files, pages and comments.",
+  ...APP_INFO.figma,
   setup: "Create a personal access token with current_user:read, folders:read and file_content:read. Add file_comments:read for comments.",
   help: "https://developers.figma.com/docs/rest-api/personal-access-tokens/",
   hosts: ["api.figma.com"], auth: "figma",
@@ -71,8 +71,7 @@ function miroItem(row) {
 }
 
 export const miro = {
-  id: "miro", name: "Miro", category: "Projects",
-  description: "Find boards and read cards, notes and other board items.",
+  ...APP_INFO.miro,
   setup: "Install a Miro app with boards:read and use its OAuth access token.",
   help: "https://developers.miro.com/docs/rest-api-build-your-first-hello-world-app",
   hosts: ["api.miro.com"], auth: "bearer",
@@ -116,8 +115,7 @@ function mondayItem(row) {
 }
 
 export const monday = {
-  id: "monday", name: "monday.com", category: "Projects",
-  description: "Browse boards, groups and item details.",
+  ...APP_INFO.monday,
   setup: "Use a personal V2 API token from the Developer Center. It inherits your account permissions.",
   help: "https://developer.monday.com/api-reference/docs/authentication",
   hosts: ["api.monday.com"], auth: "raw",

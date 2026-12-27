@@ -1246,6 +1246,16 @@ async function checkProviderEdit() {
 }
 
 async function checkSignedInAccounts() {
+  const rows = '#settings-apps .app-row';
+  await until(`document.querySelectorAll('${rows}').length === 22`, 'the demo loads the app directory');
+  for (const id of ['microsoft', 'github', 'slack', 'google']) {
+    await click('#settings-connection-' + id + ' .app-row');
+    await until(`!!document.querySelector('#settings-connection-${id} .app-details')`, id + ' preview');
+    assert.ok(await js("!document.querySelector('.app-details :is(input, select, button, form, textarea)')"),
+      'the public demo must never prompt for account credentials');
+  }
+  assert.equal(await js("document.querySelectorAll('#settings-connection-google .app-details li').length"), 7);
+  await check('settings: preview app permissions', { from: 'place-back', required: ['#settings-connection-google button'] });
   await click('#settings-tab-general');
   await until("!document.getElementById('settings-connection-microsoft')", 'the signed-out account list closes');
   await js("window.a11yDemo.sampleAccounts()");

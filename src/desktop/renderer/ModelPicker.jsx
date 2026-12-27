@@ -18,7 +18,7 @@ function ProviderModels({ provider, current, loaded, query, onChoose, onLoad }) 
   const offerTyped = provider.dialect !== 'envision' && typed && !/\s/.test(typed) && !models.includes(typed);
   return <section className="model-group" aria-label={provider.name}>
     <header><strong>{provider.name}</strong><span className="tag">{MODE_LABEL[provider.toolMode]}</span>
-      {providerOff(provider) && <span className="tag tag-rose" title="It reported a usage limit; Gizmo uses other providers for its models until then.">Off {offUntilLabel(provider)}</span>}</header>
+      {providerOff(provider) && <span className="tag tag-rose" title="This provider reached its usage limit. You can re-enable it in Settings → AI model.">Off {offUntilLabel(provider)}</span>}</header>
     {provider.dialect === 'envision' && <p className="model-group-note caption">Text only · up to 256 KiB per request · {provider.timeoutSeconds}s timeout. Add models in Manage providers.</p>}
     <div role="listbox" aria-label={`${provider.name} models`}>
       {models.map(model => {

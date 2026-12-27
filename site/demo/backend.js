@@ -5,6 +5,7 @@
 // them. Anything the demo cannot do rejects with a short explanation, which
 // the renderer shows like any other refused request.
 import { matchScenario, SCENARIOS } from './scenarios.js';
+import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/directory.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -452,7 +453,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // Settings, Accounts: the demo is not signed in anywhere, and signing in is refused like any other change.
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
-      apps: { status: value(() => ({ apps: [], googleScopes: [], pending: null, storage: null, demo: true })) },
+      apps: { status: value(() => ({ apps: Object.values(APP_INFO).map(app => directoryEntry(app)),
+        googleScopes: GOOGLE_SCOPES, pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),

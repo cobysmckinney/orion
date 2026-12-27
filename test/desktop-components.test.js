@@ -70,6 +70,9 @@ test("provider checks show discovery as neutral and offer a recovery action for 
   const missing = show({ kind: "model_not_found", model: "missing", message: "Unavailable" });
   assert.match(missing, /form-error.*role="alert".*Unavailable.*Change model/);
   assert.doesNotMatch(missing, /form-ok/);
+  const setup = markup(CheckResult, { setup: true, check: { ...listed, kind: "model_not_found", model: "missing" } });
+  assert.match(setup, /This model is unavailable\. Choose another\./);
+  assert.doesNotMatch(setup, /Models listed/);
   assert.match(show({ kind: "authentication", auth: "rejected" }), /Edit key/);
   assert.match(show({ reachable: false }), /Check service/);
   assert.match(show({ generation: "pass", nativeTools: "fail", model: "m1", toolMode: "bridge" }), /form-ok/);
@@ -136,8 +139,10 @@ test("a risky command's approval shows why, the exact command, and puts Deny fir
   assert.equal(prompt?.kind, "confirm", "the recorded run asks before deleting");
   const html = markup(PromptCard, { prompt, onAnswer: NOOP, onCredential: NOOP });
   assert.match(html, /<section id="prompt"[^>]* class="prompt-card approval approval-risky"[^>]* data-kind="confirm" role="alertdialog"/);
-  assert.match(html, /<strong>Deletes files recursively<\/strong>/);
-  assert.match(html, /a recursive delete can remove whole folder trees/);
+  assert.equal(prompt.effect.includesContents, true);
+  assert.match(html, /and everything in them \(3 found\)/);
+  assert.match(html, /Cannot be undone: deleted files skip the Recycle Bin/);
+  assert.doesNotMatch(html, /Deletes files recursively|a recursive delete can remove whole folder trees/);
   assert.match(html, /<pre id="prompt-label" class="prompt-details">[^<]*Remove-Item -Recurse -Force/);
   // "Don't allow" is the primary button; "Allow once" is the danger one and waits before it takes a click.
   assert.match(html, /<button id="cancel" type="button" class="primary-button">Don&#x27;t allow<\/button>/);
@@ -147,11 +152,14 @@ test("a risky command's approval shows why, the exact command, and puts Deny fir
   assert.doesNotMatch(html, /skips this prompt from now on/, "the long sentence moved into the step");
 });
 
-// The recorded prompt with the plain words a current recording carries
-// (src/approval-effect.js builds them in the real app).
-const described = { ...prompt, id: 95, reason: "You asked to clear out last year's builds.",
-  effect: { kind: "delete", what: 'Delete every item matching "2024-*" and everything in them (3 found)', where: "C:\\Users\\alex\\builds",
-    undo: "Cannot be undone: deleted files skip the Recycle Bin", undoable: "no", count: 3 } };
+test("a prompt without a structured effect still explains the recursive deletion risk", () => {
+  const html = markup(PromptCard, { prompt: { ...prompt, effect: undefined }, onAnswer: NOOP, onCredential: NOOP });
+  assert.match(html, /<strong>Deletes files recursively<\/strong>/);
+  assert.match(html, /a recursive delete can remove whole folder trees/);
+  assert.match(html, /Remove-Item -Recurse -Force/);
+});
+
+const described = { ...prompt, id: 95, reason: "You asked to clear out last year's builds." };
 
 test("a described approval leads with What, Where, Undo and Why, and keeps the exact command in view when risky", () => {
   const html = markup(PromptCard, { prompt: described, onAnswer: NOOP, onCredential: NOOP });

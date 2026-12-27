@@ -41,7 +41,8 @@ export const SCENARIOS = [
       call('list_files', { path: '{HOME}\\Documents\\Invoices' }),
       plan([['Find the invoices', 'done'], ['Read each header and rename the files', 'in_progress'], ['Total October', 'pending']],
         { reasoning: 'Check the vendor, date and amount in each invoice header. ' }),
-      call('run_shell', { command: 'Get-ChildItem "{HOME}\\Documents\\Invoices" -Filter *.pdf | ForEach-Object { ' +
+      // Snapshot the source names before renaming. A live enumeration can visit the new names too.
+      call('run_shell', { command: '@(Get-ChildItem "{HOME}\\Documents\\Invoices" -Filter *.pdf) | ForEach-Object { ' +
         "$vendor, $date, $amount = ((Get-Content $_.FullName)[1] -replace '^% ') -split '\\|'; " +
         "$name = \"$($vendor -replace ' ', '-')-$date.pdf\"; Rename-Item $_.FullName $name; " +
         "\"{0,-18} -> {1,-32} {2,10:C}\" -f $_.Name, $name, [decimal]$amount; Start-Sleep -Milliseconds 650 }" }),

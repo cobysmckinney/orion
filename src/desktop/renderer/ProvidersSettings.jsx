@@ -112,6 +112,9 @@ export function CheckResult({ check, setup = false, hasKey = true }) {
   const editModel = check.kind === 'model_not_found' || (check.model && check.reachable === true &&
     ['bad_request', 'permission_denied', 'malformed_stream', 'other'].includes(check.kind));
   const field = editModel ? 'model' : editKey ? 'key' : 'service';
+  const message = setup && check.kind === 'model_not_found'
+    ? 'This model is unavailable. Choose another.'
+    : check.error || check.message;
   const edit = () => {
     const address = field === 'service' && document.getElementById(`${prefix}-url`);
     const target = address || document.getElementById(`${prefix}-${field}`) || document.getElementById(`${prefix}-service`) || document.getElementById('provider-kind');
@@ -119,7 +122,7 @@ export function CheckResult({ check, setup = false, hasKey = true }) {
     if (target?.tagName === 'INPUT') target.select();
   };
   return <>
-    <p className={style + 'check-result'} role={failed ? 'alert' : 'status'}>{check.error || check.message}</p>
+    <p className={style + 'check-result'} role={failed ? 'alert' : 'status'}>{message}</p>
     {failed && <Button variant="text" small onClick={edit}>{editModel ? 'Change model' : editKey ? 'Edit key' : 'Check service'}</Button>}
   </>;
 }
@@ -172,7 +175,7 @@ export function ServiceChoice({ id, label, hint, current, service, onChoose }) {
         {serviceMenu(current).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select>
     </Field>
-    {isOtherService(service) && <Field label="API format" hint="The request format the server speaks.">
+    {isOtherService(service) && <Field label="API format">
       <select id={`${id}-format`} value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
         <option value="openai">OpenAI-compatible (chat completions)</option>
         <option value="google">Google-compatible (Gemini API)</option>

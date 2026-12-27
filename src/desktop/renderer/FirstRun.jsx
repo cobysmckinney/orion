@@ -50,7 +50,7 @@ function FirstRunService({ service, hint, onChoose }) {
         {FIRST_RUN_SERVICES.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
       </select>
     </Field>
-    {isOtherService(service) && <Field label="API format" hint="The request format the server speaks.">
+    {isOtherService(service) && <Field label="API format">
       <select id="first-run-format" value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
         <option value="openai">OpenAI-compatible (chat completions)</option>
         <option value="google">Google-compatible (Gemini API)</option>

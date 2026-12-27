@@ -514,6 +514,24 @@ test("Secret Service: secret-tool reads the key from stdin and is found only at 
   assert.equal(backends.systemSecretBackend({ platform: "freebsd" }), null);
 });
 
+test("Secret Service: disconnect tolerates a missing key but reports a locked, interrupted or failed keyring", () => {
+  const name = "app:slack-test";
+  const use = result => backends.secretServiceBackend({ command: "/usr/bin/secret-tool", run: () => result });
+  const absent = use({ status: 1, stdout: "", stderr: "" });
+  assert.equal(absent.get([name]).size, 0);
+  assert.doesNotThrow(() => absent.remove([name]));
+  for (const result of [
+    { status: null, signal: "SIGTERM", error: new Error("timeout") },
+    { status: 1, stderr: "locked private data" },
+    { status: 1, stdout: "unexpected private data" },
+    { status: 2, stderr: "" },
+  ]) {
+    const backend = use(result);
+    assert.throws(() => backend.get([name]), { message: "The keyring could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The keyring could not remove the saved key." });
+  }
+});
+
 test("Windows: a key sealed with DPAPI reads back exactly, and the file does not hold it", { skip: !windows && "DPAPI is Windows only" }, () => {
   const directory = join(fixture, "real-dpapi");
   const backend = backends.dpapiBackend({ directory });

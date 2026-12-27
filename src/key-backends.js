@@ -1,6 +1,6 @@
 // The operating system's own stores for secrets, as Gizmo uses them for
-// saved API keys (src/key-store.js) and, outside Windows, for the Microsoft
-// 365 sign-in (src/graph/token-store.js). Each backend keeps named secrets:
+// saved API keys, connected apps and, outside Windows, the Microsoft 365
+// sign-in. Each backend keeps named secrets:
 //
 //   put([{ name, value }])  stores them (throws, naming no secret, on failure)
 //   get([name])             Map of name -> value for the ones found (throws on failure)
@@ -195,6 +195,10 @@ export const SECRET_TOOL_PATHS = Object.freeze(["/usr/bin/secret-tool", "/usr/lo
 export function secretServiceBackend({ command, run = spawnSync } = {}) {
   const exec = (args, input) => run(command, args, { encoding: "utf8", input, timeout: 30_000, windowsHide: true });
   const attributes = (name) => ["service", SERVICE, "account", checkName(name)];
+  // A missing entry is status 1 with no output. A killed, locked or
+  // timed-out keyring must never look like a successful disconnect.
+  const absent = result => result.status === 1 && !result.error && !result.signal &&
+    !String(result.stderr ?? "").trim() && !String(result.stdout ?? "").trim();
   return {
     kind: "secret-service",
     description: "in the desktop's keyring (Secret Service)",
@@ -209,14 +213,17 @@ export function secretServiceBackend({ command, run = spawnSync } = {}) {
       const found = new Map();
       for (const name of names) {
         const result = exec(["lookup", ...attributes(name)]);
-        // secret-tool exits 1 with no output when there is no such secret.
-        if (result.status === 0 && String(result.stdout).trim()) found.set(name, decode(result.stdout));
-        else if (result.status !== 0 && String(result.stderr).trim()) throw failure("The keyring could not be read", result);
+        if (absent(result)) continue;
+        if (result.status !== 0) throw new Error("The keyring could not be read.");
+        if (String(result.stdout ?? "").trim()) found.set(name, decode(result.stdout));
       }
       return found;
     },
     remove(names) {
-      for (const name of names) exec(["clear", ...attributes(name)]);
+      for (const name of names) {
+        const result = exec(["clear", ...attributes(name)]);
+        if (result.status !== 0 && !absent(result)) throw new Error("The keyring could not remove the saved key.");
+      }
     },
   };
 }

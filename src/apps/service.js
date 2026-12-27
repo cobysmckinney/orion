@@ -2,6 +2,7 @@
 // configure a connection. The tool can select a named read on an account
 // that the user connected. It cannot provide transport settings or secrets.
 import { AppProblem, appProblem, appRequest, appToken } from "./request.js";
+import { directoryEntry } from "./directory.js";
 
 const inputNames = ["query", "id", "parent"];
 const itemId = /^[a-zA-Z0-9_@.+:=-]{1,256}$/;
@@ -64,10 +65,9 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     return {
       storage: accounts.storage,
       apps: catalog.map(app => {
-        const { id, name, category, description, setup, help } = app;
-        const record = records.get(id);
+        const record = records.get(app.id);
         return {
-          id, name, category, description, setup, help, actions: availableActions(app, record).map(action => action.description),
+          ...directoryEntry(app, record?.granted), setup: app.setup, help: app.help,
           connection: record ? {
             account: publicLabel(record.account), checkedAt: record.checkedAt, removing: Boolean(record.removing),
             session: Boolean(record.session), scheduled: Boolean(record.scheduled), granted: record.granted ?? [],

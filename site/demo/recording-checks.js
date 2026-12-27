@@ -50,5 +50,13 @@ export function assertRecordingOutcomes(scenarios) {
     if (id === 'research' && effects?.memories?.length) {
       throw new Error('The comparison must not save a preference. The existing demo was left in place.');
     }
+    if (id === 'invoices') {
+      const renames = events.flatMap(({ event }) => event.type === 'step-finish' && event.ok
+        ? [...(event.detail ?? '').matchAll(/^(.+?\.pdf) +-> +(.+?\.pdf) +/gim)] : []);
+      if (renames.length !== 5 || new Set(renames.map(row => row[1])).size !== 5 ||
+          new Set(renames.map(row => row[2])).size !== 5 || renames.some(([, from, to]) => from === to)) {
+        throw new Error('Expected exactly five distinct invoice renames. The existing demo was left in place.');
+      }
+    }
   }
 }

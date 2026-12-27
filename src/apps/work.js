@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { account, action, items, key, link, text, unexpected } from "./work-common.js";
 import { airtable, dropbox } from "./work-files.js";
@@ -16,8 +17,7 @@ async function slackRead(request, method, params) {
 }
 
 const slack = {
-  id: "slack", name: "Slack", category: "Communication",
-  description: "Read recent messages in public channels the bot has joined.",
+  ...APP_INFO.slack,
   setup: "Install a Slack app with channels:read and channels:history and use its Bot User OAuth Token. Invite the bot to the public channels you want to read.",
   help: "https://docs.slack.dev/app-management/quickstart-app-settings/",
   hosts: ["slack.com"], auth: "bearer",
@@ -83,8 +83,7 @@ function notionBlock(block) {
 }
 
 const notion = {
-  id: "notion", name: "Notion", category: "Productivity",
-  description: "Find shared pages and data sources and read their content.",
+  ...APP_INFO.notion,
   setup: "Create an internal connection with Read content and use its API token. Give the connection access to the pages and databases you want to read.",
   help: "https://developers.notion.com/guides/connections-and-tokens/internal-connections",
   hosts: ["api.notion.com"], auth: "bearer",
@@ -135,8 +134,7 @@ async function calendlyList(request, type, params) {
 }
 
 const calendly = {
-  id: "calendly", name: "Calendly", category: "Business",
-  description: "Check upcoming meetings and find active booking pages.",
+  ...APP_INFO.calendly,
   setup: "Create a Calendly personal access token with users:read, scheduled_events:read and event_types:read.",
   help: "https://developer.calendly.com/docs/authentication/how-to-authenticate-with-personal-access-tokens",
   hosts: ["api.calendly.com"], auth: "bearer",

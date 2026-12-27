@@ -1,3 +1,4 @@
+import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { account, action, items, key, link, text, unexpected } from "./work-common.js";
 
@@ -33,8 +34,7 @@ function issue(row) {
 }
 
 export const linear = {
-  id: "linear", name: "Linear", category: "Projects",
-  description: "Find issues, review assignments and check status and due dates.",
+  ...APP_INFO.linear,
   setup: "Create a personal API key in Security & Access with Read permission. Limit access to the teams you need.",
   help: "https://linear.app/docs/api-and-webhooks",
   hosts: ["api.linear.app"], auth: "raw",
@@ -82,8 +82,7 @@ async function asanaTasks(request, limit, filter) {
 }
 
 export const asana = {
-  id: "asana", name: "Asana", category: "Projects",
-  description: "Browse workspaces and projects and review open tasks and assignments.",
+  ...APP_INFO.asana,
   setup: "Create a personal access token in the Asana developer console. For OAuth, use users:read, workspaces:read, projects:read and tasks:read.",
   help: "https://developers.asana.com/docs/personal-access-token",
   hosts: ["app.asana.com"], auth: "bearer",
@@ -128,8 +127,7 @@ function todoistTask(task) {
 }
 
 export const todoist = {
-  id: "todoist", name: "Todoist", category: "Productivity",
-  description: "Review projects, active tasks, deadlines and what’s due today.",
+  ...APP_INFO.todoist,
   setup: "Use your personal API token from Settings under Integrations, or an OAuth access token with data:read.",
   help: "https://www.todoist.com/help/todoist/integrations/find-your-api-token-Jpzx9IIlB",
   hosts: ["api.todoist.com"], auth: "bearer",
@@ -188,8 +186,7 @@ async function clickupTasks(request, parent, limit, assignee) {
 }
 
 export const clickup = {
-  id: "clickup", name: "ClickUp", category: "Projects",
-  description: "Find open tasks across your workspaces and check task details.",
+  ...APP_INFO.clickup,
   setup: "Generate a personal API token in ClickUp Settings under Apps. It inherits your workspace permissions.",
   help: "https://developer.clickup.com/docs/authentication",
   hosts: ["api.clickup.com"], auth: "raw",

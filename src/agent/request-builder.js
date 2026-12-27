@@ -100,7 +100,7 @@ export function installRequestBuilder(ctx) {
     // Feature blocks (schedules, hosts) are read once per turn:
     // not every round, and another chat's change does not alter the prefix
     // mid-turn (#532).
-    Object.assign(categories, turn.featureContext ??= featureContextCategories());
+    Object.assign(categories, turn.featureContext ??= featureContextCategories(ctx.featureAccess()));
     const notes = volatileNotes(turn, memory);
     if (memory.changes) notes.push(`\n${memory.changes}`);
     const turnState = { now: new Date(), plan: ctx.plan, taskNotes: ctx.taskNotes, activeSkills: [...activeSkills], currentImages: turn.currentImages,

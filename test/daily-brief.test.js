@@ -291,17 +291,33 @@ test("a Google daily brief uses only the selected app, including in a delegated 
   const job = googleTask();
   const transport = mockGraph(t);
   t.mock.method(appService, "directory", googleDirectory);
+  const inventory = t.mock.method(appService, "connected", ({ app }) => [
+    { app: "google", name: "Workspace fixture", actions: [
+      { name: "gmail_search", description: "Permitted inbox operation" },
+      { name: "calendar_events", description: "Permitted calendar operation" },
+      { name: "drive_search", description: "Out-of-scope drive operation" },
+    ] },
+    { app: "slack", name: "Unrelated scheduled account", actions: [{ name: "list_channels" }] },
+  ].filter(item => !app || app === item.app));
   const reads = t.mock.method(appService, "read", async (args, ctx) => {
     assert.equal(ctx.unattended, true);
     return { app: "google", action: args.action, checked_at: new Date().toISOString(), data: { items: [] } };
   });
   const { api, sent } = recordingProvider(callsWith("load_tools", { groups: ["apps"] }),
+    callsWith("apps_list", { app: "google" }),
     googleCall("gmail_search", { query: "newer_than:2d" }),
     callsWith("delegate_task", { agent: "verifier", task: "Read calendar" }),
     googleCall("calendar_events"), callsWith("submit_report", { status: "complete", summary: "No meetings." }),
     final("No urgent items."));
   const result = await run(job, api);
   assert.match(JSON.stringify(sent[0].messages), /gmail_search/);
+  assert.ok(inventory.mock.callCount() >= 3, "root context, apps_list and delegated context");
+  assert.ok(inventory.mock.calls.every(call => call.arguments[0].unattended));
+  assert.match(JSON.stringify(sent[0].messages), /Workspace fixture/);
+  const requests = JSON.stringify(sent.map(item => item.messages));
+  assert.match(requests, /Permitted inbox operation/);
+  assert.match(requests, /Permitted calendar operation/);
+  assert.doesNotMatch(requests, /Out-of-scope drive operation|Unrelated scheduled account|Signed in \(Global\)/);
   assert.equal(transport.mock.callCount(), 0);
   assert.deepEqual(reads.mock.calls.map(call => call.arguments[0].action), ["gmail_search", "calendar_events"]);
   assert.equal(result.outcome, "Finished", result.reply);
