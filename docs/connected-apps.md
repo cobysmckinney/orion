@@ -51,4 +51,6 @@ If the check fails, verify the token type and permissions shown in the app’s s
 
 Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. This permits scheduled tasks across your bots to use its read operations. Turn it off to keep using the account only in chat. A locked or unavailable keyring may prevent a scheduled check.
 
-Use **Check now** to test access. **Disconnect** removes the sign-in from Gizmo on this computer. Revoke the token or grant in the service as well to end its validity there. If deletion fails, Gizmo disables the connection. Unlock the keyring and choose **Retry disconnect**. Previous messages and reports keep their contents.
+Use **Check now** to test access. If Google refreshed your sign-in while the keyring was locked, unlock it and choose **Check now** to finish removing the old credential.
+
+**Disconnect** removes the sign-in from Gizmo on this computer, including any credentials left from an interrupted refresh. Revoke the token or grant in the service as well to end its validity there. If deletion fails, Gizmo disables the connection. Unlock the keyring and choose **Retry disconnect**. Previous messages and reports keep their contents.

@@ -13,7 +13,7 @@ import { matchingApps, sortedApps } from "../src/desktop/renderer/app-directory.
 const { root } = fixtureHome("connected-apps");
 const { createAppAccounts } = await import("../src/apps/accounts.js");
 const { APP_CATALOG } = await import("../src/apps/index.js");
-const { GOOGLE_SCOPES } = await import("../src/apps/google.js");
+const { GOOGLE_APP, GOOGLE_SCOPES, googleAccess } = await import("../src/apps/google.js");
 const { createAppsFeature } = await import("../src/features/apps.js");
 const { checkArguments } = await import("../src/desktop/ipc/contract.js");
 const { methodForChannel } = await import("../src/desktop/ipc/index.js");
@@ -182,6 +182,134 @@ test("a failed key deletion revokes reads first and can be retried", async () =>
   assert.equal((await service.read(args)).reason, "unconfigured");
   vault.remove = remove;
   await service.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+});
+
+test("a failed Google key rotation cleanup survives a restart and disconnect removes both keys", async () => {
+  const { accounts, makeAccounts, directory, vault, secrets } = sample();
+  const original = { accessToken: secret, refreshToken: "first-offline-token", granted: ["gmail", "drive"] };
+  const replacement = { ...original, refreshToken: "second-offline-token", granted: ["gmail"] };
+  await accounts.connect("google", original, "Pat", { ...remember, scheduled: true });
+  const before = accounts.current("google");
+  const [oldKey] = secrets.keys();
+  const remove = vault.remove;
+  vault.remove = async name => {
+    if (name === oldKey) throw new Error(original.refreshToken);
+    return remove(name);
+  };
+  await assert.rejects(accounts.rotate(before, replacement), error =>
+    error.reason === "storage" && !error.message.includes(original.refreshToken));
+  assert.equal(secrets.size, 2);
+  assert.deepEqual(makeAccounts().current("google").granted, ["gmail"]);
+  assert.doesNotMatch(readFileSync(join(directory, "accounts.json"), "utf8"), /offline-token|sample-sign-in/);
+  await assert.rejects(makeAccounts().disconnect("google"), /disabled/);
+  assert.equal(accounts.current("google").removing, true);
+  assert.equal(accounts.current("google").scheduled, false);
+  vault.remove = remove;
+  await makeAccounts().disconnect("google");
+  assert.equal(accounts.current("google"), null);
+  assert.equal(secrets.size, 0);
+});
+
+test("the next read retries old key removal and never falls back to the previous Google sign-in", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  await accounts.connect("google", { accessToken: secret }, "Pat", remember);
+  const before = accounts.current("google");
+  const remove = vault.remove;
+  vault.remove = async () => { throw new Error("locked"); };
+  const next = { accessToken: "new-access" };
+  await assert.rejects(accounts.rotate(before, next));
+  await assert.rejects(accounts.load(before));
+  vault.remove = remove;
+  const restarted = makeAccounts();
+  assert.deepEqual(await restarted.load(restarted.current("google")), next);
+  assert.equal(secrets.size, 1);
+  await assert.rejects(accounts.rotate(before, { accessToken: "stale" }));
+  assert.equal(secrets.size, 1);
+  await restarted.disconnect("google");
+  assert.equal(secrets.size, 0);
+});
+
+test("a restarted desktop removes the original offline grant when Google renews without a new refresh token", async () => {
+  const credential = { clientId: "gizmo-test.apps.googleusercontent.com", clientSecret: "test-client-secret",
+    accessToken: "old-access-token", refreshToken: "1//test-offline", granted: ["gmail"], expiresAt: 0 };
+  const options = { catalog: [GOOGLE_APP], googleAccess, fetchImpl: async url => {
+    if (url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json({ email: "pat@example.invalid", email_verified: true });
+    if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "new-access-token", expires_in: 3600 });
+    assert.fail("A failed cleanup must stop before reading mail.");
+  } };
+  const { service, secrets, vault, makeAccounts } = sample(options);
+  await service.connect("google", credential, remember);
+  const remove = vault.remove;
+  vault.remove = async () => { vault.remove = remove; throw new Error(credential.refreshToken); };
+  const failed = await service.read({ app: "google", action: "gmail_search", query: "meeting" });
+  assert.equal(failed.reason, "storage");
+  assert.doesNotMatch(JSON.stringify(failed), /test-offline/);
+  assert.equal(secrets.size, 2);
+  for (const saved of secrets.values()) assert.equal(JSON.parse(saved).refreshToken, credential.refreshToken);
+  const restarted = createAppService({ ...options, accounts: makeAccounts() });
+  const controller = createAppConnections({ service: restarted, googleScopes: GOOGLE_SCOPES });
+  const { apps: [entry] } = await controller.disconnect("google");
+  assert.equal(entry.problem, null);
+  assert.equal(entry.connection, null);
+  assert.equal(secrets.size, 0);
+});
+
+test("a vault that fails after writing leaves a recoverable, disabled connection", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  const remove = vault.remove;
+  vault.put = async (name, value) => { secrets.set(name, value); throw new Error(secret); };
+  vault.remove = async () => { throw new Error(secret); };
+  await assert.rejects(accounts.connect("google", { accessToken: secret }, "Pat", remember),
+    error => error.reason === "storage" && !error.message.includes(secret));
+  assert.equal(secrets.size, 1);
+  assert.equal(makeAccounts().current("google").removing, true);
+  vault.remove = remove;
+  await makeAccounts().disconnect("google");
+  assert.equal(secrets.size, 0);
+});
+
+test("disconnect during an in-flight refresh revokes reads and cannot strand a late key", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  await accounts.connect("google", { accessToken: secret }, "Pat", { ...remember, scheduled: true });
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  vault.put = async (name, value) => {
+    started.resolve();
+    await finish.promise;
+    secrets.set(name, value);
+  };
+  const before = accounts.current("google");
+  const rotating = accounts.rotate(before, { accessToken: "new-access" });
+  const other = makeAccounts();
+  await started.promise;
+  try {
+    await assert.rejects(other.rotate(before, { accessToken: "stale" }), { reason: "changed" });
+    await assert.rejects(other.disconnect("google"), /disabled/);
+    assert.equal(other.current("google").scheduled, false);
+    await assert.rejects(other.load(before), { reason: "changed" });
+  } finally {
+    finish.resolve();
+    await assert.rejects(rotating, { reason: "changed" });
+  }
+  assert.equal(other.current("google"), null);
+  assert.equal(secrets.size, 0);
+});
+
+test("a cancelled initial save hides the reservation and removes a late key", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  const controller = new AbortController();
+  const other = makeAccounts();
+  let visible;
+  vault.put = async (name, value) => {
+    visible = other.list().has("google");
+    controller.abort();
+    secrets.set(name, value);
+  };
+  await assert.rejects(accounts.connect("google", { accessToken: secret }, "Pat",
+    { ...remember, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(visible, false);
+  assert.equal(other.current("google"), null);
   assert.equal(secrets.size, 0);
 });
 
