@@ -4,6 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { stripVTControlCharacters } from "node:util";
 import { POWERSHELL_EXECUTABLE as POWERSHELL, POWERSHELL_UTF8_OUTPUT, cleanStderr, powerShellArguments } from "./shell.js";
 import { stopChildTree } from "./process-tree.js";
 import { watchChild } from "./child-completion.js";
@@ -64,7 +65,9 @@ export async function runPowerShellScript(script, timeoutMs = DEFAULT_SCRIPT_TIM
   const run = await runPowerShellProcess(powerShellArguments(SCRIPT_PREAMBLE + script), { timeoutMs, signal, onStdout: collect("stdout"), onStderr: collect("stderr") });
   if (run.startError) return { error: run.startError };
   if (run.stopped) return { error: STOP_MESSAGES[run.stopped] ?? run.stopped, outcome_unknown: true };
-  const errorText = cleanStderr(output.stderr).trim();
+  // PowerShell 7 can colour errors even on a pipe. Decode CLIXML first
+  // because the escape characters themselves can be encoded in the XML.
+  const errorText = stripVTControlCharacters(cleanStderr(output.stderr)).trim();
   if (run.code == null) return { error: errorText || "PowerShell ended without an exit code.", outcome_unknown: true };
   if (run.code !== 0) return { error: errorText || `powershell exited with code ${run.code}` };
   return { stdout: output.stdout };
