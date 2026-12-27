@@ -458,7 +458,7 @@ test("DPAPI: keys cross to PowerShell on stdin, never on its command line", () =
   assert.throws(() => backends.dpapiFile(fixture, "../escape"), /Invalid saved key name/);
 });
 
-test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+function keychainFixture(override = () => null) {
   const calls = [];
   const items = new Map();
   const run = (command, args, options) => {
@@ -470,14 +470,20 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
       }
       return { status: 0, stdout: "", stderr: "" };
     }
+    const account = args[args.indexOf("-a") + 1];
+    const response = override(args[0], account);
+    if (response) return response;
     if (args[0] === "find-generic-password") {
-      const account = args[args.indexOf("-a") + 1];
       return items.has(account) ? { status: 0, stdout: `${items.get(account)}\n`, stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
     }
-    if (args[0] === "delete-generic-password") { items.delete(args[args.indexOf("-a") + 1]); return { status: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "delete-generic-password") return { status: items.delete(account) ? 0 : 44, stdout: "", stderr: "" };
     throw new Error(`unexpected ${args[0]}`);
   };
-  const backend = backends.keychainBackend({ run });
+  return { backend: backends.keychainBackend({ run }), calls, items };
+}
+
+test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+  const { backend, calls, items } = keychainFixture();
   const long = `refresh-${"x".repeat(4000)}`;
   backend.put([{ name: "config:API_KEY", value: "sk-keychain-fixture" }, { name: "graph:signin", value: long }]);
   for (const call of calls) assert.equal(call.args.some((arg) => arg.includes("sk-keychain") || arg.includes("refresh-")), false);
@@ -488,6 +494,69 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
   assert.equal(backend.get(["provider:p-1"]).has("provider:p-1"), false);
   backend.remove(["graph:signin"]);
   assert.equal(items.size, 1);
+});
+
+test("Keychain: a locked, timed-out or damaged header is not a missing key", () => {
+  const name = "config:API_KEY";
+  for (const response of [
+    { status: 36, stderr: "denied private-fixture", stdout: "private-fixture" },
+    { status: null, signal: "SIGTERM", error: new Error("timeout private-fixture") },
+    { status: 44, error: new Error("interrupted private-fixture") },
+    { status: 0, stdout: "" },
+    { status: 0, stdout: "broken.private-fixture" },
+    { status: 0, stdout: "101.private-fixture" },
+  ]) {
+    const { backend, calls } = keychainFixture(() => response);
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not be read." });
+    assert.deepEqual(calls.map(({ args }) => args[0]), ["find-generic-password", "find-generic-password"]);
+  }
+});
+
+test("Keychain: failed commands never expose a child error or an echoed chunk", () => {
+  const name = "config:API_KEY";
+  const backend = backends.keychainBackend({ run(command, args, options) {
+    if (args[0] === "-i") return { status: 0, stderr: `error: ${options.input.split("\n")[0]}` };
+    throw new Error("private-fixture");
+  } });
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  assert.throws(() => backend.put([{ name, value: "x".repeat(2000) }]), { message: "The Keychain did not save the key." });
+});
+
+test("Keychain: existing encoded keys still read, but a corrupt value or unreadable part fails", () => {
+  const name = "graph:signin";
+  const { backend, items } = keychainFixture((operation, account) =>
+    account === `${name}#1` && operation === "find-generic-password" ? { status: 1, stderr: "denied private-fixture" } : null);
+  items.set(name, "1.Zml4dHVyZQ==");
+  assert.equal(backend.get([name]).get(name), "fixture");
+  items.set(name, "1.not-base64!");
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  backend.put([{ name, value: "x".repeat(2000) }]);
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+});
+
+test("Keychain: interrupted removal keeps the count until every part is gone and can be retried", () => {
+  const name = "graph:signin";
+  for (const blocked of [`${name}#2`, name]) {
+    const deletes = [];
+    let locked = true;
+    const { backend, items } = keychainFixture((operation, account) => {
+      if (operation !== "delete-generic-password") return;
+      deletes.push(account);
+      if (locked && account === blocked) return { status: 1, stderr: "denied private-fixture" };
+    });
+    backend.put([{ name, value: "x".repeat(4000) }]);
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not remove the key." });
+    assert.ok(items.has(name) && items.has(blocked));
+    assert.ok(!items.has(deletes[0]), "at least one secondary part was removed");
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    locked = false;
+    backend.remove([name]);
+    assert.equal(deletes.at(-1), name);
+    assert.equal(items.size, 0);
+    backend.remove([name]);
+    assert.equal(backend.get([name]).has(name), false);
+  }
 });
 
 test("Secret Service: secret-tool reads the key from stdin and is found only at a fixed path", () => {

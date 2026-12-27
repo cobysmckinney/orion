@@ -1,0 +1,1 @@
+If the macOS Keychain or Linux keyring is locked or interrupted during disconnect, Gizmo disables the connection and lets you retry. A retry on macOS also finishes removing a sign-in stored in several parts.
