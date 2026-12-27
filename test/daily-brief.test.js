@@ -187,6 +187,28 @@ test("Graph batch next links and standalone pages share coverage, including retr
   }
 });
 
+test("report filtering keeps dates, counts and source links while omitting Graph paging details", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const source = "https://outlook.office.com/calendar/item/meeting-12";
+  const next = "https://graph.microsoft.com/v1.0/me/messages?%24skip=12&%24skiptoken=opaque%2Bvalue%3D";
+  const delta = "https://graph.microsoft.com/v1.0/me/messages/delta?$deltatoken=next-snapshot";
+  brief.observe({ name: "graph_request", args: { path: "/me/messages" } },
+    { status: 200, items: [], next_link: next, delta_link: delta });
+  const normal = `[12 decisions](${source}) by 12:30.`;
+  assert.equal(brief.reportText(normal), normal);
+  for (const text of [next, next.replace("&", "&amp;"), decodeURIComponent(next), delta, "opaque%2Bvalue%3D", "opaque+value=",
+    "$skiptoken=opaque%2Bvalue%3D", "%24skiptoken=opaque+value=", "$SkipToken=opaque+value=", "$skip=12",
+    "$deltatoken=next-snapshot"]) {
+    assert.equal(brief.reportText(`${normal} (${text})`), normal + " (…)");
+  }
+  assert.equal(brief.reportText(`[More mail](${next}) · ${normal}`), "More mail · " + normal);
+  // A service might use a common word or number as its next page.
+  brief.observe({ name: "graph_request", args: { path: "/me/calendarView" } },
+    { status: 200, items: [], next_link: "/me/calendarView?$skiptoken=tomorrow&$deltatoken=2026-09-12" });
+  assert.equal(brief.reportText("12:30 tomorrow ($skiptoken=tomorrow) on 2026-09-12"), "12:30 tomorrow (…) on 2026-09-12");
+  assert.equal(createBriefingRun(briefFields(), { connection: connected }).reportText(next), next);
+});
+
 test("recovery reflects the host's account and permission evidence without exposing provider errors", () => {
   const brief = createBriefingRun(briefFields(), { connection: connected });
   const check = (path, result) => brief.observe({ name: "graph_request", args: { path } }, result);
@@ -236,7 +258,9 @@ test("a failed Graph read makes an otherwise successful reply partial with conne
 
 for (const batched of [false, true]) {
   test(`an unread ${batched ? "batch" : "direct"} Graph page sends the run to review until the complete query is read`, async t => {
-    const link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-cursor";
+    const link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=probe%2Bcursor%3D";
+    const privateText = /graph\.microsoft|skiptoken|probe|cursor|test-mail/i;
+    const source = "https://outlook.office.com/mail/inbox/id/example";
     const mail = { value: [{ id: "test-mail" }], "@odata.nextLink": link };
     const calendar = { value: [] };
     const transport = mockGraph(t, url => {
@@ -249,7 +273,7 @@ for (const batched of [false, true]) {
       requests: [{ id: "1", method: "GET", url: "/me/messages" }, { id: "2", method: "GET", url: "/me/calendarView" }],
     } })] : [read("/me/messages"), read("/me/calendarView")];
     const job = daily();
-    const incomplete = await run(job, scripted(...firstPages(), final("No urgent items.")));
+    const incomplete = await run(job, scripted(...firstPages(), final("Paging failed ($skiptoken=probe%2Bcursor%3D).")));
     assert.equal(transport.mock.callCount(), batched ? 1 : 2);
     assert.equal(incomplete.outcome, "Partial", incomplete.reply);
     assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["partial", "checked"]);
@@ -257,12 +281,48 @@ for (const batched of [false, true]) {
     const review = await reviewList();
     assert.equal(review.items.length, 1);
     assert.equal(review.items[0].outcome, "Partial");
-    assert.doesNotMatch(JSON.stringify(review), /private-cursor|test-mail/);
-    const complete = await run(job, scripted(...firstPages(), read(link), final("No urgent items.")));
+    assert.doesNotMatch(JSON.stringify(review), privateText);
+    assert.doesNotMatch(lastRun(job.id).report, privateText);
+    assert.doesNotMatch(incomplete.reply, privateText);
+    const complete = await run(job, scripted(...firstPages(), read(link),
+      final(`${link} (probe+cursor=). See [the invoice](${source}).`)));
     assert.equal(complete.outcome, "Finished", complete.reply);
     assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["checked", "checked"]);
+    assert.doesNotMatch(lastRun(job.id).report, privateText);
+    assert.doesNotMatch(complete.notice.message, privateText);
+    assert.doesNotMatch(complete.reply, privateText);
+    assert.ok(complete.reply.includes(source));
+    assert.match(complete.notice.message, /the invoice/);
   });
 }
+
+test("a refused continuation keeps the permission recovery action and filters echoed paging details", async t => {
+  const next = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=probe%2Bcursor%3D";
+  mockGraph(t, url => {
+    if (url.search) return Response.json({ error: { code: "AccessDenied", message: "Denied" } }, { status: 403 });
+    return Response.json({ value: [], ...(url.pathname.endsWith("/messages") && { "@odata.nextLink": next }) });
+  });
+  const job = daily();
+  const result = await run(job, scripted(read("/me/messages"), read("/me/calendarView"), read(next),
+    final("Paging failed ($skiptoken=probe%2Bcursor%3D).")));
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Check read access to Mail/);
+  assert.doesNotMatch(JSON.stringify([result.reply, result.notice, lastRun(job.id).report, await reviewList()]), /skiptoken|probe|cursor/i);
+});
+
+test("an error after a page read omits that page from the saved error and review summary", async t => {
+  const link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=private-page-value";
+  mockGraph(t, () => Response.json({ value: [], "@odata.nextLink": link }));
+  const job = daily();
+  let calls = 0;
+  const result = await run(job, async () => {
+    if (++calls === 1) return read("/me/messages");
+    throw new Error("Cannot continue with " + link);
+  });
+  assert.match(result.error, /Cannot continue/);
+  assert.doesNotMatch(JSON.stringify([result.error, lastRun(job.id).errors, await reviewList(), result.notice]),
+    /graph\.microsoft|skiptoken|private-page-value/i);
+});
 
 test("a read-only helper cannot create drafts or replace a real mail check with a claim", async t => {
   const transport = mockGraph(t);

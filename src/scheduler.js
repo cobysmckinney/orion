@@ -975,21 +975,23 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // a run that never reported one is judged from its session.
   const reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
   const sources = brief?.report();
-  const answer = ui.finalReply ?? "";
+  // Filter the complete text before an excerpt can split a page reference.
+  const reportText = brief?.reportText ?? (text => text);
+  const answer = reportText(ui.finalReply ?? "");
   const reply = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
-  errors.push(...ui.errors);
+  const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
   const outcome = executionOutcome({ ...facts, outcome: reported });
   const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, sessionId,
     workspace: job.workspace, evidence, ...facts });
   // Keep a complete brief's most important item in the notification.
-  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (errors[0] ?? ""), coverage);
+  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (reportErrors[0] ?? ""), coverage);
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: errors[0], notice: { message } };
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], notice: { message } };
 }
 
 async function useOwnersBrowser() {

@@ -3,6 +3,7 @@
 // and time in the summary. A successful empty list is a real check.
 import { sharedGraphConnection } from "./graph/connection.js";
 import { cloudNamed } from "./graph/clouds.js";
+import { graphPageFilter } from "./graph/briefing-links.js";
 import { appService } from "./apps/index.js";
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath } from "./graph/policy.js";
 
@@ -94,6 +95,7 @@ function microsoftSource(connection) {
     : status?.signedIn === false ? { status: "unconfigured" } : { status: "not checked" };
   const account = status?.account;
   const pending = new Map();
+  const pages = graphPageFilter();
   function observePage(path, query, response, record) {
     const source = collection(path.segments, account?.username);
     if (!source) return;
@@ -119,12 +121,13 @@ function microsoftSource(connection) {
     } catch { /* an invalid next link leaves this page incomplete */ }
   }
   return {
-    name: "Microsoft 365", missing, recover: recoveryFor,
+    name: "Microsoft 365", missing, recover: recoveryFor, reportText: pages.reportText,
     instruction: "Load the graph tools. Check recent mail (including sent replies) with GET /me/messages " +
       "and today's meetings with GET /me/calendarView for the local day. Follow next_link until done or report missing pages.",
     observe(tool, result, record) {
-      if (tool?.name === "graph_request") graphReads(tool.args, result,
-        (path, query, response) => observePage(path, query, response, record));
+      if (tool?.name !== "graph_request") return;
+      pages.observe(result);
+      graphReads(tool.args, result, (path, query, response) => observePage(path, query, response, record));
     },
   };
 }
@@ -216,5 +219,5 @@ export function createBriefingRun({ briefSource = "microsoft" }, { now = () => n
     } else return null;
     return { error: "This daily brief can only use the selected mail and calendar connection.", not_executed: true };
   }
-  return { observe, report, instruction, admit };
+  return { observe, report, instruction, admit, reportText: provider.reportText };
 }
