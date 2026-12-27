@@ -118,7 +118,8 @@ export async function holdDaemon(path = DAEMON_LOCK_PATH, beatMs = DAEMON_BEAT_M
   if (!await claimDaemon(path)) return null;
   const beat = setInterval(() => beatDaemon(path), beatMs);
   beat.unref();
-  return () => { clearInterval(beat); return releaseDaemon(path); };
+  let released;
+  return () => { clearInterval(beat); return released ??= releaseDaemon(path); };
 }
 
 // Whether the user wants a background scheduler, on the store layer: a

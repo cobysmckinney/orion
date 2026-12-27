@@ -5,8 +5,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { createQuitTeardown } from "../src/desktop/quit-teardown.js";
 import { createDesktopUI } from "../src/desktop/ui.js";
+import { combineFollowUps, validateTaskCorrection } from "../src/desktop/task-update.js";
 
 const mainSource = readFileSync(new URL("../src/desktop/main.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -37,6 +39,20 @@ test("quit cleanup uses one listener and keeps registration order across a cance
   decided = true;
   app.emit("before-quit");
   assert.deepEqual(calls, ids);
+});
+
+test("a failed teardown is reported without skipping or repeating other cleanup", async () => {
+  const app = new EventEmitter();
+  const calls = [], errors = [];
+  const onQuit = createQuitTeardown({ app, decided: () => true, onError: error => errors.push(error.message) });
+  onQuit(() => { calls.push("one"); throw new Error("cannot clean up"); });
+  onQuit(() => calls.push("two"));
+  onQuit(async () => { throw new Error("late failure"); });
+  app.emit("before-quit");
+  app.emit("before-quit");
+  await Promise.resolve();
+  assert.deepEqual(calls, ["one", "two"]);
+  assert.deepEqual(errors, ["cannot clean up", "late failure"]);
 });
 
 test("main.js registers no before-quit teardown outside the guard (#499)", () => {
@@ -129,6 +145,83 @@ test("a full quit waits for setup export cleanup and cancels any pending restart
   assert.ok(wait >= 0 && wait < windowClose.indexOf("if (stopEverything) { closeWindow('stop')"));
   assert.match(windowClose, /sendEvent\(\{ type: 'transfer-closing' \}\)/);
   assert.match(mainSource, /relaunchPending = \(\) => relaunchRequested && !stopEverything/);
+});
+
+// Exercise the registered callbacks with a stand-in window, without
+// starting Electron, the scheduler or the rest of the desktop.
+function closeListener(options) {
+  const start = mainSource.indexOf("let choosing = false");
+  const window = new EventEmitter();
+  window.isDestroyed = () => false;
+  const end = mainSource.indexOf("const closeWindow =", start);
+  runInNewContext(mainSource.slice(start, end), { window, closing: false, stopEverything: false, transfers: {}, ...options });
+  return window;
+}
+
+test("a repeated native close cannot destroy the window while shutdown is saving chats", () => {
+  const transfers = { busy: false, pending: false };
+  const window = closeListener({ closing: true, transfers });
+  let prevented = 0;
+  const close = () => window.emit("close", { preventDefault() { prevented++; } });
+  close();
+  transfers.pending = true;
+  close();
+  assert.equal(prevented, 2);
+});
+
+test("a failed close prompt leaves the window open and permits a retry", async () => {
+  let attempts = 0, reset = 0;
+  const choices = [], notices = [];
+  const window = closeListener({
+    closeChoice: async () => { if (++attempts === 1) throw new Error("no dialog"); return "stop"; },
+    closeWindow: choice => choices.push(choice), quitRequests: { reset() { reset++; } },
+    recordDiagnostic() {}, globalActivity: text => notices.push(text),
+  });
+  const close = async () => { window.emit("close", { preventDefault() {} }); await new Promise(resolve => setImmediate(resolve)); };
+  await close();
+  assert.deepEqual(choices, []);
+  assert.equal(reset, 1);
+  assert.match(notices[0], /stayed open/);
+  await close();
+  assert.deepEqual(choices, ["stop"]);
+});
+
+test("a request refused during shutdown cannot look like an accepted message", () => {
+  const start = mainSource.indexOf("function handle(name, handler) {");
+  const frame = { url: "orion" }, sender = { mainFrame: frame };
+  let receive, calls = 0;
+  const host = {
+    ipcMain: { handle(_name, run) { receive = run; } }, CHANNEL_PREFIX: "", methodForChannel: () => ({}), checkArguments: () => [],
+    window: { isDestroyed: () => false, webContents: sender }, page: frame.url, transfers: {},
+    closing: false, relaunchRequested: false, stopEverything: false,
+  };
+  runInNewContext(mainSource.slice(start, mainSource.indexOf("\n}", start) + 2), host);
+  host.handle("chats:submit", () => { calls++; });
+  const send = () => receive({ sender, senderFrame: frame });
+  send();
+  for (const flag of ["closing", "relaunchRequested", "stopEverything"]) {
+    host[flag] = true;
+    assert.throws(send, /closing/);
+    host[flag] = false;
+  }
+  host.transfers.pending = true;
+  assert.throws(send, /closing/);
+  assert.equal(calls, 1);
+});
+
+test("a different task's identical correction cannot acknowledge a refused follow-up", async () => {
+  const start = mainSource.indexOf("function installChatHandlers() {");
+  const handlers = new Map();
+  const snapshot = { taskEvidence: { taskId: "current" }, taskUpdate: { taskId: "previous", text: "check again", status: "applied" } };
+  const agent = { busy: true, sessionSnapshot: () => snapshot };
+  const chats = { get: () => ({ agent }), updateTask() {} };
+  const host = { chats, handle: (name, fn) => handlers.set(name, fn), orderedSettingsWriter: fn => fn, combineFollowUps, validateTaskCorrection };
+  runInNewContext(mainSource.slice(start, mainSource.indexOf("\n}", start) + 2), host);
+  host.installChatHandlers();
+  const send = () => handlers.get("chats:task-update")("chat", "current", "check again");
+  assert.equal(await send(), false);
+  chats.updateTask = (_chatId, taskId, text) => { snapshot.taskUpdate = { taskId, text, status: "received" }; };
+  assert.equal(await send(), true);
 });
 
 test("Restart to update starts the new window after this one's chats, scheduler lock, tray place and browser are let go (#914)", () => {

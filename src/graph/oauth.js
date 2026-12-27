@@ -10,9 +10,10 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { requestSignal } from "../request-signal.js";
 import { abortableSleep } from "../abortable-sleep.js";
-import { networkReason } from "../http-body.js";
+import { networkReason, readLimited } from "../http-body.js";
 
 const TOKEN_TIMEOUT_MS = 30_000;
+const MAX_IDENTITY_BYTES = 1_000_000;
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 // Answers that mean "the user has to sign in again", not "try again later".
@@ -145,17 +146,27 @@ function describeAuthError(payload, status = 0) {
   return new GraphAuthError(description || `Microsoft sign-in answered ${code}.`, { code, codes, interactionRequired: INTERACTION_ERRORS.has(code) });
 }
 
+async function identityJson(response) {
+  const { bytes, truncated } = await readLimited(response, MAX_IDENTITY_BYTES);
+  if (truncated) throw new GraphAuthError("Microsoft sign-in returned too much data.", { code: "invalid_response" });
+  try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { return null; }
+}
+
 async function postForm(url, form, { fetch = globalThis.fetch, signal } = {}) {
-  let response;
+  signal?.throwIfAborted();
+  let response, payload;
   try {
-    response = await fetch(url, { method: "POST", body: new URLSearchParams(form).toString(), signal: requestSignal(signal, TOKEN_TIMEOUT_MS),
+    // A redirect must never forward the code or refresh token to another host.
+    response = await fetch(url, { method: "POST", redirect: "error", body: new URLSearchParams(form).toString(), signal: requestSignal(signal, TOKEN_TIMEOUT_MS),
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" } });
+    payload = await identityJson(response);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    signal?.throwIfAborted();
+    if (error instanceof GraphAuthError) throw error;
     throw new GraphAuthError(`Could not reach Microsoft sign-in (${networkReason(error)}).`, { code: "network" });
   }
-  let payload = null;
-  try { payload = await response.json(); } catch { /* not JSON: reported by status below */ }
+  signal?.throwIfAborted();
+  if (response.ok && !payload) throw new GraphAuthError("Microsoft sign-in returned an unreadable response.", { code: "invalid_response" });
   if (response.ok && payload && !payload.error) return payload;
   throw describeAuthError(payload, response.status);
 }
@@ -210,8 +221,11 @@ export async function tenantGraphHost(cloud, tenant, { fetch = globalThis.fetch,
   try {
     const response = await fetch(`${cloud.login}/${encodeURIComponent(id)}/v2.0/.well-known/openid-configuration`,
       { signal: requestSignal(signal, TOKEN_TIMEOUT_MS), headers: { accept: "application/json" } });
-    if (!response.ok) return "";
-    const host = (await response.json())?.msgraph_host;
+    if (!response.ok) {
+      response.body?.cancel().catch(() => {});
+      return "";
+    }
+    const host = (await identityJson(response))?.msgraph_host;
     return typeof host === "string" && /^[a-z0-9.-]{1,253}$/i.test(host) ? host.toLowerCase() : "";
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -231,8 +245,12 @@ export async function signInWithDeviceCode({ cloud, tenant, clientId, scope }, {
   announce({ userCode: start.user_code.slice(0, 40), verificationUri: start.verification_uri.slice(0, 200) });
   const deadline = now() + Math.min(Number(start.expires_in) > 0 ? Number(start.expires_in) * 1_000 : SIGN_IN_TIMEOUT_MS, SIGN_IN_TIMEOUT_MS);
   let interval = Math.min(Math.max(Number(start.interval) || 5, 1), 30) * 1_000;
-  while (now() < deadline) {
-    await wait(interval, signal);
+  while (true) {
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await wait(Math.min(interval, remaining), signal);
+    signal?.throwIfAborted();
+    if (now() >= deadline) break;
     try {
       const payload = await postForm(endpoint(cloud, tenant, "token"),
         { client_id: clientId, grant_type: DEVICE_CODE_GRANT, device_code: start.device_code }, { fetch, signal });

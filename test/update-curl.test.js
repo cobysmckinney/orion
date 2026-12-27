@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { curlArgs as bootstrapArgs } from "../site/public/install.mjs";
 import { curlArgs, curlDownload, curlDownloadBuffer, curlError, findCurl } from "../src/update/curl.js";
 import { downloadRelease } from "../src/update/updater.js";
 import { updateDownloads } from "../src/desktop/updates.js";
@@ -13,7 +14,7 @@ import { windowsSystemTool } from "../src/windows-system.js";
 import { removeTree, temporaryFolder } from "./helpers/fixture-home.js";
 
 const curl = findCurl();
-const usable = Boolean(curl) && spawnSync(curl, ["--version"]).status === 0;
+const usable = Boolean(curl) && spawnSync(curl, ["-q", "--version"]).status === 0;
 
 async function server(files) {
   const instance = http.createServer((request, response) => {
@@ -26,6 +27,19 @@ async function server(files) {
   await new Promise((resolve) => instance.listen(0, "127.0.0.1", resolve));
   return { base: `http://127.0.0.1:${instance.address().port}`, close: () => instance.close() };
 }
+
+test("the bootstrap and updater skip curl configuration before any other option", () => {
+  for (const url of ["https://example.test/release", "http://127.0.0.1/release"]) {
+    const args = bootstrapArgs(url, 100);
+    assert.equal(args[0], "-q");
+    assert.equal(args.at(-1), url);
+    // The bootstrap reads stdout. The updater adds an output file.
+    assert.deepEqual(curlArgs(url, "out", { maxBytes: 100 }), [...args.slice(0, -1), "--output", "out", url]);
+    for (const platform of ["win32", "darwin", "linux"]) {
+      for (const resume of [false, true]) assert.equal(curlArgs(url, "out", { platform, resume })[0], "-q");
+    }
+  }
+});
 
 test("curl.exe comes from System32 only, and HTTPS may only redirect to HTTPS", () => {
   assert.equal(findCurl({ platform: "win32", exists: () => true }), windowsSystemTool("curl.exe"));

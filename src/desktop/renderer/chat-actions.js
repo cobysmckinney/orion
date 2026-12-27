@@ -106,10 +106,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // starts. Resolves what ready() does ({ activeChatId }), or null when
   // setup was done already.
   const finishSetup = async () => {
-    if (!storeRef.current.setupRequired) return null;
-    dispatch({ type: 'setup-done' });
+    const { setupRequired, setupRequest } = storeRef.current;
+    if (!setupRequired) return null;
+    // Leave setup mounted for a retry if startup fails. A new setup request
+    // from the starting chat takes precedence over this one finishing.
+    const started = await api.ready();
+    dispatch({ type: 'setup-done', request: setupRequest });
     openPage('chat');
-    return api.ready();
+    return started;
   };
   // A chat's model (from its picker, or the shown chat from Settings), which
   // also becomes the default for new chats. During first-run setup there is
@@ -142,7 +146,6 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     } catch (error) { report(error); return null; }
   }, []);
   const openWork = useCallback(chatId => {
-    closeSidebarIfNarrow();
     layout.showChatInView(chatId);
   }, []);
   const composeForBot = useCallback(async (botId, text) => {

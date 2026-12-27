@@ -151,8 +151,11 @@ export function createBalancer({ now = Date.now } = {}) {
   // kind: "rateLimit", "server", "network" or "provider" (see COOLDOWN_MS).
   // Only for failures that say something about the provider: a request it
   // rejects as malformed (400, 422) is not reported here.
-  function failed(route, { retryAfterMs = null, headers = null, kind = "server" } = {}) {
+  function failed(route, { retryAfterMs = null, headers = null, kind = "server", stalled = false } = {}) {
     const entry = stat(route);
+    // Quick headers followed by silence are a poor estimate of when an
+    // answer will arrive. Use the pool's typical latency after the rest.
+    if (stalled) entry.latency = null;
     entry.strikes = Math.min(entry.strikes + 1, 4);
     const hinted = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : exhaustedFor(headers, now()) || COOLDOWN_MS[kind] || COOLDOWN_MS.server;
     rest(entry, hinted, COOLDOWN_MS[kind] ? kind : "server");

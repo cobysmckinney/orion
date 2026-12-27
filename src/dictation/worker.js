@@ -42,7 +42,9 @@ async function transcribe(request) {
   const stream = active.createStream();
   stream.acceptWaveform({ samples: request.samples, sampleRate: request.sampleRate });
   const result = await active.decodeAsync(stream);
-  return String(result?.text ?? "").trim();
+  // Silence is an empty string. A missing recognizer result is a failure.
+  if (typeof result?.text !== "string") throw new Error("The speech model returned no transcription. Try again.");
+  return result.text.trim();
 }
 
 // One request at a time: decodes share the recognizer.

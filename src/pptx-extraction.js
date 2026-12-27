@@ -68,6 +68,10 @@ function extractPart(xml, kind, slide, slideId, items, warnings, check) {
   let root = false, shape = 0, table = 0, row = 0, cell = 0, paragraph = 0, capture = false, value = '', decoration = false;
   const frames = [];
   const expected = kind === 'note' ? 'notes' : 'sld';
+  const append = text => {
+    value += text;
+    if (value.length > MAX_TEXT) throw new Error(`PPTX paragraph on slide ${slide} exceeds the extraction item limit of ${grouped(MAX_TEXT)} characters.`);
+  };
   walk(xml, check, (tag, stack) => {
     const n = tag.uri === P ? tag.local : tag.uri === A ? `a:${tag.local}` : '';
     if (!stack.length) { if (tag.uri !== P || tag.local !== expected) fail(); root = true; }
@@ -89,16 +93,12 @@ function extractPart(xml, kind, slide, slideId, items, warnings, check) {
     if (n === 'a:t' && (stack.some(([uri, name]) => uri === P && name === 'sp') ||
       stack.some(([uri, name]) => uri === A && name === 'tc'))) capture = true;
     // A line break inside a paragraph (Shift+Enter) separates its words.
-    if (n === 'a:br' && value && stack.some(([uri, name]) => uri === A && name === 'p')) value += '\n';
+    if (n === 'a:br' && value && stack.some(([uri, name]) => uri === A && name === 'p')) append('\n');
     if (n === 'pic' || n === 'blip') warnings.add('Images omitted; inspect original slides.', OMITTED);
     if (tag.local === 'hlinkClick' || tag.local === 'hlinkHover') warnings.add('Hyperlink targets are not extracted; their link text is kept.');
 
     if (n === 'oleObj' || n === 'contentPart' || n === 'externalData') fail();
-  }, (text) => {
-    if (!capture) return;
-    value += text;
-    if (value.length > MAX_TEXT) throw new Error(`PPTX paragraph on slide ${slide} exceeds the extraction item limit of ${grouped(MAX_TEXT)} characters.`);
-  }, (tag, stack) => {
+  }, text => { if (capture) append(text); }, (tag, stack) => {
     if (stack.some(notRead)) return;
     if (tag.uri === A && tag.local === 'p') {
       value = value.replace(/\n+$/, '');

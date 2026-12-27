@@ -197,7 +197,15 @@ Neither ever installs Node.js. A release from before #565 still sets itself
 up with Node.js; for one of those, `install.ps1` looks for Node.js for that
 step only, so the same `install.ps1` serves a stable channel that predates
 it. When the runtime pin changes, deploy `install.ps1` with the release that
-pins it. Both run `install.mjs`, a small bootstrap. It accepts only a release whose
+pins it. Both run `install.mjs`, a small bootstrap.
+
+When you change `site/public/install.mjs`, update `$installerSha256` in
+`site/public/install.ps1` in the same commit. Use the SHA-256 of the exact
+LF file that Pages serves. Run `node --test test/site.test.js` to check the
+pair. The elevated installer verifies the protected copy against this pin.
+Publish both files together.
+
+The bootstrap accepts only a release whose
 channel manifest carries a valid Ed25519 signature from the key in
 `src/update/release-key.js` and has not expired, downloads that release's
 source archive (`source/<sha256>.zip`) and refuses it unless its size and
@@ -212,7 +220,7 @@ staged next to the target folder and moved into place at the end, so a
 failure leaves nothing behind. Work networks that filter the web may refuse
 one client and allow another: `install.ps1` downloads `install.mjs` with
 `curl.exe` from System32 (PowerShell's web client only where that fails) and
-runs it only if it starts with `// EDITH installer`, and both the bootstrap
+checks for the `// EDITH installer` marker to detect a filter page. Both the bootstrap
 and the release's installer retry with curl when `fetch` is refused (the large
 dependencies archive continues where a dropped connection stopped). A refusal
 is reported in a few lines, never as the filter's page. On Windows the
@@ -292,6 +300,8 @@ details of the computer it ran on.
   test/desktop-ipc-parity.test.js fails until it has one.
 - After changes to the protocol, tools or their output: `npm run site:record`,
   then `npm run build:site`. Windows only (the scenarios use PowerShell).
+  To exercise the recorder and its privacy checks without replacing the
+  saved demo, run `npm run site:record -- --check` on Windows.
 - New scenario: add it to `site/demo/scenarios.js` and a task button (the
   `.tasks` row above the demo frame) in `site/public/index.html`, then record
   and build.

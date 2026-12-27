@@ -1,5 +1,5 @@
 import { MAX_RESPONSE_CHARS, REASONING_EFFORTS, CLAUDE_REASONING_EFFORTS } from '../constants.js';
-import { runtimeEnvironment, orAborted } from './common.js';
+import { runtimeEnvironment, orAborted, contextOverflow } from './common.js';
 import { warmExecutable } from './executable.js';
 import { requireClaudeCode } from './claude-code.js';
 import { recordDiagnostic } from '../diagnostics.js';
@@ -106,7 +106,17 @@ export async function claudeReply(input, options, dependencies = {}) {
   }
 }
 
-async function claudeAttempt(input, { model, signal, onText, onReasoning, tuning }, dependencies, marked) {
+// During hidden thinking the query can send only stream pings or a running
+// token estimate. Neither belongs in the transcript or the reasoning view.
+const STREAM_ACTIVITY = new Set(['ping', 'message_start', 'message_delta', 'message_stop',
+  'content_block_start', 'content_block_delta', 'content_block_stop']);
+function isReplyActivity(event) {
+  if (event.type === 'stream_event') return STREAM_ACTIVITY.has(event.event?.type);
+  if (event.type === 'system') return event.subtype === 'thinking_tokens' && Number.isFinite(event.estimated_tokens);
+  return event.type === 'assistant' || event.type === 'result';
+}
+
+async function claudeAttempt(input, { model, signal, onText, onReasoning, onActivity, tuning }, dependencies, marked) {
   const effort = claudeEffort(tuning?.reasoningEffort);
   const content = claudeContent(input, marked);
   async function* prompt() { yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '' }; }
@@ -115,6 +125,14 @@ async function claudeAttempt(input, { model, signal, onText, onReasoning, tuning
   try {
     for await (const event of session) {
       signal?.throwIfAborted();
+      if (event.parent_tool_use_id != null) continue;
+      if (isReplyActivity(event)) onActivity?.();
+      // Claude Code can report a truncated reply before the final result.
+      if ((event.type === 'assistant' && event.error === 'max_output_tokens') ||
+          (event.type === 'result' && event.stop_reason === 'max_tokens')) {
+        throw Object.assign(new Error('Claude reached its output limit. The reply is incomplete. Ask for a shorter response.'),
+          { failureKind: 'output_limit' });
+      }
       if (event.type === 'assistant' && event.error) {
         // rate_limit and billing_error mean the plan's usage is used up.
         if (['rate_limit', 'billing_error'].includes(event.error)) {
@@ -131,10 +149,16 @@ async function claudeAttempt(input, { model, signal, onText, onReasoning, tuning
         if (typeof value !== 'string') throw new Error('Invalid Claude stream text.');
         size += value.length;
         if (size > MAX_RESPONSE_CHARS) throw new Error('Claude reply exceeds the size limit.');
-        if (delta.type === 'text_delta') { text += value; onText(value); }
+        if (value && delta.type === 'text_delta') { text += value; onText(value); }
         else if (value) onReasoning(value);
       }
       if (event.type === 'result') {
+        if (event.terminal_reason === 'prompt_too_long' || event.stop_reason === 'model_context_window_exceeded') {
+          throw contextOverflow('Claude Code');
+        }
+        if (event.stop_reason === 'refusal') {
+          throw Object.assign(new Error('Claude declined the request. Nothing executed.'), { failureKind: 'content_filter' });
+        }
         if (event.is_error || event.subtype !== 'success' ||
             (event.stop_reason && !['end_turn', 'stop_sequence'].includes(event.stop_reason))) {
           if (event.is_error && /usage limit|limit reached/i.test(String(event.result ?? ''))) {
@@ -147,7 +171,7 @@ async function claudeAttempt(input, { model, signal, onText, onReasoning, tuning
         }
         if (typeof event.result !== 'string' || event.result.length > MAX_RESPONSE_CHARS) throw new Error('Invalid Claude result.');
         if (text && text !== event.result) throw new Error('Claude final reply differs from its streamed text. Nothing executed.');
-        if (!text) { text = event.result; onText(text); }
+        if (!text && event.result) { text = event.result; onText(text); }
         const usage = event.usage;
         const cached = usage?.cache_read_input_tokens ?? 0;
         const written = usage?.cache_creation_input_tokens ?? 0;

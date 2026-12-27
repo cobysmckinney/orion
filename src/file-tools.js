@@ -1,12 +1,12 @@
 import {
-  readFileSync, readdirSync, existsSync, statSync, lstatSync,
+  readdirSync, existsSync, statSync, lstatSync,
   rmdirSync, mkdirSync, mkdtempSync, renameSync, cpSync, readlinkSync, symlinkSync,
-  chmodSync, linkSync, constants as fsConstants,
+  chmodSync, linkSync, utimesSync, constants as fsConstants,
 } from "node:fs";
 import { copyFile, cp, link, mkdtemp, readdir, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
-import { deleteApprovalChanged, moveSourceRevision } from "./file-change-preview.js";
+import { deleteApprovalChanged, destructiveTarget, moveSourceRevision } from "./file-change-preview.js";
 import { retryBusyFile, retryBusyFileSync } from "./file-destination.js";
 import { finishLinkedMove, moveFileByCopy } from "./file-move.js";
 import { beforeFileChange, rememberFileChange } from "./file-undo.js";
@@ -18,7 +18,7 @@ import {
   resolveAbsPath, describeProtection, describeDestructivePath, isPrivateConfigFile,
   createPrivateFileChecker, holdsConfigDirectory, sameFile, wildcardToRegExp, isOtherConversationResultPath,
 } from "./paths.js";
-import { isProbablyBinaryFile, decodeText } from "./binary.js";
+import { MAX_TEXT_FILE_BYTES, isProbablyBinaryFile, readTextBytes, decodeText, lineCount } from "./binary.js";
 
 // The search worker is killed at DEFAULT_SEARCH_TIMEOUT_MS. Walks stop on
 // their own earlier so they can still return partial results.
@@ -47,7 +47,6 @@ function isSkipped(name, includeSkipped) {
 // time budget. A file named as the search path is deliberate, so it is read
 // up to read_file's limit.
 const MAX_WALKED_FILE_BYTES = 4_000_000;
-const MAX_NAMED_FILE_BYTES = 32_000_000;
 const MAX_LISTED_SKIPPED_FOLDERS = 20;
 
 const counted = (count, noun) => `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
@@ -107,10 +106,18 @@ function globToMatcher(glob) {
   return glob === undefined ? null : globToRegExp(glob);
 }
 
+function checkedSearchRoot(path, isPrivate) {
+  if (isPrivate(path)) throw new Error(describeProtection(path));
+  const stats = statSync(path, { throwIfNoEntry: false });
+  if (!stats) throw new Error("Search path does not exist.");
+  if (!stats.isFile() && !stats.isDirectory()) throw new Error("Search path must be a regular file or directory.");
+  return stats;
+}
+
 // Returns whether the walk was cut short, and what it did not enter: `folders`
 // (paths below root that are skipped by default, the first few by name and
 // the rest as a count) and the number of folders that could not be listed.
-function walk(root, { includeDirectories = false, onFile, onDirectory, deadline, includeSkipped = false }) {
+function walk(root, { includeDirectories = false, onFile, onDirectory, isPrivate, deadline, includeSkipped = false }) {
   const stack = [root];
   let visited = 0;
   const outcome = { truncated: false, folders: [], moreFolders: 0, unreadable: 0 };
@@ -131,9 +138,9 @@ function walk(root, { includeDirectories = false, onFile, onDirectory, deadline,
     }
 
     for (const entry of entries) {
-      if (++visited > 200_000) {
+      if (++visited > 200_000 || Date.now() > deadline) {
         outcome.truncated = true;
-        break;
+        return outcome;
       }
 
       const fullPath = join(directory, entry.name);
@@ -142,6 +149,7 @@ function walk(root, { includeDirectories = false, onFile, onDirectory, deadline,
         // A skipped folder can still be found by its name; it is not entered.
         if (includeDirectories && onDirectory?.(fullPath, entry.name) === false) return outcome;
         if (!isSkipped(entry.name, includeSkipped)) stack.push(fullPath);
+        else if (isPrivate(fullPath)) continue;
         else if (outcome.folders.length < MAX_LISTED_SKIPPED_FOLDERS) outcome.folders.push(relative(root, fullPath));
         else outcome.moreFolders++;
       } else if (entry.isFile()) {
@@ -181,14 +189,11 @@ export function searchFilesTool(args = {}) {
   let rootStats;
   try {
     isPrivate = createPrivateFileChecker();
-    if (isPrivate(rootPath)) return { path: rootPath, error: describeProtection(rootPath) };
-    if (!existsSync(rootPath)) return { path: rootPath, error: "Search path does not exist.", complete: false };
-    rootStats = statSync(rootPath);
-    if (!rootStats.isFile() && !rootStats.isDirectory()) return { path: rootPath, error: "Search path must be a regular file or directory.", complete: false };
+    rootStats = checkedSearchRoot(rootPath, isPrivate);
     regex = compileSearchPattern(pattern, args.case_sensitive === true);
     matcher = globToMatcher(args.glob);
   } catch (err) {
-    return { error: err.message };
+    return { path: rootPath, error: err.message, complete: false };
   }
 
   const matches = [];
@@ -196,44 +201,32 @@ export function searchFilesTool(args = {}) {
   let stopReason = "";
   const left = { largeFiles: 0, binaryFiles: 0, unreadable: 0 };
   const namedFile = rootStats.isFile();
-  if (namedFile) {
-    // The file the model asked about: say why it cannot be searched instead
-    // of answering "no matches" about a file that was never read.
-    if (rootStats.size > MAX_NAMED_FILE_BYTES) {
-      return { pattern: String(pattern ?? ""), path: rootPath, size_bytes: rootStats.size, complete: false,
-        error: `File is larger than the ${MAX_NAMED_FILE_BYTES / 1_000_000} MB search_files limit, so it was not searched. Use run_shell for a targeted search.` };
-    }
-    if (isProbablyBinaryFile(rootPath)) {
-      return { pattern: String(pattern ?? ""), path: rootPath, complete: false,
-        error: "File looks like binary data, so it was not searched. extract_document reads PDF and Office files; use run_shell for other formats." };
-    }
+  if (namedFile && rootStats.size > MAX_TEXT_FILE_BYTES) {
+    return { pattern: String(pattern ?? ""), path: rootPath, size_bytes: rootStats.size, complete: false,
+      error: `File is larger than the ${MAX_TEXT_FILE_BYTES / 1_000_000} MB search_files limit, so it was not searched. Use run_shell for a targeted search.` };
   }
 
   const inspectFile = (fullPath, name) => {
-    if (matches.length >= maxResults) {
-      stopReason = `Stopped at ${maxResults} matches (max_results cap).`;
-      return false;
-    }
     if (matcher && !matcher.test(name)) return undefined;
-    let stats;
-    try { stats = statSync(fullPath); } catch { left.unreadable++; return undefined; }
-    // Private files are left out without a trace: they are not the model's to search.
-    if (isPrivate(fullPath, stats)) return undefined;
-    if (!namedFile) {
-      if (stats.size > MAX_WALKED_FILE_BYTES) { left.largeFiles++; return undefined; }
-      if (isProbablyBinaryFile(fullPath)) { left.binaryFiles++; return undefined; }
-    }
-
-    filesScanned++;
-
     let content;
     try {
-      content = decodeText(readFileSync(fullPath)).text;
-    } catch {
-      filesScanned--;
+      const stats = namedFile ? rootStats : statSync(fullPath);
+      // Private files are left out without a trace.
+      if (!namedFile && isPrivate(fullPath, stats)) return undefined;
+      if (!namedFile && stats.size > MAX_WALKED_FILE_BYTES) { left.largeFiles++; return undefined; }
+      const bytes = readTextBytes(fullPath, stats);
+      if (!bytes) {
+        if (namedFile) throw new Error("File looks like binary data, so it was not searched. extract_document reads PDF and Office files; use run_shell for other formats.");
+        left.binaryFiles++;
+        return undefined;
+      }
+      content = decodeText(bytes).text;
+    } catch (error) {
+      if (namedFile) throw error;
       left.unreadable++;
       return undefined;
     }
+    filesScanned++;
 
     // Walk one line at a time, including the empty line after a final LF.
     let start = 0;
@@ -260,9 +253,9 @@ export function searchFilesTool(args = {}) {
   let walkResult = { truncated: false };
   try {
     if (namedFile) inspectFile(rootPath, basename(rootPath));
-    else walkResult = walk(rootPath, { onFile: inspectFile, deadline, includeSkipped: args.include_skipped === true });
+    else walkResult = walk(rootPath, { onFile: inspectFile, isPrivate, deadline, includeSkipped: args.include_skipped === true });
   } catch (err) {
-    return { pattern, path: rootPath, error: err.message };
+    return { pattern, path: rootPath, error: err.message, complete: false };
   }
 
   const skipped = describeSkipped({ ...walkResult, ...left, unreadable: left.unreadable + (walkResult.unreadable ?? 0) });
@@ -293,13 +286,14 @@ export function findFilesTool(args = {}) {
   // A pattern with no wildcard becomes an exact, case-insensitive name match,
   // so "main.js" does not accidentally become a substring search.
   let matcher;
+  let isPrivate;
+  let rootStats;
   try {
     matcher = globToMatcher(String(args.pattern ?? "").trim());
-    if (!existsSync(rootPath)) return { path: rootPath, error: "Search path does not exist.", complete: false };
-    const rootStats = statSync(rootPath);
-    if (!rootStats.isFile() && !rootStats.isDirectory()) return { path: rootPath, error: "Search path must be a regular file or directory.", complete: false };
+    isPrivate = createPrivateFileChecker();
+    rootStats = checkedSearchRoot(rootPath, isPrivate);
   } catch (err) {
-    return { error: err.message };
+    return { path: rootPath, error: err.message, complete: false };
   }
 
   const found = [];
@@ -307,7 +301,7 @@ export function findFilesTool(args = {}) {
   // entry budget, so names may exist that were never reached.
   let capped = false, cutShort = false;
   const collect = (fullPath, name) => {
-    if (matcher.test(name)) {
+    if (matcher.test(name) && !isPrivate(fullPath)) {
       found.push(fullPath);
       if (found.length >= maxResults) {
         capped = true;
@@ -319,20 +313,21 @@ export function findFilesTool(args = {}) {
 
   let walkResult = {};
   try {
-    if (existsSync(rootPath) && !statSync(rootPath).isDirectory()) {
+    if (rootStats.isFile()) {
       if (matcher.test(basename(rootPath))) found.push(rootPath);
     } else {
       walkResult = walk(rootPath, {
         includeDirectories,
         onFile: collect,
         onDirectory: collect,
+        isPrivate,
         deadline: Date.now() + SEARCH_WORK_BUDGET_MS,
         includeSkipped: args.include_skipped === true,
       });
       cutShort = !capped && walkResult.truncated === true;
     }
   } catch (err) {
-    return { pattern: String(args.pattern ?? ""), path: rootPath, error: err.message };
+    return { pattern: String(args.pattern ?? ""), path: rootPath, error: err.message, complete: false };
   }
 
   const skipped = describeSkipped(walkResult);
@@ -373,7 +368,7 @@ function describeEntry(directory, entry) {
   try {
     const stats = lstatSync(join(directory, entry.name));
     if (described.type === "file") described.size_bytes = stats.size;
-    described.modified = stats.mtime.toISOString().replace(/\.\d+Z$/, "Z");
+    described.modified = stats.mtimeMs;
   } catch {}
   return described;
 }
@@ -421,6 +416,10 @@ export function listFilesTool(args = {}) {
       }
       page = entries.map((entry) => describeEntry(fullPath, entry)).sort(LIST_COMPARATORS[order]).slice(start - 1, start - 1 + maxItems);
     }
+    // Sort on the full timestamp before shortening it for display.
+    for (const entry of page) {
+      if (entry.modified !== undefined) entry.modified = new Date(entry.modified).toISOString().replace(/\.\d+Z$/, "Z");
+    }
     const end = start - 1 + page.length;
     return {
       path: fullPath,
@@ -456,9 +455,8 @@ export function fileInfoTool(args = {}) {
     created: stats.birthtime?.toISOString?.() ?? null,
   };
 
-  if (isProtectedLookup(target)) {
-    info.note = describeProtection(target) || "Orion internal path.";
-  }
+  const protection = describeProtection(target);
+  if (protection) info.note = protection;
 
   if (stats.isDirectory()) {
     try {
@@ -467,30 +465,31 @@ export function fileInfoTool(args = {}) {
     return info;
   }
 
-  if (stats.isFile() && !isPrivateConfigFile(target)) {
-    const binary = isProbablyBinaryFile(target);
-    info.binary = binary;
-    if (!binary && stats.size <= 4_000_000) {
-      try {
-        const content = decodeText(readFileSync(target)).text;
-        info.lines = content.split(/\r?\n/).length;
-        info.characters = content.length;
-        info.crlf = content.includes("\r\n");
-      } catch {}
-    }
+  if (!stats.isFile() || isPrivateConfigFile(target)) return info;
+  if (stats.size > MAX_WALKED_FILE_BYTES) {
+    info.binary = isProbablyBinaryFile(target);
+    return info;
   }
-
+  try {
+    const bytes = readTextBytes(target, stats);
+    info.binary = !bytes;
+    if (bytes) {
+      const content = decodeText(bytes).text;
+      info.lines = lineCount(content);
+      info.characters = content.length;
+      info.crlf = content.includes("\r\n");
+    }
+  } catch { /* Only the metadata is available. */ }
   return info;
 }
 
-function isProtectedLookup(path) {
-  return Boolean(describeProtection(path));
-}
-
-export function deletePathTool(args = {}) {
-  const target = resolveAbsPath(args.path || ".");
+export function deletePathTool(args = {}, { signal } = {}) {
+  let target;
+  try { target = destructiveTarget(args.path || "."); }
+  catch (error) { return { path: resolveAbsPath(args.path || "."), error: error.message, not_executed: true }; }
   const recursive = args.recursive === true;
 
+  if (signal?.aborted) return { path: target, error: "Deletion cancelled. Nothing was deleted.", not_executed: true };
   if (target === resolveAbsPath(".")) {
     return { path: target, error: "Refusing to delete the working directory itself." };
   }
@@ -506,13 +505,12 @@ export function deletePathTool(args = {}) {
     return { path: target, error: "The file or folder changed or could not be checked during approval. Review it again. Nothing was deleted.", not_executed: true };
   }
 
-  if (stats.isDirectory()) {
-
+  if (stats.isDirectory() && !recursive) {
     let entries = [];
     try {
       entries = readdirSync(target);
     } catch {}
-    if (entries.length > 0 && !recursive) {
+    if (entries.length > 0) {
       return {
         path: target,
         error: `Directory is not empty (${entries.length} entries). Pass recursive: true to delete it and its contents.`,
@@ -535,17 +533,20 @@ export function deletePathTool(args = {}) {
   }
 }
 
+const MOVE_CANCELLED = "Move cancelled. Nothing was moved.";
+
 export function movePathTool(args = {}, context = {}) {
   const { signal } = context;
-  const source = resolveAbsPath(args.source || "");
-  const destination = resolveAbsPath(args.destination || "");
-
   if (!args.source || !args.destination) {
     return { error: "move_path needs both source and destination." };
   }
+  const destination = resolveAbsPath(args.destination);
+  let source;
+  try { source = destructiveTarget(args.source); }
+  catch (error) { return { source: resolveAbsPath(args.source), destination, error: error.message, not_executed: true }; }
+  if (signal?.aborted) return { source, destination, error: MOVE_CANCELLED };
   const protection = describeDestructivePath(source) || describeDestructivePath(destination);
   if (protection) return { source, destination, error: protection };
-  if (signal?.aborted) return { source, destination, error: "Move cancelled. Nothing was moved." };
 
   try {
     // lstat: a link whose target is gone is still an entry, to move or to find in the way.
@@ -556,7 +557,7 @@ export function movePathTool(args = {}, context = {}) {
       return { source, destination, error: `Destination already exists: ${destination}. Orion never overwrites on move.` };
     }
     const change = signal && beforeFileChange(context, source);
-    if (signal?.aborted) return { source, destination, error: "Move cancelled. Nothing was moved." };
+    if (signal?.aborted) return { source, destination, error: MOVE_CANCELLED };
     if (!existing && entry.isFile()) {
       try { linkSync(source, destination); }
       catch (err) {
@@ -564,7 +565,11 @@ export function movePathTool(args = {}, context = {}) {
         // FAT volumes and some shares cannot create hard links. The copy
         // path also creates the file exclusively, even on the same drive.
         if (!["EXDEV", "ENOTSUP", "ENOSYS", "EISDIR", "EPERM", "UNKNOWN"].includes(err.code)) throw err;
-        return moveFileByCopy(source, destination, entry, err.code === "EXDEV");
+        const stagedCopy = signal && (async () => {
+          await copySingleFile(source, destination, signal, MOVE_CANCELLED);
+          if (signal.aborted) throw new Error(`Copied to ${destination}. Move cancelled. The source was not removed.`);
+        });
+        return moveFileByCopy(source, destination, entry, err.code === "EXDEV", stagedCopy);
       }
       finishLinkedMove(source, destination, entry);
     } else {
@@ -599,8 +604,7 @@ function isCaseOnlyRename(source, destination) {
 // the requested folder and write into it. Never merge into that folder or
 // remove it while cleaning up a cancelled or failed copy.
 const copyPrefix = (destination) => join(dirname(destination), ".copy-");
-function publishFolder(staging, destination, mode) {
-  if (process.platform !== "win32") chmodSync(staging, mode & 0o777);
+function publishFolder(staging, destination) {
   if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error(`Destination already exists: ${destination}.`);
   renameSync(staging, destination);
 }
@@ -611,9 +615,39 @@ function publishFolder(staging, destination, mode) {
 // otherwise point a relative link into the source, which is then deleted.
 const COPY_TREE_OPTIONS = Object.freeze({ recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
 const COPY_CLEANUP = { maxRetries: 4, retryDelay: 50 };
+const PRIVATE_SOURCE = "Orion private configuration is not exposed to the model.";
 
-function finishMove(source, destination, unchanged) {
-  if (!unchanged) {
+// A move that copies a hard link also creates an independent, readable
+// file. Apply the same per-entry checks as a folder copy.
+function checkCopyEntry(isPrivate, signal) {
+  return entry => {
+    signal?.throwIfAborted();
+    if (isPrivate(entry)) throw new Error(`${PRIVATE_SOURCE} The folder contains ${entry}.`);
+    return true;
+  };
+}
+
+// Only the staging root exists, never an entry passed to cp. Some Node
+// releases apply errorOnExist to the top-level folder too.
+async function copyEntries(source, staging, options) {
+  for (const name of await readdir(source)) await cp(join(source, name), join(staging, name), options);
+}
+
+function publishedRevision(path) {
+  return moveSourceRevision(path, { renamedRoot: true });
+}
+
+function stillMatches(path, expected, read) {
+  try { return read(path) === expected; } catch { return false; }
+}
+
+function finishMove(source, destination, before, destinationMatches) {
+  // Publication itself can race an editor save or a change at the
+  // destination. Once published, never retry or clean up either name.
+  if (!destinationMatches) {
+    return { source, destination, error: "The destination changed or could not be checked during the move. The source was not removed. Check both locations before retrying." };
+  }
+  if (!stillMatches(source, before, moveSourceRevision)) {
     return { source, destination, error: `Copied to ${destination}, but the source changed or could not be checked during the copy. The source was not removed. Check both locations before retrying.` };
   }
   try { removeTreeSync(source); }
@@ -635,86 +669,75 @@ function copyThenRemove(source, destination, signal) {
   try {
     const stats = lstatSync(source);
     if (stats.isSymbolicLink()) {
-      symlinkSync(readlinkSync(source), destination);
-    } else if (stats.isDirectory()) {
-      staging = mkdtempSync(copyPrefix(destination));
-      // Some Node releases apply errorOnExist to the top-level folder
-      // too. Only the staging root exists, never an entry passed to cp.
-      const options = { ...COPY_TREE_OPTIONS, preserveTimestamps: true };
-      for (const name of readdirSync(source)) cpSync(join(source, name), join(staging, name), options);
-    } else {
-      throw new Error("Only files, folders and links can be moved across volumes.");
+      const text = readlinkSync(source);
+      symlinkSync(text, destination);
+      return finishMove(source, destination, before, stillMatches(destination, text, readlinkSync));
     }
-    // The source can change while copying or waiting on a lock. Check
-    // again before each rename. Never retry the source removal itself.
-    const publish = () => {
-      let unchanged = false;
-      try { unchanged = moveSourceRevision(source) === before; } catch { /* keep both copies */ }
-      if (staging) publishFolder(staging, destination, stats.mode);
-      // Finish in the same turn as the check, without an await between
-      // publication and removal. Removal failures are returned as results.
-      return finishMove(source, destination, unchanged);
+    if (!stats.isDirectory()) throw new Error("Only files, folders and links can be moved across volumes.");
+    staging = mkdtempSync(copyPrefix(destination));
+    const options = { ...COPY_TREE_OPTIONS, preserveTimestamps: true, filter: checkCopyEntry(createPrivateFileChecker(), signal) };
+    const ready = () => {
+      signal?.throwIfAborted();
+      if (process.platform !== "win32") chmodSync(staging, stats.mode & 0o777);
+      utimesSync(staging, stats.atime, stats.mtime);
+      const published = publishedRevision(staging);
+      const publish = () => {
+        publishFolder(staging, destination);
+        return finishMove(source, destination, before, stillMatches(destination, published, publishedRevision));
+      };
+      return signal ? retryBusyFile(publish, signal) : retryBusyFileSync(publish);
     };
-    if (!staging) return publish();
-    if (signal) return retryBusyFile(publish, signal).catch(failed);
-    return retryBusyFileSync(publish);
+    if (signal) return copyEntries(source, staging, options).then(ready).catch(failed);
+    for (const name of readdirSync(source)) cpSync(join(source, name), join(staging, name), options);
+    return ready();
   } catch (err) { return failed(err); }
 }
 
 // --- Copying -------------------------------------------------------------------
 
-const PRIVATE_SOURCE = "Orion private configuration is not exposed to the model.";
 const COPY_CANCELLED = "Copy cancelled. Nothing was copied.";
 
 // copyFile cannot be interrupted. If the request can be stopped, copy to a
 // separate name first. Unlinking the public path after cancellation could
 // delete a replacement that another program has already put there.
-async function copySingleFile(source, destination, signal) {
+async function copySingleFile(source, destination, signal, cancelled = COPY_CANCELLED) {
   if (!signal) return copyFile(source, destination, fsConstants.COPYFILE_EXCL);
   const staging = `${copyPrefix(destination)}${randomUUID()}.tmp`;
   await copyFile(source, staging, fsConstants.COPYFILE_EXCL);
-  let published = false;
+  let failure;
   try {
-    if (signal.aborted) throw new Error(COPY_CANCELLED);
+    if (signal.aborted) throw new Error(cancelled);
     try { await link(staging, destination); }
     catch (error) {
       if (error.code === "EEXIST") throw error;
       // Some drives have no hard links. The exclusive copy still refuses
       // any intervening file. Once publishing starts, keep the result.
-      if (signal.aborted) throw new Error(COPY_CANCELLED);
+      if (signal.aborted) throw new Error(cancelled);
       await copyFile(staging, destination, fsConstants.COPYFILE_EXCL);
     }
-    published = true;
-  } finally {
-    try { await unlink(staging); }
-    catch (error) {
-      if (error.code !== "ENOENT") {
-        const status = published ? "The file was copied." : "The copy did not finish.";
-        throw new Error(`${status} A temporary copy may remain at ${staging}.`);
-      }
+  } catch (error) { failure = error; }
+  try { await unlink(staging); }
+  catch (error) {
+    if (error.code !== "ENOENT") {
+      const status = failure ? failure.message : "The file was copied.";
+      throw new Error(`${status} A temporary copy may remain at ${staging}.`, { cause: failure ?? error });
     }
   }
+  if (failure) throw failure;
 }
 
 // A folder is copied entry by entry without blocking other chats. Each entry
 // is checked first: a private file anywhere in the tree (also one reached by a
 // link) stops the copy, and so does stopping the request.
-async function copyTree(source, destination, { isPrivate, signal }) {
+async function copyTree(source, destination, { isPrivate, signal, mode }) {
   const staging = await mkdtemp(copyPrefix(destination));
-  const options = {
-    // A relative link in the copy stays relative, not pointing back into the source tree.
-    ...COPY_TREE_OPTIONS,
-    filter: (entry) => {
-      if (signal?.aborted) throw new Error("Copy cancelled.");
-      if (isPrivate(entry)) throw new Error(`${PRIVATE_SOURCE} The folder contains ${entry}.`);
-      return true;
-    },
-  };
+  const options = { ...COPY_TREE_OPTIONS, filter: checkCopyEntry(isPrivate, signal) };
   try {
-    for (const name of await readdir(source)) await cp(join(source, name), join(staging, name), options);
+    await copyEntries(source, staging, options);
     // The filter never runs for an empty folder or after the last entry.
     if (signal?.aborted) throw new Error("Copy cancelled.");
-    await retryBusyFile(() => publishFolder(staging, destination, 0o777 & ~process.umask()), signal);
+    if (process.platform !== "win32") chmodSync(staging, mode & 0o777 & ~process.umask());
+    await retryBusyFile(() => publishFolder(staging, destination), signal);
   } catch (err) {
     const reason = signal?.aborted ? "Copy cancelled." : err.message;
     try { await removeTree(staging, COPY_CLEANUP); }
@@ -742,23 +765,25 @@ export async function copyPathTool(args = {}, context = {}) {
       return { source, destination, error: `Destination already exists: ${destination}. Orion never overwrites on copy.` };
     }
     const stats = statSync(source);
-    if (!stats.isDirectory()) {
+    if (stats.isFile()) {
       await copySingleFile(source, destination, context.signal);
       return { source, destination, action: "copied", type: "file", size_bytes: stats.size };
     }
+    if (!stats.isDirectory()) return { source, destination, error: "Only regular files and folders can be copied." };
     if (holdsConfigDirectory(source)) {
       return { source, destination, error: "This folder contains Orion's own directory, which holds private configuration. Copy a narrower folder." };
     }
-    await copyTree(source, destination, { isPrivate, signal: context.signal });
+    await copyTree(source, destination, { isPrivate, signal: context.signal, mode: stats.mode });
     return { source, destination, action: "copied", type: "dir" };
   } catch (err) {
     return { source, destination, error: err.message };
   }
 }
 
-export function makeDirectoryTool(args = {}) {
+export function makeDirectoryTool(args = {}, { signal } = {}) {
   const target = resolveAbsPath(args.path || "");
   if (!args.path) return { error: "make_directory needs a path." };
+  if (signal?.aborted) return { path: target, error: "Folder creation cancelled.", not_executed: true };
   const protection = describeProtection(target);
   if (protection) return { path: target, error: protection };
   try {

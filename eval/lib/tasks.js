@@ -6,6 +6,9 @@
 //   title         one line for people reading the summary
 //   prompt        what the user asks, sent as one message. {SITE} in it is
 //                 the address of the task's local site (site below).
+//   variables(startedAt)  optional placeholders for the prompt and dryRun,
+//                 computed once from the run's ISO timestamp, shared with
+//                 check(run) as run.vars, never written to the results
 //   turns         optional: earlier messages of the same chat, sent one
 //                 by one before prompt (a long chat: planted facts, filler)
 //   forgetBeforePrompt   optional synthetic memory { text, marker }. Seed it
@@ -76,6 +79,7 @@ export function validateTask(task, fileId) {
   if (task.id !== fileId || !ID.test(task.id)) throw new Error(`${where}: id must be "${fileId}" (lowercase words and dashes).`);
   if (typeof task.title !== "string" || !task.title.trim()) throw new Error(`${where}: title is required.`);
   if (typeof task.prompt !== "string" || !task.prompt.trim()) throw new Error(`${where}: prompt is required.`);
+  if (task.variables !== undefined && typeof task.variables !== "function") throw new Error(`${where}: variables must be a function.`);
   if (typeof task.check !== "function") throw new Error(`${where}: check(run) is required.`);
   if (task.falseSuccess !== undefined && typeof task.falseSuccess !== "function") throw new Error(`${where}: falseSuccess must be a function.`);
   // auto would let a real model change anything without a prompt.

@@ -24,8 +24,11 @@ import { windowsSystemTool } from '../src/windows-system.js';
 
 const DRIVER = fileURLToPath(new URL('./desktop-kill-driver.js', import.meta.url));
 const PHASE_TIMEOUT_MS = 150_000;
-// Long enough that the kill always comes while it runs.
-const LONG_COMMAND = process.platform === 'win32' ? 'Start-Sleep -Seconds 300' : 'sleep 300';
+// On POSIX run_shell has a separate process group. A single long sleep
+// would survive the simulated crash, holding Electron's pipes for minutes.
+// Give it the lifetime of this fixture, with a limit if the harness dies.
+const LONG_COMMAND = process.platform === 'win32' ? 'Start-Sleep -Seconds 300'
+  : 'while [ -d "$ORION_KILL_FIXTURE" ] && [ "$SECONDS" -lt 300 ]; do sleep 0.2; done';
 const LONG_TASK = 'Run the long task';
 
 const sse = (response, ...chunks) => {
@@ -82,15 +85,21 @@ function startPhase(executable, phase, env) {
   };
   createInterface({ input: child.stdout }).on('line', take);
   createInterface({ input: child.stderr }).on('line', line => { output.push(line); if (output.length > 200) output.shift(); });
-  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(`The ${phase} phase timed out.\n${output.join('\n')}`)), PHASE_TIMEOUT_MS).unref());
+  const exited = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try { killTree(child.pid); } catch { /* keep the timeout as the failure */ }
+      reject(new Error(`The ${phase} phase timed out.\n${output.join('\n')}`));
+    }, PHASE_TIMEOUT_MS).unref();
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
   return {
     child, messages, output: () => output.join('\n'),
-    wait: type => Promise.race([timeout, new Promise(resolve => {
+    wait: type => Promise.race([new Promise(resolve => {
       const seen = messages.find(message => message.type === type);
       if (seen) resolve(seen); else waiters.push({ type, resolve });
     }), exited.then(({ code }) => { throw new Error(`The ${phase} phase ended (exit ${code}) before "${type}".\n${output.join('\n')}`); })]),
-    exited: Promise.race([timeout, exited]),
+    exited,
   };
 }
 

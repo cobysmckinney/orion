@@ -89,7 +89,7 @@ export function usePromptFocus(promptId, cardRef, buttonRef, affirmative = true)
   useEffect(() => {
     const target = promptFocus({ active: document.activeElement, lastKeyAt: lastTypedAt(), affirmative });
     if (target === "card") cardRef.current?.focus();
-    else if (target === "button") buttonRef.current?.focus();
+    else if (target === "button" && document.activeElement !== cardRef.current) buttonRef.current?.focus();
     setArmed(false);
     const timer = setTimeout(() => setArmed(true), ARM_DELAY_MS);
     return () => clearTimeout(timer);

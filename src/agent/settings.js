@@ -188,8 +188,12 @@ export function installSettings(ctx) {
     return url;
   }
 
-  function updateConfigValue(key, value) {
+  function updateConfigValue(key, value, apiUrl) {
     assertNoOtherWork();
+    if (key === "API_KEY") {
+      if (!apiUrl) throw new Error("Set the API endpoint before changing its key.");
+      if (!sameEndpoint(apiUrl, process.env.API_URL)) throw new Error("The active address changed. Enter the key for the new address.");
+    }
     if (process.env.API_DIALECT === "envision") {
       if (key === "API_KEY") checkEnvisionToken(value);
       if (key === "TOOL_MODE" && normalizeToolMode(value) !== "bridge") throw new Error("Envision uses the text bridge.");
@@ -202,7 +206,7 @@ export function installSettings(ctx) {
         ? normalizeToolMode(value)
         : key === "MODEL" ? normalizeModelId(value, process.env.API_DIALECT) : normalizeConfigValue(key, value);
 
-    saveConfig({ [key]: normalized });
+    const saved = saveConfig({ [key]: normalized }, key === "API_KEY" ? { forApiUrl: apiUrl } : undefined);
     process.env[key] = normalized;
 
     if (key === "TOOL_MODE") {
@@ -210,7 +214,8 @@ export function installSettings(ctx) {
     }
 
     publishMeta();
-    ui.activity(`${key} updated in ${CONFIG_PATH}`);
+    ui.activity(saved ? `${key} updated in ${CONFIG_PATH}`
+      : "API key updated for this session. Saved settings are unchanged.");
     settingsChanged();
     return normalized;
   }

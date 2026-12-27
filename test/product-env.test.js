@@ -93,7 +93,7 @@ test("CLAUDE_PATH is read under either name", () => {
   for (const { env, expect } of spellings("CLAUDE_PATH", "C:\\new\\claude.exe", "C:\\old\\claude.exe")) assert.equal(claudeCodeStatus({ platform: "win32", env, home: "C:\\none", exists: () => true }).path, expect);
 });
 
-test("CODEX_PATH is read under either name", async (t) => {
+test("CODEX_PATH is read under either name", async () => {
   const { createCodexClient } = await import("../src/model-runtimes/codex.js");
   for (const { env, expect } of spellings("CODEX_PATH", "C:\\new\\codex.exe", "C:\\old\\codex.exe")) {
     const saved = Object.fromEntries(envNames("CODEX_PATH").map(name => [name, process.env[name]]));
@@ -141,12 +141,18 @@ test("SHORTCUT_DIRS chooses the uninstaller's shortcut folders under either name
 
 test("BROWSER_CHANNEL: a scheduled run takes the desktop's browser when either name offers it", async () => {
   const sent = [];
-  const channel = { connected: true, on() {}, off() {}, send: (message) => sent.push(message.operation) };
+  const channel = { connected: true, on() {}, off() {}, send: (message) => sent.push(message) };
   assert.deepEqual(await createRunBrowserHost({ channel, env: {} }).run("tabs", {}), { error: NO_DESKTOP, not_executed: true });
   assert.deepEqual(await createRunBrowserHost({ channel, env: { WINGMAN_BROWSER_CHANNEL: "0", EDITH_BROWSER_CHANNEL: "1" } }).run("tabs", {}),
     { error: NO_DESKTOP, not_executed: true }, "WINGMAN_ wins");
   for (const { env } of spellings("BROWSER_CHANNEL", "1", "1")) await createRunBrowserHost({ channel, env, limitMs: 1 }).run("tabs", {});
-  assert.deepEqual(sent, Array(5).fill("tabs"));
+  assert.equal(sent.length, 10);
+  for (let index = 0; index < sent.length; index += 2) {
+    const call = sent[index];
+    assert.equal(call.type, "edith-browser-call");
+    assert.equal(call.operation, "tabs");
+    assert.deepEqual(sent[index + 1], { type: "edith-browser-cancel", id: call.id });
+  }
 });
 
 test("the launch time is read from the new name or the one a release before 27.1 sets", () => {

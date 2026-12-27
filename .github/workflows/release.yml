@@ -70,7 +70,7 @@ permissions:
   contents: read
 
 # One release build at a time; the jobs that publish also take the shared
-# "release" group (with release-manage.yml and pages.yml).
+# "release" group (with release-manage.yml, release-assets.yml and pages.yml).
 concurrency:
   group: release-build
   cancel-in-progress: false
@@ -148,12 +148,12 @@ jobs:
         run: |
           SHA=$(git rev-parse HEAD)
           if [ "$CHANNEL" = stable ]; then
-            VERSION=$(node scripts/release-build.js --print-version --channel stable --state state $FIX)
+            VERSION=$(node scripts/release-build.js --print-version --channel stable --state state ${FIX:+"$FIX"})
             EVENT=push REF_NAME="v$VERSION" STATE_DIR=state SHA="$SHA" node scripts/release-plan.js
           else
             [ -z "$FIX" ] || { echo "::error::fix is for stable only."; exit 1; }
             VERSION=$(node scripts/release-build.js --print-version --channel beta --state state)
-            EVENT=schedule STATE_DIR=state SHA="$SHA" node scripts/release-plan.js
+            EVENT="$GITHUB_EVENT_NAME" STATE_DIR=state SHA="$SHA" node scripts/release-plan.js
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -439,7 +439,8 @@ jobs:
       - name: Install from the candidate, as the website's installer does
         run: |
           node scripts/release-candidate.js serve --release release/build/release --deps release/build/deps --base-file "$RUNNER_TEMP/base" > "$RUNNER_TEMP/serve.log" 2>&1 &
-          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/base" ] && break; sleep 1; done
+          for _ in {1..30}; do [ -s "$RUNNER_TEMP/base" ] && break; sleep 1; done
+          [ -s "$RUNNER_TEMP/base" ] || { echo "::error::The candidate server did not start within 30 seconds."; exit 1; }
           node site/public/install.mjs --dir "$RUNNER_TEMP/candidate" --channel "$CHANNEL" --base "$(cat "$RUNNER_TEMP/base")"
           node scripts/verify-install.js --dir "$RUNNER_TEMP/candidate" --commit "$SHA"
 
@@ -477,7 +478,8 @@ jobs:
       - name: Serve the candidate
         run: |
           node scripts/release-candidate.js serve --release release/build/release --deps release/build/deps --base-file "$RUNNER_TEMP/base" > "$RUNNER_TEMP/serve.log" 2>&1 &
-          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/base" ] && break; sleep 1; done
+          for _ in {1..30}; do [ -s "$RUNNER_TEMP/base" ] && break; sleep 1; done
+          [ -s "$RUNNER_TEMP/base" ] || { echo "::error::The candidate server did not start within 30 seconds."; exit 1; }
           echo "BASE=$(cat "$RUNNER_TEMP/base")" >> "$GITHUB_ENV"
       - name: Install from the candidate, as the website's installer does
         run: node site/public/install.mjs --dir "$RUNNER_TEMP/candidate" --channel "$CHANNEL" --base "$BASE"
@@ -562,6 +564,7 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+      queue: max
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -596,7 +599,8 @@ jobs:
           git config user.name "orion-release"
           git config user.email "wingman-release@users.noreply.github.com"
           git add -A
-          git commit -m "Publish $TAG to $CHANNEL"
+          # A re-run finds nothing to commit when the last attempt's push arrived.
+          git diff --cached --quiet || git commit -m "Publish $TAG to $CHANNEL"
           git push origin HEAD:release-state
 
   deploy-site:
@@ -634,7 +638,7 @@ jobs:
       # Pages' CDN keeps a page for about 10 minutes.
       - name: Wait until the website names the release
         run: |
-          for i in $(seq 1 30); do
+          for _ in {1..30}; do
             named=$(curl -fsS "https://agent.ascii.computer/releases/$CHANNEL.json" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(JSON.parse(s).manifest).commit)}catch{console.log('')}})" || true)
             case "$SHA" in "$named"*) [ -n "$named" ] && { echo "releases/$CHANNEL.json names $named"; exit 0; } ;; esac
             sleep 30

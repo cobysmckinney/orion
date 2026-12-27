@@ -65,3 +65,19 @@ test("PowerShell stderr keeps a native program's text that comes before the CLIX
   assert.equal(cleaned, "native-err\r\nps-err");
   assert.equal(cleanStderr("plain text"), "plain text");
 });
+
+test("PowerShell stderr keeps text written around the envelope and shows every message stream", () => {
+  const document = '<Objs Version="1.1.0.1"><Obj S="progress" RefId="0"><MS /></Obj><S S="warning">careful</S><S S="Error">ps-err_x000D__x000A_</S></Objs>';
+  assert.equal(cleanStderr(`#< CLIXML\r\nnative\r\n${document}`), "native\r\nWARNING: careful\nps-err");
+  assert.equal(cleanStderr(`#< CLIXML\r\n${document}after`), "WARNING: careful\nps-err\nafter");
+  assert.equal(cleanStderr('#< CLIXML\r\n<Objs><S S="Error">tab_x0009_ literal _x005F_x000A_ &amp;lt;</S></Objs>'), "tab\t literal _x000A_ &lt;");
+  // The shortened middle can hold the document's start.
+  assert.equal(cleanStderr('#< CLIXML\r\nnative … omitted … <S S="Error">late</S></Objs>'), "native … omitted … late");
+});
+
+test("a warning does not hide the error or a native program's stderr", { skip: !windows, timeout: 60_000 }, async () => {
+  const result = await runShellTool({ command: "Write-Warning 'careful'; cmd /c 'echo native 1>&2'; throw 'boom'" });
+  assert.equal(result.exit_code, 1);
+  for (const text of ["careful", "native", "boom"]) assert.ok(result.stderr.includes(text), result.stderr);
+  assert.doesNotMatch(result.stderr, /CLIXML|<Objs|<S /);
+});

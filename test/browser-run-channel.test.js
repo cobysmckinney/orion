@@ -88,9 +88,47 @@ test("a run's stop cancels its call at the desktop; a lost desktop leaves the ou
   // empty before the limit fires; hold it open for the wait.
   const keepAlive = setTimeout(() => {}, 10_000);
   try {
-    const slow = createRunBrowserHost({ channel: runProcess(), env: offered, limitMs: 20 });
+    const delayed = runProcess();
+    const slow = createRunBrowserHost({ channel: delayed, env: offered, limitMs: 20 });
     assert.equal((await slow.run("tabs", {})).outcome_unknown, true, "a desktop that never answers does not hold the run forever");
+    assert.deepEqual(delayed.sent.at(-1), { type: "edith-browser-cancel", id: 1 }, "a timed-out operation does not stay queued at the desktop");
+    assert.equal(delayed.listenerCount("message"), 0);
   } finally { clearTimeout(keepAlive); }
+});
+
+test("an asynchronous IPC write failure ends the call with an uncertain outcome", async () => {
+  const channel = runProcess();
+  let report;
+  channel.send = (_message, callback) => { report = callback; };
+  const pending = createRunBrowserHost({ channel, env: offered }).run("press", { tab: "t1", key: "Enter" });
+  assert.equal(typeof report, "function", "an IPC error should be handled by the sender");
+  report(new Error("channel closed"));
+  const result = await pending;
+  assert.equal(result.outcome_unknown, true);
+  assert.equal(channel.listenerCount("message"), 0);
+});
+
+test("disconnecting a run cancels pending browser work and releases its tabs even before exit", async () => {
+  const child = childProcess();
+  const pending = Promise.withResolvers(), ended = [];
+  let signal;
+  const browser = {
+    run(_operation, _args, context) { signal = context.signal; return pending.promise; },
+    endRun: run => ended.push(run),
+  };
+  serveRunBrowser(child, { browser: () => browser, runId: "disconnected" });
+  child.emit("message", { type: "edith-browser-call", id: 1, operation: "tabs", args: {} });
+  child.connected = false;
+  child.emit("disconnect");
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(ended, ["disconnected"]);
+  assert.equal(child.listenerCount("message"), 0);
+  assert.equal(child.listenerCount("exit"), 0);
+  pending.resolve({ ok: true });
+  await tick();
+  child.emit("exit", 0);
+  assert.deepEqual(ended, ["disconnected"]);
+  assert.deepEqual(child.sent, []);
 });
 
 test("the desktop checks a run's calls again and runs them as that run, unattended", async () => {

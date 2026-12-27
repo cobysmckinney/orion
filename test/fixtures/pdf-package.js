@@ -19,7 +19,7 @@ export function pdfFixture({ pages = ['First page', 'Second page'], imageOnly = 
   }
   const font = add(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica${mapping} >>`);
   const pageIds = [];
-  for (const [index, text] of pages.entries()) {
+  for (const text of pages) {
     const onlyImage = imageOnly || text === null;
     let image = null;
     if (onlyImage) {

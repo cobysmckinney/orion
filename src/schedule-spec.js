@@ -104,23 +104,28 @@ export function sameSchedule(spec, other) {
   try { return scheduleMeaning(parseSchedule(spec)) === scheduleMeaning(parseSchedule(other)); } catch { return false; }
 }
 
-function cronDayMatches(schedule, date) {
-  const dom = schedule.dayOfMonth.values.has(date.getDate());
-  const dow = schedule.dayOfWeek.values.has(date.getDay());
+function cronDayMatches(schedule, day, weekday) {
+  const dom = schedule.dayOfMonth.values.has(day);
+  const dow = schedule.dayOfWeek.values.has(weekday);
   // Standard cron: when both day fields are restricted, either may match.
   if (!schedule.dayOfMonth.any && !schedule.dayOfWeek.any) return dom || dow;
   return (schedule.dayOfMonth.any || dom) && (schedule.dayOfWeek.any || dow);
 }
 
-const wallMinutes = (date) => date.getHours() * 60 + date.getMinutes();
-
 // True when a scheduled minute fell into a DST gap (a nonexistent local time)
 // immediately before `date`. Such a slot fires at the first valid minute after.
 function skippedSlotBefore(schedule, date) {
   const previous = new Date(date.getTime() - 60_000);
-  const first = previous.getDate() === date.getDate() ? wallMinutes(previous) + 1 : 0;
-  for (let minute = first; minute < wallMinutes(date); minute++) {
-    if (schedule.hour.values.has(Math.floor(minute / 60)) && schedule.minute.values.has(minute % 60)) return true;
+  const offset = date.getTimezoneOffset();
+  const gap = previous.getTimezoneOffset() - offset;
+  if (gap <= 0) return false;
+  // Read the missing wall times as UTC fields so Date cannot normalize
+  // them away. The gap can belong to the day before this one (Nuuk).
+  const end = date.getTime() - offset * 60_000;
+  for (let at = end - gap * 60_000; at < end; at += 60_000) {
+    const wall = new Date(at);
+    if (schedule.month.values.has(wall.getUTCMonth() + 1) && cronDayMatches(schedule, wall.getUTCDate(), wall.getUTCDay()) &&
+        schedule.hour.values.has(wall.getUTCHours()) && schedule.minute.values.has(wall.getUTCMinutes())) return true;
   }
   return false;
 }
@@ -166,21 +171,29 @@ function nextCron(schedule, after) {
   const everyHour = schedule.hour.any;
   const date = everyHour ? new Date(Math.floor(after / 60_000) * 60_000 + 60_000) : new Date(after);
   if (!everyHour) { date.setSeconds(0, 0); date.setMinutes(date.getMinutes() + 1); }
-  const limit = after + 4 * 366 * 86_400_000;
+  // February 29 can be eight years away across a non-leap century.
+  const limit = after + 8 * 366 * 86_400_000;
   // Setting local fields during the hour a clock change repeats picks its
   // first pass, which can lie before `after`. A slot is never in the past.
   const laterThan = (found) => (found > after ? found : nextCron(schedule, after + 60_000));
   while (date.getTime() < limit) {
-    if (!schedule.month.values.has(date.getMonth() + 1)) {
-      date.setMonth(date.getMonth() + 1, 1); date.setHours(0, 0, 0, 0); continue;
-    }
-    if (!cronDayMatches(schedule, date)) {
-      date.setDate(date.getDate() + 1); date.setHours(0, 0, 0, 0); continue;
-    }
     // A wildcard hour counts real minutes, so a gap holds no slot of its own.
     if (!everyHour && skippedSlotBefore(schedule, date)) return laterThan(date.getTime());
+    if (!schedule.month.values.has(date.getMonth() + 1)) {
+      date.setTime(new Date(date.getFullYear(), date.getMonth() + 1, 1).getTime()); continue;
+    }
+    if (!cronDayMatches(schedule, date.getDate(), date.getDay())) {
+      // Move to midnight in one step. Tomorrow might lack today's hour.
+      date.setHours(24, 0, 0, 0); continue;
+    }
     if (!schedule.hour.values.has(date.getHours())) {
-      date.setHours(date.getHours() + 1, 0, 0, 0); continue;
+      const start = date.getTime();
+      const hour = date.getHours() + 1;
+      date.setHours(hour, 0, 0, 0);
+      // An hour boundary inside a gap can normalize past its end, e.g.
+      // 03:00 to 04:00 in Chatham, where the clock resumes at 03:45.
+      if (date.getHours() !== hour % 24 || date.getMinutes() !== 0) date.setTime(start + 60_000);
+      continue;
     }
     if (!schedule.minute.values.has(date.getMinutes())) {
       if (everyHour) date.setTime(date.getTime() + 60_000);

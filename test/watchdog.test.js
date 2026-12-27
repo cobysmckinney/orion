@@ -27,6 +27,17 @@ const packOf = name => {
 // its name. These are what a real call would carry.
 const SECRET_ARGUMENT = 'Remove-Item C:\\Users\\someone\\secret-plans.docx';
 
+test('a repeated stop from an old watchdog leaves its replacement running', () => {
+  const first = startWatchdog({ phase: 'scheduler' });
+  first.stop();
+  const replacement = startWatchdog({ phase: 'scheduler' });
+  try {
+    first.stop();
+    assert.equal(stallSummary().watched, true);
+    assert.equal(startWatchdog({ phase: 'scheduler' }), replacement);
+  } finally { replacement.stop(); }
+});
+
 // A slow or busy machine can also run the timer late on its own, a real
 // stall of its own: the tests find the stalls they caused and count at least.
 test('a 1.5 s block records a main_stall with the running tool; a 6 s block also saves a debug pack', async () => {

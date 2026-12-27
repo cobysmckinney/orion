@@ -438,7 +438,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       onStop={() => actions.stop(chat.id)} onCloseAdmin={() => actions.closeAdmin(chat.id)} onError={report} />
     </ErrorBoundary>
     {deleting && <DeleteChatPrompt title={title} onCancel={() => setDeleting(false)} onDelete={() => { setDeleting(false); actions.deleteChat(chat.id); }} />}
-    <div className={empty ? 'chat-body landing' : 'chat-body'}>
+    <div className={empty ? 'chat-body landing' : 'chat-body'} data-prompt={chat.prompt ? 'open' : undefined} data-side={chat.side ? 'open' : undefined}>
     <div id="conversation" ref={conversation} onScroll={onScroll} tabIndex={-1} aria-label="Messages">
       <div className="conversation-inner">
         {bot?.folderUnavailable && <div className="background-banner hstack" role="alert">

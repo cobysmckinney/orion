@@ -137,6 +137,7 @@ const secretName = (key) => `config:${key}`;
 // API_KEY belongs to the address it was saved for; the search key's owner is
 // recorded separately (SEARCH_KEY_PROVIDER, src/search-key.js).
 const secretBinding = (key, config) => (key === "API_KEY" ? String(config.API_URL ?? "") : null);
+const ADDRESS_CHANGED = "The configured address changed. Enter the API key for the selected service.";
 
 // The saved configuration with its keys: a key found in the file is moved to
 // the protected store on this first read, and a key held only there is read
@@ -194,30 +195,39 @@ function configLineKey(line) {
 // The file is read and replaced under its lock, so two Orion processes
 // saving settings at once both keep their change; it is replaced atomically
 // (a same-directory temporary file, flushed, then renamed) and always ends up
-// owner-only (0600).
-export function saveConfig(config) {
-  configStore.update(configChange(config));
+// owner-only (0600). Pass forApiUrl when entering a key for an existing
+// address, or setupFrom when replacing the connection shown at setup.
+// Returns false without saving when the condition no longer holds.
+export function saveConfig(config, options) {
+  return configStore.update(configChange(config, options)) !== undefined;
 }
 
 // saveConfig for the desktop's main process (Settings): waiting for another
-// process's lock on the file never holds up the window (updateAsync). The
-// request is checked, and secrets go to the protected store, at once.
-export async function saveConfigAsync(config) {
-  await configStore.updateAsync(configChange(config));
+// process's lock on the file never holds up the window (updateAsync).
+export async function saveConfigAsync(config, options) {
+  return (await configStore.updateAsync(configChange(config, options))) !== undefined;
 }
 
-// The file change that saves `config`, after checking it.
-function configChange(config) {
+// Snapshot the request before waiting for the file lock.
+function configChange(input, { forApiUrl, setupFrom } = {}) {
+  const config = { ...input };
+  const { API_URL: previousUrl, API_KEY: previousKey } = setupFrom ?? {};
   for (const [key, value] of Object.entries(config)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\r\n\0]/.test(String(value))) {
       throw new Error(`Configuration ${key} must be a single-line KEY=value entry.`);
     }
   }
-  const inFile = keptInFile(config, readConfigFile());
-  configDamage = null;
-
   // A key the protected store took leaves the file (every line of it).
   return (text) => {
+    // Check both directions under the lock, before touching either copy of
+    // the key. The file may have changed while a prompt or a lock was open.
+    const current = parseConfig(text, CONFIG_PATH);
+    if (setupFrom && (current.API_URL !== previousUrl || (current.API_KEY && current.API_KEY !== previousKey))) return undefined;
+    if (forApiUrl !== undefined && !sameAddress(current.API_URL, forApiUrl)) return undefined;
+    if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY") &&
+        current.API_KEY && !sameAddress(current.API_URL, config.API_URL)) throw new Error(ADDRESS_CHANGED);
+    const inFile = keptInFile(config, current);
+    configDamage = null;
     const written = new Set();
     const lines = configLines(text).flatMap((line) => {
       const key = configLineKey(line);
@@ -351,6 +361,25 @@ export async function promptConfigValue(ui, key, label, { secret = false, askOpt
   }
 }
 
+// An explicit key belongs to this process. A key from the settings file
+// stays with its saved address even when the environment overrides API_URL.
+export function configuredApiKey(saved, env = process.env) {
+  const supplied = env.API_KEY?.trim();
+  if (supplied) return supplied;
+  const address = env.API_URL?.trim();
+  if (!saved.API_URL || (address && !sameAddress(saved.API_URL, address))) return "";
+  return saved.API_KEY ?? "";
+}
+
+// Only an address and key entered together replace a provider. Other
+// answers belong to the active address. An environment key can also start
+// a first connection, provided nobody saved an address or key meanwhile.
+export function saveApiSetup(entered, saved, apiUrl) {
+  const replacing = Boolean(entered.API_URL && entered.API_KEY);
+  const firstSetup = !saved.API_URL && !saved.API_KEY && !entered.API_KEY;
+  return saveConfig(entered, replacing || firstSetup ? { setupFrom: saved } : { forApiUrl: apiUrl });
+}
+
 export async function loadConfig(ui) {
   const saved = readSavedConfig();
   const config = {};
@@ -358,9 +387,8 @@ export async function loadConfig(ui) {
 
   const kind = runtimeKind(process.env.MODEL_RUNTIME || saved.MODEL_RUNTIME || 'api');
   config.MODEL_RUNTIME = kind;
-  if (kind === "api" && !process.env.API_KEY?.trim() && saved.API_KEY && saved.API_URL && process.env.API_URL &&
-      !sameAddress(saved.API_URL, process.env.API_URL) && [saved.API_URL, process.env.API_URL].some(url => isEnvisionAddress(url) || palantirDialect(url))) {
-    throw new Error("The configured address changed. Enter the API key for the selected service.");
+  if (kind === "api" && saved.API_KEY && !configuredApiKey(saved)) {
+    throw new Error(ADDRESS_CHANGED);
   }
   const prompts = kind !== 'api' ? { MODEL: 'Model' } : {
     API_KEY: `API key (masked here; ${keySavedNote()})`,
@@ -394,8 +422,9 @@ export async function loadConfig(ui) {
   );
 
   if (Object.keys(entered).length) {
-    saveConfig(entered);
-    ui.activity(`Configuration saved to ${CONFIG_PATH}`);
+    const written = kind === "api" ? saveApiSetup(entered, saved, config.API_URL) : saveConfig(entered);
+    ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
+      : "Using this connection for this session. Saved settings are unchanged.");
   }
 
   Object.assign(process.env, config);

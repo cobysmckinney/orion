@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createReplUI } from "../src/repl.js";
+import { runTerminalSession } from "../src/cli.js";
 import { restoreOnExit, createRowCache, screenText, terminalRows } from "../src/terminal-screen.js";
 import { terminalText } from "../src/ui-helpers.js";
 
@@ -147,6 +148,7 @@ test("y in the first moment after an approval appears is asked again; n denies a
     await turn();
     t.clock.time += 599;
     t.stdin.write("y\r");
+    t.clock.time += READ_TIME_MS; // A slow event loop must not make an early answer count.
     assert.equal(await waiting(approval), true, "a key already on its way down does not approve");
     t.stdin.write("a\r");
     assert.equal(await waiting(approval), true, "the delay starts again with each asking");
@@ -159,6 +161,50 @@ test("y in the first moment after an approval appears is asked again; n denies a
     await turn();
     t.stdin.write("n\r");
     assert.equal(await denied, false);
+  } finally { t.ui.close(); }
+});
+
+test("time spent waiting behind another prompt does not arm an approval", async () => {
+  const t = terminal();
+  try {
+    const hidden = t.ui.ask("Password", true);
+    const approval = t.ui.confirmTool({ name: "write_file", args: {} }, scoped);
+    t.clock.time += READ_TIME_MS;
+    t.stdin.write("fixture\ra\r");
+    assert.equal(await hidden, "fixture");
+    assert.equal(await waiting(approval), true);
+    assert.match(t.text(), /too soon/i);
+    t.clock.time += READ_TIME_MS;
+    t.stdin.write("y\r");
+    assert.equal(await approval, true);
+  } finally { t.ui.close(); }
+});
+
+test("keyboard input queued for a task cannot select a setting, model or endpoint", async () => {
+  const t = terminal();
+  try {
+    t.stdin.write("1\r");
+    const setting = t.ui.pickSetting([{ key: "x", label: "X" }]);
+    t.stdin.write("\r");
+    assert.equal(await setting, null);
+    const model = t.ui.pickModel(["first", "second"], 2);
+    t.stdin.write("2\r");
+    assert.equal(await model, "second");
+    const endpoint = t.ui.ask("Endpoint", false, { initial: "default" });
+    t.stdin.write("\r");
+    assert.equal(await endpoint, "default");
+    assert.equal(await t.ui.readLine(), "1");
+  } finally { t.ui.close(); }
+});
+
+test("a model number must be among the choices shown, including in a pipe", async () => {
+  const t = terminal({ tty: false });
+  try {
+    const models = Array.from({ length: 51 }, (_, index) => String(index + 1));
+    t.stdin.end("51\n50\n");
+    await turn();
+    assert.equal(await t.ui.pickModel(models, models.length), null);
+    assert.equal(await t.ui.pickModel(models, models.length), "50");
   } finally { t.ui.close(); }
 });
 
@@ -308,6 +354,61 @@ test("piped input still answers prompts in order, with no delay", async () => {
 });
 
 // --- #197: the shell gets its screen back however the process ends ---------
+
+test("a disconnected keyboard asks Orion to stop, while a finished pipe still drains", async () => {
+  for (const tty of [true, false]) for (const event of ["end", "close"]) {
+    const { ui, stdin, host } = terminal({ tty });
+    let exits = 0;
+    ui.onExit = () => { exits++; };
+    try {
+      ui.setState("Working", true);
+      stdin.write(tty ? "queued\r" : "queued\nnext task\n");
+      const pending = ui.askUser({ question: "Which?" });
+      if (event === "end") stdin.end();
+      else stdin.destroy();
+      await turn();
+      assert.equal(ui.closed, true);
+      assert.equal(exits, tty ? 1 : 0);
+      assert.equal(await pending, tty ? null : "queued");
+      if (!tty) assert.equal(await ui.readLine(), "next task");
+      assert.deepEqual(host.eventNames(), []);
+      assert.equal(stdin.listenerCount("close"), 0);
+    } finally { ui.close(); }
+  }
+});
+
+test("the terminal's shutdown deadline covers a request that ignores cancellation", async ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const errors = mock.method(console, "error", () => {});
+  for (const [ending, stuck] of [["Ctrl+C", true], ["SIGTERM", true], ["SIGHUP", false]]) {
+    const { ui, stdin, host } = terminal();
+    const running = Promise.withResolvers(), finish = Promise.withResolvers();
+    const agent = {
+      async start() {},
+      async submit() { ui.setState("Working", true); running.resolve(); await finish.promise; },
+      async quit() { ui.close(); },
+    };
+    ui.onCancel = () => ui.setState("Stopping", true);
+    const session = runTerminalSession({ ui, agent, stdin, host, scheduler: { stop() {} }, stopBackground() {} });
+    stdin.write("task\r");
+    await running.promise;
+    try {
+      if (ending === "Ctrl+C") stdin.write("\x03\x03");
+      else host.emit(ending);
+      assert.equal(ui.closed, true);
+      mock.timers.tick(4_999);
+      assert.deepEqual(host.exits, []);
+      if (stuck) {
+        mock.timers.tick(1);
+        assert.deepEqual(host.exits, [0]);
+      }
+    } finally { finish.resolve(); await session; }
+    mock.timers.tick(5_000);
+    assert.deepEqual(host.exits, stuck ? [0] : [], "nothing left to fire after a clean exit");
+    assert.deepEqual(host.eventNames(), []);
+  }
+  assert.equal(errors.mock.callCount(), 2);
+});
 
 test("the exit hook restores once on exit and is removed by an orderly close", () => {
   const host = fakeHost();

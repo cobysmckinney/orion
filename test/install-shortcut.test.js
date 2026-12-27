@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { temporaryFolder } from './helpers/fixture-home.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -275,8 +275,9 @@ test(`setup only retires shortcuts for this installation and preserves unrelated
 
 test(`the Windows installer says why the desktop runtime did not start, and still creates the shortcuts (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('edith ps1 runtime ', t);
+  const temp = temporaryFolder('orion setup logs ', t);
   // A runtime that is not there: the check fails at once, with nothing downloaded.
-  const env = { ...testEnvironment, EDITH_ELECTRON_PATH: join(root, 'missing', 'electron.exe') };
+  const env = { ...testEnvironment, TEMP: temp, TMP: temp, EDITH_ELECTRON_PATH: join(root, 'missing', 'electron.exe') };
   const run = (extra = {}) => spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Runtime', process.execPath,
     '-PerUser', '-ShortcutDirectories', join(root, 'desktop')], { encoding: 'utf8', env: { ...env, ...extra } });
   const result = run();
@@ -290,20 +291,70 @@ test(`the Windows installer says why the desktop runtime did not start, and stil
   assert.equal(nested.status, 2, nested.stdout + nested.stderr);
   assert.match(nested.stdout, /x Desktop runtime {2}could not start/);
   assert.doesNotMatch(nested.stdout, /O R I O N|Node\.js|could not start on this computer|Desktop runtime {2}from/);
+  assert.deepEqual(readdirSync(temp), [], 'a failed check leaves no logs');
 });
 
 test(`the Windows installer says when Windows will not start the desktop runtime (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('edith ps1 blocked ', t);
+  const temp = temporaryFolder('orion setup logs ', t);
   // Not a program Windows can start: Start-Process fails, as it does for one a policy blocks.
   const runtime = join(root, 'electron.exe');
   writeFileSync(runtime, 'not a program');
   const result = spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Runtime', runtime,
-    '-PerUser', '-ShortcutDirectories', join(root, 'desktop')], { encoding: 'utf8' });
+    '-PerUser', '-ShortcutDirectories', join(root, 'desktop')], { encoding: 'utf8', env: { ...testEnvironment, TEMP: temp, TMP: temp } });
   assert.equal(result.status, 2, result.stdout + result.stderr);
   assert.match(result.stdout, /x Desktop runtime {2}Windows would not start it/);
   assert.match(result.stdout, /Runtime: .*electron\.exe/);
   assert.match(result.stdout, /publisher/);
   assert.ok(existsSync(join(root, 'desktop', 'Orion.lnk')), 'the shortcuts are still made');
+  assert.deepEqual(readdirSync(temp), [], 'even a failed Start-Process can create both logs');
+});
+
+test(`the runtime check removes only its own output when Windows reuses a process id (${host.image})`, windowsOnly, (t) => {
+  const root = fakeInstalledCopy(t);
+  const temp = temporaryFolder('orion setup logs ', t);
+  // Leave a previous run's log under the old name in the very process that runs setup.
+  const wrapper = join(root, 'check.ps1');
+  writeFileSync(wrapper, [
+    "$ErrorActionPreference = 'Stop'",
+    'Set-Content -LiteralPath (Join-Path $env:TEMP "orion-setup-$PID.out") -Value earlier -Encoding Ascii',
+    '& (Join-Path $PSScriptRoot "scripts\\install-orion.ps1") -Runtime $args[0] -PerUser -SkipShortcuts -ShortcutDirectories $PSScriptRoot',
+    'exit $LASTEXITCODE',
+  ].join('\r\n'));
+  const result = spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper, process.execPath],
+    { encoding: 'utf8', cwd: root, env: { ...testEnvironment, TEMP: temp, TMP: temp } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Desktop runtime {2}starts/);
+  const earlier = `orion-setup-${result.pid}.out`;
+  assert.deepEqual(readdirSync(temp), [earlier]);
+  assert.equal(readFileSync(join(temp, earlier), 'utf8').trim(), 'earlier');
+});
+
+test(`the runtime check retries a log Windows still has open after exit (${host.image})`, windowsOnly, (t) => {
+  const root = fakeInstalledCopy(t);
+  const temp = temporaryFolder('orion setup logs ', t);
+  const wrapper = join(root, 'check.ps1');
+  // Deny deletion for exactly the first attempt, without racing a timer against setup.
+  writeFileSync(wrapper, [
+    "$ErrorActionPreference = 'Stop'",
+    'function Remove-Item {',
+    '  [CmdletBinding()] param([string[]]$LiteralPath, [switch]$Force)',
+    "  $log = $LiteralPath -like '*.err'",
+    '  if ($log -and -not $script:held) {',
+    "    $script:held = [IO.File]::Open($log[0], 'Open', 'Read', 'ReadWrite')",
+    "    Write-Host 'Held the setup log'",
+    '    try { Microsoft.PowerShell.Management\\Remove-Item @PSBoundParameters } finally { $script:held.Dispose() }',
+    '  } else { Microsoft.PowerShell.Management\\Remove-Item @PSBoundParameters }',
+    '}',
+    '& (Join-Path $PSScriptRoot "scripts\\install-orion.ps1") -Runtime $args[0] -PerUser -SkipShortcuts -ShortcutDirectories $PSScriptRoot',
+    'exit $LASTEXITCODE',
+  ].join('\r\n'));
+  const result = spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', wrapper, process.execPath],
+    { encoding: 'utf8', cwd: root, env: { ...testEnvironment, TEMP: temp, TMP: temp } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Held the setup log/);
+  assert.match(result.stdout, /Desktop runtime {2}starts/);
+  assert.deepEqual(readdirSync(temp), []);
 });
 
 // Setup is for every user unless -PerUser: the runtime then goes under

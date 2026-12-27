@@ -46,7 +46,9 @@ export function listRunStems(id) {
   const stems = new Set();
   for (const name of names) {
     const match = RECORD_FILE.exec(name);
-    if (match) stems.add(match[1]);
+    // A file saved alongside the reports must not suppress recovery of
+    // a failed run or count towards the retention limit.
+    if (match && STARTED_STEM.test(match[1])) stems.add(match[1]);
   }
   return [...stems].sort().reverse();
 }
@@ -140,11 +142,24 @@ export function lastRun(id) {
 // later, or null. A job has one run at a time and each record is named after
 // the time its run began, so such a record is that run's.
 export function runRecordSince(id, started) {
-  const from = runStem(started);
-  const stem = listRunStems(id).find((name) => name >= from);
+  return recordedResultSince(id, started)?.runRecord ?? null;
+}
+
+// A child can finish writing its report before the scheduler receives the
+// result. Recover only a readable outcome, never an earlier run or a stray
+// file dated in the future after a clock correction.
+export function recordedResultSince(id, started) {
+  const began = Date.parse(started);
+  if (!Number.isFinite(began)) return null;
+  const from = runStem(new Date(began).toISOString());
+  const through = runStem(new Date(Math.max(Date.now(), began)).toISOString());
+  const stem = listRunStems(id).find((name) => name >= from && name <= through);
   if (!stem) return null;
+  const run = readRun(id, stem);
+  if (!run || run.outcome === "Unknown" || run.outcome === "running" || !Number.isFinite(Date.parse(run.started))) return null;
   const base = join(runsDirectory(id), stem);
-  return existsSync(`${base}.md`) ? `${base}.md` : `${base}.json`;
+  const runRecord = existsSync(`${base}.md`) ? `${base}.md` : `${base}.json`;
+  return { outcome: run.outcome, sessionId: run.session, runRecord };
 }
 
 // --- Records written before the .json (Markdown only) ------------------------

@@ -83,6 +83,61 @@ test("a restart can distinguish a clean exit from failed or timed-out chat shutd
   assert.equal(await manager.quitAll({ timeoutMs: 2_000 }), true);
 });
 
+test("failed final saves still release chats but cannot authorize a setup import", async () => {
+  for (const failure of ["conversation", "list"]) {
+    let closing = false;
+    const store = { load: () => null, save() { if (closing && failure === "list") throw new Error("cannot save the list"); } };
+    const { manager, first } = await started(setup().listPath, { store });
+    await manager.submit(first, "save my work").done;
+    const chat = manager.get(first);
+    closing = true;
+    if (failure === "conversation") chat.agent.persistConversation = () => null;
+    const clean = await manager.quitAll();
+    assert.equal(chat.ui.closed, true);
+    assert.equal(clean, undefined, failure);
+    assert.equal(await manager.quitAll(), undefined, "a second quit must remember a failed final save");
+  }
+});
+
+test("one failure quitting a chat does not skip or cut short another chat's cleanup", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const second = manager.create().id;
+  await manager.whenStarted(second);
+  const a = manager.get(first).agent, b = manager.get(second).agent;
+  const quitA = a.quit, quitB = b.quit, release = deferred();
+  let startedB = false, finished = false;
+  a.quit = () => { throw new Error("first chat failed to quit"); };
+  b.quit = async () => { startedB = true; await release.promise; return quitB(); };
+  try {
+    const quit = manager.quitAll().catch(error => error).finally(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(startedB, true);
+    assert.equal(finished, false, "the other chat is still cleaning up");
+    release.resolve();
+    assert.equal(await quit, undefined, "a partial shutdown is not reported as clean");
+  } finally {
+    a.quit = quitA;
+    b.quit = quitB;
+    release.resolve();
+  }
+});
+
+test("closing the last chat while quitting does not start a replacement agent", async () => {
+  const { manager, first } = await started(setup().listPath);
+  await Promise.all([manager.close(first), manager.quitAll()]);
+  assert.equal(manager.list().chats.length, 0);
+  assert.equal(manager.activeChatId, null);
+});
+
+test("a send that was waiting for the chat when the window quit reports the refusal", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const pending = manager.submitDraft(first, "still in the composer");
+  await Promise.all([manager.quitAll(), assert.rejects(pending, /closing/)]);
+  assert.throws(() => manager.setDirectory(first, null), /closing/);
+  assert.throws(() => manager.sideQuestion(first, "quick question"), /closing/);
+  assert.deepEqual(manager.get(first).agent.conversation, []);
+});
+
 test("closing the window before the renderer is ready leaves the saved chat list as it was (#102)", async () => {
   for (const leave of ["quitAll", "drain"]) {
     const { listPath } = setup();
@@ -132,6 +187,8 @@ const userSaid = (messages, text) => messages.some((message) => message.role ===
 
 test("despite a legacy recovery opt-out, quitting saves every conversation and the next start reopens them (#104)", async () => {
   config("RECOVERY_ENABLED=0\n");
+  const existing = new Set(sessionFiles());
+  const newFiles = () => sessionFiles().filter(name => !existing.has(name));
   const { listPath } = setup();
   const old = await started(listPath);
   await old.manager.submit(old.first, "remember alpha").done;
@@ -139,7 +196,7 @@ test("despite a legacy recovery opt-out, quitting saves every conversation and t
   await old.manager.whenStarted(second);
   await old.manager.submit(second, "remember beta").done;
   old.manager.settle(old.first);
-  assert.equal(sessionFiles().some((name) => name.startsWith("recovery-")), true, "progress is saved before quitting");
+  assert.equal(newFiles().some((name) => name.startsWith("recovery-")), true, "progress is saved before quitting");
   await old.manager.quitAll({ timeoutMs: 2000 });
   for (const chat of readList(listPath).chats) assert.ok(existsSync(join(SESSION_DIR, `${chat.sessionId}.json`)), `the list names a saved session for ${chat.title}`);
 
@@ -152,7 +209,7 @@ test("despite a legacy recovery opt-out, quitting saves every conversation and t
   // Nothing changed in this window: quitting does not save the same conversations again.
   const saves = [old.first, second].map(id => next.manager.get(id).agent.recoveryId + ".json");
   await next.manager.quitAll({ timeoutMs: 2000 });
-  assert.deepEqual(sessionFiles().sort(), saves.sort(), "one current checkpoint per conversation");
+  assert.deepEqual(newFiles().sort(), saves.sort(), "one current checkpoint per conversation");
 
   // A conversation that went on is saved again, and the list follows it.
   const third = await started(listPath);
@@ -212,6 +269,49 @@ const holdThenFinish = (gate) => async (messages, signal) => {
   if (userSaid(messages, "long task")) { await abortable(gate.promise, signal); return final("long task finished"); }
   return final("ok");
 };
+
+test("a window that quit stops polling and leaves later handoffs for the next window", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { listPath } = setup();
+  const id = "chat-010101010101";
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id }] });
+  let polls = 0, done = false;
+  const background = { others() { polls++; return [{ pid: 1234, alive: true, chats: [{ id, done }] }]; } };
+  const { manager } = await started(listPath, { background, backgroundPollMs: 100 });
+  t.mock.timers.tick(100);
+  assert.equal(polls, 2);
+  await manager.quitAll();
+  done = true;
+  t.mock.timers.tick(500);
+  assert.equal(polls, 2);
+  assert.equal(summaryOf(manager, id).background, true);
+});
+
+test("background work discards unsent attachments and keeps the ones its message accepts", async () => {
+  const gate = deferred(), sending = deferred();
+  const { manager, first } = await started(setup().listPath, { reply: holdThenFinish(gate) });
+  const idle = manager.create().id;
+  await manager.whenStarted(idle);
+  const chat = manager.get(first);
+  const staged = (chat, name) => stageAttachmentFromBytes(chat.staged, name, Buffer.from("example"));
+  const idleDraft = staged(manager.get(idle), "unsent.txt");
+  const sent = staged(chat, "accepted.txt"), workingDraft = staged(chat, "extra.txt");
+  const submit = chat.agent.submit;
+  chat.agent.submit = async (...args) => { await sending.promise; return submit(...args); };
+  const accepted = manager.submitDraft(first, "long task", [sent.id]);
+  await until(() => chat.submitting);
+  const completed = Promise.withResolvers();
+  manager.drain({ onDone: completed.resolve, pollMs: 5 });
+  const discardedAtClose = !existsSync(idleDraft.path);
+  sending.resolve();
+  await accepted;
+  gate.resolve();
+  await completed.promise;
+  assert.equal(discardedAtClose, true, "an idle draft goes when the window closes");
+  assert.equal(existsSync(workingDraft.path), false);
+  assert.equal(existsSync(sent.path), true, "the background turn still got its file");
+  assert.equal(chat.staged.size, 0);
+});
 
 test("after a restart the chat on screen is not marked unseen; the others that finished are (#33)", async () => {
   const env = twoProcesses();
@@ -555,13 +655,39 @@ test("what a finished run left behind is not kept, and a reset keeps only the co
   assert.deepEqual(view().commands, COMMANDS);
 });
 
+test("activity and follow-up text count toward the chat replay size limit", () => {
+  for (const type of ["activity", "follow-up"]) {
+    const buffer = createReplayBuffer({ events: 100, chars: 1000 });
+    buffer.push({ type, text: "a".repeat(600), status: "queued", seq: 1 });
+    buffer.push({ type, text: "b".repeat(600), status: "queued", seq: 2 });
+    assert.equal(buffer.view().truncated, true, type);
+  }
+});
+
+test("a hand-back note for the next message survives replay trimming until it is applied", () => {
+  const { push, say, view } = smallBuffer();
+  push("follow-up", { status: "queued", text: "use these changes", next: true });
+  push("finished", { outcome: "Finished" });
+  say(30);
+  assert.deepEqual(view().followUp, { text: "use these changes", next: true });
+  push("follow-up", { status: "applied", next: true });
+  say(30);
+  assert.equal(view().followUp, null);
+});
+
 test("steps that never finish cannot make the kept state grow without limit (#34)", () => {
   const { buffer, push } = smallBuffer();
   push("initialize", { commands: COMMANDS });
   push("run-start");
-  for (let id = 1; id <= 500; id++) push("step-start", { id, label: `Step ${id}` });
+  for (let id = 1; id <= 500; id++) {
+    push("step-start", { id, label: `Step ${id}` });
+    push("step-progress", { id, text: `Output ${id}` });
+  }
+  push("step-progress", { id: 1, text: "late output of a forgotten step" });
   const kept = buffer.view().events;
-  assert.ok(kept.length <= 8 + 2 + 64, `kept ${kept.length} events`);
+  const starts = kept.filter(event => event.type === "step-start").map(event => event.id);
+  assert.ok(starts.length <= 8 + 64, `kept ${starts.length} steps`);
+  assert.deepEqual(kept.filter(event => event.type === "step-progress").map(event => event.id), starts);
   assert.equal(kept.at(-1).id, 500);
 });
 

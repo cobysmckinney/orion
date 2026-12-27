@@ -15,6 +15,7 @@ const { root: fixture } = fixtureHome('scheduler', { env: { ORION_LOG: '1' } });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const schedule = await import('../src/schedule.js');
 const scheduler = await import('../src/scheduler.js');
+const { listRuns, writeRunRecord } = await import('../src/run-records.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 const job = (id, overrides = {}) => ({ id, name: `Job ${id}`, schedule: 'every 1h', prompt: 'read only', enabled: true,
   next_run_at: new Date(Date.now() - 60_000).toISOString(), last_run_at: null, last_status: null, runs: 0, ...overrides });
@@ -24,6 +25,22 @@ test('a scheduled job process disconnects after its result and exits promptly', 
   const result = await scheduler.spawnJobProcess({ id: 'no-such-job', workspace: fixture }, { timeoutMs: 60_000 });
   assert.equal(result.outcome, 'Missing');
   assert.ok(Date.now() - started < 30_000, `job process took ${Date.now() - started} ms`);
+});
+
+test('a run notice keeps characters split between child output chunks', async t => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  const spawn = t.mock.method(childProcess, 'spawn', () => child);
+  syncBuiltinESMExports();
+  try {
+    const pending = scheduler.spawnJobProcess(job('notice'));
+    const result = { outcome: 'Finished', notice: { message: 'Café reopened.' } };
+    const line = Buffer.from(`EDITH_JOB_RESULT ${JSON.stringify(result)}\n`);
+    const split = line.indexOf('é') + 1;
+    child.stdout.write(line.subarray(0, split));
+    child.stdout.end(line.subarray(split));
+    child.emit('close', 0);
+    assert.deepEqual(await pending, result);
+  } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('schedulerStatus reports blocked with a reason', () => {
@@ -41,6 +58,19 @@ test('schedulerStatus reports blocked with a reason', () => {
   assert.equal(scheduler.schedulerStatus(lock).running, true);
   assert.equal(scheduler.schedulerStatus(lock).blocked, false);
   fs.rmSync(lock);
+});
+
+test('a damaged scheduler lock with valid JSON stays blocked with an actionable reason', async () => {
+  const lock = join(fixture, 'damaged.lock');
+  for (const value of [null, {}, { pid: 0 }]) {
+    const text = JSON.stringify(value);
+    fs.writeFileSync(lock, text);
+    const status = scheduler.schedulerStatus(lock);
+    assert.equal(status.blocked, true);
+    assert.match(status.reason, /unreadable/);
+    assert.equal(await scheduler.acquireSchedulerLock(lock, 'other'), false);
+    assert.equal(fs.readFileSync(lock, 'utf8'), text);
+  }
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -209,6 +239,7 @@ test('the scheduler reports active work immediately, including failed starts, an
   schedule.updateJobs(() => [job('wake')]);
   const events = [];
   const loop = scheduler.startScheduler({ intervalMs: 60_000,
+    onEvent() { throw new Error('the window closed'); },
     onRunStateChange(active) {
       events.push([active, loop.runInFlight]);
       if (active) throw new Error('a failing observer must not stop the task');
@@ -225,6 +256,17 @@ test('the scheduler reports active work immediately, including failed starts, an
     await loop.tick();
     assert.equal(events.length, 3, 'checking an idle schedule needs no wake lock');
   } finally { loop.stop(); await loop.idle(); }
+});
+
+test('a damaged schedule cannot be mistaken for deletion while a run finishes', async () => {
+  schedule.updateJobs(() => [job('damaged-while-running')]);
+  const loop = scheduler.startScheduler({ runJob: async () => {
+    fs.writeFileSync(SCHEDULE_PATH, '{');
+    fs.rmSync(SCHEDULE_PATH + '.bak', { force: true });
+    return { outcome: 'Crashed' };
+  } });
+  try { await loop.tick(); } finally { loop.stop(); await loop.idle(); }
+  assert.deepEqual(listRuns('damaged-while-running').map(run => run.outcome), ['Crashed']);
 });
 
 test('with schedule.json damaged, a due task still runs from the last good copy and the notice is there (#778)', async () => {
@@ -268,8 +310,13 @@ test('a job that breaks the scheduler is marked failed and later jobs still run'
   schedule.updateJobs(() => [job('first'), job('second')]);
   const ran = [];
   const loop = scheduler.startScheduler({ intervalMs: 60_000,
-    runJob: async (entry) => { ran.push(entry.id); return { outcome: 'Finished' }; },
-    onEvent: (event) => { if (event.type === 'started' && event.job.id === 'first') throw new Error('fixture listener failure'); } });
+    // An internal error while reading a job result. A broken event
+    // listener is isolated separately and must no longer fail the run.
+    runJob: async (entry) => {
+      if (entry.id === 'first') return null;
+      ran.push(entry.id);
+      return { outcome: 'Finished' };
+    } });
   try { await loop.tick(); } finally { loop.stop(); }
   assert.deepEqual(ran, ['second']);
   const stored = Object.fromEntries(schedule.readJobs().map(entry => [entry.id, entry]));
@@ -296,6 +343,68 @@ test('a job whose finish write fails is retried on the next tick instead of stay
   } finally { loop.stop(); writes.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(schedule.readJobs()[0].last_status, 'Finished');
   fs.rmSync(SCHEDULE_PATH, { force: true });
+});
+
+test('a scheduler stopped before the next poll retries an unsaved result before releasing its lock', async t => {
+  schedule.updateJobs(() => [job('finish-at-stop', { schedule: 'at 2021-01-01 12:00' })]);
+  let failWrites = false;
+  const write = fs.writeFileSync;
+  const writes = t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    if (failWrites && String(file).includes('schedule.json')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    return write(file, ...args);
+  });
+  syncBuiltinESMExports();
+  const loop = scheduler.startScheduler({ intervalMs: 60_000, runJob: async () => {
+    failWrites = true;
+    return { outcome: 'Finished', sessionId: 'last-result' };
+  } });
+  try {
+    await loop.tick();
+    assert.equal(schedule.findJob('finish-at-stop').last_status, 'running');
+  } finally {
+    writes.mock.restore();
+    syncBuiltinESMExports();
+    loop.stop();
+    await loop.idle();
+  }
+  const finished = schedule.findJob('finish-at-stop');
+  assert.deepEqual([finished.last_status, finished.last_session, finished.runs], ['Finished', 'last-result', 1]);
+});
+
+test('a missing scheduler lock cannot make a live child look interrupted', async () => {
+  const active = job('active-child', { child_pid: process.pid, child_started: Date.now(), last_status: 'running',
+    last_run_at: new Date(Date.now() - 120_000).toISOString() });
+  schedule.updateJobs(() => [active]);
+  const events = [];
+  const loop = scheduler.startScheduler({ onEvent: event => events.push(event.type),
+    runJob: async () => ({ outcome: 'Finished' }) });
+  try { await loop.tick(); } finally { loop.stop(); await loop.idle(); }
+  assert.deepEqual(events, []);
+  assert.deepEqual(schedule.findJob(active.id), active);
+  assert.deepEqual(listRuns(active.id), []);
+});
+
+test('a released lock with an unfinished claim recovers the saved result or records an interruption once', async () => {
+  const started = new Date(Date.now() - 60_000).toISOString();
+  const pending = id => job(id, { last_run_at: started, last_status: 'running', last_session: 'older',
+    next_run_at: null, enabled: false, disabled_reason: 'completed', schedule: 'at 2021-01-01 12:00' });
+  const saved = pending('saved-claim'), lost = pending('lost-claim');
+  schedule.updateJobs(() => [saved, lost]);
+  writeRunRecord(saved, { started, finished: new Date().toISOString(), outcome: 'Partial', reply: 'Saved result.', sessionId: 'new-session' });
+  const notices = [], runs = [];
+  const loop = scheduler.startScheduler({ notify: notice => notices.push(notice.job.id),
+    runJob: async entry => { runs.push(entry.id); return { outcome: 'Finished' }; } });
+  try {
+    await loop.tick();
+    await loop.tick();
+  } finally { loop.stop(); await loop.idle(); }
+  assert.deepEqual(runs, []);
+  assert.deepEqual(schedule.readJobs().map(entry => [entry.last_status, entry.last_session, entry.runs]),
+    [['Partial', 'new-session', 1], ['Interrupted', null, 0]]);
+  assert.deepEqual(notices, [lost.id]);
+  assert.deepEqual(listRuns(saved.id).map(run => run.report), ['Saved result.']);
+  assert.deepEqual(listRuns(lost.id).map(run => run.outcome), ['Interrupted']);
+  assert.doesNotThrow(() => schedule.queueJobRun(lost.id));
 });
 
 // Quit from the tray (#775): the run in progress is ended and recorded as

@@ -529,6 +529,9 @@ function shellIdleTimeoutMs() {
   return minutes * 60_000;
 }
 
+const CANCELLED_BEFORE = "Cancelled before execution; the command was not run.";
+const CLOSED_BEFORE = "The PowerShell session was closed; the command was not run.";
+
 const SESSION_LOST_NOTE = "Session state (variables, functions, imported modules, PSSessions, location) was lost; the next run_shell call starts a new session in the workspace.";
 
 // Never leave the model without a shell: run this call one-off.
@@ -617,12 +620,25 @@ export class PowerShellSession {
   // receives the command's output as it arrives (display only) and
   // maxTimeoutMs raises the 300 s limit on args.timeout_ms for Orion's own
   // long runs (internal callers only; tool arguments never set it).
+  // Cancelling a call whose command has not been sent (it waits for another
+  // command or for the session to start) settles it at once: its turn in the
+  // queue then runs nothing, and a session being started is kept. With another
+  // launcher the caller waits for the start: the elevated session's idle limit
+  // (src/elevation.js) is set only once this call returns.
   run(args = {}, context = {}) {
-    return this.#enqueue(async () => {
-      this.#uses++;
-      clearTimeout(this.#idleTimer);
-      try { return await this.#run(args, context.signal, context.onOutput, context.maxTimeoutMs); }
-      finally { this.#armIdleStop(); }
+    const { signal } = context;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => resolve({ command: args.command, error: CANCELLED_BEFORE });
+      const begin = () => signal?.removeEventListener("abort", onAbort);
+      this.#enqueue(async () => {
+        this.#uses++;
+        clearTimeout(this.#idleTimer);
+        try { return await this.#run(args, context, begin); }
+        finally { begin(); this.#armIdleStop(); }
+      }).then(resolve, reject);
+      if (this.#options.launcher !== launchLocalHost) return;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
@@ -785,9 +801,11 @@ export class PowerShellSession {
     return this.#host;
   }
 
-  async #run(args, signal, onOutput, maxTimeoutMs) {
-    if (this.#disposed) return { command: args.command, error: "The PowerShell session was closed; the command was not run." };
-    if (signal?.aborted) return { command: args.command, error: "Cancelled before execution; the command was not run." };
+  // begin() is called when the command is about to be sent: from then on
+  // cancelling stops the command instead of skipping it.
+  async #run(args, { signal, onOutput, maxTimeoutMs }, begin) {
+    if (this.#disposed) return { command: args.command, error: CLOSED_BEFORE };
+    if (signal?.aborted) return { command: args.command, error: CANCELLED_BEFORE };
     let command, timeoutMs, cwd;
     try {
       command = validateShellCommand(args.command);
@@ -800,14 +818,19 @@ export class PowerShellSession {
     try {
       host = await this.#ensureHost(signal);
     } catch (err) {
+      // Closed meanwhile: the one-off fallback must not run the command.
+      if (this.#disposed) return { command, error: CLOSED_BEFORE, not_executed: true };
+      if (signal?.aborted && this.#options.launcher === launchLocalHost) return { command, error: CANCELLED_BEFORE };
+      begin();
       return this.#options.onStartFailure(err, args, signal, onOutput);
     }
     if (this.#disposed) {
       // Closed while the host was starting: end it instead of leaving it behind.
       await this.#shutdown("dispose");
-      return { command, error: "The PowerShell session was closed; the command was not run." };
+      return { command, error: CLOSED_BEFORE };
     }
-    if (signal?.aborted) return { command, error: "Cancelled before execution; the command was not run." };
+    if (signal?.aborted) return { command, error: CANCELLED_BEFORE };
+    begin();
     this.#commands++;
     return this.#execute(host, command, timeoutMs, cwd, signal, onOutput);
   }
@@ -846,6 +869,7 @@ export class PowerShellSession {
         host.onExit = null;
         host.stdout.release();
         host.stderr.release();
+        live.flush?.();
         if (reply?.cwd) this.#cwd = reply.cwd;
         this.#cwdKnown = Boolean(reply?.cwd) && reply.filesystem !== false;
         const result = {
@@ -901,7 +925,8 @@ export class PowerShellSession {
 
       const abandon = () => this.#kill(host, stopReason ?? "lost").then(() => finish(true));
       const requestStop = (reason) => {
-        if (stopReason || settled) return;
+        // Once its reply arrived the command is over, though stderr may still drain.
+        if (stopReason || settled || stdoutDone) return;
         stopReason = reason;
         clearTimeout(timer);
         if (!this.#send(host, { op: "stop", id })) { abandon(); return; }

@@ -13,9 +13,10 @@ import { signManifest } from "../scripts/release-manifests.js";
 import { signReleaseFolder } from "../scripts/release-sign.js";
 import { sourceAssetName } from "../scripts/release-build.js";
 import { zipFiles } from "../scripts/zip.js";
-import { bridgeReleases, bridgeTarget, importState, publishState, readBridge, readLive, renewState, sourceUrl, withdrawState } from "../scripts/release-state.js";
+import { bridgeReleases, bridgeTarget, importState, publishState, readBridge, readLive, renewState, sourceUrl, stateHooks, withdrawState } from "../scripts/release-state.js";
 import { assembleSite, cachedFile, pruneCache } from "../scripts/release-pages.js";
 import { stateManifest } from "../scripts/release-build.js";
+import { planRelease } from "../scripts/release-plan.js";
 
 const keys = generateReleaseKeyPair();
 const publicKeys = [keys.publicKey];
@@ -143,6 +144,11 @@ test("pause on the envelopes goes back to the release before the newest, its fil
   assert.equal(live.raw.commit, "111111111111");
   assert.equal(live.raw.releasedAt, new Date(NOW - 2 * DAY).toISOString(), "a pause keeps the release's own date");
   assert.equal(live.raw.assets.tag, "nightly-20261210");
+  const betaHistory = stateHooks(state, "releases", { publicKeys }).history("beta");
+  const plan = planRelease({ event: "schedule", commit: "2".repeat(40), today: "20261212",
+    manifests: { stable: null, beta: live.raw }, betaHistory });
+  assert.equal(plan.publish, false);
+  assert.match(plan.reason, /withdrawn/);
   assert.equal(readLive(state, "beta", "content", { publicKeys }).raw.commit, "aaaaaaaaaaaa", "the bridge's beta stays frozen (decision H)");
 });
 

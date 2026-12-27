@@ -354,6 +354,42 @@ test("History's budget never removes the record an open desktop chat reopens fro
   assert.equal(sessions.listSessions().length, before);
 });
 
+test("overflow chats keep their records through both History and scheduled rotation", async (t) => {
+  const { OPEN_CHATS_PATH } = await import("../src/constants.js");
+  t.after(() => fs.rmSync(OPEN_CHATS_PATH, { force: true }));
+  closedRecord("overflow-chat", 1);
+  closedRecord("overflow-run", 2, { scheduled: "weekly" });
+  closedRecord("closed-chat", 3);
+  fs.writeFileSync(OPEN_CHATS_PATH, JSON.stringify({ version: 1, chats: [],
+    moreChats: [{ sessionId: "overflow-chat" }, { sessionId: "overflow-run" }] }));
+  sessions.pruneScheduledSessions("weekly", 0);
+  sessions.pruneRecoverySessions({ limits: budget(0, 0) });
+  assert.deepEqual(sessions.listSessions().map(row => row.id), ["overflow-run", "overflow-chat"]);
+});
+
+test("housekeeping never follows a linked sessions or unreadable folder", () => {
+  const outside = join(fixture, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(join(outside, "elsewhere.json"), "{");
+  fs.symlinkSync(outside, SESSION_DIR, "junction");
+  assert.deepEqual(sessions.listSessions(), []);
+  assert.equal(fs.readFileSync(join(outside, "elsewhere.json"), "utf8"), "{");
+  assert.throws(() => sessions.loadSession("elsewhere"), /symlink/);
+  removeTree(SESSION_DIR);
+  sessions.ensureSessionDir();
+  fs.symlinkSync(outside, sessions.UNREADABLE_SESSIONS_DIR, "junction");
+  const file = sessions.sessionPath("damaged");
+  fs.writeFileSync(file, "{");
+  assert.throws(() => sessions.loadSession("damaged"), /could not be moved/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{");
+  assert.deepEqual(fs.readdirSync(outside), ["elsewhere.json"]);
+  assert.equal(sessions.unreadableSessions().count, 0);
+  assert.deepEqual(sessions.listSessions(), []);
+  removeTree(sessions.UNREADABLE_SESSIONS_DIR);
+  sessions.listSessions();
+  assert.equal(sessions.unreadableSessions().count, 1, "retry a failed move even if the session file has not changed");
+});
+
 test("saves are not capped, and a save from before Keep counts as kept", () => {
   // 61 saves made by an older version (no Keep flag): the next save works.
   for (let index = 0; index < 61; index++) rawSession(`manual-${index}`, sessions.serializeSession(state()));
@@ -456,6 +492,28 @@ test("an automatic save made redundant by a newer record of its conversation is 
   assert.ok(!fs.existsSync(automatic.file), "the newest record holds everything the automatic save held");
   assert.ok(fs.existsSync(forked.file), "a conversation that went on differently is not a copy");
   assert.ok(fs.existsSync(newest.file));
+});
+
+test("a normalized transcript is not proof that a newer record kept every stored field", () => {
+  const conversationId = sessions.makeSessionId();
+  const original = sessions.serializeSession({ ...state(), conversationId });
+  closedRecord("new-field", 1, { conversationId, newerField: { keep: true } });
+  closedRecord("new-message", 2, { conversationId, messages: [{ ...original.messages[0], newerField: 1 }] });
+  closedRecord("duplicate", 3, { conversationId });
+  closedRecord("latest", 4, { conversationId });
+  sessions.pruneRecoverySessions({ openChats: new Set() });
+  assert.deepEqual(sessions.listSessions().map(row => row.id), ["latest", "new-message", "new-field"]);
+});
+
+test("housekeeping within budget stats each unchanged conversation once", (t) => {
+  for (let index = 0; index < 4; index++) sessions.saveSession(state());
+  sessions.listSessions();
+  const stats = t.mock.method(fs, "lstatSync");
+  syncBuiltinESMExports();
+  try { sessions.pruneRecoverySessions({ openChats: new Set() }); }
+  finally { stats.mock.restore(); syncBuiltinESMExports(); }
+  const files = stats.mock.calls.filter(call => String(call.arguments[0]).startsWith(SESSION_DIR) && String(call.arguments[0]).endsWith(".json"));
+  assert.equal(files.length, 4);
 });
 
 test("the session listing is stored, so a new process does not read unchanged session files again", async () => {
@@ -816,6 +874,119 @@ test("an asynchronous checkpoint that finishes after a later save, release or de
   sessions.deleteSession(other, "owner");
   assert.equal((await gone).superseded, true);
   assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`], "only the released record, and no temporary files");
+});
+
+test("a checkpoint cannot overwrite a replacement record or resurrect a record another writer removed", async () => {
+  const id = recoveryId();
+  const original = sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state(), id, "owner");
+  const replacement = sessions.serializeSession(state([{ role: "user", content: "manual save" }]));
+  rawSession(id, replacement);
+  await assert.rejects(pending, /changed|manual save/);
+  assert.throws(() => sessions.saveRecovery(state(), id, "owner"), /changed|manual save/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(original.file, "utf8")), replacement);
+  const other = recoveryId();
+  const saved = sessions.saveRecovery(state(), other, "owner");
+  const delayed = sessions.saveRecoveryAsync(state(), other, "owner");
+  fs.unlinkSync(saved.file);
+  await assert.rejects(delayed, /changed|removed/);
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
+});
+
+test("simultaneous first checkpoints cannot claim the same id for different owners", async () => {
+  const id = recoveryId();
+  const first = sessions.saveRecoveryAsync(state(), id, "owner-one");
+  const second = sessions.saveRecoveryAsync(state(), id, "owner-two");
+  const results = await Promise.allSettled([first, second]);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(sessions.loadSession(id).owner.token, "owner-one");
+});
+
+test("a chat released during its first checkpoint keeps a readable, unowned record", async () => {
+  const id = recoveryId();
+  const pending = sessions.saveRecoveryAsync(state(), id, "owner");
+  sessions.releaseRecovery(id, "owner");
+  await pending;
+  const saved = sessions.loadSession(id);
+  assert.equal(saved.owner, null);
+  assert.deepEqual(saved.messages, state().messages);
+});
+
+test("a failed deletion leaves the latest checkpoint free to finish", async (t) => {
+  const id = recoveryId();
+  const saved = sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state([{ role: "user", content: "newer" }]), id, "owner");
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, "unlinkSync", path => {
+    if (path === saved.file) throw new Error("delete failed");
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => sessions.deleteSession(id, "owner"), /delete failed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  await pending;
+  assert.equal(sessions.loadSession(id).messages[0].content, "newer");
+});
+
+test("a busy checkpoint rename rechecks the destination before retrying", (t) => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner");
+  const replacement = sessions.serializeSession(state([{ role: "user", content: "replacement" }]));
+  const rename = fs.renameSync;
+  let first = true;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (first && to === file) {
+      first = false;
+      rawSession(id, replacement);
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => sessions.saveRecovery(state(), id, "owner"), /changed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), replacement);
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
+});
+
+test("a concurrent History edit keeps its record through deletion and automatic cleanup", () => {
+  const id = "editing-history";
+  closedRecord(id, 1, { conversationId: id });
+  closedRecord("editing-history-newer", 2, { conversationId: id, messages: [{ role: "user", content: "another branch" }] });
+  const file = sessions.sessionPath(id);
+  fs.writeFileSync(file + ".lock", "");
+  sessions.pruneRecoverySessions({ openChats: new Set(), limits: budget(0) });
+  assert.ok(fs.existsSync(file));
+  assert.ok(sessions.sessionExists("editing-history-newer"), "skip the whole conversation before deleting any records");
+  assert.throws(() => sessions.deleteSession(id), { code: "ELOCKED" });
+  assert.ok(fs.existsSync(file));
+});
+
+test("neither checkpoint writer removes a temporary file it could not create", async (t) => {
+  const { Worker } = await import("node:worker_threads");
+  const open = fs.promises.open, post = Worker.prototype.postMessage;
+  const occupied = [];
+  function collide(path) {
+    fs.writeFileSync(path, "another writer");
+    occupied.push(path);
+  }
+  const opening = t.mock.method(fs.promises, "open", function(path, flags, ...args) {
+    if (flags === "wx") collide(path);
+    return open.call(this, path, flags, ...args);
+  });
+  t.mock.method(Worker.prototype, "postMessage", function(message, ...args) {
+    if (message?.temporary) collide(message.temporary);
+    return post.call(this, message, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const size of [10, 600_000]) {
+      const snapshot = state([{ role: "user", content: "x".repeat(size) }]);
+      await assert.rejects(sessions.saveRecoveryAsync(snapshot, recoveryId(), "owner"), { code: "EEXIST" });
+    }
+  } finally { opening.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(occupied.length, 2);
+  for (const path of occupied) assert.equal(fs.readFileSync(path, "utf8"), "another writer");
 });
 
 test("a large conversation is serialized and written by the worker thread, a small one with asynchronous I/O", async () => {

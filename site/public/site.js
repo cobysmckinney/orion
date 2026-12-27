@@ -2,9 +2,9 @@
 const COMMANDS = {
   windows: { prompt: 'PS>', command: 'irm https://agent.ascii.computer/install.ps1 | iex',
     note: 'Run in PowerShell. Windows asks for administrator access once to install Orion in Program Files.' },
-  macos: { prompt: '$', command: 'curl -fsSL https://agent.ascii.computer/install.sh | bash',
+  macos: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
     note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the orion command.' },
-  linux: { prompt: '$', command: 'curl -fsSL https://agent.ascii.computer/install.sh | bash',
+  linux: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
     note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the orion command.' },
 };
 

@@ -1,7 +1,7 @@
 // Turns a validated reflection proposal into a change: dedupes against
 // existing skills, runs the safety checks, then writes the skill (auto mode)
 // or queues it for review (suggest mode).
-import { saveMemory, listMemories } from "../memory.js";
+import { saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { oneLine } from "../plain-text.js";
 import { readBuiltInSkills } from "../built-in-skills.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
@@ -83,19 +83,25 @@ function noticeText(result) {
 
 // A learned memory may not reuse an existing name unless it says it replaces
 // that memory. replaces naming itself rewrites in place; another name retires
-// that memory (saveMemory checks it). Returns { memory } or { rejected }.
-function memoryToSave(proposed) {
+// that memory (saveMemory checks it). Returns { memory, revision } or { rejected }.
+function memoryToSave(proposed, expectedRevision) {
   const { replaces, ...memory } = proposed;
   const stored = listMemories();
   if (stored.some(item => item.name === memory.name) && replaces !== memory.name) return { rejected: "memory_exists" };
+  const original = replaces ? stored.find(item => item.name === replaces) : undefined;
+  const revision = original && memoryRevision(original);
+  if (replaces && (original?.status !== "active" || (expectedRevision !== undefined && revision !== expectedRevision))) {
+    return { rejected: "stale" };
+  }
   // A reflection can invent a fresh slug for the same fact. Only drop
   // exact repeats. A shared body ("Tuesday") alone isn't evidence.
-  if (!replaces && stored.some(item => item.status === "active" && item.project === memory.project &&
-      item.application === memory.application && item.type === memory.type &&
+  const candidates = original ? [original] : stored;
+  if (candidates.some(item => item.status === "active" && item.project === memory.project &&
+      item.application === memory.application && item.type === (memory.type ?? "fact") &&
       oneLine(item.description) === oneLine(memory.description) && oneLine(item.content) === oneLine(memory.content))) {
     return { rejected: "memory_duplicate" };
   }
-  return { memory: replaces && replaces !== memory.name ? { ...memory, replaces } : memory };
+  return { memory: replaces && replaces !== memory.name ? { ...memory, replaces } : memory, revision };
 }
 
 // The memory is saved either way: without the record it is only not undoable.
@@ -112,23 +118,26 @@ function writeSkill({ mode, skill, expected }, sessionId) {
 // reflection never saw (see resolveTarget), or of one learned with /learn, is
 // always queued for review.
 // Returns a result with a notice text, or { status: "rejected"|"skipped", reasons }.
-export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null }) {
+export function applyProposal(proposal, { mode, sessionId = "", skills = [], seenSkills = null, expectedMemoryRevision }) {
   if (!proposal || proposal.action === "none") return { status: "skipped", reasons: ["none"] };
   if (proposal.action === "save_memory") {
     const safety = checkMemorySafety(proposal.memory);
     if (!safety.ok) return { status: "rejected", kind: "memory", reasons: safety.reasons };
-    const target = memoryToSave(proposal.memory);
+    const target = memoryToSave(proposal.memory, expectedMemoryRevision);
+    if (target.rejected === "stale") return refused("memory", "stale", "This memory changed or is no longer active. Review the latest copy on the Memory page.");
     if (target.rejected) return { status: "rejected", kind: "memory", reasons: [target.rejected] };
     if (mode === "suggest") {
-      const queued = queueSuggestion({ kind: "memory", memory: proposal.memory, sessionId, reason: "" });
+      const queued = queueSuggestion({ kind: "memory", memory: proposal.memory, sessionId, reason: "", expectedMemoryRevision: target.revision });
+      if (!queued) return { status: "rejected", kind: "memory", reasons: ["memory_duplicate"] };
       const result = { status: "queued", kind: "memory", name: proposal.memory.name, suggestionId: queued.id };
       return { ...result, text: `Orion suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
     }
     let saved;
     try {
       // A guess, with the conversation it was taken from.
-      saved = saveMemory({ ...target.memory, provenance: "inferred" }, { learnedFrom: sessionId || undefined });
-    } catch (error) { return { status: "rejected", kind: "memory", reasons: ["memory_refused"], error: error.message }; }
+      saved = saveMemory({ ...target.memory, provenance: "inferred" },
+        { learnedFrom: sessionId || undefined, reviewedRevision: target.revision ?? null });
+    } catch (error) { return refused("memory", error.code === "ESTALE" ? "stale" : "memory_refused", error.message); }
     // A memory the loop created can be undone from its notice (version: the
     // stamp undoLearnedMemory checks); one it rewrote in place cannot.
     const result = { status: "applied", kind: "memory", action: saved.created ? "created" : "updated", name: saved.name,
@@ -175,7 +184,8 @@ export function removeApplied(id) {
 
 function applySuggestion(suggestion, revision) {
   if (suggestion.kind === "memory") {
-    return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId });
+    return applyProposal({ action: "save_memory", memory: suggestion.memory }, { mode: "auto", sessionId: suggestion.sessionId,
+      expectedMemoryRevision: suggestion.expectedMemoryRevision });
   }
   if (suggestion.kind === "archive") return applyArchive(suggestion);
   if (suggestion.kind === "merge") return applyMerge(suggestion, suggestion.sessionId, { revision });

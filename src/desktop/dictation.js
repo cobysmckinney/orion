@@ -110,7 +110,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
         count: Math.round(samples.length / SAMPLE_RATE), chars: text.length });
       return text;
     } catch (error) {
-      recordDiagnostic('dictation', { phase: 'transcribe', ok: false, error, duration_ms: Date.now() - started });
+      if (!draft) recordDiagnostic('dictation', { phase: 'transcribe', ok: false, error, duration_ms: Date.now() - started });
       throw error;
     } finally { transcribing--; }
   }
@@ -133,14 +133,15 @@ export function createDictationController({ manifest = readModelManifest(), dire
 // refused. Orion's browser has its own session and is not affected.
 export function microphonePermissions({ contents, page, allowed }) {
   const ownPage = url => typeof url === 'string' && url.split('#')[0] === page;
+  const ownWindow = requester => Boolean(requester && !requester.isDestroyed?.() && requester === contents() && ownPage(requester.getURL?.()));
   return {
     request(requester, permission, callback, details = {}) {
       const types = details.mediaTypes ?? [];
-      callback(requester === contents() && permission === 'media' && types.length > 0 && types.every(type => type === 'audio')
-        && ownPage(details.requestingUrl) && allowed());
+      callback(permission === 'media' && types.length > 0 && types.every(type => type === 'audio')
+        && ownPage(details.requestingUrl) && ownWindow(requester) && allowed());
     },
     check(requester, permission, _origin, details = {}) {
-      return requester === contents() && permission === 'media' && details.mediaType === 'audio' && allowed();
+      return permission === 'media' && details.mediaType === 'audio' && ownWindow(requester) && allowed();
     },
   };
 }

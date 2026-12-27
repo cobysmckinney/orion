@@ -29,11 +29,11 @@
 // back to stable runs older code on newer data): the file keeps its name and
 // format, and the copies' names (.bak, .unreadable-<time>, .lock) are ones
 // no store lists or reads. Writers keep top-level fields they do not know.
-import { copyFileSync, readdirSync, renameSync, rmSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { copyFileSync, readdirSync, renameSync, rmSync, mkdirSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { recordDiagnostic } from "../diagnostics.js";
 import { isRecord } from "../is-record.js";
-import { readJsonOr, replaceStoreFile, retryWhileBusy, withStoreLock, withStoreLockAsync } from "../store-file.js";
+import { holdsStoreLock, readJsonOr, replaceStoreFile, retryWhileBusy, withStoreLock, withStoreLockAsync } from "../store-file.js";
 
 export { readJsonOr };
 
@@ -98,7 +98,7 @@ const timeStamp = () => new Date().toISOString().replace(/[-:.]/g, "");
 
 function unusedName(path) {
   let candidate = path;
-  for (let count = 2; existsSync(candidate); count++) candidate = `${path}-${count}`;
+  for (let count = 2; lstatSync(candidate, { throwIfNoEntry: false }); count++) candidate = `${path}-${count}`;
   return candidate;
 }
 
@@ -114,10 +114,14 @@ function oldestFirst(a, b) {
   return x.stamp < y.stamp ? -1 : x.stamp > y.stamp ? 1 : x.count - y.count;
 }
 
+// "<file>.unreadable-20261211T101500123Z" (or "...-2"). Never delete
+// unrelated files that only share the start of a recovery copy's name.
+const KEPT_TIME = /^\.unreadable-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z(?:-\d+)?$/;
+
 // The set-aside copies of a file, oldest first.
 function setAsideNames(file) {
-  const prefix = `${basename(file)}.unreadable-`;
-  return readdirSync(dirname(file)).filter((name) => name.startsWith(prefix)).sort(oldestFirst);
+  const base = basename(file);
+  return readdirSync(dirname(file)).filter(name => name.startsWith(base) && KEPT_TIME.test(name.slice(base.length))).sort(oldestFirst);
 }
 
 // The name for a copy set aside now: after every copy already set aside in
@@ -126,12 +130,11 @@ function setAsideNames(file) {
 function nextSetAsideName(path) {
   const stamp = basename(path);
   let last = 0;
-  try {
-    for (const name of readdirSync(dirname(path))) {
-      if (name === stamp) last = Math.max(last, 1);
-      else if (name.startsWith(`${stamp}-`) && /^\d+$/.test(name.slice(stamp.length + 1))) last = Math.max(last, Number(name.slice(stamp.length + 1)));
-    }
-  } catch { /* no folder yet */ }
+  // The damaged file exists. A failed listing is not an empty folder.
+  for (const name of readdirSync(dirname(path))) {
+    if (name === stamp) last = Math.max(last, 1);
+    else if (name.startsWith(`${stamp}-`) && /^\d+$/.test(name.slice(stamp.length + 1))) last = Math.max(last, Number(name.slice(stamp.length + 1)));
+  }
   return last ? `${path}-${last + 1}` : path;
 }
 
@@ -152,6 +155,7 @@ function setAside(file, kind, copy = false) {
   if (kind === "session") {
     const folder = join(dirname(file), "unreadable");
     mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (!lstatSync(folder).isDirectory()) throw new Error("The unreadable sessions folder must not be a symlink.");
     target = unusedName(join(folder, basename(file)));
   } else {
     target = nextSetAsideName(`${file}.unreadable-${timeStamp()}`);
@@ -161,14 +165,12 @@ function setAside(file, kind, copy = false) {
   return target;
 }
 
-// "<file>.unreadable-20261211T101500123Z" (or "...-2") set aside at that time.
-const KEPT_TIME = /\.unreadable-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z/;
 function keptCopiesOf(file) {
   let names;
   try { names = setAsideNames(file); } catch { return []; }
   return names.map((name) => {
-    const parts = KEPT_TIME.exec(name);
-    const at = parts ? `${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}.${parts[7]}Z` : null;
+    const parts = KEPT_TIME.exec(name.slice(basename(file).length));
+    const at = `${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}.${parts[7]}Z`;
     return { name, at };
   });
 }
@@ -198,8 +200,9 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
 
   function readBackup(file) {
     if (!backups) return null;
-    let text;
-    try { text = readText(backupOf(file)); } catch { return null; }
+    // Only a missing or invalid backup permits starting over. A temporary
+    // read failure must leave both files in place for the next attempt.
+    const text = readText(backupOf(file));
     if (text === null) return null;
     const parsed = attempt(text);
     return parsed.ok ? { text, value: parsed.value } : null;
@@ -227,7 +230,9 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     const again = attempt(text);
     if (again.ok) return { value: again.value };
     const { problem } = again;
-    const backup = readBackup(file);
+    let backup;
+    try { backup = readBackup(file); }
+    catch (error) { report(name, "unrepaired"); throw error; }
     const value = backup ? backup.value : (onDamage ?? empty)();
     let kept;
     try {
@@ -287,6 +292,15 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     return next;
   }
 
+  function remove(file) {
+    const existed = existsSync(file);
+    const copies = setAsideNames(file);
+    rmSync(file, { force: true });
+    rmSync(backupOf(file), { force: true });
+    for (const entry of copies) rmSync(join(dirname(file), entry), { force: true });
+    return existed;
+  }
+
   return Object.freeze({
     name, kind,
     path: () => pathOf(),
@@ -324,14 +338,9 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     // Deletes the file, its .bak and its set-aside copies. True when the file was there.
     remove: () => {
       const file = pathOf();
-      const existed = existsSync(file);
-      rmSync(file, { force: true });
-      rmSync(backupOf(file), { force: true });
-      const prefix = `${basename(file)}.unreadable-`;
-      try {
-        for (const entry of readdirSync(dirname(file))) if (entry.startsWith(prefix)) rmSync(join(dirname(file), entry), { force: true });
-      } catch { /* no folder, nothing set aside */ }
-      return existed;
+      if (holdsStoreLock(file)) return remove(file);
+      if (!lstatSync(dirname(file), { throwIfNoEntry: false })) return false;
+      return withStoreLock(file, () => remove(file), { waitMs: 0 });
     },
   });
 }

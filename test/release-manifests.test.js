@@ -181,6 +181,7 @@ test("kept manifests are read in order, once each, and only when the release key
   // A kept file someone changed is never signed again.
   writeFileSync(path, manifestBytes({ ...first.raw, notes: "changed" }));
   assert.throws(() => readHistory(history, "stable", trusted), /cannot be used: channels\/stable\.json is not signed by the release key/);
+  assert.deepEqual(readHistory(history, "stable", trusted, { skipUnusable: true }).map((entry) => entry.raw.commit), ["bbbbbbbbbbbb"], "only the damaged one is left out");
   assert.throws(() => readHistory(history, "stable", [generateReleaseKeyPair().publicKey]), /not signed by the release key/);
 });
 

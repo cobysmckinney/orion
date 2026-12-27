@@ -33,6 +33,16 @@ test("a failed tree kill falls back to killing the parent", async () => {
   assert.equal(signal, "SIGKILL");
 });
 
+test("a taskkill that never ends is given up on, and the parent is still killed", async () => {
+  const killer = new EventEmitter();
+  let killerSignal = null, signal = null;
+  killer.kill = (value) => { killerSignal = value; };
+  const child = { pid: 4321, kill: (value) => { signal = value; } };
+  assert.equal(await stopChildTree(child, { spawnProcess: () => killer, platform: "win32", timeoutMs: 20 }), false);
+  assert.equal(killerSignal, "SIGKILL");
+  assert.equal(signal, "SIGKILL");
+});
+
 test("invalid process ids are refused without running anything", async () => {
   const calls = [];
   assert.equal(await killProcessTree(0, { spawnProcess: fakeSpawn(0, calls), platform: "win32" }), false);

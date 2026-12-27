@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { createTuiController, APPROVAL_ARM_DELAY_MS } from "../src/tui/controller.js";
@@ -34,6 +35,27 @@ test("the line editor moves, deletes and keeps multi-line drafts", () => {
   assert.equal(draft.cursor, 5);
   draft = editor.deleteToLineStart(draft);
   assert.equal(draft.text, "\nnext  line");
+});
+
+test("editing a file name never splits a character or its combining marks", () => {
+  for (const character of ["𠮷", "e\u0301", "👩‍💻"]) {
+    const prefix = "/attach folder/";
+    const start = { text: prefix + character + ".txt", cursor: prefix.length };
+    const end = { ...start, cursor: start.cursor + character.length };
+    assert.deepEqual(editor.moveLeft(end), start);
+    assert.deepEqual(editor.moveRight(start), end);
+    assert.deepEqual(editor.deleteBackward(end), { text: prefix + ".txt", cursor: start.cursor });
+    assert.deepEqual(editor.deleteForward(start), editor.deleteBackward(end));
+    const next = editor.moveVertical({ text: "x\n" + character, cursor: 1 }, 1);
+    assert.equal(next.cursor, 2);
+  }
+});
+
+test("Home and Ctrl+U on a leading empty line stay at the start of the draft", () => {
+  const start = { text: "\nmessage", cursor: 0 };
+  assert.deepEqual(editor.moveLineStart(start), start);
+  assert.deepEqual(editor.deleteToLineStart(start), start);
+  assert.deepEqual(editor.moveVertical({ ...start, cursor: 3 }, -1), start);
 });
 
 test("history keeps the draft being typed while browsing", () => {
@@ -97,6 +119,54 @@ test("approvals ignore keys that come too soon and leave the draft alone", async
   assert(t.texts().some((text) => /Always allowed/.test(text)));
 });
 
+test("editing shortcuts, held keys and key releases never approve a request", async () => {
+  const t = harness();
+  t.type("half a thought");
+  const answer = t.ui.confirmTool({ name: "example", args: {} }, { allowAlways: true, alwaysScope: "example" });
+  t.advance(APPROVAL_ARM_DELAY_MS);
+  for (const [input, modifiers] of [
+    ["a", { ctrl: true }], ["y", { ctrl: true }], ["a", { meta: true }],
+    ["y", { eventType: "repeat" }], ["a", { eventType: "release" }],
+  ]) {
+    t.controller.handleKey(input, modifiers);
+    assert.equal(t.snapshot().card?.kind, "approval");
+  }
+  t.press("leftArrow");
+  t.controller.handleKey("", { return: true, shift: true });
+  assert.equal(t.snapshot().card?.kind, "approval");
+  t.controller.handleKey("Y", { shift: true });
+  assert.equal(await answer, true);
+  assert.equal(t.snapshot().composer.text, "half a thought");
+});
+
+test("approval buttons light up without a keypress, only after time on screen", async ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const t = harness();
+  const tick = (ms) => { t.advance(ms); mock.timers.tick(ms); };
+  const answer = t.ui.confirmTool({ name: "example", args: {} });
+  assert.equal(t.snapshot().card.armed, false);
+  tick(APPROVAL_ARM_DELAY_MS - 1);
+  const hidden = t.ui.readLine("Password", { secret: true });
+  tick(APPROVAL_ARM_DELAY_MS);
+  t.press("escape");
+  assert.equal(await hidden, null);
+  assert.equal(t.snapshot().card.armed, false);
+  tick(APPROVAL_ARM_DELAY_MS - 1);
+  mock.timers.tick(1); // The timer can wake just before the clock reaches the deadline.
+  assert.equal(t.snapshot().card.armed, false);
+  tick(1);
+  assert.equal(t.snapshot().card.armed, true);
+  t.press("escape");
+  assert.equal(await answer, false);
+
+  const next = t.ui.confirmTool({ name: "example", args: {} });
+  t.ui.close();
+  assert.equal(await next, false);
+  const closed = t.snapshot();
+  tick(APPROVAL_ARM_DELAY_MS);
+  assert.equal(t.snapshot(), closed, "no redraw after closing");
+});
+
 test("Enter on the default button and Esc both decline", async () => {
   const t = harness();
   const first = t.ui.confirmTool({ name: "run_shell", args: { command: "dir" } });
@@ -119,8 +189,11 @@ test("approvals wait their turn and an aborted one resolves as declined", async 
   const first = t.ui.confirmTool({ name: "a", args: {} }, { signal: controller.signal });
   const second = t.ui.confirmTool({ name: "b", args: {} });
   assert.equal(t.snapshot().waitingCards, 1);
+  t.type("y");
+  assert.match(t.snapshot().hint, /too soon/);
   controller.abort();
   assert.equal(await first, false);
+  assert.equal(t.snapshot().hint, "");
   t.advance(APPROVAL_ARM_DELAY_MS);
   t.type("y");
   assert.equal(await second, true);
@@ -248,6 +321,16 @@ test("secret questions are masked, kept out of history and restore the draft", a
   assert.equal(t.snapshot().composer.text, "my draft");
 });
 
+test("a final backslash in a password is literal on Enter", async () => {
+  const t = harness();
+  const hidden = t.ui.ask("Password", true);
+  t.type("trailing-slash-fixture\\");
+  t.press("return");
+  assert.equal(t.ui.prompting, false);
+  assert.equal(await hidden, "trailing-slash-fixture\\");
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /trailing-slash-fixture/);
+});
+
 // #637: what was typed into a prompt is not left in the composer when the
 // prompt is cancelled, where it would be drawn in clear and sent on Enter.
 for (const [how, cancel] of [
@@ -333,6 +416,36 @@ test("a cancelled secret prompt gives back the draft typed before it", async () 
   t.press("escape");
   await assert.rejects(secret, /Cancelled/);
   assert.equal(t.snapshot().composer.text, "my draft");
+});
+
+test("setup prompts keep queued messages and drafts separate from their answers", async () => {
+  const t = harness();
+  t.type("a queued task");
+  t.press("return");
+  t.type("work in progress");
+  const answer = t.ui.ask("Model ID", false, { initial: "current" });
+  assert.equal(t.snapshot().composer.text, "");
+  t.press("return");
+  assert.equal(await answer, "current");
+  assert.equal(t.snapshot().composer.text, "work in progress");
+  assert.equal(await t.ui.readLine(), "a queued task");
+});
+
+test("browsing history cannot bring back a cancelled answer as a new message", async () => {
+  const t = harness();
+  const main = t.ui.readLine();
+  t.type("earlier task");
+  t.press("return");
+  await main;
+  const answer = t.ui.askUser({ question: "Which file?" });
+  t.type("partial answer");
+  t.press("upArrow");
+  t.press("escape");
+  assert.equal(await answer, null);
+  t.press("downArrow");
+  assert.equal(t.snapshot().composer.text, "");
+  t.press("upArrow");
+  assert.equal(t.snapshot().composer.text, "earlier task");
 });
 
 test("a cancelled labelled prompt clears its answer; one waiting behind the main prompt keeps the draft", async () => {
@@ -511,6 +624,19 @@ test("close resolves everything waiting", async () => {
   assert.equal(t.ui.closed, true);
 });
 
+test("a prompt arriving after close resolves as cancelled without reopening the terminal", async () => {
+  const t = harness();
+  t.ui.close();
+  const prompts = [
+    t.ui.confirmTool({ name: "example", args: {} }),
+    t.ui.askUser({ question: "Which?" }),
+    t.ui.pickSetting([{ key: "x", label: "X" }]),
+    t.ui.pickModel(["a"]),
+  ];
+  assert.equal(t.ui.prompting, false);
+  assert.deepEqual(await Promise.all(prompts), [false, null, null, null]);
+});
+
 test("the full-screen interface is only for real terminals", () => {
   const tty = { isTTY: true, columns: 100, rows: 30 };
   assert.equal(tuiSupported({ stdin: tty, stdout: tty, env: {} }), true);
@@ -520,11 +646,40 @@ test("the full-screen interface is only for real terminals", () => {
   assert.equal(tuiSupported({ stdin: tty, stdout: { ...tty, rows: 8 }, env: {} }), false);
 });
 
-test("the Ink view draws the transcript, a prompt and the status bar", async () => {
+function inkStreams() {
   const stdin = new PassThrough();
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin });
   const stdout = new PassThrough();
   Object.assign(stdout, { isTTY: true, columns: 90, rows: 40 });
+  return { stdin, stdout };
+}
+
+test("losing terminal input cancels outstanding prompts and releases Ink's input listeners", async () => {
+  for (const event of ["end", "close"]) {
+    const { stdin, stdout } = inkStreams();
+    stdout.resume();
+    const ui = createTuiUI({ stdin, stdout });
+    let exits = 0;
+    ui.onExit = () => { exits++; };
+    try {
+      const line = ui.readLine();
+      const answer = ui.confirmTool({ name: "example", args: {} });
+      await flush();
+      const ended = once(stdin, event);
+      if (event === "end") stdin.end();
+      else stdin.destroy();
+      await ended;
+      assert.equal(ui.closed, true);
+      assert.equal(await line, null);
+      assert.equal(await answer, false);
+      assert.equal(exits, 1);
+    } finally { ui.close(); await flush(); }
+    for (const name of ["readable", "end", "close"]) assert.equal(stdin.listenerCount(name), 0, name);
+  }
+});
+
+test("the Ink view draws the transcript, a prompt and the status bar", async () => {
+  const { stdin, stdout } = inkStreams();
   let output = "";
   stdout.on("data", (chunk) => { output += chunk.toString(); });
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

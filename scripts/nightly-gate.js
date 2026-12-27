@@ -15,8 +15,10 @@ import { isEntryPoint } from "../src/entry-point.js";
 export const MAX_NIGHTLY_AGE_HOURS = 24;
 
 // { green, sha, reason } for the API's list of runs (newest first).
+// response null: the API did not answer with a list.
 export function nightlyGate(response, now = Date.now(), maxAgeHours = MAX_NIGHTLY_AGE_HOURS) {
-  const run = response?.workflow_runs?.[0];
+  if (!Array.isArray(response?.workflow_runs)) return { green: false, sha: "", reason: "GitHub did not return the list of nightly runs" };
+  const run = response.workflow_runs[0];
   if (!run) return { green: false, sha: "", reason: "no scheduled nightly of next has run" };
   const where = run.html_url ? ` (${run.html_url})` : "";
   if (run.status !== "completed") return { green: false, sha: "", reason: `the nightly is still ${run.status}${where}` };

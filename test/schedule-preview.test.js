@@ -62,6 +62,20 @@ test('clock changes: a skipped time, a repeated time, an interval that moves and
   assert.match(CLOCK_RULES, /fixed time runs only the first time.*\* in the hour field run in both/);
 });
 
+test('a half-hour rollback marks just the fixed times that actually repeat', t => {
+  const zone = process.env.TZ;
+  t.after(() => { process.env.TZ = zone; });
+  process.env.TZ = 'Australia/Lord_Howe';
+  const now = local(2024, 3, 7, 0);
+  const fixed = upcomingRuns('45 1 * * *', { now });
+  assert.equal(fixed[0].clock, 'repeated');
+  assert.equal(fixed[0].at, Date.UTC(2024, 3, 6, 14, 45));
+  assert.equal(fixed[1].at, local(2024, 3, 8, 1, 45));
+  assert.equal(upcomingRuns('at 2024-04-07 1:45', { now })[0].clock, 'repeated');
+  assert.equal(upcomingRuns('15 1 * * *', { now })[0].clock, null);
+  assert.equal(upcomingRuns('45 * * * *', { now: local(2024, 3, 7, 1) })[0].clock, null);
+});
+
 test('cron previews space actual starts across catch-up, small polling delays and a skipped hour', () => {
   const now = local(2027, 0, 4, 12, 4, 45);
   const first = local(2027, 0, 4, 12, 0);

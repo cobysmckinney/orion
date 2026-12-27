@@ -203,10 +203,10 @@ function elementText(xml, name) {
 // The registered task: { exists, enabled, definition: { description,
 // command, arguments } } (enabled and definition null when it is missing or
 // this account may not read it).
-export function queryUpdateTask({ run = spawnSync, env = process.env, platform = process.platform } = {}) {
+export function queryUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
   const missing = { exists: false, enabled: null, definition: null };
   if (platform !== "win32") return missing;
-  const result = run(schtasks(env), ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"], { windowsHide: true, timeout: 30_000 });
+  const result = run(schtasks(), ["/query", "/tn", UPDATE_TASK_NAME, "/xml", "ONE"], { windowsHide: true, timeout: 30_000 });
   if (result.error || result.status !== 0) return missing;
   const xml = textOf(result.stdout);
   const settings = elementText(xml, "Settings") ?? "";
@@ -229,16 +229,16 @@ function sameDefinition(definition, paths) {
 // The definition goes to definitionFolder (the install folder, which only
 // administrators can change) under a name nobody can guess, created there
 // anew, and is removed after.
-export function registerUpdateTask(paths, { definitionFolder, run = spawnSync, env = process.env, platform = process.platform, force = false } = {}) {
+export function registerUpdateTask(paths, { definitionFolder, run = spawnSync, platform = process.platform, force = false } = {}) {
   if (platform !== "win32") throw new Error("The update task is only for Windows.");
-  const current = queryUpdateTask({ run, env, platform });
+  const current = queryUpdateTask({ run, platform });
   if (current.exists && current.enabled === false && !force) return "disabled";
   if (current.exists && current.enabled !== false && sameDefinition(current.definition, paths)) return "unchanged";
   const file = join(definitionFolder, `.update-task-${randomUUID()}.xml`);
   // UTF-16 with its byte-order mark, as the definition says.
   writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(updateTaskXml(paths), "utf16le")]), { flag: "wx" });
   try {
-    const result = run(schtasks(env), ["/create", "/tn", UPDATE_TASK_NAME, "/xml", file, "/f"], { windowsHide: true, timeout: 60_000 });
+    const result = run(schtasks(), ["/create", "/tn", UPDATE_TASK_NAME, "/xml", file, "/f"], { windowsHide: true, timeout: 60_000 });
     if (result.error || result.status !== 0) throw new Error(`Windows did not register the update task: ${said(result)}`);
   } finally { rmSync(file, { force: true }); }
   return "registered";
@@ -246,16 +246,16 @@ export function registerUpdateTask(paths, { definitionFolder, run = spawnSync, e
 
 // Removes the task (the uninstaller's elevated steps do the same).
 // Returns true when it is gone.
-export function removeUpdateTask({ run = spawnSync, env = process.env, platform = process.platform } = {}) {
+export function removeUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
   if (platform !== "win32") return true;
-  const result = run(schtasks(env), ["/delete", "/tn", UPDATE_TASK_NAME, "/f"], { windowsHide: true, timeout: 30_000 });
-  return result.status === 0 || !queryUpdateTask({ run, env, platform }).exists;
+  const result = run(schtasks(), ["/delete", "/tn", UPDATE_TASK_NAME, "/f"], { windowsHide: true, timeout: 30_000 });
+  return result.status === 0 || !queryUpdateTask({ run, platform }).exists;
 }
 
 // Starts the task now (any signed-in user may). { started, error }.
-export function startUpdateTask({ run = spawnSync, env = process.env, platform = process.platform } = {}) {
+export function startUpdateTask({ run = spawnSync, platform = process.platform } = {}) {
   if (platform !== "win32") return { started: false, error: "The update task is only for Windows." };
-  const result = run(schtasks(env), ["/run", "/tn", UPDATE_TASK_NAME], { windowsHide: true, timeout: 30_000 });
+  const result = run(schtasks(), ["/run", "/tn", UPDATE_TASK_NAME], { windowsHide: true, timeout: 30_000 });
   return result.error || result.status !== 0 ? { started: false, error: said(result) } : { started: true, error: null };
 }
 

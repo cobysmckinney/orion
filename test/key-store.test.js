@@ -6,7 +6,7 @@
 // Most tests use an in-memory backend; one Windows test runs real DPAPI.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 
@@ -16,7 +16,7 @@ delete process.env.API_KEY;
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const keys = await import("../src/key-store.js");
 const backends = await import("../src/key-backends.js");
-const { readSavedConfig, saveConfig, loadConfig } = await import("../src/config.js");
+const { readSavedConfig, saveConfig, saveConfigAsync, saveApiSetup, loadConfig } = await import("../src/config.js");
 const providers = await import("../src/providers.js");
 const { exportData, importData, importPreviewForDesktop } = await import("../src/data-transfer.js");
 const { safeConfig, buildDebugPack } = await import("../src/debug.js");
@@ -89,6 +89,45 @@ test("the first read moves config keys into the store; while copies are kept the
   assert.match(keys.keySavedNote(), /in a test store, with a plain-text copy for older versions/);
 });
 
+test("an interrupted change never associates the new stored value with the old address", () => {
+  const backend = useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  // Simulate a successful backend write followed by a failed index write.
+  backend.secrets.set("config:API_KEY", "different-fixture");
+  keys.clearKeyStoreCaches();
+  const item = { name: "config:API_KEY", binding: "https://gateway.example/v1" };
+  const store = keys.keyStore();
+  assert.equal(store.resolve([item]).values.get(item.name), "");
+  assert.deepEqual(store.readForExport([item]), { values: [""], unavailable: true });
+  assert.equal(readSavedConfig().SEARCH_API_KEY, "search-fixture");
+  backend.secrets.set(item.name, "sk-config-fixture");
+  assert.equal(store.resolve([item]).values.get(item.name), "sk-config-fixture");
+});
+
+test("newer index metadata survives an older writer updating a saved key", () => {
+  useStore();
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...saved, future: { feature: true } }));
+  saveConfig({ API_KEY: "replacement-fixture" });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).future, { feature: true });
+});
+
+test("a same-size address change with preserved mtime invalidates the key index cache", async () => {
+  useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const index = readFileSync(path, "utf8");
+  const fixedTime = 1_600_000_000;
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeFileSync(path, index.replace("gateway.example", "another.example"));
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, undefined);
+});
+
 test("without copies, a migrated key leaves the file and is read back from the store", () => {
   const backend = useStore({ keepPlainCopies: false });
   assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
@@ -108,6 +147,55 @@ test("without copies, a migrated key leaves the file and is read back from the s
   assert.equal(readSavedConfig().SEARCH_API_KEY, undefined);
   assert.equal(backend.secrets.has("config:SEARCH_API_KEY"), false);
 });
+
+for (const storage of ["file only", "compatibility copy"]) {
+  test(`an address-only change cannot associate an existing key with another provider (${storage})`, async () => {
+    if (storage === "compatibility copy") useStore();
+    readSavedConfig();
+    const changed = { API_URL: "https://elsewhere.example/v1" };
+    const before = configText();
+    assert.throws(() => saveConfig(changed), /address changed/);
+    await assert.rejects(saveConfigAsync(changed), /address changed/);
+    assert.equal(configText(), before);
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    await saveConfigAsync({ API_URL: "https://GATEWAY.example:443/v1/" });
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    saveConfig({ ...changed, API_KEY: "replacement-fixture" });
+    assert.equal(readSavedConfig().API_KEY, "replacement-fixture");
+  });
+}
+
+for (const keepPlainCopies of [true, false]) {
+  test(`setup leaves a saved key without an address alone (plain copy ${keepPlainCopies})`, () => {
+    const backend = useStore({ keepPlainCopies });
+    writeFileSync(CONFIG_PATH, "API_KEY=orphan-fixture\n");
+    const saved = readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const address = "https://other.invalid/v1";
+    assert.equal(saveApiSetup({ API_URL: address, MODEL: "temporary" }, saved, address), false);
+    assert.equal(configText(), before);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "orphan-fixture");
+  });
+
+  test(`a key for another session address never reaches the protected store (plain copy ${keepPlainCopies})`, async () => {
+    const backend = useStore({ keepPlainCopies });
+    readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const changed = { API_KEY: "sk-other-fixture" };
+    const options = { forApiUrl: "https://gateway.example/v2" };
+    assert.equal(saveConfig(changed, options), false);
+    assert.equal(await saveConfigAsync(changed, options), false);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-config-fixture");
+    assert.equal(configText(), before);
+    assert.equal(await saveConfigAsync(changed, { forApiUrl: "https://GATEWAY.example:443/v1/" }), true);
+    assert.equal(readSavedConfig().API_KEY, "sk-other-fixture");
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-other-fixture");
+  });
+}
 
 test("a migrated config key is used only for the address it was saved for", () => {
   useStore({ keepPlainCopies: false });

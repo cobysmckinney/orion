@@ -54,7 +54,10 @@ export async function withFrameLines({ lines, frames = [] }, inner) {
     cursor = frame.at + 1;
     const content = await inner(frame);
     if (!content) { composed.push(lines[frame.at]); continue; }
-    composed.push(frame.header, ...content.lines, FRAME_END);
+    // A frame with nested frames can exceed the engine's argument limit.
+    composed.push(frame.header);
+    for (const line of content.lines) composed.push(line);
+    composed.push(FRAME_END);
     truncated ||= content.truncated === true;
   }
   composed.push(...lines.slice(cursor));

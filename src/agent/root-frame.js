@@ -19,7 +19,7 @@ import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
-import { frameState } from "./turn-loop.js";
+import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
 
@@ -76,8 +76,14 @@ export function installRootFrame(ctx) {
       maxRounds: () => ctx.maxToolRounds,
       // A delegation that did not end with a complete report, for whatever
       // reason, leaves the task at best Partial (src/agent/request.js).
-      onToolOutcome(tool, result) {
+      onToolOutcome(tool, result, failed) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
+        // save_skill checks its own writes and stays out of task evidence.
+        // A failed or denied authoring save still leaves the request blocked
+        // until a successful save clears the authorized name.
+        if (tool.name === "save_skill" && !result?.blocked_by_update && !result?.blocked_by_verification) {
+          current.skillSaveBlocked = failed && Boolean(ctx.skillAuthoringName);
+        }
       },
       checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(history, tools, resultStart, nextIndex, mode),
       views: { response: () => createResponseView(ui, mode === "bridge"), thinking: () => createThinkingView(ui) },
@@ -189,7 +195,12 @@ export function installRootFrame(ctx) {
     // work done is that reply, not a tool call past the limit (#911).
     acceptsLastCalls: (tools, turn, reply) => endsTurnWithDone(tools, reply, turn.mode),
     onCalls(turn, tools, round, reply) {
-      if (!endsTurnWithDone(tools, reply, turn.mode)) return null;
+      if (!endsTurnWithDone(tools, reply, turn.mode)) {
+        // Further tool work supersedes a previous signal. This batch can
+        // still set its own, including a bare mark_done before final text.
+        ctx.dropDoneSignal();
+        return null;
+      }
       turn.history[turn.history.length - 1] = withoutDoneCalls(turn.history.at(-1), turn.mode);
       ctx.signalDone();
       const next = rootPolicy.onFinal(turn, reply, round);
@@ -210,7 +221,8 @@ export function installRootFrame(ctx) {
     // reaches the user instead of a bare limit error.
     onLastRound(turn, reason = "rounds") {
       // The limit, not the model, ended the work: the request ends Partial
-      // at best, so a plain message continues the task (src/agent/request.js).
+      // at best unless the wrap-up itself marks it done (request.js).
+      ctx.dropDoneSignal();
       turn.current.cutShort = reason;
       const limit = reason === "deadline" ? "This request has used its time budget (REQUEST_DEADLINE_MS)."
         : "This is the last reply allowed for this request (MAX_TOOL_ROUNDS).";
@@ -247,10 +259,12 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     }
     update.status = 'applied';
     current.lastUpdate = update;
-    // A saved user revision supersedes the previous answer and its
-    // read-only check. Keep the evidence, approvals and remaining budget.
+    // A saved user revision supersedes the previous answer, its read-only
+    // check and any repetition stop from the old instructions. Keep the
+    // evidence, approvals and remaining budget.
     ctx.dropDoneSignal();
     turn.verificationFollowUp = false;
+    Object.assign(turn, repetitionState());
     if (turn.boardNote) {
       turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
       turn.toolset = ctx.rootToolset();

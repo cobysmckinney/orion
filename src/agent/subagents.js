@@ -121,6 +121,18 @@ function stopOnUpdate(turn) {
   }
 }
 
+// A malformed last report has no reply left for correction. Never salvage
+// its arguments: the host knows which calls returned without errors, and
+// buildReport adds the actual changes separately. Keep the gap bounded.
+function missingReport(child, limit) {
+  const calls = [...child.successfulTools].slice(0, 4).map(([name, count]) => `${name} (${count})`);
+  const progress = calls.length ? ` Earlier calls without errors included ${calls.join(", ")}.` : "";
+  const problem = child.invalidFinalReport ? `The final ${SUBMIT_REPORT_NAME} was invalid.`
+    : `The final reply lacked a valid standalone ${SUBMIT_REPORT_NAME}.`;
+  const message = `${problem} The ${child.agent.label} subagent ${limit}. No findings were accepted.${progress}`;
+  return Object.assign(new Error(message), { subagentStop: true });
+}
+
 // A subagent's whole history is one task, so instead of summarizing turns it
 // shortens its oldest tool results, and then folds its oldest rounds, until
 // the request fits, the same way the conversation's active turn does. Throws
@@ -225,14 +237,16 @@ export function installSubagents(ctx) {
   // The child's decision points: stop on a task update, insist once on a
   // structured report, take submit_report as the end of the run.
   function childPolicy(child) {
-    const limitError = () => Object.assign(new Error(`The ${child.agent.label} subagent used all ${child.agent.maxRounds} of its replies before reporting.`), { subagentStop: true });
     return {
       // A subagent's run_shell is a one-off process in the workspace, never
       // the chat's shell session. Its arguments say so before dispatch, so
       // the risk check, script preflight, approval rules and the "Always
       // allow" offer judge the folder the command really starts in.
-      prepareCalls(_turn, tools) {
+      prepareCalls(turn, tools) {
         for (const tool of tools) {
+          // The loop handles invalid native calls before onCalls. Keep
+          // only the rejection, never the report's invalid arguments.
+          if (turn.finalRound && tool.name === SUBMIT_REPORT_NAME && tool.invalid) turn.invalidFinalReport = true;
           if (tool.name === "run_shell" && !tool.invalid && tool.args && typeof tool.args === "object") tool.args = { ...tool.args, fresh: true };
         }
       },
@@ -270,10 +284,10 @@ export function installSubagents(ctx) {
         return turn.mode === "native" ? { toolChoice: { type: "function", function: { name: SUBMIT_REPORT_NAME } } } : {};
       },
       acceptsLastCalls: (tools) => tools.length === 1 && tools[0].name === SUBMIT_REPORT_NAME,
-      roundLimitError: limitError,
+      roundLimitError: () => missingReport(child, `used all ${child.agent.maxRounds} of its replies`),
       // The request's time budget is shared: a subagent still asking for
       // tools when it runs out is stopped, like one out of replies.
-      deadlineError: () => Object.assign(new Error(`The ${child.agent.label} subagent was stopped: the request used its time budget before it reported.`), { subagentStop: true }),
+      deadlineError: () => missingReport(child, "reached the request's time budget"),
     };
   }
 
@@ -322,6 +336,7 @@ export function installSubagents(ctx) {
       ownActions: new Set(),
       observed: new Set(),
       downloads: new Map(),
+      successfulTools: new Map(),
       stats: { rounds: 0, tool_calls: 0 },
       // Its changes refused because a matching earlier one has an unknown effect.
       blockedRetries: 0,
@@ -355,7 +370,10 @@ export function installSubagents(ctx) {
       admit: childAdmission(child),
       onReply: () => { child.stats.rounds++; },
       onToolOutcome(tool, result, failed) {
-        if (!failed) for (const ref of readSources(tool, result, child.downloads)) child.observed.add(ref);
+        if (!failed) {
+          child.successfulTools.set(tool.name, (child.successfulTools.get(tool.name) ?? 0) + 1);
+          for (const ref of readSources(tool, result, child.downloads)) child.observed.add(ref);
+        }
         if (result?.blocked_by_unknown) child.blockedRetries++;
       },
     });

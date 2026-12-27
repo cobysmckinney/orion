@@ -74,7 +74,7 @@ function parseIndex(text) {
   if (saved?.version !== 1 || typeof saved.salt !== "string" || !saved.salt || !saved.entries || typeof saved.entries !== "object") throw new Error("Not a key index.");
   const entries = {};
   for (const [name, entry] of Object.entries(saved.entries)) if (SECRET_NAME.test(name) && validEntry(entry)) entries[name] = entry;
-  return { version: 1, salt: saved.salt, entries };
+  return { ...saved, entries };
 }
 
 // The index through the store layer (src/core/store.js), as a record: a
@@ -84,10 +84,13 @@ const indexStore = (path) => defineStore({ name: "key-index", path, kind: "recor
 
 // The index as saved, cached while the file is unchanged.
 function readIndexFile(path) {
-  let stamp = "";
-  // Every write replaces the file (a new inode), so the stamp changes even
-  // where the clock is coarse.
-  try { const stats = statSync(path, { bigint: true }); stamp = `${stats.ino}.${stats.mtimeNs}.${stats.size}`; } catch { return emptyIndex(); }
+  let stamp;
+  // Track both Orion's file replacements and in-place address edits
+  // that preserve the size and modification time.
+  try {
+    const stats = statSync(path, { bigint: true });
+    stamp = `${stats.dev}.${stats.ino}.${stats.mtimeNs}.${stats.ctimeNs}.${stats.size}`;
+  } catch { return emptyIndex(); }
   const cached = indexCache.get(path);
   if (cached?.stamp === stamp) return structuredClone(cached.index);
   let index;
@@ -130,15 +133,23 @@ export function keyStore({ directory = KEYS_DIR, backend = defaultBackend(direct
     const missing = [];
     for (const name of names) {
       const cached = valueCache.get(`${directory}|${name}`);
-      if (cached?.stamp === index.entries[name].stamp) values.set(name, cached.value); else missing.push(name);
+      const entry = index.entries[name];
+      if (cached?.stamp === entry.stamp && fingerprintOf(index, name, cached.value) === entry.fingerprint) {
+        values.set(name, cached.value);
+      } else missing.push(name);
     }
     if (missing.length && usable()) {
       let found = new Map();
       try { found = backend.get(missing); } catch { failed(); }
       for (const name of missing) {
-        if (!found.has(name)) continue;
-        values.set(name, found.get(name));
-        valueCache.set(`${directory}|${name}`, { stamp: index.entries[name].stamp, value: found.get(name) });
+        // The backend and the index are written in separate steps. If a
+        // save stopped between them, the new value may belong to a
+        // different provider address. Leave this item unavailable.
+        const value = found.get(name);
+        const entry = index.entries[name];
+        if (!value || fingerprintOf(index, name, value) !== entry.fingerprint) continue;
+        values.set(name, value);
+        valueCache.set(`${directory}|${name}`, { stamp: entry.stamp, value });
       }
     }
     return values;

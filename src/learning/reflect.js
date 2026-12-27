@@ -1,6 +1,7 @@
 // The reflection prompt and the strict validation of its JSON answer.
 // Anything that is not exactly the documented shape becomes { action: "none" }.
 import { isRecord } from "../is-record.js";
+import { redactText } from "./redact.js";
 import { MEMORY_TYPES } from "../memory.js";
 import { LEARNED_NAME } from "./safety.js";
 import { SKILL_FIELD_LIMITS, REQUIRED_SKILL_FIELDS } from "./skill-file.js";
@@ -108,6 +109,6 @@ export function parseReflection(text) {
   }
   const skill = validSkill(parsed.skill);
   if (!skill) return NONE;
-  const reason = typeof parsed.patch_reason === "string" ? parsed.patch_reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  const reason = typeof parsed.patch_reason === "string" ? redactText(parsed.patch_reason).replace(/\s+/g, " ").trim().slice(0, 300) : "";
   return { action: parsed.action, skill, ...(reason ? { patch_reason: reason } : {}) };
 }

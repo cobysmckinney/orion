@@ -41,6 +41,39 @@ test('CSV keeps quoted multiline cells, escaped quotes, empty cells and physical
   assert.equal(next.complete, true);
 });
 
+test('CSV counts decoded characters at the cell boundary, including escaped quotes and physical line breaks', () => {
+  const repeated = '"'.repeat(7_998);
+  const quoted = '"' + repeated.repeat(2) + '\r\n"';
+  const result = TOOL_REGISTRY.extract_document({ path: source('long-cell.csv', 'id,note,last\r\n1,' + quoted + ',\r2,"",""\n3,"line\n2",') });
+  assert.deepEqual(result.items, [
+    { row: 2, start_line: 2, end_line: 3, cells: ['1', repeated + '\r\n', ''] },
+    { row: 3, start_line: 4, end_line: 4, cells: ['2', '', ''] },
+    { row: 4, start_line: 5, end_line: 6, cells: ['3', 'line\n2', ''] },
+  ]);
+  for (const cell of ['x'.repeat(8_001), quoted.slice(0, -1) + 'x"']) {
+    const over = TOOL_REGISTRY.extract_document({ path: source('over-cell.csv', 'id,note\n1,' + cell) });
+    assert.match(over.error, /CSV cell exceeds/);
+  }
+});
+
+test('only a blank line is skipped at the end of a CSV, never a quoted empty field', () => {
+  for (const end of ['""', '""\r\n', '""\n\n']) {
+    const result = TOOL_REGISTRY.extract_document({ path: source('empty-field.csv', 'id,note\n1,ready\n' + end) });
+    assert.match(result.error ?? '', /inconsistent column count at row 3/);
+  }
+});
+
+test('line counting keeps mixed line endings and a final blank line, including beyond the item limit', () => {
+  const ending = 'one\r\ntwo\rthree\n\r\n';
+  const small = TOOL_REGISTRY.extract_document({ path: source('mixed.log', ending) });
+  assert.deepEqual(small.items.map(item => item.text), ['one', 'two', 'three', '']);
+  for (const tail of ['', 'last']) {
+    const result = TOOL_REGISTRY.extract_document({ path: source('mixed-long.log', ending.repeat(25_000) + tail) });
+    assert.equal(result.total_items, 10_000);
+    assert.match(result.warnings[0], tail ? /90,001 more omitted/ : /90,000 more omitted/);
+  }
+});
+
 test('malformed, unsupported, binary, oversized and empty input fail or disclose gaps', async () => {
   for (const input of ['a,b\n"unterminated,x', 'a,b\n1', 'a,b\n"x"junk,z']) {
     const result = TOOL_REGISTRY.extract_document({ path: source(`bad-${hash(input)}.csv`, input) });

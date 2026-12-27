@@ -65,7 +65,9 @@ export function ghEnv(env = process.env) {
 // account has a problem, and its output still says which.
 export function runGh(ghPath, args, { run = execFile, env = process.env, timeoutMs = RUN_TIMEOUT_MS, signal } = {}) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     run(ghPath, args, { env: ghEnv(env), windowsHide: true, timeout: timeoutMs, maxBuffer: MAX_OUTPUT, encoding: 'utf8', signal }, (error, stdout, stderr) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
       if (error && typeof error.code !== 'number') {
         reject(new Error(error.killed || error.signal ? 'GitHub CLI did not answer in time.' : `GitHub CLI could not be started: ${redact(error.message).slice(0, 300)}`));
         return;

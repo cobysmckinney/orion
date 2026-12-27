@@ -6,9 +6,11 @@
 //                       another process's lock never holds up its event loop.
 // These are the building blocks of the store layer (src/core/store.js),
 // which is what a store uses: it adds the policy for a damaged file.
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { fsyncSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { threadId } from "node:worker_threads";
+import { writeExclusiveFile } from "./file-writes.js";
 import { PROCESS_STARTED_AT, processAlive } from "./process-owner.js";
 
 const BUSY_RETRY_MS = [50, 100, 150, 200];
@@ -48,17 +50,13 @@ export function renameWithRetry(from, to) {
 export function replaceStoreFile(path, text, { mode = 0o600, directoryMode = 0o700 } = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: directoryMode });
   const temporary = `${path}.${randomUUID()}.tmp`;
-  let fd;
-  try {
-    fd = openSync(temporary, "wx", mode);
+  writeExclusiveFile(temporary, fd => {
     writeFileSync(fd, text, "utf8");
     fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    renameWithRetry(temporary, path);
-  } catch (error) {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* the write's own error is the one to report */ }
-    rmSync(temporary, { force: true });
+  }, mode);
+  try { renameWithRetry(temporary, path); }
+  catch (error) {
+    try { rmSync(temporary, { force: true }); } catch { /* report the rename failure */ }
     throw error;
   }
 }
@@ -91,7 +89,7 @@ const UNEXPLAINED_REFUSALS = 3;
 const UNREADABLE = Object.freeze({ text: null });
 // A store read can itself refresh a backup. A nested attempt must never
 // take the outer writer's lock for a failed release from this process.
-const heldHere = new Set();
+const heldHere = new Map();
 
 // The lock file's text and time; null when there is no lock file; UNREADABLE
 // while it is there but cannot be opened (Windows, as it is being deleted).
@@ -100,23 +98,39 @@ function readLockFile(lockPath) {
   catch (error) { return error.code === "ENOENT" ? null : UNREADABLE; }
 }
 
-// A lock nobody holds any more: its process is gone, or it is this process's
+// A lock nobody holds any more: its process is gone, or it is this thread's
 // own (the work is synchronous, so that one is a release that failed).
+// Another worker shares our PID and start time but can still be writing.
 function lockAbandoned(lock, now) {
   if (heldHere.has(lock.text)) return false;
   if (now - lock.modified > LOCK_STALE_MS) return true;
   let owner;
   try { owner = JSON.parse(lock.text); } catch { return false; } // Mid-write: its age decides.
-  if (owner?.pid === process.pid && owner.started === PROCESS_STARTED_AT) return true;
+  if (owner?.pid === process.pid && owner.started === PROCESS_STARTED_AT && owner.threadId === threadId) return true;
   return !processAlive(owner?.pid, owner?.started);
 }
 
-// Removes an abandoned lock, unless another process replaced it meanwhile.
-// True when the lock is gone.
-function removeAbandonedLock(lockPath, lock) {
-  if (readLockFile(lockPath)?.text !== lock.text) return false;
-  try { unlinkSync(lockPath); return true; }
-  catch (error) { return error.code === "ENOENT"; }
+// Two contenders could both check the same dead writer, then the later
+// unlink would delete the winner's new lock. Only recovery takes a second
+// lock, on the lock file itself. It follows the same crash recovery rules.
+function removeAbandonedLock(lockPath, lock, waiter) {
+  try {
+    return withStoreLock(lockPath, () => {
+      const current = readLockFile(lockPath);
+      // A new writer may still be filling a file that was empty before.
+      if (current?.text !== lock.text || current.modified !== lock.modified) return false;
+      unlinkSync(lockPath);
+      return true;
+    }, { waitMs: 0 });
+  } catch (error) {
+    if (error.code === "ELOCKED") return false;
+    if (error.code === "ENOENT") return true;
+    // The recovery lock itself never waits. Let the original caller retry
+    // a sharing violation on its own schedule and keep the cause on timeout.
+    if (!BUSY_CODES.has(error.code)) throw error;
+    waiter.recoveryError = error;
+    return false;
+  }
 }
 
 // Null when this process now holds the lock, otherwise why it does not.
@@ -133,8 +147,9 @@ function createLockFile(lockPath, text) {
 // True after clearing an abandoned lock. Fail early on repeated refusals
 // unrelated to an existing writer.
 function clearAbandonedLock(lockPath, refused, waiter) {
+  waiter.recoveryError = null;
   const held = readLockFile(lockPath);
-  if (held && held !== UNREADABLE && lockAbandoned(held, Date.now())) return removeAbandonedLock(lockPath, held);
+  if (held && held !== UNREADABLE && lockAbandoned(held, Date.now())) return removeAbandonedLock(lockPath, held, waiter);
   // Refused several times in a row with no lock file there: the folder
   // cannot be written, and waiting will not change that.
   waiter.unexplained = !held && refused.code !== "EEXIST" ? waiter.unexplained + 1 : 0;
@@ -144,14 +159,14 @@ function clearAbandonedLock(lockPath, refused, waiter) {
 
 function newWaiter() {
   const began = Date.now();
-  const text = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, token: randomUUID() });
+  const text = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, threadId, token: randomUUID() });
   return { text, began, unexplained: 0, checked: 0, spinning: began };
 }
 
 // One try at the lock: true when this process now holds it, false to try
 // again. Throws when waiting should stop.
 function tryLock(lockPath, path, waitMs, waiter) {
-  const refused = createLockFile(lockPath, waiter.text);
+  let refused = createLockFile(lockPath, waiter.text);
   if (!refused) return true;
   const time = Date.now();
   if (refused.code === "EEXIST") waiter.unexplained = 0;
@@ -159,9 +174,19 @@ function tryLock(lockPath, path, waitMs, waiter) {
     waiter.checked = time;
     // Reclaim a dead writer's lock immediately, even for a caller that
     // cannot wait (waitMs = 0). A live writer can still win the race.
-    if (clearAbandonedLock(lockPath, refused, waiter) && !createLockFile(lockPath, waiter.text)) return true;
+    if (clearAbandonedLock(lockPath, refused, waiter)) {
+      refused = createLockFile(lockPath, waiter.text);
+      if (!refused) return true;
+    }
   }
   if (time - waiter.began >= waitMs) {
+    if (waiter.recoveryError) throw waiter.recoveryError;
+    // A caller that cannot wait may see only one Windows refusal. Without
+    // evidence of another writer, preserve the actual filesystem error.
+    if (refused.code !== "EEXIST") {
+      const lock = readLockFile(lockPath);
+      if (!lock || lock === UNREADABLE) throw refused;
+    }
     throw Object.assign(new Error(`${path} is being changed by another Orion process. Try again in a moment.`), { code: "ELOCKED" });
   }
   return false;
@@ -180,7 +205,7 @@ const ASYNC_LOCK_REST_MS = 4;
 const rest = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 function runLocked(lockPath, text, work) {
-  heldHere.add(text);
+  heldHere.set(text, lockPath);
   try { return work(); }
   finally {
     // A writer that stalled past the stale limit may no longer own the
@@ -192,6 +217,13 @@ function runLocked(lockPath, text, work) {
     } catch { /* taken over as this process's own next time */ }
     heldHere.delete(text);
   }
+}
+
+// Deletions can be the last step of an update, even through a second store
+// object for the same file. Only reuse the lock this thread actually holds.
+export function holdsStoreLock(path) {
+  const lockPath = `${path}.lock`;
+  return heldHere.size > 0 && heldHere.get(readLockFile(lockPath)?.text) === lockPath;
 }
 
 // Runs `work` while this process holds the lock file `<path>.lock`, and

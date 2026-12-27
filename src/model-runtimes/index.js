@@ -40,5 +40,6 @@ export async function localReply(kind, messages, onText, signal, options) {
 }
 
 function replyOptions(signal, onText, options) {
-  return { model: options.model ?? process.env.MODEL, signal, onText, onReasoning: options.onReasoning ?? (() => {}), tuning: options.tuning };
+  return { model: options.model ?? process.env.MODEL, signal, onText, onReasoning: options.onReasoning ?? (() => {}),
+    onActivity: options.onActivity, tuning: options.tuning };
 }

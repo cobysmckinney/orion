@@ -123,7 +123,7 @@ async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
   const outcome = ui.outcome ?? "Unknown";
   const reply = ui.finalReply;
   const tools = events.filter((event) => event.event === "tool_finished").map((event) => ({ name: event.tool, ok: event.ok !== false }));
-  const run = { reply, outcome, workspace, tools, approvals: ui.approvals.map((entry) => ({ ...entry })), skills: [...ui.skills],
+  const run = { reply, outcome, workspace, vars, tools, approvals: ui.approvals.map((entry) => ({ ...entry })), skills: [...ui.skills],
     compactions: counts.compactions, errors: ui.errors.length, site: { submissions: readSubmissions(root) }, ...workspaceFiles(workspace) };
   const checks = checkVerdicts(await task.check(run));
   const replyLint = lintReply(reply, expand(task.prompt, vars), task.lint);

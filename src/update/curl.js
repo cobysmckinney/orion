@@ -23,6 +23,8 @@ export function findCurl({ platform = process.platform, exists = existsSync } = 
 export function curlArgs(url, output, { maxBytes = Infinity, platform = process.platform, resume = false } = {}) {
   const secure = new URL(url).protocol === "https:";
   return [
+    // -q must come first to skip the user's curl config.
+    "-q",
     "--fail", "--silent", "--show-error", "--location", "--max-redirs", "5",
     "--proto", "=https,http", "--proto-redir", secure ? "=https" : "=https,http",
     "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",

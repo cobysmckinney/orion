@@ -20,6 +20,17 @@ const childEnv = { ...process.env, HOME: home, USERPROFILE: home };
 const events = (name) => diagnosticEvents().filter((entry) => entry.event === name);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+test("releasing a daemon twice cannot give up a replacement's claim", async () => {
+  const path = join(fixture, "repeated-release.lock");
+  const release = await daemon.holdDaemon(path);
+  await release();
+  const replacement = await daemon.holdDaemon(path);
+  try {
+    await release();
+    assert.equal(daemon.runningDaemon(path)?.pid, process.pid);
+  } finally { await replacement(); }
+});
+
 // Runs a Node.js script from the fixture; resolves { code, stdout }.
 function runScript(name, source, args = []) {
   const path = join(fixture, name);
@@ -31,6 +42,41 @@ function runScript(name, source, args = []) {
     child.on("error", reject);
     child.on("exit", (code) => resolve({ code, stdout }));
   });
+}
+
+for (const starting of [false, true]) {
+test(`a daemon stop ${starting ? "during" : "after"} the first tick waits for both leases to close`, async () => {
+  const cli = new URL("../src/cli.js", import.meta.url).href;
+  const { code, stdout } = await runScript("close-leases.mjs", `
+    import { Server } from "node:net";
+    import { writeSync } from "node:fs";
+    import { runCli } from ${JSON.stringify(cli)};
+    // Node on Windows does not forward a process.kill signal to JS.
+    const stop = () => { process.emit("SIGTERM"); process.emit("SIGINT"); };
+    let opened = 0;
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      if (++opened === 2 && ${starting}) this.once("listening", stop);
+      return listen.apply(this, args);
+    };
+    const close = Server.prototype.close;
+    let closed = 0;
+    Server.prototype.close = function (callback) {
+      return close.call(this, () => setTimeout(() => {
+        closed++;
+        callback?.();
+      }, 20));
+    };
+    process.once("exit", () => writeSync(1, "leases closed " + closed + "\\n"));
+    setTimeout(() => process.exit(2), 15000).unref();
+    await runCli([process.execPath, "main.js", "scheduler"]);
+    if (!${starting}) stop();
+  `);
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /leases closed 2/);
+  assert.equal(stdout.includes("Orion scheduler running."), !starting);
+  assert.equal(daemon.runningDaemon(), null);
+});
 }
 
 test("an injected throw and an unhandled rejection are recorded and the daemon keeps ticking", async () => {

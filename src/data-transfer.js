@@ -198,8 +198,11 @@ function transferTree(source, destination = null, copied = null, visitFile = nul
         // Keep the output descriptor so even a mid-copy failure can remove
         // our partial file without touching a concurrent writer's file.
         buffer ??= Buffer.allocUnsafe(64 * 1024);
-        writeExclusiveFile(to, fd => copyFileInto(fd, from, buffer), stats.mode & 0o777);
-        bytes += rememberCopy(to, copied);
+        const written = writeExclusiveFile(to, fd => {
+          copyFileInto(fd, from, buffer);
+          return fstatSync(fd, { bigint: true });
+        }, stats.mode & 0o777);
+        bytes += rememberCopy(to, copied, written);
       } else if (to) {
         copyFileSync(from, to, fsConstants.COPYFILE_EXCL);
         bytes += lstatSync(to).size;
@@ -345,30 +348,34 @@ export function readExport(folder) {
 // Old exports can omit counts or give the original sizes of settings
 // before keys were stripped and portable values were serialized. Compare
 // sizes only for categories that have always been copied byte for byte.
-function checkTransferred(exported, category, { files, bytes, links }) {
+function checkTransferred(exported, category, { files, bytes, links }, inspected) {
   const expected = exported.manifest.categories.find((item) => item?.id === category.id);
   const short = !category.keys && !category.portable && Number.isSafeInteger(expected?.bytes) && bytes < expected.bytes;
-  if (links || !files || short || (Number.isSafeInteger(expected?.files) && files < expected.files)) {
+  // Even a legacy export without counts must match the files we just
+  // inspected, including the actual size of settings after key removal.
+  const changed = inspected && (files !== inspected.files || bytes !== inspected.bytes);
+  if (links || !files || short || changed || (Number.isSafeInteger(expected?.files) && files < expected.files)) {
     throw Object.assign(new Error(`The export is incomplete for ${category.label}.`), { code: "EINCOMPLETE" });
   }
 }
 
-function checkImportSource(exported, category, now, values) {
+function checkImportSource(exported, category, now) {
   const from = join(exported.folder, exported.contentFolder, category.path);
-  const stats = lstatSync(from);
+  const stats = lstatSync(from, { bigint: true });
   if (category.directory) {
     if (!stats.isDirectory()) throw new Error("Not a portable folder.");
-    checkTransferred(exported, category, transferTree(from));
-  } else {
-    if (!stats.isFile()) throw new Error("Not a file.");
-    checkTransferred(exported, category, { files: 1, bytes: stats.size });
-    if (category.portable) {
-      const value = category.portable(readText(from), now.getTime());
-      values?.set(category.id, value);
-    } else if (category.id === "config") parseConfig(readText(from), from);
-    else if (category.id === "providers") parseProviders(readText(from));
-    else if (category.path.endsWith(".json")) JSON.parse(readText(from));
+    const counts = transferTree(from);
+    checkTransferred(exported, category, counts);
+    return counts;
   }
+  if (!stats.isFile()) throw new Error("Not a file.");
+  const counts = { files: 1, bytes: Number(stats.size), stats };
+  checkTransferred(exported, category, counts);
+  if (category.portable) return { value: category.portable(readText(from), now.getTime()) };
+  if (category.id === "config") parseConfig(readText(from), from);
+  else if (category.id === "providers") parseProviders(readText(from));
+  else if (category.path.endsWith(".json")) JSON.parse(readText(from));
+  return counts;
 }
 
 // Both the command shown in Settings and the import itself use the same
@@ -384,7 +391,10 @@ function planImport(folder, home, now, values) {
   const omissions = exported.manifest.not_moved;
   if (Array.isArray(omissions) && omissions.includes(KEYS_UNAVAILABLE)) unusable.push(KEYS_UNAVAILABLE);
   for (const category of exported.categories) {
-    try { checkImportSource(exported, category, now, values); }
+    try {
+      const inspected = checkImportSource(exported, category, now);
+      values?.set(category.id, inspected);
+    }
     catch (error) {
       const reason = category.directory ? "the folder in the export is incomplete, unreadable or contains links"
         : error.code === "EINCOMPLETE" ? "the file in the export is incomplete" : "the file in the export could not be read";
@@ -407,7 +417,10 @@ function missingJobFolders(home) {
   try { jobs = JSON.parse(readText(join(transferFolder(home), "schedule.json"))); } catch { return []; }
   const list = Array.isArray(jobs) ? jobs : Array.isArray(jobs?.jobs) ? jobs.jobs : [];
   return list.filter((job) => typeof job?.workspace === "string" && job.workspace && !existsSync(job.workspace))
-    .map((job) => `${String(job.name ?? job.id).slice(0, 80)} (${job.workspace.slice(0, 200)})`);
+    .map((job) => {
+      const label = typeof job.name === "string" ? job.name : typeof job.id === "string" ? job.id : "(unnamed)";
+      return `${label.slice(0, 80)} (${job.workspace.slice(0, 200)})`;
+    });
 }
 
 // What the user has to do again after an import. unusable: categories left
@@ -419,7 +432,9 @@ function redoList(imported, keysIncluded, home, unusable = []) {
   redo.push("Reconnect Microsoft 365 and GitHub in Settings, Accounts, if you used them.");
   redo.push("Sign in again to the websites you used in Orion's browser.");
   if (ids.has("hosts")) redo.push("Store remote host credentials again (host_credential_set); they never leave the computer they were saved on.");
-  for (const job of missingJobFolders(home)) redo.push(`Scheduled task ${job}: that folder does not exist here; edit or recreate the task.`);
+  if (ids.has("schedule")) {
+    for (const job of missingJobFolders(home)) redo.push(`Scheduled task ${job}: that folder does not exist here; edit or recreate the task.`);
+  }
   redo.push("Download the dictation model again in Settings if you used dictation.");
   return redo;
 }
@@ -437,10 +452,31 @@ function newImportBackup(target, now) {
 
 // Record only entries the import actually created. Another program can
 // add files even to a new folder or change a copy before a later failure.
-function rememberCopy(path, copied) {
-  const stats = lstatSync(path, { bigint: true });
-  const { dev, ino, size, mtimeNs } = stats;
-  copied.push({ path, dev, ino, size, mtimeNs, directory: stats.isDirectory() });
+function sameEntry(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+}
+
+function sameFile(a, b) {
+  return sameEntry(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+function rememberCopy(path, copied, written) {
+  // A replacement can appear as soon as our descriptor closes. Never put
+  // its identity on the list of files rollback is allowed to remove.
+  const stats = written ?? lstatSync(path, { bigint: true });
+  const { dev, ino, birthtimeNs, size, mtimeNs, ctimeNs } = stats;
+  const entry = { path, dev, ino, birthtimeNs, size, mtimeNs, ctimeNs, directory: stats.isDirectory() };
+  copied.push(entry);
+  if (written) {
+    const current = lstatSync(path, { bigint: true });
+    if (!sameEntry(current, entry) || current.size !== size ||
+        (process.platform !== "win32" && (current.mtimeNs !== mtimeNs || current.ctimeNs !== ctimeNs))) {
+      throw new Error("An imported file changed during copying.");
+    }
+    // Windows can defer timestamp updates until the last handle closes.
+    entry.mtimeNs = current.mtimeNs;
+    entry.ctimeNs = current.ctimeNs;
+  }
   return Number(size);
 }
 
@@ -450,8 +486,7 @@ function undoImport(target, backup, copied, movedAside) {
     try {
       const current = lstatSync(entry.path, { bigint: true, throwIfNoEntry: false });
       if (!current) continue;
-      if (current.dev !== entry.dev || current.ino !== entry.ino ||
-          (!entry.directory && (current.size !== entry.size || current.mtimeNs !== entry.mtimeNs))) {
+      if (!(entry.directory ? sameEntry(current, entry) : sameFile(current, entry))) {
         undone = false;
         continue;
       }
@@ -477,14 +512,20 @@ function undoImport(target, backup, copied, movedAside) {
 function importCategory(preview, category, target, values, copied) {
   const to = join(target, category.path);
   const definition = CATEGORIES.find((entry) => entry.id === category.id);
-  if (!values.has(category.id)) {
+  const inspected = values.get(category.id);
+  if (!definition.portable) {
     const from = join(preview.folder, preview.contentFolder, category.path);
-    checkTransferred(preview, definition, transferTree(from, to, copied));
+    checkTransferred(preview, definition, transferTree(from, to, copied), inspected);
+    // The single-file stores were parsed before copying. Equal byte counts
+    // alone cannot tell us whether we copied the version that was checked.
+    if (inspected.stats && !sameFile(inspected.stats, lstatSync(from, { bigint: true }))) {
+      throw new Error(`${category.label} changed during import.`);
+    }
     return;
   }
   const paths = localPaths(category).map((path) => join(target, path));
   if (paths.some((path) => lstatSync(path, { throwIfNoEntry: false }))) throw new Error(`${category.label} changed during import.`);
-  definition.restore(values.get(category.id), to);
+  definition.restore(inspected.value, to);
   for (const path of paths) if (existsSync(path)) rememberCopy(path, copied);
 }
 
@@ -501,8 +542,9 @@ function importDigest(root, categories, values) {
   const buffer = Buffer.allocUnsafe(64 * 1024);
   for (const category of categories) {
     hash.update(JSON.stringify(category.id));
-    if (values.has(category.id)) {
-      hash.update(JSON.stringify(values.get(category.id)));
+    const value = values.get(category.id)?.value;
+    if (value !== undefined) {
+      hash.update(JSON.stringify(value));
       continue;
     }
     const { links } = transferTree(join(root, category.path), null, null, (path) => {

@@ -65,7 +65,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   const color = createColorizer(stdout);
 
   const entries = [];
-  const lineInput = terminalLines({ typed, closed: () => closed, show: showPrompt, finish: finishPrompt });
+  const lineInput = terminalLines({ typed, now, closed: () => closed, show: showPrompt, finish: finishPrompt });
   const lineBuffer = lineInput.lines;
   let closed = false;
   let collapsed = true;
@@ -205,6 +205,11 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     return settleDraft(options.signal).then((settled) => settled ? read() : null);
   }
 
+  async function pickNumber(shown) {
+    const answer = (await readPrompt("Select number (Enter cancels)", { fresh: true }))?.trim();
+    return answer && /^\d+$/.test(answer) ? shown[Number(answer) - 1] ?? null : null;
+  }
+
   // Bracketed paste: a multi-line paste arrives between paste-start and
   // paste-end keys and becomes one submission rather than one per line.
   // Piped (non-TTY) input keeps one submission per line.
@@ -287,6 +292,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   function teardown() {
     if (closed) return false;
     closed = true;
+    stdin.off("close", inputClosed);
     commandPicker?.dispose();
     flushResponse();
     if (interactive) stdin.removeListener("keypress", onPasteKey);
@@ -299,7 +305,13 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     return true;
   }
 
-  rl.on("close", teardown);
+  // A stream can be destroyed without an end event for readline. Losing
+  // a keyboard ends the session, but a finished pipe may still have tasks.
+  function inputClosed() { rl.close(); }
+  stdin.once("close", inputClosed);
+  rl.on("close", () => {
+    if (teardown() && typed) ui.onExit();
+  });
 
   let hasOutputEntry = false;
 
@@ -331,7 +343,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       phase = value;
       busy = isBusy;
       if (busy) {
-        if (!statusTimer && interactive) statusTimer = setInterval(() => renderStatus(phase), 250);
+        if (!statusTimer && interactive && !closed) statusTimer = setInterval(() => renderStatus(phase), 250);
         statusTimer?.unref?.();
         renderStatus(value);
       } else {
@@ -508,11 +520,12 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       else if (approval.unavailableText) out(color.dim(`  ${approval.unavailableText}`));
       if (hasDraft() && !await settleDraft(signal)) return false;
       for (;;) {
-        const shownAt = now();
-        const answer = await readLine(approval.always ? "  Approve? [y/N/a=always] › " : "  Approve? [y/N] › ", { signal, fresh: true });
+        let elapsed = 0;
+        const answer = await readLine(approval.always ? "  Approve? [y/N/a=always] › " : "  Approve? [y/N] › ",
+          { signal, fresh: true, onElapsed: (ms) => { elapsed = ms; } });
         const choice = answer?.trim().toLowerCase();
         const approves = choice === "y" || (approval.always && choice === "a");
-        if (approves && typed && now() - shownAt < APPROVAL_ARM_DELAY_MS) {
+        if (approves && typed && elapsed < APPROVAL_ARM_DELAY_MS) {
           out(color.yellow(`  ${TOO_SOON_TEXT}`));
           continue;
         }
@@ -550,20 +563,14 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
         out(`  ${index + 1}. ${id}${id === process.env.MODEL ? "  [current]" : ""}`);
       });
       if (models.length > shown.length) out(`  ...and ${models.length - shown.length} more; refine with /models <filter>`);
-      const answer = await readLine("Select number (Enter cancels): ");
-      if (answer === null || !answer.trim()) return null;
-      const index = Number(answer.trim()) - 1;
-      return Number.isInteger(index) && models[index] ? models[index] : null;
+      return pickNumber(shown);
     },
 
     async pickSetting(items) {
       if (!items?.length) return null;
       out("\nSettings:");
       items.forEach((item, index) => { out(`  ${index + 1}. ${item.label}`); });
-      const answer = await readLine("Select number (Enter cancels): ");
-      if (answer === null || !answer.trim()) return null;
-      const index = Number(answer.trim()) - 1;
-      return items[index]?.key ?? null;
+      return (await pickNumber(items))?.key ?? null;
     },
 
     close() {

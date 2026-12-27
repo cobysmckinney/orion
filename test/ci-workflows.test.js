@@ -24,12 +24,19 @@ test("Markdown alone checks the manual and release notes without installing depe
   assert.doesNotMatch(ci, /paths(?:-ignore)?:/);
   assert.match(ci, /if: steps\.classify\.outputs\.linux == 'false'\n\s+run: npm run docs:check/);
   const scripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
-  assert.match(scripts["docs:check"], /--test test\/docs\.test\.js && node scripts\/release-notes\.js check/);
+  assert.match(scripts["docs:check"], /--test test\/docs\.test\.js test\/deployment\.test\.js test\/bridge-names\.test\.js && node scripts\/release-notes\.js check/);
   const heavySteps = ci.split(/\n      - /).filter((step) => /run: npm (?:ci|test|run build)|git diff --quiet/.test(step));
   assert.equal(heavySteps.length, 4);
   for (const step of heavySteps) {
     assert.match(step, /if: steps\.classify\.outputs\.linux != 'false'/);
   }
+});
+
+test("Markdown the app, the tests or the evals read runs the suite", () => {
+  for (const path of ["src/skills/browser-research.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
+    assert.deepEqual(classifyChanges([path]), { linux: true, windows: false, powershell: false }, path);
+  }
+  assert.equal(classifyChanges(["docs/deploying.md", "AGENTS.md", "site/README.md"]).linux, false);
 });
 
 test("a documentation-only pull request runs nothing on Windows", () => {
@@ -128,6 +135,7 @@ test("the nightly reads each run's report, as artifacts download them", (t) => {
 });
 
 test("the nightly beta waits for a green scheduled nightly of the last day, and takes its commit", () => {
+  assert.match(read("release.yml"), /EVENT="\$GITHUB_EVENT_NAME" STATE_DIR=state SHA="\$SHA" node scripts\/release-plan\.js/);
   const now = Date.parse("2026-12-12T11:17:00Z");
   const run = { status: "completed", conclusion: "success", head_sha: "a".repeat(40), created_at: "2026-12-12T08:17:00Z", html_url: "https://example.test/run" };
   assert.deepEqual(nightlyGate({ workflow_runs: [run] }, now), { green: true, sha: "a".repeat(40), reason: "the nightly (https://example.test/run) passed" });
@@ -136,7 +144,10 @@ test("the nightly beta waits for a green scheduled nightly of the last day, and 
   assert.match(nightlyGate({ workflow_runs: [{ ...run, created_at: "2026-12-10T08:17:00Z" }] }, now).reason, /older than 24 hours/);
   assert.match(nightlyGate({ workflow_runs: [{ ...run, head_sha: "next" }] }, now).reason, /no commit/);
   assert.equal(nightlyGate({ workflow_runs: [] }, now).green, false);
-  assert.equal(nightlyGate(null, now).green, false);
+  assert.match(nightlyGate({ workflow_runs: [] }, now).reason, /no scheduled nightly/);
+  for (const answer of [null, { message: "Not Found" }]) {
+    assert.deepEqual(nightlyGate(answer, now), { green: false, sha: "", reason: "GitHub did not return the list of nightly runs" });
+  }
 });
 
 test("ci.yml: Windows runs on the desktop runtime's Node, and only what the Linux job asks for", () => {
@@ -169,6 +180,9 @@ test("nightly.yml: three runs on each PowerShell edition, a verdict, and the fla
   assert.match(nightly, /schedule:\n\s+# .*\n\s+- cron: '17 8 \* \* \*'/);
   assert.match(nightly, /edition: \[powershell-7, powershell-5\.1\]\n\s+run: \[1, 2, 3\]/);
   assert.match(nightly, /scripts\/run-tests\.js @lane --report/);
+  for (const command of ["npm run test:desktop -- --review", "npm run test:a11y", "npm run test:desktop:kill"]) {
+    assert.ok(nightly.includes("run: " + command), command);
+  }
   assert.match(nightly, /node scripts\/nightly-verdict\.js --reports reports --runs 3/);
   assert.match(nightly, /--title "Flaky tests \(nightly\)" --label flaky/);
   assert.match(nightly, /\npermissions:\n {2}contents: read\n/);

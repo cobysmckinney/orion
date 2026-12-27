@@ -199,6 +199,39 @@ test("a table's separator row is recognised exactly as before", () => {
   assert.deepEqual(parseMarkdown("a | b\n:-- | :-:\n1 | 2")[0].align, ["left", "center"]);
 });
 
+test("a Word row wider than its header is refused before approval or replacement, never silently shortened", async () => {
+  const path = target(".docx");
+  writeFileSync(path, "keep this");
+  const args = { path, overwrite: true, markdown: "# Sales\n\nRegion | Q1\n--- | ---\nNorth | 3 | 5" };
+  const preflight = await featurePreflight({ name: "write_document", args });
+  assert.equal(preflight?.blocked, true);
+  const result = await write(args);
+  assert.match(result.error, /line 5.*3 cells.*2 columns/);
+  assert.equal(readFileSync(path, "utf8"), "keep this");
+  const fixed = await write({ ...args, markdown: args.markdown.replace("3 | 5", "3 \\| 5") });
+  assert.equal(fixed.action, "document_replaced");
+  assert.deepEqual(texts(path), ["Sales", "Region", "Q1", "North", "3 | 5"]);
+});
+
+test("the Word table limit counts padded cells across all tables before expanding short rows", async () => {
+  const path = target(".docx");
+  const row = "|" + " |".repeat(50);
+  const table = [row, row.replaceAll(" ", "-"), ...Array(1_500).fill("|")].join("\n");
+  const result = await write({ path, markdown: table + "\n\n" + table });
+  assert.match(result.error ?? "", /too many table cells.*blank/i);
+  assert.equal(existsSync(path), false);
+});
+
+test("a workbook that outgrows the reader's XML limit is refused before approval with a way to fix it", async () => {
+  const path = target(".xlsx");
+  const args = { path, sheets: [{ rows: [Array(200).fill("&".repeat(8_000))] }] };
+  const preflight = await featurePreflight({ name: "write_document", args });
+  assert.equal(preflight?.blocked, true);
+  assert.match(preflight.message, /too large.*split/i);
+  assert.doesNotMatch(preflight.message, /fault in Orion/);
+  assert.equal(existsSync(path), false);
+});
+
 test("many [ before one link target that is not an address are read in linear time", () => {
   // Every "[" shares the next "](...)": its target is read once, not once for each.
   const line = `${"[".repeat(3_990)}](${"x ".repeat(1_995)})`;

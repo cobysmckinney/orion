@@ -9,11 +9,11 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
 const {
-  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot,
+  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, unsentInput, pendingRestore,
   applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
-const { childSteps, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
+const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { RISK_CATEGORIES: CLASSIFIER_RISK_CATEGORIES, classifyCommand } = await import("../src/command-safety.js");
 const { formatToolApproval, declareApprovalFormats } = await import("../src/ui-helpers.js");
@@ -67,6 +67,25 @@ test("events before a snapshot are queued, then only the newer ones apply after 
   assert.deepEqual(store.chats[A].entries.map((entry) => entry.text), ["first", "in snapshot too", "newer"]);
   assert.equal(store.chats[A].seq, 3);
   assert.deepEqual(chatsNeedingSnapshot(store), []);
+});
+
+test("staged files and returned text reach a hidden chat in either order, including before its snapshot", () => {
+  const file = { id: "a1", name: "agenda.txt" };
+  const stage = store => unsentInput(store, B, "", 40, [file]);
+  const events = [
+    [{ type: "restore-input", text: "Read the agenda" }],
+    [{ type: "follow-up", status: "queued", text: "Read the agenda" }, { type: "follow-up", status: "cancelled" }],
+  ];
+  for (const sequence of events) {
+    const restore = store => receiveEvents(store, sequence.map((event, index) => ({ ...event, chatId: B, seq: index + 1 })));
+    const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+    for (const store of [stage(restore(twoChats())), restore(stage(twoChats())), hydrate(restore(stage(beforeSnapshot)), B, { events: [], seq: 0 })]) {
+      const draft = pendingRestore(store.chats[B]);
+      assert.equal(draft.text, "Read the agenda");
+      assert.deepEqual(draft.attachments, [file]);
+      assert.equal(pendingRestore(store.chats[A]), null);
+    }
+  }
 });
 
 test("replay and queued messages publish one history, stable as the next reply streams", () => {
@@ -184,6 +203,38 @@ test("streaming into the active turn keeps finished turns' groups identical (mem
   store = receiveEvent(store, ev(A, "append", { id: 3, text: "b" }));
   assert.equal(store.chats[A].groups[0], finished);
   assert.equal(store.chats[A].groups.at(-1).entries[0].text, "ab");
+});
+
+test("replay and live updates agree on the rows of parallel steps, earlier messages and notices", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const events = [
+    message(1, "HISTORY", "Question"), message(2, "ORION", "Old answer"),
+    ev(A, "run-start"), message(3, "ORION", "Working"),
+    ev(A, "step-start", { id: 1, label: "First" }), ev(A, "step-start", { id: 2, label: "Second" }),
+    ev(A, "step-progress", { id: 1, text: "progress" }), message(4, "SYSTEM", "Held"),
+    ev(A, "step-finish", { id: 2, ok: true }), ev(A, "step-finish", { id: 1, ok: true }),
+    ev(A, "append", { id: 4, text: " notice" }), ev(A, "append", { id: 2, text: "!" }),
+    message(5, "ORION", "Complete"), ev(A, "append", { id: 5, text: "." }),
+  ];
+  let live = twoChats();
+  for (const event of events) {
+    const previous = live.chats[A];
+    Object.freeze(previous.entries);
+    Object.freeze(previous.groups);
+    for (const group of previous.groups) if (group.entries) Object.freeze(group.entries);
+    live = receiveEvent(live, event, 100);
+    const chat = live.chats[A];
+    assert.deepEqual(chat.groups, groupByTurn(chat.entries), event.type);
+    const grouped = chat.groups.flatMap(group => group.entries ?? [group.entry]);
+    chat.entries.forEach((entry, index) => assert.equal(grouped[index], entry, event.type));
+  }
+  const empty = receiveEvent(createStore(), status([summary(A)]));
+  const rebuilt = hydrate(empty, A, { events, seq: events.at(-1).seq }, 100).chats[A];
+  assert.deepEqual(rebuilt.entries, live.chats[A].entries);
+  assert.deepEqual(rebuilt.groups, live.chats[A].groups);
+  assert.equal(rebuilt.groups[1].entry.text, "Old answer!");
+  assert.equal(rebuilt.groups[3].entry.text, "Held notice");
+  assert.equal(rebuilt.groups[4].entries[0].text, "Complete.");
 });
 
 test("step labels split into action and target; long output previews collapse", () => {

@@ -13,6 +13,14 @@ const { MAX_TOOL_DETAIL_CHARS } = await import("../src/tool-results.js");
 
 const featureToolNames = () => featureList().flatMap((feature) => (feature.definitions ?? []).map((definition) => definition.function.name));
 
+test("file transfer steps show the source and destination", () => {
+  for (const [name, label] of [["move_path", "Moving"], ["copy_path", "Copying"]]) {
+    const step = describeTool({ name, args: { source: "a/start.txt", destination: "b/end.txt" } });
+    assert.ok(step.startsWith(label));
+    assert.match(step, /a\/start\.txt.*b\/end\.txt/);
+  }
+});
+
 test("no built-in or feature tool's step shows its raw tool name", () => {
   const names = new Set([...TOOL_DEFINITIONS.map((definition) => definition.function.name), ...featureToolNames(), "browser"]);
   for (const name of names) {

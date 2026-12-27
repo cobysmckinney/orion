@@ -1,10 +1,12 @@
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { removeTreeSync } from "../src/core/remove-tree.js";
+import { spyOnFs } from "./helpers/fixture-home.js";
 
 const home = mkdtempSync(join(tmpdir(), "orion-recall-"));
 process.env.HOME = process.env.USERPROFILE = home;
@@ -23,6 +25,72 @@ after(() => removeTreeSync(home, { maxRetries: 5 }));
 const record = (name, content, fields = {}) => ({ name, description: name, type: "fact", content, ...fields });
 const save = (...args) => saveMemory(record(...args));
 const search = (query, options) => memorySearchTool({ query, ...options }).memories.map(m => m.name);
+
+test("one edited or deleted memory does not reread unchanged notes and their backups", t => {
+  const kept = save("kept", "Weekly report.");
+  const edited = save("edited", "Original report.");
+  listMemories();
+  writeFileSync(edited.path, "Revised report.");
+  const reads = spyOnFs(t, "readFileSync");
+  try {
+    assert.deepEqual(search("revised"), ["edited"]);
+    save("added", "Another report.");
+    assert.equal(listMemories().length, 3);
+    deleteMemory("edited");
+    assert.deepEqual(listMemories().map(item => item.name), ["added", "kept"]);
+    assert.equal(reads.spy.mock.calls.filter(({ arguments: [file] }) => file === kept.path || file === kept.path + ".bak").length, 0);
+  } finally { reads.restore(); }
+});
+
+test("a temporary read failure is retried without needing a file change", t => {
+  const saved = save("report", "Weekly report.");
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (path, ...args) => {
+    if (path === saved.path) throw Object.assign(new Error("Unavailable"), { code: "EIO" });
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.deepEqual(listMemories(), []); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(listMemories()[0]?.content, "Weekly report.");
+});
+
+test("editing a memory keeps fields from a newer release out of the body and search results", () => {
+  const { path } = save("report", "Draft.");
+  const extra = "future_field: stays on disk";
+  writeFileSync(path, readFileSync(path, "utf8").replace("name:", extra + "\nname:"));
+  save("report", "Ready.");
+  assert.match(readFileSync(path, "utf8"), /^future_field: stays on disk$/m);
+  const result = memorySearchTool({ name: "report" });
+  assert.equal(result.memories[0].content, "Ready.");
+  assert.doesNotMatch(JSON.stringify(result), /future_field|stays on disk/);
+});
+
+test("an older observation cannot retire a newer fact by choosing another name", () => {
+  save("hours", "Open at eight.", { observed_at: "2026-08-01T00:00:00.000Z" });
+  assert.throws(() => save("earlier", "Open at nine.", { replaces: "hours", observed_at: "2026-07-01T00:00:00.000Z" }), /older/i);
+  assert.deepEqual(search("hours"), ["hours"]);
+});
+
+test("a review rechecks retirement under the lock even if the original file did not change", t => {
+  const saved = save("hours", "Open at eight.");
+  const write = fs.writeFileSync;
+  let pending = true;
+  const mock = t.mock.method(fs, "writeFileSync", (path, ...args) => {
+    if (pending && path === saved.path + ".lock") {
+      pending = false;
+      save("latest", "Open at ten.", { replaces: "hours" });
+    }
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const memory = record("hours", "Open at nine.", { replaces: "hours" });
+    const result = applyProposal({ action: "save_memory", memory }, { mode: "auto" });
+    assert.deepEqual(result.reasons, ["stale"]);
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(listMemories().map(item => [item.status, item.content]), [["replaced", "Open at eight."], ["active", "Open at ten."]]);
+});
 
 test("the pinned neural model normalizes embeddings, handles accents and rejects damaged weights", () => {
   assert.throws(() => loadEmbeddings(Buffer.alloc(20)), /Invalid memory embedding model/);
@@ -289,12 +357,20 @@ test("automatic snippets redact before cutting legacy text", () => {
 test("learning sees matches past its summary limit and avoids exact repeats across slugs", () => {
   const memories = Array.from({ length: 120 }, (_, i) => record("old-" + i, "Other."));
   memories.push(record("zebra", "Cafe closes early."));
-  const digest = buildDigest({ userText: "When does the cafe close?" }, { memories });
+  const reviewedMemories = new Map();
+  const digest = buildDigest({ userText: "When does the cafe close?" }, { memories, reviewedMemories });
   assert.match(digest, /- zebra /);
   assert.equal(digest.split("EXISTING MEMORIES:\n")[1].split("\n").length, 120);
+  assert.equal(reviewedMemories.size, 120);
+  assert.equal(reviewedMemories.get("zebra"), memoryRevision(memories.at(-1)));
+  assert.ok(!digest.includes(reviewedMemories.get("zebra")));
   save("cafe", "Cafe closes early.", { description: "Hours" });
   const proposal = { action: "save_memory", memory: record("hours", "Cafe closes  early.", { description: "Hours" }) };
   for (const mode of ["suggest", "auto"]) assert.deepEqual(applyProposal(proposal, { mode }).reasons, ["memory_duplicate"]);
+  for (const name of ["hours", "cafe"]) {
+    const repeated = { ...proposal.memory, name, replaces: "cafe" };
+    assert.deepEqual(applyProposal({ action: "save_memory", memory: repeated }, { mode: "auto" }).reasons, ["memory_duplicate"]);
+  }
   proposal.memory.project = "other";
   assert.equal(applyProposal(proposal, { mode: "auto" }).status, "applied");
 });

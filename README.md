@@ -17,10 +17,10 @@ irm https://agent.ascii.computer/install.ps1 | iex
 macOS and Linux (adds the `orion` command for the terminal interface):
 
 ```
-curl -fsSL https://agent.ascii.computer/install.sh | bash
+curl -q -fsSL https://agent.ascii.computer/install.sh | bash
 ```
 
-The installer verifies the signed release and every file's checksum before installing. On Windows it then downloads and checks the desktop runtime and creates Orion shortcuts on the Desktop and in the Start Menu. For the beta channel, set `ORION_CHANNEL=beta` first; to install on Windows without an administrator, set `ORION_PER_USER=1` (Orion then goes in your own folder). On macOS and Linux the desktop app needs an Electron you provide (`ORION_ELECTRON_PATH`).
+On Windows, setup first checks the desktop runtime and uses it to run the installer. The installer verifies the signed release and every file's checksum before installing. Windows setup then creates the Desktop and Start Menu shortcuts. For the beta channel, set `ORION_CHANNEL=beta` first; to install on Windows without an administrator, set `ORION_PER_USER=1` (Orion then goes in your own folder). On macOS and Linux the desktop app needs an Electron you provide (`ORION_ELECTRON_PATH`).
 
 From a git checkout instead: `npm ci`, then `npm start desktop`. More in [Installing and updating](docs/installing.md).
 

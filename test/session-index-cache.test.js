@@ -9,7 +9,7 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 fixtureHome("session-index-cache", { env: { EDITH_LOG: "1" } });
 const { CONFIG_DIR } = await import("../src/constants.js");
 const { saveSession } = await import("../src/sessions.js");
-const { searchSessions } = await import("../src/learning/session-index.js");
+const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
 const { INDEX_PATH, INDEX_VERSION, readIndex, forgetIndexedSessions } = await import("../src/learning/session-index-store.js");
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 
@@ -46,6 +46,38 @@ test("an index another process wrote is read again", () => {
   fs.rmSync(INDEX_PATH);
   assert.deepEqual(readIndex().docs, {}, "a removed index is not served from memory");
   assert.equal(forgetIndexedSessions(["anything"]), 0);
+});
+
+test("an unusable terms table in the cache is rebuilt from the unchanged session", () => {
+  const saved = saveSession(conversation("report about sunflowers"));
+  searchSessions("sunflowers");
+  const index = JSON.parse(fs.readFileSync(INDEX_PATH, "utf8"));
+  index.docs[saved.id].tf = null;
+  fs.writeFileSync(INDEX_PATH, JSON.stringify(index));
+  assert.equal(searchSessions("sunflowers").results[0]?.session_id, saved.id);
+  fs.writeFileSync(INDEX_PATH, JSON.stringify({ version: INDEX_VERSION, docs: [] }));
+  assert.equal(searchSessions("sunflowers").results[0]?.session_id, saved.id);
+  assert.ok(JSON.parse(fs.readFileSync(INDEX_PATH, "utf8")).docs[saved.id]?.tf.sunflower);
+  fs.writeFileSync(INDEX_PATH, JSON.stringify(index));
+  forgetIndexedSessions([saved.id]);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(INDEX_PATH, "utf8")).docs, saved.id), false, "a deleted session leaves no title, even in a damaged entry");
+});
+
+test("a transient session read failure does not permanently hide an unchanged conversation", () => {
+  const other = saveSession(conversation("Notes about hazel trees"));
+  const saved = saveSession(conversation("Notes about hawthorn trees"));
+  const read = fs.readFileSync;
+  const failure = mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === saved.file) throw Object.assign(new Error("Temporarily unavailable"), { code: "EIO" });
+    return read(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(refreshSessionIndex({ maxReindex: 1 }).index.docs[saved.id]?.invalid, true);
+    assert.ok(refreshSessionIndex({ maxReindex: 1 }).index.docs[other.id]?.tf.hazel, "failed reads do not starve other sessions");
+  }
+  finally { failure.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(searchSessions("hawthorn").results[0]?.session_id, saved.id);
 });
 
 test("a snippet is redacted, and a match only in redacted text quotes nothing", () => {

@@ -23,7 +23,7 @@ const { createChatManager, createChatListStore } = await import("../src/desktop/
 const { workspaceDirectory, hasChosenDirectory, runInWorkspace, normalizeDirectory, checkDirectory } = await import("../src/workspace.js");
 const { resolveAbsPath, describeDeletionHazard } = await import("../src/paths.js");
 const { resolveShellCwd } = await import("../src/shell.js");
-const { serializeSession } = await import("../src/sessions.js");
+const { serializeSession, saveSession } = await import("../src/sessions.js");
 const { createFeatureStates, disposeFeatureStates, notifyWorkspaceChanged } = await import("../src/features/index.js");
 const { runShellInSession } = await import("../src/features/shell-session.js");
 mkdirSync(CONFIG_DIR);
@@ -246,6 +246,19 @@ test("a conversation whose folder is gone continues in the default workspace", a
   const reopened = await manager.openSession(sessionId);
   assert.equal(manager.get(reopened.id).agent.directory, null);
   assert.ok(events.some((event) => event.chatId === reopened.id && event.type === "message" && /no longer exists/.test(event.entry.text)));
+});
+
+test("when the latest folder disappeared, a restart cannot silently use an older checkpoint's folder", async t => {
+  const store = createChatListStore(join(fixture, "missing-folder.json"));
+  const id = "chat-000000000012";
+  const saved = saveSession({ messages: [{ role: "user", content: "earlier task" }], directory: folderA, model: "fixture", toolMode: "native" });
+  store.save({ activeChatId: id, chats: [{ id, sessionId: saved.id, directory: join(fixture, "missing-folder") }] });
+  const { manager, events } = await managerWith(async messages => readsNote(messages), { store });
+  t.after(() => manager.quitAll());
+  assert.ok(events.some(event => event.type === "message" && /default workspace/.test(event.entry.text)));
+  assert.equal(lastMeta(events, id).directory, null);
+  await manager.submit(id, "read the note").done;
+  assert.match(manager.get(id).agent.conversation.at(-1).content, /from the default workspace/);
 });
 
 test("run_shell starts in the chat's folder, and a folder change ends the shell session", async () => {

@@ -6,6 +6,7 @@
 // uninstall), and docs/deploying.md, whose commands are the ones checked here.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { launcherEnv } from "./helpers/fixture-home.js";
 import http from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -500,7 +501,7 @@ async function runInstall(t, host, { groups, refuse = null, previous = null, env
   }
   writeFileSync(join(directory, "install.ps1"), local);
   mkdirSync(join(directory, "Temp"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(EDITH|WINGMAN|ORION)_/i.test(name)));
+  const env = launcherEnv();
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
     { env: { ...env, EDITH_ELECTRON_PATH: process.execPath, EDITH_CHANNEL: "stable", LOCALAPPDATA: join(directory, "Local"),
       TEMP: join(directory, "Temp"), TMP: join(directory, "Temp"), ...extra },

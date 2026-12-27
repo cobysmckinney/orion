@@ -207,6 +207,30 @@ test("refs keep their control within one document, and an upload cannot restart 
   assert.deepEqual(refsIn((await tab.driver.run("snapshot", {})).content), ["e3"]);
 });
 
+test("a large page prunes stale refs without scanning them again for each new control", () => {
+  const page = standInDocument(el => el("body", {}, el("button", {}, "Back"),
+    ...Array.from({ length: 12 }, () => el("button", {}, "New"))));
+  const [back, ...others] = page.document.body.childNodes;
+  for (const button of others) button.hidden = true;
+  assert.equal(snapshotOf(page).content, '[e1] button "Back"');
+  // Fill the ref table without constructing a large DOM. Count weak lookups
+  // instead of relying on how long this machine takes to scan the table.
+  let checks = 0;
+  const state = page.world.__pageAgentState;
+  const weak = { deref() { checks++; return { isConnected: true }; } };
+  while (state.next <= 20_000) state.byRef.set(`e${state.next++}`, weak);
+  back.isConnected = false;
+  back.hidden = true;
+  for (const button of others) button.hidden = false;
+  snapshotOf(page);
+  assert.equal(state.byRef.has("e1"), false);
+  assert.ok(checks < 40_000, `scanned ${checks} entries`);
+  back.isConnected = true;
+  back.hidden = false;
+  assert.match(snapshotOf(page).content, /\[e1\] button "Back"/);
+  assert.equal(agent(page, "describeRef", { ref: "e1" }), '[e1] button "Back"', "the page reattached the original control");
+});
+
 test("the page agent numbers a new document's refs from the number it is given", () => {
   const page = accountPage("Cancel");
   assert.deepEqual(agent(page, "outline", { firstRef: 41, reportRefs: true }).nextRef, 42);
@@ -389,6 +413,58 @@ async function formRefs(tab) {
 
 const inputsSent = (tab) => tab.sent.filter((method) => method.startsWith("Input."));
 const elementByLabel = (tab, label) => tab.page.document.getElementsByTagName().find((node) => node.getAttribute("aria-label") === label);
+
+test("Stop while locating a field prevents typing, pressing a key or attaching a file", async () => {
+  for (const [operation, args, lookup] of [
+    ["type", { ref: "e1", text: "Ada", submit: true }, "focusField"],
+    ["press", { ref: "e1", key: "Enter" }, "focusRef"],
+    ["fill", { fields: [{ ref: "e1", text: "Ada" }] }, "focusField"],
+    ["upload", { ref: "e2", files: ["/fixture/report.pdf"] }, "fileInput"],
+  ]) {
+    const tab = standInTab(standInDocument(el => el("body", {}, el("input"), el("input", { type: "file" }))));
+    await tab.driver.run("snapshot", {});
+    const controller = new AbortController();
+    const debug = tab.webContents.debugger, send = debug.sendCommand;
+    debug.sendCommand = async (method, params) => {
+      const result = await send(method, params);
+      if (params?.expression?.includes(`"method":"${lookup}"`)) controller.abort(new Error("stopped"));
+      return result;
+    };
+    await assert.rejects(tab.driver.run(operation, args, controller.signal), /stopped/, operation);
+    assert.deepEqual(inputsSent(tab), [], operation);
+    assert.equal(tab.sent.includes("DOM.setFileInputFiles"), false, operation);
+    if (operation === "upload") assert.ok(tab.sent.includes("Runtime.releaseObject"));
+  }
+});
+
+test("Stop after typing prevents Enter, but a key already down is released", async () => {
+  const tab = formTab();
+  const { name } = await formRefs(tab);
+  const controller = new AbortController();
+  tab.onInput = () => controller.abort(new Error("stopped"));
+  await assert.rejects(tab.driver.run("type", { ref: name, text: "Ada", submit: true }, controller.signal), /stopped/);
+  assert.deepEqual(inputsSent(tab), ["Input.insertText"]);
+
+  const key = new AbortController();
+  const events = [];
+  tab.onInput = (_method, params) => { events.push(params.type); key.abort(new Error("stopped")); };
+  await assert.rejects(tab.driver.run("press", { key: "Enter" }, key.signal), /stopped/);
+  assert.deepEqual(events, ["keyDown", "keyUp"]);
+});
+
+test("a screenshot finishing after its driver was disposed cannot recreate the image store", async () => {
+  const tab = standInTab(consentPage());
+  const started = Promise.withResolvers(), capture = Promise.withResolvers();
+  let saved = false;
+  tab.webContents.capturePage = () => { started.resolve(); return capture.promise; };
+  const driver = createPageDriver(tab.webContents, { saveImage: () => { saved = true; } });
+  const result = driver.run("screenshot", {});
+  await started.promise;
+  driver.dispose();
+  capture.resolve({ isEmpty: () => false, getSize: () => ({ width: 1000, height: 600 }), toPNG: () => Buffer.from("image") });
+  assert.equal((await result).tab_closed, true);
+  assert.equal(saved, false);
+});
 
 test("a form is filled by one call, every field and value on one approval, a password never shown", async () => {
   const tab = formTab();
@@ -787,6 +863,14 @@ test("a frame of another origin leaves a slot in the outline that its own lines 
   const unread = await withFrameLines(whole, async () => null);
   assert.deepEqual(unread.lines, whole.lines, "a frame that cannot be read keeps the line that says so");
   assert.throws(() => agent(page, "frameSlot", { slot: 5 }), /That frame is not on the page any more/, "a slot the outline did not hand out names nothing");
+});
+
+test("a frame containing several large nested outlines still fits in a paged snapshot", async () => {
+  const lines = Array(160_000).fill("text");
+  const whole = await withFrameLines({ lines: ["placeholder"], frames: [{ at: 0, header: "frame" }] }, async () => ({ lines }));
+  assert.equal(whole.lines.length, lines.length + 2);
+  assert.equal(whole.lines.at(-1), "end of frame");
+  assert.equal(pageOutline(whole, { maxItems: 2 }).content, "frame\ntext");
 });
 
 test("each frame's refs are known by their numbers, until its document goes", () => {

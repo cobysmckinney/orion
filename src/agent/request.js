@@ -20,19 +20,26 @@ export const DEADLINE_GRACE_MS = 5 * 60_000;
 // wraps up at its next round boundary (frame policy, src/agent/turn-loop.js).
 // Only if the request is still running graceMs of working time later is it
 // aborted.
-export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = Date.now } = {}) {
+export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = () => performance.now() } = {}) {
   const minutes = Math.max(1, Math.round(deadlineMs / 60_000));
-  let used = 0, since = now(), holds = 0, working = 0, paused = false, timer = null, expired = false, done = false;
-  const elapsed = () => used + (paused ? 0 : now() - since);
+  let remaining = deadlineMs, since = 0, holds = 0, working = 0, paused = false, timer = null, expired = false, done = false;
   function schedule() {
     clearTimeout(timer);
     timer = null;
     if (done || paused) return;
-    timer = setTimeout(fire, Math.max(0, (expired ? deadlineMs + graceMs : deadlineMs) - elapsed()));
+    since = now();
+    timer = setTimeout(fire, Math.max(0, Math.ceil(remaining)));
     timer.unref?.();
   }
   function fire() {
-    if (!expired) { expired = true; schedule(); return; }
+    if (!expired) {
+      // A late timer (for example after sleep) must still give the engine
+      // the full grace period from when it first knows to wrap up.
+      expired = true;
+      remaining = graceMs;
+      schedule();
+      return;
+    }
     done = true;
     controller.abort(new DOMException(`The request passed its ${minutes}-minute deadline (REQUEST_DEADLINE_MS) and a step ` +
       "still had not finished; inspect any in-flight action before retrying.", "TimeoutError"));
@@ -41,7 +48,7 @@ export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.m
   function update() {
     const waiting = holds > 0 && holds >= working;
     if (waiting === paused) return;
-    if (waiting) { used += now() - since; clearTimeout(timer); timer = null; } else since = now();
+    if (waiting) remaining -= now() - since;
     paused = waiting;
     schedule();
   }
@@ -81,6 +88,7 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 // request finished (mark_done, #911).
 function taskTurnOutcome(current, evidence) {
   const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
+  if (current.skillSaveBlocked && outcome !== "Unknown") return "Blocked";
   const cutShort = Boolean(current.cutShort) && current.doneSignal !== true;
   return current.helpersPartial || cutShort ? partialOutcome(outcome) : outcome;
 }

@@ -52,6 +52,10 @@
 function Install-Orion {
   $ErrorActionPreference = 'Stop'
   $site = 'https://agent.ascii.computer'
+  # Pages copies both files verbatim. When install.mjs changes, update this
+  # pin in the same commit with the output of
+  #   (Get-FileHash site/public/install.mjs -Algorithm SHA256).Hash.ToLowerInvariant()
+  $installerSha256 = '41fa3e68209584a79343382a3d4556a4f655dfa6b6b420dc444d964d26c29bc0'
   # The desktop runtime: the same pin as src\desktop\electron-runtime.json
   # (test/site.test.js fails when they differ).
   $runtimePin = @{
@@ -269,7 +273,7 @@ function Install-Orion {
     $curl = Join-Path ([Environment]::GetFolderPath('System')) 'curl.exe'
     if (Test-Path -LiteralPath $curl) {
       $protocols = if ($Url -like 'https:*') { '=https' } else { '=https,http' }
-      $arguments = @('--silent', '--show-error', '--fail', '--location', '--max-redirs', '5', '--proto', $protocols, '--proto-redir', $protocols,
+      $arguments = @('-q', '--silent', '--show-error', '--fail', '--location', '--max-redirs', '5', '--proto', $protocols, '--proto-redir', $protocols,
         '--connect-timeout', '30', '--retry', '2', '--ssl-revoke-best-effort', '--output', "`"$Path`"", "`"$Url`"")
       $process = Start-Process -FilePath $curl -ArgumentList ($arguments -join ' ') -NoNewWindow -PassThru -RedirectStandardError "$Path.log"
       $null = $process.Handle
@@ -546,11 +550,25 @@ function Install-Orion {
   $noPowerShell = @('Neither PowerShell 7 (Program Files\PowerShell\7\pwsh.exe) nor Windows PowerShell (System32) was found.',
     'Install PowerShell 7 (winget install Microsoft.PowerShell, or its MSI from https://aka.ms/powershell-release?tag=stable) and run this again.')
 
+  # The steps carry the installer pin. Hash the exact bytes in memory before
+  # writing them anywhere a user can change. Keep the UTF-8 byte-order mark
+  # and line endings the same in Windows PowerShell and PowerShell 7.
+  function Save-ElevatedSteps {
+    param([string]$Path, [string[]]$Lines)
+    $utf8 = [Text.Encoding]::UTF8
+    $bytes = [byte[]]($utf8.GetPreamble() + $utf8.GetBytes(($Lines -join "`r`n") + "`r`n"))
+    $stream = [IO.MemoryStream]::new($bytes, $false)
+    try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+    finally { $stream.Dispose() }
+    [IO.File]::WriteAllBytes($Path, $bytes)
+    return $hash
+  }
+
   # Runs $Lines as an administrator. Ask Windows only when needed. They
   # are saved in the temporary folder, which programs running as this user
   # can change, so the elevated PowerShell first copies them into Program
-  # Files\Orion (found through Windows, not an environment variable) and runs that
-  # copy only if it has the SHA-256 they had here. Waits, redrawing $Doing
+  # Files (found through Windows) and runs that copy only if its SHA-256
+  # matches the one computed in memory. Waits, redrawing $Doing
   # and showing each new line of $Follow (what the elevated program prints,
   # which no console shows). Returns $false when nobody approved it; ends
   # the install when there is no PowerShell to run or Windows refuses it.
@@ -558,13 +576,9 @@ function Install-Orion {
     $program = Get-PowerShellProgram
     if (-not $program) { Stop-Install 'There is no PowerShell to run as an administrator.' $noPowerShell }
     $steps = Join-Path $Work "elevated-$(Get-Random).ps1"
-    # UTF-8 with a byte-order mark, the same from Windows PowerShell and
-    # PowerShell 7 (whose Set-Content writes none), so other characters in
-    # paths survive. Constrained Language Mode refuses the .NET call; the
-    # copy is then read as UTF-8 either way.
-    try { [IO.File]::WriteAllText($steps, (($Lines -join "`r`n") + "`r`n"), (New-Object Text.UTF8Encoding $true)) }
-    catch { Set-Content -LiteralPath $steps -Encoding UTF8 -Value $Lines }
-    $hash = (Get-FileHash -LiteralPath $steps -Algorithm SHA256).Hash
+    # If policy blocks the in-memory check, stop before asking for elevation.
+    try { $hash = Save-ElevatedSteps $steps $Lines }
+    catch { Stop-Install 'PowerShell could not prepare the administrator steps.' @("$($_.Exception.Message)") }
     # No double quotes: this is one argument of the command line.
     $command = '$ErrorActionPreference = ''Stop''; ' +
       '$folder = Join-Path ([Environment]::GetFolderPath(''ProgramFiles'')) ''Wingman''; ' +
@@ -792,7 +806,7 @@ function Install-Orion {
     if (-not (Test-Path -LiteralPath $curl)) { return 'curl.exe is not in System32' }
     $protocols = if ($Url -like 'https:*') { '=https' } else { '=https,http' }
     # Silent: nothing on stderr. The page is saved even when refused, to name it.
-    $status = & $curl --silent --location --max-redirs 5 --proto $protocols --proto-redir $protocols `
+    $status = & $curl -q --silent --location --max-redirs 5 --proto $protocols --proto-redir $protocols `
       --connect-timeout 30 --ssl-revoke-best-effort --header 'Cache-Control: no-cache' `
       --output $Path --write-out '%{http_code}' $Url
     if ($LASTEXITCODE -ne 0) { return "could not connect (curl exit code $LASTEXITCODE)" }
@@ -841,9 +855,9 @@ function Install-Orion {
 
   # install.mjs (and the desktop runtime, when it waits in $pending) as an
   # administrator, through Invoke-Elevated. install.mjs is in the temporary
-  # folder too, so it is copied into Program Files\Wingman and run only with the
-  # SHA-256 it had here. What it reports comes back through the elevated
-  # output folder (New-ElevatedOutput), which is also its temporary folder:
+  # folder too, so it is copied into Program Files\Wingman and run only if
+  # that copy matches the pin above. It reports through the elevated output
+  # folder (New-ElevatedOutput), which is also its temporary folder:
   # it unpacks the release there, not in this user's own. Returns
   # install.mjs's exit code; a refused prompt ends the install.
   function Invoke-InstallerElevated([string]$Installer, [string[]]$Arguments) {
@@ -863,7 +877,6 @@ function Install-Orion {
       $output = New-ElevatedOutput
       $files = @{ Output = (Join-Path $output.Path 'output.txt'); Errors = (Join-Path $output.Path 'errors.txt'); Code = (Join-Path $output.Path 'exit-code.txt'); Runtime = (Join-Path $output.Path 'runtime.txt'); Task = (Join-Path $output.Path 'task.txt')
         Detection = (Join-Path $output.Path 'detection.txt'); Launchers = (Join-Path $output.Path 'launchers.txt') }
-      $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash
       # Arguments as Windows reads them; a trailing backslash would escape the closing quote.
       $quoted = ($Arguments | ForEach-Object { "`"$($_ -replace '(\\+)$', '$1$1')`"" }) -join ' '
       # Then the scheduled update task (src\update\system-task.js), so later
@@ -893,7 +906,7 @@ function Install-Orion {
         "  `$installerCopy = Join-Path (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Wingman') ('.installer-' + [guid]::NewGuid() + '.mjs')",
         "  Copy-Item -LiteralPath $(ConvertTo-Literal $Installer) -Destination `$installerCopy",
         '  try {',
-        "    if ((Get-FileHash -LiteralPath `$installerCopy -Algorithm SHA256).Hash -ne '$hash') { Set-Content -LiteralPath (Join-Path `$elevatedOutput 'errors.txt') -Value 'The installer changed before it ran, so it was not run.'; return }",
+        "    if ((Get-FileHash -LiteralPath `$installerCopy -Algorithm SHA256).Hash -ne '$installerSha256') { Set-Content -LiteralPath (Join-Path `$elevatedOutput 'errors.txt') -Value 'The installer did not match its pinned SHA-256, so it was not run. Download install.ps1 again and retry.'; return }",
         # Only the runtime under the Program Files Windows names (#982).
         "    if (-not ($(ConvertTo-Literal $runtime.Path) -like (Join-Path `$orionFolder 'electron\*\electron.exe')) -or ($(ConvertTo-Literal $runtime.Path) -like '*\..\*')) { Set-Content -LiteralPath (Join-Path `$elevatedOutput 'errors.txt') -Value 'The desktop runtime is not under Program Files\Wingman\electron, so it was not run as an administrator.'; return }",
         # Every Orion records the release it runs, so no update removes it:

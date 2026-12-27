@@ -229,14 +229,17 @@ test("what publishes takes the shared release group, one at a time", () => {
     const all = jobs(workflows[name]);
     for (const [job, body] of Object.entries(all)) {
       const group = block(body, "concurrency");
-      if (list.includes(job)) assert.deepEqual(group, ["group: release", "cancel-in-progress: false"], `${name} ${job}`);
+      if (list.includes(job)) assert.deepEqual(group, ["group: release", "cancel-in-progress: false", "queue: max"], `${name} ${job}`);
       else assert.equal(group, null, `${name} ${job} does not hold the release group`);
     }
   }
   // release.yml waits for Pages in live-check: holding "release" for the
   // whole run would wait for itself.
   assert.match(workflows["release.yml"], /\nconcurrency:\n {2}group: release-build\n {2}cancel-in-progress: false\n/);
-  for (const name of ["release-manage.yml", "pages.yml"]) assert.doesNotMatch(workflows[name], /\nconcurrency:/);
+  assert.doesNotMatch(workflows["release-manage.yml"], /\nconcurrency:/);
+  // Pages reads release-state and deploys it as one: an older run never
+  // deploys after a newer one, and a dry run never replaces a live one.
+  assert.match(workflows["pages.yml"], /\nconcurrency:\n {2}group: pages-\$\{\{ \(inputs\.dry_run \|\| \(github\.ref != 'refs\/heads\/next' && github\.ref != 'refs\/heads\/master'\)\) && 'dry-run' \|\| 'live' \}\}\n {2}cancel-in-progress: false\n/);
 });
 
 test("release.yml: nightly beta from next, stable from master by hand, and the steps the plan lists", () => {
@@ -260,6 +263,7 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   assert.match(all.draft, /node scripts\/release-github\.js draft --release release\/build\/release --deps release\/build\/deps/);
   for (const job of ["candidate-linux", "candidate-windows"]) {
     assert.match(all[job], /node scripts\/release-candidate\.js serve --release release\/build\/release --deps release\/build\/deps/);
+    assert.match(all[job], /\[ -s "\$RUNNER_TEMP\/base" \] \|\| \{ echo "::error::[^"]+"; exit 1; \}[\s\S]*node site\/public\/install\.mjs/);
     assert.match(all[job], /node site\/public\/install\.mjs --dir "\$RUNNER_TEMP\/candidate" --channel "\$CHANNEL" --base/);
     assert.match(all[job], /node scripts\/verify-install\.js --dir "\$RUNNER_TEMP\/candidate" --commit "\$SHA"/);
   }
@@ -277,11 +281,16 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   const steps = ["release-github.js publish", "release-github.js check", "release-state.js publish", "git push origin HEAD:release-state"].map((needle) => all.publish.indexOf(needle));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   assert.ok(!steps.includes(-1));
+  assert.match(all.publish, /git diff --cached --quiet \|\| git commit -m "Publish \$TAG to \$CHANNEL"\n/, "a re-run after the push goes on");
   assert.match(all["deploy-site"], /gh workflow run pages\.yml --repo "\$REPO" --ref next -f dry_run=false/);
 });
 
 test("release staging and both upgrade modes run without installing checkout dependencies", async t => {
   const upgrade = read("upgrade-e2e.yml");
+  for (const script of ["release-sign", "release-manifests", "release-candidate", "verify-install", "cli"]) {
+    assert.ok(upgrade.includes(`- 'scripts/${script}.js'`), `changes to ${script} run the upgrade tests`);
+  }
+  assert.ok(upgrade.includes("- 'src/windows-system.js'"));
   assert.match(upgrade, /types: \[opened, synchronize, reopened, ready_for_review\]/);
   assert.match(upgrade, /if: .* !github\.event\.pull_request\.draft/);
   assert.match(upgrade, /mode: \[per-user, per-machine\]/);

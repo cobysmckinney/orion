@@ -186,6 +186,21 @@ test("old and new records list together, newest first, and pruning keeps the new
   assert.equal(records.runRecordSince(job.id, "2027-01-01T00:00:00.000Z"), null);
 });
 
+test("unrelated files cannot suppress a crash report or displace a retained run", () => {
+  const job = { id: "abc12345", name: "Inbox" };
+  const directory = join(SCHEDULE_RUNS_DIR, job.id);
+  mkdirSync(directory, { recursive: true });
+  const notes = join(directory, "notes.md");
+  writeFileSync(notes, "Private notes.");
+  assert.equal(records.runRecordSince(job.id, "2026-01-01T00:00:00.000Z"), null);
+  for (let index = 0; index < records.RUNS_KEPT_PER_JOB; index++) {
+    const started = new Date(Date.UTC(2026, 1, 1, 0, index)).toISOString();
+    records.writeRunRecord(job, { started, finished: started, outcome: "Finished", reply: `Run ${index}` });
+  }
+  assert.equal(readFileSync(notes, "utf8"), "Private notes.");
+  assert.equal(records.listRuns(job.id).at(-1).report, "Run 0");
+});
+
 test("ids that cannot be a job read as no runs and are never written", () => {
   for (const id of ["../escape", "", null, "a/b"]) {
     assert.deepEqual(records.listRunStems(id), []);

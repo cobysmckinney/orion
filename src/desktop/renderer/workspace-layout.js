@@ -33,9 +33,17 @@ const BROWSER_FOLLOW_KEY = 'orion.browserFollow';
 // the composer. Focus its card, never an answer, and respect any newer focus.
 function focusChatAfterRender() {
   const from = document.activeElement;
+  const previousPrompt = document.getElementById('prompt');
   requestAnimationFrame(() => {
-    if (document.activeElement !== from && document.activeElement !== document.body) return;
-    (document.getElementById('prompt') ?? document.getElementById('input'))?.focus();
+    const active = document.activeElement;
+    const prompt = document.getElementById('prompt');
+    // Closing the sidebar and mounting a request can move focus on their
+    // own. A direct jump to the chat takes priority over those defaults.
+    const returned = from?.closest('#sidebar') && active?.matches('.show-sidebar');
+    const arrived = prompt !== previousPrompt && prompt?.contains(active);
+    if (active !== from && active !== document.body && !returned && !arrived) return;
+    // A task finishing in another process has a disabled composer.
+    (prompt ?? document.querySelector('#input:enabled') ?? document.getElementById('conversation'))?.focus();
   });
 }
 
@@ -219,8 +227,6 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
-  // A notification was clicked: its chat is selected; it comes into view.
-  useEffect(() => { if (store.showChatRequest) openPage('chat'); }, [store.showChatRequest]);
   // Orion made or showed a document in the chat on screen.
   const artifactSeen = useRef(null);
   const artifactRequest = page === 'chat' ? chat?.artifactRequest ?? null : null;
@@ -245,15 +251,19 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
   const toggleWide = useStableCallback(() => updatePanel(widened));
   // The panel's switch.
   const switchPanel = useStableCallback(kind => choosePanel(kind));
-  // "Chat" in a panel with the whole place, "Show the chat" for a chat that
-  // waits, and "Ask Orion": the chat comes back into view.
+  // A direct jump to the chat (Ctrl+J, a request, a notification, ...).
+  // Look behind any page: returning from Settings can uncover a wide panel.
   const showChatInView = useStableCallback(chatId => {
-    if (chatId) showChat(chatId);
-    if (!layout.solo) return;
-    updatePanel(state => backToChat(state, fitsBesideChat(window.innerWidth, true)));
-    if (wantsBeside) fitSidebar();
+    showChat(chatId);
+    closeSidebarIfNarrow();
+    if (layoutNow(null).solo) {
+      updatePanel(state => backToChat(state, fitsBesideChat(window.innerWidth, true)));
+      if (wantsBeside) fitSidebar();
+    }
     focusChatAfterRender();
   });
+  // Clicking a notification already selected its chat in the main process.
+  useEffect(() => { if (store.showChatRequest) showChatInView(null); }, [store.showChatRequest]);
   // A link a document asked to open goes to Orion's browser.
   const openLink = useStableCallback(url => { api.browser.open(url, storeRef.current.selectedChatId).then(showBrowser, report); });
 

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { join } from "node:path";
 import { libraryStore } from "./learning/library-store.js";
+import { FRONT_MATTER, formatFrontMatter } from "./learning/front-matter.js";
 import { SESSION_ID_PATTERN as CONVERSATION_PATTERN } from "./constants.js";
 import { botCache, botKnowledge, knowledgeDirectory } from "./bot-knowledge.js";
 import { rankTerms, tokenize } from "./search-terms.js";
@@ -48,7 +49,7 @@ function ensureMemoryDir() {
 }
 
 export function parseMemory(text, fallbackName = "") {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  const match = FRONT_MATTER.exec(text);
   const fields = {};
   for (const line of (match?.[1] ?? "").split(/\r?\n/)) {
     const field = /^([a-z_]+):\s*(.*)$/.exec(line);
@@ -67,7 +68,7 @@ export function parseMemory(text, fallbackName = "") {
     replaces: NAME_PATTERN.test(fields.replaces ?? '') ? fields.replaces : undefined,
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
-    content: (match ? match[2] : text).trim(),
+    content: (match ? text.slice(match[0].length) : text).trim(),
   };
 }
 
@@ -82,31 +83,28 @@ export function parseMemory(text, fallbackName = "") {
 // leaves a file the next read sets aside (#989).
 function checkMemoryText(text) {
   if (holdsControlCharacters(text)) throw new Error("The memory file holds control characters.");
-  if (/^---\r?\n/.test(text) && !/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(text)) throw new Error("The memory file's header is cut short.");
+  if (/^---\r?\n/.test(text) && !FRONT_MATTER.test(text)) throw new Error("The memory file's header is cut short.");
   return text;
 }
 
 const memoryPath = name => join(botKnowledge().memory, `${name}.md`);
 const memoryStore = (name) => libraryStore({ name: "memory", path: memoryPath(name), parse: checkMemoryText, format: checkMemoryText, empty: () => null });
 
-function formatMemory(memory) {
-  const metadata = ['provenance', 'project', 'application', 'observed_at', 'status', 'replaces', 'replaced_by', 'learned_from']
-    .filter(key => memory[key] !== undefined).map(key => `${key}: ${memory[key]}\n`).join('');
-  return `---\nname: ${memory.name}\ndescription: ${memory.description}\ntype: ${memory.type}\nupdated: ${memory.updated}\n${metadata}---\n\n${memory.content}\n`;
+function formatMemory({ content, ...fields }, original) {
+  return `${formatFrontMatter(fields, original)}\n${content}\n`;
 }
 
 // Parsed records keyed by each file's identity, size and change times,
 // so the per-request memory index and repeated lookups do not re-read
 // and re-parse every file. Saves and deletes invalidate it; external edits
 // change the key.
-const parsedCache = botCache(() => ({ key: null, records: [] }));
+const parsedCache = botCache(() => ({ files: new Map(), generation: Symbol() }));
 
-function invalidateMemoryCache() {
+function invalidateMemoryCache(...changed) {
   const cache = parsedCache();
-  cache.key = null;
+  for (const name of changed) cache.files.delete(name);
   cache.generation = Symbol();
   cache.prepared = false;
-  cache.records = [];
 }
 
 function memoryFiles() {
@@ -120,29 +118,28 @@ function memoryFiles() {
     const path = join(directory, file);
     try {
       const stats = lstatSync(path);
-      if (stats.isFile() && stats.nlink === 1) files.push({ name, path, stamp: `${name}:${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}` });
+      if (stats.isFile() && stats.nlink === 1) files.push({ name, path, stamp: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}` });
     } catch {}
   }
   return files;
 }
 
-function parsedMemories() {
+function memoryEntries() {
   const files = memoryFiles();
-  const key = files.map((file) => file.stamp).join("|");
   const cache = parsedCache();
-  if (cache.key === key) return cache.records;
-  const records = [];
-  for (const { name, path } of files) {
+  if (cache.files.size === files.length && files.every(file => cache.files.get(file.name)?.stamp === file.stamp)) return cache.files;
+  const entries = new Map();
+  for (const { name, path, stamp } of files) {
+    const prior = cache.files.get(name);
+    if (prior?.stamp === stamp) { entries.set(name, prior); continue; }
     try {
       const text = memoryStore(name).read();
-      if (text !== null) records.push({ ...parseMemory(text, name), name, path });
-    } catch {}
+      if (text !== null) entries.set(name, { stamp, memory: { ...parseMemory(text, name), name, path } });
+    } catch { /* Leave it out of the cache so the next listing retries the read. */ }
   }
-  cache.key = key;
-  cache.records = records;
-  cache.generation = Symbol();
-  cache.prepared = false;
-  return records;
+  cache.files = entries;
+  invalidateMemoryCache();
+  return entries;
 }
 
 // Whether `successor` is a stored record that retires `previous`.
@@ -151,7 +148,7 @@ const retires = (successor, previous) => Boolean(successor) && successor.replace
 
 export function listMemories() {
   // Copies, because the reverse-link derivation below and callers mutate them.
-  const memories = parsedMemories().map((memory) => ({ ...memory }));
+  const memories = Array.from(memoryEntries().values(), ({ memory }) => ({ ...memory }));
   // The successor is the single commit record for a replacement. Derive the
   // reverse link rather than writing the predecessor in a second transaction.
   // Every stored successor retires its predecessor whatever its own state: in
@@ -213,7 +210,7 @@ export function saveMemory(fields, options) {
   const { saved, lockName, change } = memoryToSave(fields, options);
   try { memoryStore(lockName).update(change); }
   catch (error) { throw error.code === "ESTALE" ? error : new Error(SAVE_FAILED); }
-  finally { invalidateMemoryCache(); }
+  finally { invalidateMemoryCache(saved.name); }
   return saved;
 }
 
@@ -223,7 +220,7 @@ export async function saveMemoryAsync(fields, options) {
   const { saved, lockName, change } = memoryToSave(fields, options);
   try { await updateMemoryAsync(lockName, change); }
   catch (error) { throw error.code === "ESTALE" ? error : new Error(SAVE_FAILED); }
-  finally { invalidateMemoryCache(); }
+  finally { invalidateMemoryCache(saved.name); }
   return saved;
 }
 
@@ -231,7 +228,8 @@ const SAVE_FAILED = 'Memory storage failed; no replacement committed.';
 const DELETE_FAILED = 'Memory storage failed; nothing was deleted.';
 
 // The proposed memory and the check to run under the file lock.
-function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, replaces, ...unsupported }, { learnedFrom, expectedRevision } = {}) {
+function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, replaces, ...unsupported },
+    { learnedFrom, expectedRevision, reviewedRevision } = {}) {
   if (Object.keys(unsupported).length) throw new Error('Unsupported memory fields; contradiction invalidation requires host-verified source and value evidence.');
   if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new Error("name must be lowercase letters, digits and dashes (1-64), like home-address or prefers-short-replies.");
   if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(", ")}.`);
@@ -249,11 +247,19 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
   scope(project); scope(application); observedDate(observed_at);
   if (learnedFrom !== undefined && (typeof learnedFrom !== 'string' || !CONVERSATION_PATTERN.test(learnedFrom))) throw new Error('Invalid conversation id.');
-  if (existing?.observed_at && observed_at && observed_at < existing.observed_at)
+  const replaced = replaces === undefined ? null : memories.find((memory) => memory.name === replaces) ?? null;
+  const priorObservation = (existing ?? replaced)?.observed_at;
+  if (priorObservation && observed_at && observed_at < priorObservation)
     throw new Error('Older memory observation cannot overwrite a newer record.');
   if (existing?.provenance === 'user-explicit' && provenance !== 'user-explicit')
     throw new Error('Inferred memory cannot overwrite an explicit record.');
-  const replaced = replaces === undefined ? null : memories.find((memory) => memory.name === replaces) ?? null;
+  // A review names the active fact it saw, or null for a new fact. An
+  // update under a new name must still claim a free destination.
+  if (reviewedRevision !== undefined) {
+    const original = replaced ?? existing;
+    if ((replaced && existing) || (original && original.status !== "active")) throw staleMemory();
+    if ((original ? memoryRevision(original) : null) !== reviewedRevision) throw staleMemory();
+  }
   if (replaces && existing && existing.replaces !== replaces) throw new Error('Replacement needs a new name.');
   // Saving a successor again with the same `replaces` is an update: its
   // predecessor is already marked replaced, by this very memory.
@@ -274,8 +280,9 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const revision = expectedRevision === undefined ? (existing ? memoryRevision(existing) : null) : expectedRevision;
   const change = text => {
     checkRevision(text, revision);
+    if (reviewedRevision && !replaced) checkSuccessor(existing);
     ensureMemoryDir();
-    return formatMemory(memory);
+    return formatMemory(memory, text);
   };
   const saved = { ...memory, path: memoryPath(name), created: !existing };
   if (!replaced || alreadyReplacedByThis) return { saved, lockName: name, change };
@@ -343,7 +350,7 @@ function memoryDeletion(name, expectedRevision) {
           // Deleting the oldest link detaches its successor. Otherwise
           // reusing the name would immediately retire a different memory.
           // Keep the rest of the header and the body exactly as written.
-          return current.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, header =>
+          return current.replace(FRONT_MATTER, header =>
             header.replace(/^replaces:[^\r\n]*(\r?\n)/gm, previous ? `replaces: ${previous.name}$1` : ""));
         }, { waitMs: 0 });
       } catch (error) {
@@ -351,8 +358,7 @@ function memoryDeletion(name, expectedRevision) {
         throw new Error(DELETE_FAILED);
       }
     }
-    try { memoryStore(memory.name).remove(); } finally { invalidateMemoryCache(); }
-    termCache.delete(memory.name);
+    try { memoryStore(memory.name).remove(); } finally { invalidateMemoryCache(memory.name, successor?.name); }
     const reactivated = previous && !successor && readMemory(previous.name)?.status === 'active' ? previous.name : undefined;
     result = { ...memory, reactivated };
     // The file is gone. Return undefined so the store leaves it empty.
@@ -374,18 +380,12 @@ export function scopeLabel(memory) {
 
 const hasScope = (context) => Boolean(context.project || context.application);
 
-// A query without a project or application searches every scope (results
-// carry their scope); with one, only that scope and unscoped memories.
-// Keep one set of search terms per name. A hand edit can leave both the
-// updated header and the length alone, so compare the actual indexed text.
-const termCache = new Map();
-function memoryTerms({ name, description, content }) {
-  const cached = termCache.get(name);
-  if (cached && cached.description === description && cached.content === content) return cached.terms;
-  if (termCache.size >= 2 * MAX_MEMORIES) termCache.clear();
-  const terms = memoryFeatures({ name, description, content });
-  termCache.set(name, { description, content, terms });
-  return terms;
+// Terms and vectors have the same lifetime and owner as the parsed file.
+// A caller can also rank its own snapshot, including older text.
+function memoryTerms(memory, files) {
+  const entry = files.get(memory.name);
+  if (!entry || entry.memory.description !== memory.description || entry.memory.content !== memory.content) return memoryFeatures(memory);
+  return entry.features ??= memoryFeatures(memory);
 }
 
 // A full store can contain four million characters. Prepare cold caches
@@ -403,7 +403,7 @@ export async function prepareMemorySearch(query, signal) {
   if (generation !== parsedCache().generation) return;
   let started = performance.now();
   for (const memory of memories) {
-    encodeMemory(memory, memoryTerms(memory));
+    encodeMemory(memory, memoryTerms(memory, cache.files));
     if (performance.now() - started >= 8) {
       await yieldToHost(undefined, { signal });
       if (generation !== parsedCache().generation) return;
@@ -415,8 +415,9 @@ export async function prepareMemorySearch(query, signal) {
 
 // Scope and observation date can change without an edit to the indexed text.
 function memoryDocuments(memories) {
+  const { files } = parsedCache();
   return memories.map(memory => {
-    const features = memoryTerms(memory);
+    const features = memoryTerms(memory, files);
     const { head, body, entities } = features;
     const metadata = recallTerms([memory.project, memory.application, memory.observed_at?.slice(0, 10)].join(" "));
     return { item: { memory, entities, features }, head: [...head, ...metadata], body };
@@ -445,6 +446,8 @@ export async function relatedMemories(query) {
     .map(({ memory }) => ({ name: memory.name, revision: memoryRevision(memory) }));
 }
 
+// A query without a project or application searches every scope (results
+// carry their scope); with one, only that scope and unscoped memories.
 function searchEntries(query, limit, context) {
   const hasTerms = tokenize(query).length > 0;
   const everyScope = hasTerms && !hasScope(context);

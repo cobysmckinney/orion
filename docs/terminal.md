@@ -28,7 +28,7 @@ When Orion needs one fact from you mid-task it shows the question above the mess
 
 ## Prompts and approvals
 
-An approval shows what will run and three buttons. y approves, n or Esc declines, a approves always (when offered); Left, Right and Enter work too, and No is chosen at first. A y, a or Enter on Yes within 0.6 seconds of the approval appearing is not counted. What you were typing stays in the message box, untouched, while you answer. Several requests wait their turn.
+An approval shows what will run. Press **y** to allow once or **n** or Esc to decline. When **Always allow** is available, **a** asks Orion to save the displayed [rule](approvals.md#approval-rules) after the action succeeds. You can also use Left, Right and Enter. **No** is selected initially. Orion ignores approvals in the first 0.6 seconds, held keys and editing shortcuts such as Ctrl+A. Your draft stays in the message box while you answer. Additional requests wait their turn.
 
 Password and API key questions are asked in the message box and answered only by what you type after they appear; a draft you had is put back afterwards. Secret input shows as dots and is never kept in the input history. The model and settings pickers filter as you type.
 

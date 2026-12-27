@@ -13,9 +13,9 @@
 //   an unattended run     never (scheduled task, bot run, headless host)
 //   the terminal          never: it has no Done list, so it offers none
 //
-// The signal belongs to the request (current.doneSignal). A prompt that waits
-// on the user after it (an approval, ask_user, a browser hand-off) drops it,
-// and the request reports it only when it ends as a success (request.js).
+// The signal belongs to the request (current.doneSignal). A prompt waiting
+// on the user, a task update, another round of tools or a forced wrap-up
+// drops an earlier signal. Only a successful request reports it (request.js).
 //
 // A reply whose only calls are mark_done and that has text of its own ends
 // the turn in that round (the root frame's onCalls): the call is taken off
@@ -86,7 +86,7 @@ export function installMarkDone(ctx) {
     return true;
   }
 
-  // Something now waits on the user: a signal given before it no longer holds.
+  // The request moved on since the model marked it finished.
   function dropDoneSignal() {
     if (ctx.operation) ctx.operation.doneSignal = false;
   }

@@ -6,6 +6,11 @@ export function runtimeKind(value = 'api') {
   return value;
 }
 
+export function contextOverflow(provider) {
+  return Object.assign(new Error(`${provider} reached the model’s context limit. Try a shorter request or start a new chat.`),
+    { failureKind: 'context_overflow' });
+}
+
 export function runtimeEnvironment(kind, env = process.env) {
   const result = { ...env, ELECTRON_RUN_AS_NODE: '1' };
   // Selecting a local sign-in must not silently use an inherited paid API key

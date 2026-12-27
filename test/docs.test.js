@@ -20,6 +20,15 @@ const docFiles = () => readdirSync(join(ROOT, "docs")).filter((name) => name.end
 // The user guide (#758): docs/guide/*.md, indexed by docs/guide/README.md.
 const guideFiles = () => readdirSync(join(ROOT, "docs", "guide")).filter((name) => name.endsWith(".md") && name !== "README.md");
 
+test("the research guide describes what the workflow can verify", () => {
+  const guide = read("docs/guide/research.md");
+  assert.match(guide, /## A report you can check and refresh/);
+  assert.match(guide, /Changes since last verified run/);
+  assert.match(guide, /saved copy is not treated as evidence/);
+  assert.match(guide, /does not verify|did not verify/);
+  assert.match(guide, /skips any step that needs your approval/);
+});
+
 test("the generated command and configuration references are up to date (npm run docs:build)", () => {
   assert.deepEqual(staleDocs().map((path) => relative(ROOT, path)), [], "run npm run docs:build and commit the result");
 });

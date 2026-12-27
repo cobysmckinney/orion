@@ -25,9 +25,8 @@ function keyIn(segment) {
 
 // The lists one request changes: the id after /me/todo/lists, null for one
 // Orion cannot read. A new list (POST /me/todo/lists) is the user's own.
-function listsChangedBy(method, path, nested, version) {
+function listsChangedBy(method, { segments }) {
   if (normalizeMethod(method) === "GET") return [];
-  const { segments } = parseGraphPath(path, { relativeOnly: nested, version });
   const names = segments.map(segmentName);
   if (names[0] !== "me" || names[1] !== "todo" || names[2] !== "lists") return [];
   if (segments[2].endsWith(")") && segments[2].includes("(")) return [keyIn(segments[2])];
@@ -37,13 +36,15 @@ function listsChangedBy(method, path, nested, version) {
 // The To Do lists a request writes to, for the request and every request of
 // a $batch, each once. null stands for a list named in a way Orion cannot
 // read. Throws, as the policy does, on a request that is not valid.
-export function todoListsWritten(args = {}) {
-  const { segments } = parseGraphPath(args.path, { version: args.version });
-  const lists = isGraphBatch(segments)
-    ? batchRequests(args.body).flatMap((request) => listsChangedBy(request.method, request.url, true))
-    : listsChangedBy(args.method ?? "GET", args.path, false, args.version);
-  return [...new Set(lists)];
+function listChanges(args = {}) {
+  const target = parseGraphPath(args.path, { version: args.version });
+  const lists = isGraphBatch(target.segments)
+    ? batchRequests(args.body).flatMap(request => listsChangedBy(request.method, parseGraphPath(request.url, { relativeOnly: true })))
+    : listsChangedBy(args.method, target);
+  return { version: target.version, lists: [...new Set(lists)] };
 }
+
+export const todoListsWritten = args => listChanges(args).lists;
 
 // Whether Graph says the list is the user's own and not shared.
 const isPrivateList = (data) => data?.isOwner === true && data?.isShared === false;
@@ -52,16 +53,18 @@ const isPrivateList = (data) => data?.isOwner === true && data?.isShared === fal
 // user's own and not shared. lookup(args, signal) reads from Graph and
 // resolves a tool result ({ status, data } or { error }).
 export async function todoListReason(args, { lookup, signal } = {}) {
-  let lists;
-  try { lists = todoListsWritten(args); } catch { return null; }
+  let changes;
+  try { changes = listChanges(args); } catch { return null; }
+  const { version, lists } = changes;
   if (!lists.length) return null;
   if (typeof lookup !== "function") return UNCHECKED_LIST;
+  const prefix = version === "beta" ? "/beta" : "";
   for (const id of lists) {
     if (id === null) return UNCHECKED_LIST;
     let found;
     try {
       const timeout = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
-      found = await lookup({ method: "GET", path: `/me/todo/lists/${encodeURIComponent(id)}`, query: { $select: "isOwner,isShared" } },
+      found = await lookup({ method: "GET", path: `${prefix}/me/todo/lists/${encodeURIComponent(id)}`, query: { $select: "isOwner,isShared" } },
         signal ? AbortSignal.any([signal, timeout]) : timeout);
     } catch (error) {
       if (signal?.aborted) throw error;

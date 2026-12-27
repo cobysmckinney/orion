@@ -420,10 +420,10 @@ export async function modulesBuilds(previous, fingerprint, platforms, { build, l
 }
 
 // Every beta version published or seen live, so a second build of a day
-// gets the next number. Unreadable kept manifests are skipped.
-function keptBetaVersions(directory = historyDirectory, open = openSigned) {
-  try { return readHistory(directory, "beta", undefined, { open }).map((entry) => entry.raw?.version).filter(Boolean); }
-  catch { return []; }
+// gets the next number. A kept manifest that cannot be used is skipped, and
+// only that one: the others' numbers stay taken.
+export function keptBetaVersions(directory = historyDirectory, open = openSigned, publicKeys = undefined) {
+  return readHistory(directory, "beta", publicKeys, { open, skipUnusable: true }).map((entry) => entry.raw.version).filter(Boolean);
 }
 
 // The version a release of channel gets (stampVersion), from package.json at

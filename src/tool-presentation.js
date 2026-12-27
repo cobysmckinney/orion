@@ -103,13 +103,17 @@ const boardStep = {
   detail: (result, args) => [args.question, result.message].filter(Boolean).join("\n\n"),
 };
 
+const transferTarget = ({ source, destination }) => [source, destination].filter(Boolean).join(" → ");
+
 const CORE = {
   bot_board: boardStep,
   ask_bot: { ...boardStep, label: "Follow-up" },
   read_file: { label: "Reading" }, list_files: { label: "Listing files" }, search_files: { label: "Searching" },
   find_files: { label: "Finding files" }, file_info: { label: "Checking file" }, edit_file: { label: "Editing" },
   run_shell: { label: "Running command" },
-  delete_path: { label: "Deleting" }, move_path: { label: "Moving" }, copy_path: { label: "Copying" },
+  delete_path: { label: "Deleting" },
+  move_path: { label: "Moving", target: transferTarget },
+  copy_path: { label: "Copying", target: transferTarget },
   make_directory: { label: "Creating folder" },
   read_clipboard: { label: "Reading clipboard", summary: (result) => (typeof result.text === "string" ? count(result.total_chars ?? result.text.length, "character", "characters") : "") },
   write_clipboard: { label: "Updating clipboard", summary: (result) => (Number.isSafeInteger(result.bytes_written) ? `copied ${count(result.bytes_written, "byte", "bytes")}` : "") },

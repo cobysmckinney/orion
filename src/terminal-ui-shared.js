@@ -30,9 +30,11 @@ export function isWarningActivity(text) {
 // the next prompt: "stop", "steer" (/update, /task, /btw, passed to the
 // agent), "activity", "thinking" or "status"; null for anything else.
 export function busyCommand(line) {
-  const command = String(line ?? "").trim();
+  const input = String(line ?? "").trim();
+  if (!input.startsWith("/")) return null;
+  const command = input.toLowerCase();
   if (command === "/stop") return "stop";
-  if (/^\/(?:update|task|btw)(?:\s|$)/i.test(command)) return "steer";
+  if (/^\/(?:update|task|btw)(?:\s|$)/.test(command)) return "steer";
   if (command === "/activity") return "activity";
   if (command === "/thinking") return "thinking";
   if (command === "/status") return "status";
@@ -162,11 +164,18 @@ export function credentialPrompt({ host, address } = {}, clean = terminalText) {
 
 // Only the visible question owns the editor. A queued prompt that is
 // cancelled never opens, discards a draft or changes how input is echoed.
-// Keyboard input typed ahead stays queued during approvals and hidden
-// prompts. Piped input is always consumed in order, including after EOF.
-export function terminalLines({ typed = true, closed, show, finish, replay }) {
+// Keyboard input typed ahead stays queued during fresh prompts. Piped
+// input is always consumed in order, including after EOF.
+export function terminalLines({ typed = true, closed, show, finish, replay, now = Date.now }) {
   const lines = [];
   const waiters = [];
+
+  // Count only time the prompt owned the keyboard, excluding its wait
+  // in the queue and any delay before the caller resumes after an answer.
+  function present(waiter) {
+    show(waiter);
+    if (waiter.onElapsed) waiter.shownAt = now();
+  }
 
   function deliver(waiter, value) {
     const index = waiters.indexOf(waiter);
@@ -174,13 +183,14 @@ export function terminalLines({ typed = true, closed, show, finish, replay }) {
     waiters.splice(index, 1);
     waiter.signal?.removeEventListener("abort", waiter.abort);
     if (index === 0) {
+      waiter.onElapsed?.(waiter.shownAt === undefined ? 0 : now() - waiter.shownAt);
       finish(waiter, value);
-      if (waiters.length) show(waiters[0]);
+      if (waiters.length) present(waiters[0]);
     }
     waiter.resolve(value);
   }
 
-  function readLine(prompt, { signal, secret = false, commands = prompt === undefined, fresh = false } = {}) {
+  function readLine(prompt, { signal, secret = false, commands = prompt === undefined, fresh = false, onElapsed } = {}) {
     if (signal?.aborted) return Promise.resolve(null);
     fresh = fresh || secret;
     if ((!fresh || !typed) && lines.length) {
@@ -190,11 +200,11 @@ export function terminalLines({ typed = true, closed, show, finish, replay }) {
     }
     if (closed()) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const waiter = { prompt, secret, commands: commands && !secret, fresh, signal, resolve };
+      const waiter = { prompt, secret, commands: commands && !secret, fresh, signal, resolve, onElapsed };
       waiter.abort = () => deliver(waiter, null);
       signal?.addEventListener("abort", waiter.abort, { once: true });
       waiters.push(waiter);
-      if (waiters.length === 1) show(waiter);
+      if (waiters.length === 1) present(waiter);
     });
   }
 
@@ -211,9 +221,10 @@ export function terminalPrompts({ read, announce, clean = terminalText }) {
   return {
     async ask(label, secret = false, { initial, cancelMessage } = {}) {
       const hint = !secret && typeof initial === "string" && initial ? ` [default: ${initial}]` : "";
-      const answer = await read(clean(label) + clean(hint), { secret, fresh: secret });
+      const prompt = String(label).endsWith(hint) ? clean(label) : clean(label) + clean(hint);
+      const answer = await read(prompt, { secret, fresh: true });
       if (answer === null) throw new Error(cancelMessage || "Cancelled.");
-      return answer || (secret ? initial || "" : "");
+      return answer || initial || "";
     },
 
     async requestCredential({ host, address, signal } = {}) {

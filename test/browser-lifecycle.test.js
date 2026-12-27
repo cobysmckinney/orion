@@ -4,14 +4,86 @@
 // Runs on the stand-in for Electron (test/helpers/browser-stand-in.js).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { standInBrowser } from "./helpers/browser-stand-in.js";
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
 
 const { home: fixture } = fixtureHome("browser-lifecycle");
 
-const { createBrowserManager, contentsOf, holdNextLoad, settle, skip } = await standInBrowser();
+const { createBrowserManager, contentsOf, holdNextLoad, settle, skip, StandInWindow } = await standInBrowser();
+
+test("recreating the browser keeps profile ownership until exit without accumulating cleanup listeners", { skip }, async () => {
+  const { profileOwnerPath } = await import("../src/browser/profile-owner.js");
+  const paths = ["one", "one", "two", "three"].map(name => join(fixture, name));
+  let afterFirst, disposed = 0;
+  for (const profilePath of paths) {
+    const browser = createBrowserManager({ profilePath, screenshots: { prune() {}, dispose() { disposed++; } } });
+    try { browser.user.open(""); }
+    finally { browser.dispose(); browser.dispose(); }
+    assert.equal(existsSync(profileOwnerPath(profilePath)), true, "Chromium still holds the profile after the manager closes");
+    afterFirst ??= process.listenerCount("exit");
+    assert.equal(process.listenerCount("exit"), afterFirst);
+  }
+  assert.equal(disposed, paths.length);
+});
+
+test("access denied to a browser profile lock is not reported as another window", { skip }, t => {
+  const profilePath = join(fixture, "access-denied");
+  const browser = createBrowserManager({ profilePath });
+  t.after(() => browser.dispose());
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      if (path === `${profilePath}.owner.lock`) throw Object.assign(new Error("private path"), { code: "EPERM" });
+      return write(path, ...args);
+    });
+    assert.throws(() => browser.user.open(""), error => {
+      assert.match(error.message, /access.*browser profile/i);
+      assert.doesNotMatch(error.message, /private path|another Orion|background/i);
+      return true;
+    });
+    assert.equal(existsSync(`${profilePath}.owner`), false);
+  } finally { restore(); }
+  assert.ok(browser.user.open(""), "the same window can retry after access is restored");
+});
+
+test("only the attached window keeps the browser's placement listeners", { skip }, () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "window-listeners") });
+  const first = new StandInWindow(), second = new StandInWindow();
+  try {
+    browser.attachWindow(first);
+    browser.attachWindow(second);
+    assert.equal(second.listenerCount("show"), 1);
+    assert.deepEqual(first.eventNames(), []);
+  } finally { browser.dispose(); }
+  assert.deepEqual(second.eventNames(), []);
+});
+
+test("exiting without disposing a manager releases held profiles and its screenshots", { skip }, async () => {
+  const { profileOwnerPath } = await import("../src/browser/profile-owner.js");
+  const profile = join(fixture, "exit-profile"), saved = join(fixture, "exit-screenshot");
+  const code = `
+    import { writeFileSync, unlinkSync, existsSync } from "node:fs";
+    import { standInBrowser } from ${JSON.stringify(new URL("./helpers/browser-stand-in.js", import.meta.url).href)};
+    import { profileOwnerPath } from ${JSON.stringify(new URL("../src/browser/profile-owner.js", import.meta.url).href)};
+    const [profilePath, saved] = process.argv.slice(1);
+    const { createBrowserManager } = await standInBrowser();
+    const browser = createBrowserManager({ profilePath, screenshots: { dispose: () => unlinkSync(saved) } });
+    browser.user.open("");
+    if (!existsSync(profileOwnerPath(profilePath))) throw new Error("Missing profile claim");
+    writeFileSync(saved, "fixture");
+  `;
+  const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+  const child = spawnSync(process.execPath, [`--import=${guard}`, "--input-type=module", "-e", code, profile, saved],
+    { encoding: "utf8", timeout: 10_000, windowsHide: true });
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  assert.equal(existsSync(profileOwnerPath(profile)), false);
+  assert.equal(existsSync(saved), false);
+});
 
 // Date.now() moved on by ms while work runs.
 async function later(ms, work) {
@@ -148,6 +220,38 @@ test("wait_for download ends when its tab closes, and does not read the page tha
   } finally { browser.dispose(); }
 });
 
+test("closing a tab ends the wait for a navigation even when Chromium never finishes the load", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "closed-load") });
+  const controller = new AbortController();
+  try {
+    const url = "https://navigating.example/";
+    const started = holdNextLoad(url);
+    const opening = browser.run("open", { url }, { signal: controller.signal });
+    await started;
+    contentsOf(url).close();
+    const outcome = await within(opening, 1_000);
+    assert.equal(outcome.value?.tab_closed, true);
+  } finally { controller.abort(); browser.dispose(); }
+});
+
+test("Stop in the panel releases operations queued behind a stalled restore", { skip }, async () => {
+  const browser = createBrowserManager({ profilePath: join(fixture, "stop-restore"), maxLoadedTabs: 1 });
+  try {
+    const url = "https://restored.example/";
+    browser.showChat("first");
+    const tab = browser.user.open(url);
+    await settle(2);
+    browser.showChat("other");
+    browser.user.open("");
+    const loading = holdNextLoad(url);
+    browser.showChat("first");
+    await loading;
+    const showing = browser.run("show", { tab }, { chat: "first" });
+    browser.user.stop(tab);
+    assert.equal((await within(showing, 1_000)).value?.ok, true);
+  } finally { browser.dispose(); }
+});
+
 // A page that answers its setup but never a page-agent call with `busy` in it
 // (a page whose own scripts keep it busy).
 function busyPage(busy, onWait) {
@@ -157,7 +261,7 @@ function busyPage(busy, onWait) {
       sendCommand: async (method, params) => {
         if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
         if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
-        if (method === "Runtime.evaluate" && params?.contextId && params.expression.includes(busy)) return onWait();
+        if (method === "Runtime.evaluate" && params?.contextId && params.expression.includes(`"method":"${busy}"`)) return onWait();
         return { result: { value: { result: {}, nextRef: 1 } } };
       },
     },
@@ -165,6 +269,24 @@ function busyPage(busy, onWait) {
     capturePage: async () => ({ isEmpty: () => false }),
   };
 }
+
+test("wait_for respects a short time limit even when the page never answers a poll", async () => {
+  const { createPageDriver } = await import("../src/desktop/browser-driver.js");
+  const page = Promise.withResolvers();
+  const driver = createPageDriver(busyPage("waitState", () => page.promise));
+  const outcome = await within(driver.run("wait_for", { text: "Done", timeout_ms: 50 }), 1_000);
+  page.reject(new Error("late page error"));
+  assert.equal(outcome.value?.timed_out, true);
+  assert.equal(outcome.value.satisfied, false);
+});
+
+test("a short wait_for can still observe a change after its first poll", async () => {
+  const { createPageDriver } = await import("../src/desktop/browser-driver.js");
+  let polls = 0;
+  const driver = createPageDriver(busyPage("waitState", () => ({ result: { value: { result: { found: ++polls > 1 }, nextRef: 1 } } })));
+  const result = await driver.run("wait_for", { text: "Done", timeout_ms: 200 });
+  assert.equal(result.satisfied, true);
+});
 
 test("a stopped wait_for ends at once, also while the page does not answer", async () => {
   const { createPageDriver } = await import("../src/desktop/browser-driver.js");
@@ -179,4 +301,17 @@ test("a stopped wait_for ends at once, also while the page does not answer", asy
   page.reject(new Error("late page error"));
   assert.notEqual(outcome, "pending", "the stopped wait still waits for the page's answer");
   assert.match(outcome.error?.message ?? "", /stopped/);
+});
+
+test("disposing a busy page releases an outstanding read before its command timeout", async () => {
+  const { createPageDriver } = await import("../src/desktop/browser-driver.js");
+  const started = Promise.withResolvers(), page = Promise.withResolvers();
+  const driver = createPageDriver(busyPage("read", () => { started.resolve(); return page.promise; }));
+  const read = driver.run("read", {});
+  await started.promise;
+  driver.dispose();
+  const outcome = await within(read, 1_000);
+  page.reject(new Error("late page error"));
+  assert.equal(outcome.value?.tab_closed, true);
+  assert.equal(outcome.value?.not_executed, true);
 });

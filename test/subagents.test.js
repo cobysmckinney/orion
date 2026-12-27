@@ -6,7 +6,7 @@
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -842,6 +842,103 @@ test("a subagent's last reply is steered to submit_report, so its findings survi
   assert.equal(result.status, "complete");
   assert.match(result.summary, /two of three/);
   assert.ok(sent.some((entry) => entry.sub && /This is your last reply/.test(JSON.stringify(entry.messages))));
+  agent.quit();
+});
+
+test("a researcher's malformed final report counts its earlier searches without forwarding its claims", async () => {
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "researcher", task: "Look for notes" }]),
+    child: (sub, _messages, _signal, options) => options.toolChoice?.function?.name === "submit_report"
+      ? report({ summary: "Untrusted summary", findings: [{ key: "claim", value: 3 }] })
+      : callsWith(["find_files", { pattern: `note-${sub.rounds}.txt` }]),
+  });
+  const { agent } = await agentWith(api);
+  await agent.submit("Search");
+  const [result] = reports(agent);
+  const budget = findProfile(BUILT_IN_SUBAGENTS, "researcher").maxRounds;
+  assert.equal(sent.filter(entry => entry.sub).length, budget);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.tool_calls, budget - 1);
+  assert.match(result.gaps[0], /submit_report.*invalid/);
+  assert.ok(result.gaps[0].includes(`find_files (${budget - 1})`), result.gaps[0]);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|claim|note-\d+\.txt/);
+  agent.quit();
+});
+
+test("an invalid last submit_report preserves verified changes and leaves the task partial", async () => {
+  writeProfile("editor", "---\ndescription: Edits\ntools: edit_file, read_file\nmax_rounds: 3\n---\nEdit and verify.\n");
+  writeFileSync(join(workspace, "draft.txt"), "old\n");
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "editor", task: "Edit draft.txt" }]),
+    child: (sub) => {
+      if (sub.rounds === 0) return callsWith(["edit_file", { path: "draft.txt", old_str: "old", new_str: "new" }]);
+      if (sub.rounds === 1) return callsWith(["read_file", { path: "draft.txt" }]);
+      // A number is not a valid finding value, even with a source the child read.
+      return report({ summary: "Untrusted summary", findings: [{ key: "claim", value: 3, refs: ["draft.txt"] }] });
+    },
+  });
+  const { agent, ui } = await agentWith(api, outcomeUi());
+  await agent.submit("Have the editor make the change");
+  const [result] = reports(agent);
+  const requests = sent.filter(entry => entry.sub);
+  assert.equal(requests.length, 3);
+  assert.equal(requests.at(-1).options.toolChoice.function.name, "submit_report");
+  assert.equal(result.status, "stopped");
+  assert.equal(result.rounds, 3);
+  assert.equal(result.tool_calls, 2);
+  assert.deepEqual(result.changes.map(change => [change.tool, change.state]), [["edit_file", "verified"]]);
+  assert.deepEqual(result.findings, []);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|claim/);
+  assert.match(result.gaps[0], /submit_report.*invalid/i);
+  assert.match(result.gaps.join(" "), /read_file/);
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  agent.quit();
+});
+
+test("a malformed bridge report at the deadline stops without another reply or untrusted findings", async (t) => {
+  const previous = process.env.TOOL_MODE;
+  t.after(() => { process.env.TOOL_MODE = previous; });
+  process.env.TOOL_MODE = "bridge";
+  writeFileSync(CONFIG_PATH, baseConfig.replace("TOOL_MODE=native", "TOOL_MODE=bridge") + "REQUEST_DEADLINE_MS=60000\n");
+  let rootCalls = 0, childCalls = 0;
+  const { api } = router({
+    root: () => ++rootCalls === 1 ? final('orion: delegate_task({"task":"Find a file"})') : final(),
+    child: () => {
+      if (++childCalls === 1) {
+        t.mock.timers.tick(61_000);
+        return final('orion: find_files({"pattern":"notes"})');
+      }
+      return final('orion: submit_report({"status":"complete","summary":"Untrusted summary","findings":[{"key":"cost","value":3}]})');
+    },
+  });
+  const { agent, ui } = await agentWith(api, outcomeUi());
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  await agent.submit("Find it");
+  const result = ui.events.find(([kind, name]) => kind === "toolFinished" && name === "delegate_task")[3];
+  assert.equal(childCalls, 2);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.tool_calls, 1);
+  assert.match(result.gaps[0], /valid.*submit_report.*time budget.*find_files/);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|cost/);
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  agent.quit();
+});
+
+test("a malformed submit_report can be corrected within the existing reply budget", async () => {
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { task: "Summarize" }]),
+    child: (sub) => sub.rounds === 0 ? report({ summary: 42 }) : report({ summary: "Corrected." }),
+  });
+  const { agent } = await agentWith(api);
+  await agent.submit("Summarize");
+  const requests = sent.filter(entry => entry.sub);
+  assert.equal(requests.length, 2);
+  const error = requests[1].messages.find(message => message.role === "tool");
+  assert.match(JSON.parse(error.content).error, /summary.*string/);
+  const [result] = reports(agent);
+  assert.equal(result.status, "complete");
+  assert.equal(result.summary, "Corrected.");
+  assert.deepEqual(result.gaps, []);
   agent.quit();
 });
 

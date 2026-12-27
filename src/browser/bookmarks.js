@@ -44,7 +44,8 @@ function bookmarkOf(entry) {
   return {
     id: entry.id, url, title: plainLine(entry.title, MAX_BOOKMARK_TITLE_CHARS) || hostOf(url), note: plainLine(entry.note, MAX_BOOKMARK_NOTE_CHARS),
     folder: folderName(entry.folder),
-    by: SAVERS.has(entry.by) ? entry.by : "user", savedAt: Number.isFinite(Date.parse(entry.savedAt)) ? entry.savedAt : new Date(0).toISOString(),
+    by: SAVERS.has(entry.by) ? entry.by : "user",
+    savedAt: typeof entry.savedAt === "string" && Number.isFinite(Date.parse(entry.savedAt)) ? entry.savedAt : new Date(0).toISOString(),
   };
 }
 
@@ -121,7 +122,7 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
 
   // What save, update, importMany and remove change, for either lock. Each
   // puts its answer in out.value.
-  function saveEdit({ url, title, note, folder, by }, key, out) {
+  function saveEdit({ title, note, folder, by }, key, out) {
     return (list) => {
       const existing = list.bookmarks.find((bookmark) => bookmark.url === key);
       if (existing) {
@@ -198,7 +199,7 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
       const key = bookmarkUrl(url);
       if (!key) return null;
       const out = { value: null };
-      change(saveEdit({ url, title, note, folder, by }, key, out));
+      change(saveEdit({ title, note, folder, by }, key, out));
       return out.value;
     },
     // save() for the desktop's main process: resolves the same.
@@ -206,7 +207,7 @@ export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = 
       const key = bookmarkUrl(url);
       if (!key) return null;
       const out = { value: null };
-      await changeAsync(saveEdit({ url, title, note, folder, by }, key, out));
+      await changeAsync(saveEdit({ title, note, folder, by }, key, out));
       return out.value;
     },
     // The user's edit of one bookmark: its title, note and folder (one left

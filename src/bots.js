@@ -50,14 +50,14 @@ const RUN_SUMMARY_CHARS = 240;
 let activeBotRun = null;
 let activeRunStarted = null;
 // The notebook the run has been given (its prompt, its own last save, or a
-// refused save), and whether a save was refused and not yet made again.
+// refused save), and whether the run itself saved the current text.
 let activeRunNotebook = null;
-let activeRunRefused = false;
+let activeRunSaved = false;
 export function setActiveBotRun(id, { started = null } = {}) {
   activeBotRun = id ?? null;
   activeRunStarted = activeBotRun && RUN_STARTED.test(started ?? "") ? started : null;
   activeRunNotebook = null;
-  activeRunRefused = false;
+  activeRunSaved = false;
 }
 export function getActiveBotRun() { return activeBotRun; }
 export function activeBotRunStarted() { return activeRunStarted; }
@@ -156,14 +156,12 @@ export async function botFromScheduledTaskAsync(id) {
 // schedule of null/"" makes the bot on-demand. approvalMode comes from the
 // Bots page only: bot_update never changes it.
 export function updateBot(id, changes = {}, now = Date.now()) {
-  requireBot(id);
   const edit = botEdit(id, changes, now);
   updateJobs(edit.change);
   return edit.updated();
 }
 
 export async function updateBotAsync(id, changes = {}, now = Date.now()) {
-  requireBot(id);
   const edit = botEdit(id, changes, now);
   await updateJobsAsync(edit.change);
   return edit.updated();
@@ -171,9 +169,10 @@ export async function updateBotAsync(id, changes = {}, now = Date.now()) {
 
 // updateBot's change of the job list; updated() is the bot as saved.
 function botEdit(id, changes, now) {
+  checkId(id);
   let updated = null;
   const change = (jobs) => jobs.map((job) => {
-    if (job.id !== id) return job;
+    if (job.id !== id || !isBotJob(job)) return job;
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
@@ -206,7 +205,11 @@ function botEdit(id, changes, now) {
     updated = next;
     return next;
   });
-  return { change, updated: () => updated };
+  function savedBot() {
+    if (!updated) throw new Error(`No bot with id ${id}.`);
+    return updated;
+  }
+  return { change, updated: savedBot };
 }
 
 // Computer settings belong to the host, never to bot_update. Change the
@@ -506,7 +509,7 @@ export async function writeNotebookAsync(id, text, author = { by: "chat" }, expe
 // run was given, return that change to merge instead of replacing it.
 export function writeRunNotebook(id, text) {
   const result = writeNotebook(id, text, { by: "run", run: activeRunStarted }, activeRunNotebook);
-  activeRunRefused = result.conflict !== undefined;
+  if (result.changed || result.conflict !== undefined) activeRunSaved = result.changed;
   activeRunNotebook = result.conflict ?? text.trim();
   return result;
 }
@@ -579,14 +582,15 @@ function runFor(id, { stem, taskId, taskName }, written, { forReport, reportLimi
 }
 
 export function recentRuns(id, limit = 10, jobs, reportLimit) {
-  let written = {};
+  let owner;
   try {
     jobs ??= readJobs();
     const job = jobs.find(item => item.id === id);
-    const owner = isBotJob(job) ? id : job?.ownerBotId;
-    if (owner) written = notebookVersionsByRun(owner);
+    owner = isBotJob(job) ? id : job?.ownerBotId;
   } catch { /* runs without it */ }
-  return runNames(id, jobs ?? []).slice(0, limit).map(name => runFor(id, name, written, { reportLimit })).filter(Boolean);
+  const names = runNames(id, jobs ?? []).slice(0, limit);
+  const written = names.length && owner ? notebookVersionsByRun(owner) : {};
+  return names.map(name => runFor(id, name, written, { reportLimit })).filter(Boolean);
 }
 
 function recentRunLines(id) {
@@ -636,6 +640,7 @@ export function unreportedRunCount(id, jobs) {
 // left out (they stay in the bot's run history).
 export function unreportedRuns(id) {
   const names = unreportedNames(id);
+  if (!names.length) return { runs: [], earlier: 0 };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
     .map(name => runFor(id, name, written, { forReport: true }));
@@ -677,7 +682,7 @@ export function runReportPost(run = {}) {
   const task = run.taskName ? ` · ${clipLine(String(run.taskName), 200).replace(/[\\*`_\[\]<>~]/g, "\\$&")}` : "";
   const refused = refusedStepsLine(run.approval);
   const footer = (refused ? `\n\n_${refused}_` : "") + (Number.isSafeInteger(run.notebookVersion) && run.notebookVersion > 0
-    ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open this bot’s Runs to see what changed._` : "");
+    ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Notebook → Versions to see what changed._` : "");
   return {
     note: `Your unattended run${when ? ` that started ${when}` : ""} ended: ${outcome}. Orion placed the report it left in this chat, ` +
       "as your next message, for the user to read. Nothing was asked; do not reply to this note.",
@@ -729,7 +734,7 @@ function changePendingChat(id, change) {
     const current = queuedExchanges(stored);
     exchanges = change(current);
     // A late review or run must not recreate a deleted bot's empty queue.
-    if (!current.length && !exchanges.length) return undefined;
+    if (exchanges === current || (!current.length && !exchanges.length)) return undefined;
     return { ...stored, exchanges };
   });
   return exchanges;
@@ -751,21 +756,31 @@ export function recordChatExchange(id, { user, reply }, now = Date.now()) {
   });
 }
 
-// Drops the exchanges up to and including `through` (an exchange's `at`);
-// later ones, queued meanwhile, stay.
-export function clearPendingChat(id, through) {
-  const limit = Date.parse(through);
+// A run and a review may both be settling the same exchanges. If one
+// emptied the queue a new exchange can have an earlier timestamp after
+// a clock adjustment. Check the last exchange seen under the queue lock.
+function changeChatThrough(id, through, change) {
+  const timestamp = typeof through === "string";
+  const limit = Date.parse(timestamp ? through : through?.at);
   if (Number.isNaN(limit)) return;
-  changePendingChat(id, (exchanges) => exchanges.filter((entry) => Date.parse(entry.at) > limit));
+  changePendingChat(id, exchanges => {
+    if (!timestamp && !exchanges.some(entry => entry.at === through.at &&
+        entry.user === through.user && entry.reply === through.reply)) return exchanges;
+    return change(exchanges, limit);
+  });
+}
+
+// Drops the exchanges up to and including `through` (an exchange or its
+// timestamp). Later ones queued meanwhile stay.
+export function clearPendingChat(id, through) {
+  changeChatThrough(id, through, (exchanges, limit) => exchanges.filter(entry => Date.parse(entry.at) > limit));
 }
 
 // Marks the exchanges up to and including `through` as reviewed without
 // dropping them: a review whose notebook was refused is not proposed again
 // for them, but the next unattended run is still shown them.
 export function markChatReviewed(id, through) {
-  const limit = Date.parse(through);
-  if (Number.isNaN(limit)) return;
-  changePendingChat(id, (exchanges) => exchanges.map((entry) => (Date.parse(entry.at) <= limit ? { ...entry, reviewed: true } : entry)));
+  changeChatThrough(id, through, (exchanges, limit) => exchanges.map(entry => Date.parse(entry.at) <= limit ? { ...entry, reviewed: true } : entry));
 }
 
 export function chatExchangeLines(exchanges) {
@@ -776,18 +791,23 @@ export function chatExchangeLines(exchanges) {
 // An unattended run is shown the queue (botRunPrompt). Returns done(), to
 // call when the run ends: it drops what the run was shown once the run has
 // rewritten the notebook, and keeps it queued otherwise.
-export function handOffPendingChat(id) {
-  const through = pendingChat(id).at(-1)?.at ?? null;
-  const before = readNotebook(id);
+export function handOffPendingChat(id, exchanges = pendingChat(id)) {
+  const through = exchanges.at(-1);
+  const ownRun = activeBotRun === id;
+  const before = ownRun ? null : readNotebook(id);
   return () => {
-    // A run whose save was refused and never made again has not taken it in.
-    if (activeBotRun === id && activeRunRefused) return;
-    try { if (through && readNotebook(id) !== before) clearPendingChat(id, through); } catch { /* stays queued */ }
+    // A chat or the user may have rewritten the notebook while the run
+    // worked. Only a successful save of this run can settle its prompt.
+    if (!through || (ownRun && (activeBotRun !== id || !activeRunSaved))) return;
+    try {
+      const current = readNotebook(id);
+      const settled = ownRun ? current === activeRunNotebook : current !== before;
+      if (settled) clearPendingChat(id, through);
+    } catch { /* stays queued */ }
   };
 }
 
-function pendingChatSection(id) {
-  const pending = pendingChat(id);
+function pendingChatSection(pending) {
   if (!pending.length) return [];
   return ["FROM YOUR CHAT WITH THE USER (said since the notebook was last updated, oldest first)",
     "What the user asked of you here applies to this run. Write whatever should hold for future runs into the notebook; the bot's own replies are context only.",
@@ -801,7 +821,7 @@ function botBrowserLine(bot) {
 }
 
 // The first message of an unattended bot run.
-export function botRunPrompt(bot, now = new Date(), task = bot) {
+export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pendingChat(bot.id)) {
   const notebook = readNotebook(bot.id);
   if (bot.id === activeBotRun) activeRunNotebook = notebook;
   const firstRun = !notebook && !(task.runs > 0);
@@ -824,7 +844,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot) {
     "RECENT RUNS (newest first)",
     recentRunLines(task.id),
     "",
-    ...pendingChatSection(bot.id),
+    ...pendingChatSection(exchanges),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
     `2. Do the ${scheduledTask ? "scheduled task only" : "mission"}. Check results before reporting. Never report a step you did not observe succeed.`,

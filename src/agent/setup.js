@@ -3,7 +3,7 @@
 import { isEnvisionAddress, checkEnvisionToken, envisionModel } from "../envision.js";
 import { runtimeKind } from "../model-runtimes/common.js";
 import { CONFIG_PATH } from "../constants.js";
-import { readSavedConfig, saveConfig, normalizeToolMode, normalizeConfigValue, promptConfigValue } from "../config.js";
+import { configuredApiKey, readSavedConfig, saveApiSetup, saveConfig, normalizeToolMode, normalizeConfigValue, promptConfigValue } from "../config.js";
 import { fetchAvailableModels } from "../api.js";
 import { sameEndpoint } from "../providers.js";
 import { checkProvider } from "../provider-check.js";
@@ -123,31 +123,34 @@ async function setupLocalRuntime(ui, saved, kind) {
 
 async function setupApiRuntime(ui, saved, { check }) {
   const config = { MODEL_RUNTIME: "api" };
-
-  const configuredUrl = process.env.API_URL?.trim() || saved.API_URL || "";
+  const { API_URL, API_KEY } = process.env;
+  const checkConnection = () => {
+    if (process.env.API_URL !== API_URL || process.env.API_KEY !== API_KEY) {
+      throw new Error("The active connection changed during setup. Start setup again.");
+    }
+  };
+  const configuredUrl = API_URL?.trim() || saved.API_URL || "";
   const defaultUrl = configuredUrl || DEFAULT_API_URL;
   const answer = await askApiUrl(ui, defaultUrl);
+  checkConnection();
   config.API_URL = answer.url;
   const preset = findPreset(answer.presetId ?? typedPreset(answer.url, configuredUrl, process.env.API_DIALECT?.trim() || saved.API_DIALECT));
   config.API_DIALECT = presetConnection(preset, answer.url).dialect ?? "openai";
-  process.env.API_URL = config.API_URL;
 
   // A key that is already configured was entered for the configured address.
   // It is used again only for that address; another one asks for its key.
   const keyKept = !configuredUrl || sameEndpoint(configuredUrl, config.API_URL);
-  const savedKey = !saved.API_URL || sameEndpoint(saved.API_URL, config.API_URL) ? saved.API_KEY : "";
-  if (!keyKept && (process.env.API_KEY?.trim() || saved.API_KEY)) {
-    ui.message("SETUP", "This address differs from the configured one, so it needs its own API key. The configured key is not sent to it.");
+  const existingKey = keyKept ? configuredApiKey(saved) : "";
+  if (!existingKey && (process.env.API_KEY?.trim() || saved.API_KEY)) {
+    ui.message("SETUP", "This address needs its own API key. Orion won’t send the existing key to it.");
   }
-  const environmentKey = keyKept ? process.env.API_KEY?.trim() || "" : "";
   const keyless = preset?.keyless === true;
   if (preset?.dialect) ui.message("SETUP", preset.keyHint);
-  config.API_KEY = environmentKey || (keyKept && savedKey) || await promptConfigValue(ui, "API_KEY",
+  config.API_KEY = existingKey || await promptConfigValue(ui, "API_KEY",
     keyless ? "API key (this local server needs none: press Enter)" : `API key (masked here; ${keySavedNote()})`, {
       secret: true, askOptions: { title: "Orion Setup (2/3)" }, ...(keyless ? { fallback: PLACEHOLDER_KEY } : { emptyMessage: "API key cannot be empty." }),
     });
   if (config.API_DIALECT === "envision" || palantirDialect(config.API_URL)) checkEnvisionToken(config.API_KEY);
-  process.env.API_KEY = config.API_KEY;
 
   let model = process.env.MODEL?.trim() || saved.MODEL || "";
   if (preset?.defaultModel || preset?.id === "palantir") {
@@ -169,16 +172,18 @@ async function setupApiRuntime(ui, saved, { check }) {
   }
   if (config.API_DIALECT === "envision") envisionModel(model);
   config.MODEL = model;
-  process.env.MODEL = model;
 
   const configuredMode = process.env.TOOL_MODE?.trim() || saved.TOOL_MODE;
   config.TOOL_MODE = await chooseToolMode(ui, config, !keyKept && palantirDialect(config.API_URL) ? "" : configuredMode, check);
 
-  // An environment-supplied key stays in the environment, never on disk.
+  // Never write back a key we didn't ask for. It may have come from the
+  // environment, or another process may have replaced it during setup.
+  checkConnection();
   const { API_KEY: _key, ...persisted } = config;
-  saveConfig(environmentKey ? persisted : config);
+  const written = saveApiSetup(existingKey ? persisted : config, saved, config.API_URL);
   Object.assign(process.env, config);
-  ui.activity(`Configuration configured & saved to ${CONFIG_PATH}`);
+  ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
+    : "Using this connection for this session. Saved settings are unchanged.");
   return config;
 }
 

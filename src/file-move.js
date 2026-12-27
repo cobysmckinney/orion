@@ -169,7 +169,7 @@ function verifyCopy(source, destination, entry) {
   });
 }
 
-export function moveFileByCopy(source, destination, entry, crossVolume) {
+export function moveFileByCopy(source, destination, entry, crossVolume, stagedCopy) {
   const checkSource = path => {
     const current = stat(path);
     // Renaming to our private folder can itself change ctime.
@@ -178,19 +178,24 @@ export function moveFileByCopy(source, destination, entry, crossVolume) {
     }
   };
   checkSource(source);
+  if (stagedCopy) return stagedCopy().then(finish).catch(error => ({ source, destination, error: error.message }));
   copyFileSync(source, destination, constants.COPYFILE_EXCL);
-  try {
-    checkSource(source);
-    const copy = verifyCopy(source, destination, entry);
-    retireMoveSource(source, destination, path => {
-      checkSource(path);
-      const current = stat(destination);
-      if (!unchanged(current, copy) || current.ctimeNs !== copy.ctimeNs) throw new Error("The destination changed.");
-    });
-  } catch (error) {
-    throw new Error(`Copied to ${destination} but could not finish removing the source. Check both locations. ${error.message}`);
+  return finish();
+
+  function finish() {
+    try {
+      checkSource(source);
+      const copy = verifyCopy(source, destination, entry);
+      retireMoveSource(source, destination, path => {
+        checkSource(path);
+        const current = stat(destination);
+        if (!unchanged(current, copy) || current.ctimeNs !== copy.ctimeNs) throw new Error("The destination changed.");
+      });
+    } catch (error) {
+      throw new Error(`Copied to ${destination} but could not finish removing the source. Check both locations. ${error.message}`);
+    }
+    const note = crossVolume ? "Moved across volumes by copying and then deleting the source."
+      : "Hard links unavailable. Moved by copying and then deleting the source.";
+    return { source, destination, action: "moved", note };
   }
-  const note = crossVolume ? "Moved across volumes by copying and then deleting the source."
-    : "Hard links unavailable. Moved by copying and then deleting the source.";
-  return { source, destination, action: "moved", note };
 }

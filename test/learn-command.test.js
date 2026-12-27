@@ -194,6 +194,42 @@ test("an ask rule shows every /learn save first, and a denial saves nothing", as
   await agent.quit();
 });
 
+test("approving a new /learn skill cannot replace a skill created during the prompt", async () => {
+  await askBefore("save_skill");
+  const ui = mockUi();
+  const name = "customer-refunds";
+  let prompt;
+  ui.confirmTool = async tool => {
+    prompt = tool.approval_text;
+    saveLearnedSkill({ skill: { name, description: "A later correction.", steps: "Read the later correction." } });
+    return true;
+  };
+  const { agent } = scriptedAgent([toolCall("save_skill", { name, content: refunds() }), final()], ui);
+  await agent.start();
+  try {
+    await agent.submit(`/learn ${sops}`);
+    assert.match(prompt, /^Save the new skill customer-refunds/);
+    assert.equal(readSkillFile(name).meta.version, 1);
+    assert.match(readSkillFile(name).body, /Read the later correction/);
+  } finally { await agent.quit(); }
+});
+
+test("/learn pins an approved update to the procedure, even after a hand edit without a version change", () => {
+  const name = "customer-refunds";
+  const context = { source: sops };
+  saveSourceSkill({ name, content: refunds() }, context);
+  const args = { name, content: refunds().replace("Do the first step.", "A proposed update.") };
+  assert.match(sourceSkillApprovalText(args, context), /^Update the skill/);
+  const file = readSkillFile(name);
+  writeFileSync(file.path, file.raw.replace("Do the first step.", "A later edit."));
+  const result = saveSourceSkill(args, context);
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /approval/);
+  assert.match(readSkillFile(name).body, /A later edit/);
+  sourceSkillApprovalText(args, context);
+  assert.equal(saveSourceSkill(args, context).action, "skill_updated");
+});
+
 test("save_skill outside /learn always asks; during /learn it follows the approval mode", () => {
   const decide = (options) => decideApproval({ name: "save_skill", args: {} }, { readOnly: false, rules: [], ...options }).decision;
   assert.equal(decide({ confirmTools: false }), "ask");
@@ -247,6 +283,30 @@ test("a skill without a Source line records what the user gave /learn", () => {
   const content = refunds().replace(/\nSource: .*\n$/, "\n");
   saveSourceSkill({ name: "customer-refunds", content }, { source: "how I just\nfiled that   refund" });
   assert.equal(readSkillFile("customer-refunds").meta.source, "how I just filed that refund");
+});
+
+test("/learn records a new source even when the existing procedure is identical", () => {
+  const name = "customer-refunds";
+  const content = refunds().replace(/\nSource: .*\n$/, "\n");
+  saveLearnedSkill({ skill: { name, description: "Refund a customer." }, text: content });
+  for (const source of ["first.md", "revised.md"]) {
+    assert.equal(saveSourceSkill({ name, content }, { source }).action, "skill_updated");
+    assert.equal(readSkillFile(name).meta.source, source);
+    assert.deepEqual(learnedSkillRecords(readUserSkills()), []);
+    assert.equal(saveSourceSkill({ name, content }, { source }).action, "skill_unchanged");
+  }
+  undoSkillChange(name, 3);
+  assert.equal(readSkillFile(name).meta.source, "first.md");
+});
+
+test("/learn redacts a credential in the fallback source before shortening it", () => {
+  const name = "customer-refunds";
+  const content = refunds().replace(/\nSource: .*\n$/, "\n");
+  const source = "https://example.test/" + "a".repeat(190) + "?token=example12345678901234567890";
+  const checked = checkSourceSkill({ name, content }, { source });
+  assert.match(checked.source, /token=<redacted>/);
+  assert.equal(saveSourceSkill({ name, content }, { source }).action, "skill_learned");
+  assert.doesNotMatch(readSkillFile(name).raw, /example123/);
 });
 
 test("unsafe or malformed /learn skills are refused with what to fix", () => {

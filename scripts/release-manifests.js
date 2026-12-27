@@ -129,15 +129,18 @@ export function keepManifest(directory, channel, signed, action, now = Date.now(
 }
 
 // The kept manifests of a channel, oldest first, each { action, file, ...opened }.
-// One that the release key did not sign stops the read. open: openSigned
-// (format 2) or openRelease (format 3).
-export function readHistory(directory, channel, publicKeys, { open = openSigned } = {}) {
+// One that the release key did not sign stops the read, or is left out with
+// skipUnusable. open: openSigned (format 2) or openRelease (format 3).
+export function readHistory(directory, channel, publicKeys, { open = openSigned, skipUnusable = false } = {}) {
   const folder = join(directory, channel);
-  return historyEntries(folder).map((entry) => {
+  return historyEntries(folder).flatMap((entry) => {
     const bytes = readFileSync(join(folder, entry.file));
     const signature = readFileSync(join(folder, `${entry.file}.sig`), "utf8");
     try { return { action: entry.action, file: entry.file, ...open(bytes, signature, channel, publicKeys) }; }
-    catch (error) { throw new Error(`The kept manifest ${join(folder, entry.file)} cannot be used: ${error.message}`); }
+    catch (error) {
+      if (skipUnusable) return [];
+      throw new Error(`The kept manifest ${join(folder, entry.file)} cannot be used: ${error.message}`);
+    }
   });
 }
 

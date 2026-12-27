@@ -3,6 +3,7 @@
 // "suggest" mode.
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readSavedConfig } from "../config.js";
 import { LEARNING_MODES, readSetting } from "../settings-registry.js";
 import { botKnowledge, withBotKnowledge } from "../bot-knowledge.js";
@@ -116,14 +117,22 @@ function changeSuggestions(change) {
   return queue;
 }
 
+function sameReview(item, entry) {
+  if (item.kind !== entry.kind) return false;
+  if (entry.kind === "memory") return item.expectedMemoryRevision === entry.expectedMemoryRevision &&
+    isDeepStrictEqual(item.memory, entry.memory);
+  if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
+    item.lastUsed === entry.lastUsed;
+  return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
+    isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
+}
+
 export function queueSuggestion(suggestion, { ifRoom = false } = {}) {
   const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
   const saved = changeSuggestions((queue) => {
     // A library-wide review can find more unused skills than fit. Do not
-    // displace pending decisions or queue the same archive on every pass.
-    if (ifRoom && (queue.length >= MAX_SUGGESTIONS || (entry.kind === "archive" && queue.some(item =>
-      item.kind === "archive" && item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
-      item.lastUsed === entry.lastUsed)))) return undefined;
+    // displace pending decisions or queue the same change on every pass.
+    if ((ifRoom && queue.length >= MAX_SUGGESTIONS) || queue.some(item => sameReview(item, entry))) return undefined;
     return [...queue, entry].slice(-MAX_SUGGESTIONS);
   });
   return saved ? entry : null;

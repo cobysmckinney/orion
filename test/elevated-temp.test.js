@@ -222,11 +222,14 @@ test(`the elevated steps stop before running anything when their temporary folde
     .replace("$tempAcl.SetAccessRuleProtection($true, $false)", "$tempAcl.SetAccessRuleProtection($false, $true)")
     .replace("$tempOwner = 'S-1-5-32-544'", `$tempOwner = '${ownSid()}'`);
   assert.ok(script.includes("SetAccessRuleProtection($false, $true)"));
-  const result = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  // PowerShell can wrap a formatted error at any word when TEMP is long.
+  // Inspect the actual exception message before console or CLIXML formatting.
+  const checked = `try {\r\n${script}\r\n} catch { Write-Output $_.Exception.Message; exit 1 }`;
+  const result = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(checked, "utf16le").toString("base64")],
     { encoding: "utf8" });
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.doesNotMatch(result.stdout, /ran/);
-  assert.match(result.stdout + result.stderr, /could not limit .* to administrators, so nothing was run/);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /^ran\r?$/m);
+  assert.match(result.stdout, /^Orion could not limit .+ to administrators, so nothing was run\.$/m);
 });
 
 // The uninstaller's administrator's steps (#826): started by a PowerShell

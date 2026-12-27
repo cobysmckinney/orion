@@ -61,10 +61,10 @@ const TASK_CLOCK_MS = 5_000;
 const READY_POLL_MS = 60_000;
 
 // The update task and its inbox as the desktop uses them (tests replace them).
-function machineUpdateTask(root, env, platform) {
+function machineUpdateTask(root, platform) {
   return {
-    query: () => queryUpdateTask({ env, platform }),
-    start: () => startUpdateTask({ env, platform }),
+    query: () => queryUpdateTask({ platform }),
+    start: () => startUpdateTask({ platform }),
     status: () => readTaskStatus(root),
     inbox: () => inboxForDesktop(),
     putBlob: putInboxBlob,
@@ -119,7 +119,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   env = process.env, downloads = updateDownloads(), check = checkChannel, stage = stageVersion, prepareRuntime = null, pruneRuntimes = () => {},
   firstCheckMs = FIRST_CHECK_MS, intervalMs = CHECK_INTERVAL_MS, progressIntervalMs = PROGRESS_INTERVAL_MS, now = Date.now,
   machineRuntime = null, platform = process.platform, canChange = canChangeFolder, elevate = runElevated, bootRecords,
-  updateTask = machineUpdateTask(root, env, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
+  updateTask = machineUpdateTask(root, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
   readyPollMs = READY_POLL_MS, platformKey = `${process.platform}-${process.arch}` } = {}) {
   const current = currentRelease(packageRoot);
   const blocker = installBlocker(resolve(root) === resolve(packageRoot) ? current : currentRelease(root), env);
@@ -221,6 +221,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   function prune() {
     const running = releaseCommitOf(packageRoot);
     const remaining = pruneVersions(root, { keep: running ? [running] : [] });
+    if (!remaining) return;
     try { pruneRuntimes([...remaining, root, packageRoot].map(runtimeManifest)); } catch { /* next time */ }
   }
 
@@ -246,7 +247,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
         onProgress: (progress) => { if (!disposed) setProgress(progress); } });
       if (disposed) return;
       // Kept on disk either way; only the channel still chosen is switched.
-      if (readActive(root).channel === channel) activateVersion(root, channel, latest);
+      if (readActive(root, { forUpdate: true }).channel === channel) activateVersion(root, channel, latest);
       prune();
       recordDiagnostic("update_install", { ok: true, duration_ms: Date.now() - started, mode: channel });
       set({ phase: "idle", available: false, progress: null });
@@ -342,6 +343,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     let inbox = null, taskRunning = false;
     set({ phase: "updating", error: "", progress: { phase: "downloading", received: 0, total: 0 } });
     try {
+      channel ??= readActive(root, { forUpdate: true }).channel;
       inbox = updateTask.inbox();
       if (inbox) await fillInbox(inbox, latest, envelopes, signal, placed);
       signal.throwIfAborted();
@@ -369,11 +371,12 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // the background. Returns the view at once; the renderer follows progress.
   async function checkNow() {
     if (BUSY.has(state.phase) || disposed) return view();
-    const channel = readActive(root).channel;
+    let channel;
     const checking = new AbortController();
     controller = checking;
     set({ phase: "checking", error: "", progress: null });
     try {
+      channel = readActive(root, { forUpdate: true }).channel;
       // The release envelopes the check reads (and verifies), for the inbox.
       const envelopes = new Map();
       const keepEnvelopes = async (url, options) => {
@@ -412,12 +415,14 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // the channel is installed as Settings would, its runtime under Program
   // Files too. Keeps the release this process runs. Both the program and
   // the script are in folders only administrators can change.
-  async function installAsAdministrator(channel = readActive(root).channel) {
+  async function installAsAdministrator(channel) {
     if (blocker) throw new Error(blocker);
     if (BUSY.has(state.phase) || disposed) return view();
     const started = Date.now();
     set({ phase: "installing", error: "", progress: { phase: "installing" } });
     try {
+      const active = readActive(root, { forUpdate: true });
+      channel ??= active.channel;
       const program = readEnv(env, "NODE");
       if (!inside(program, machineRuntime)) {
         throw new Error("Orion's desktop runtime is not under Program Files, so the update cannot run as an administrator. Run the install command again to update.");
@@ -487,7 +492,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     // The release this window found waits for no one now.
     if (on && !disposed && state.available && state.latest && state.automatic === "on") {
       set({ needsAdmin: null });
-      updateThroughTask(state.latest, readActive(root).channel).catch((error) => recordDiagnostic("update_install", { ok: false, source: "task", error }));
+      updateThroughTask(state.latest).catch((error) => recordDiagnostic("update_install", { ok: false, source: "task", error }));
     }
     return view();
   }

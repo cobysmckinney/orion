@@ -16,8 +16,9 @@ import { DEFAULT_CONTENT_URL, DEFAULT_RELEASES_URL, readEnvelope, updateSources 
 import { channelManifest } from "../src/update/updater.js";
 import { downloadBuffer } from "../src/update/transport.js";
 import * as installer from "../site/public/install.mjs";
-import { assertSigned, depsAssetName, depsTag, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
+import { assertSigned, depsAssetName, depsTag, keptBetaVersions, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
 import { checksums, datedManifest, readReleaseKey, signReleaseFolder, signUnsigned } from "../scripts/release-sign.js";
+import { keepManifest } from "../scripts/release-manifests.js";
 import { bridgeTest, candidateRoutes, checkActive, LIVE_BRIDGE_BASE, serveCandidate } from "../scripts/release-candidate.js";
 import { compareAssets, discardRelease, draftRelease, plannedAssets, publishRelease, readChecksums, releaseBody } from "../scripts/release-github.js";
 
@@ -26,6 +27,7 @@ const publicKeys = [keys.publicKey];
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const FINGERPRINT = "f".repeat(64);
 const COMMIT = "abcdef123456";
+const TARGET = COMMIT.padEnd(40, "a");
 const quiet = () => {};
 
 // A staged release (what --stage leaves) with one script to sign, a
@@ -199,7 +201,8 @@ function fakeGitHub(releases = new Map()) {
     calls.push(args);
     if (args[0] === "api") return [...releases.values()].map((release) => JSON.stringify(release)).join("\n");
     const [, command, tag] = args;
-    if (command === "create") releases.set(tag, { id: releases.size + 1, tag, draft: args.includes("--draft"), prerelease: args.includes("--prerelease"), assets: [] });
+    if (command === "create") releases.set(tag, { id: releases.size + 1, tag, draft: args.includes("--draft"), prerelease: args.includes("--prerelease"),
+      target: args[args.indexOf("--target") + 1], assets: [] });
     if (command === "upload") {
       const release = releases.get(tag);
       for (const path of args.slice(3).filter((arg) => !arg.startsWith("--") && arg !== "cobysmckinney/orion")) {
@@ -208,11 +211,23 @@ function fakeGitHub(releases = new Map()) {
         release.assets = release.assets.filter((asset) => asset.name !== name).concat({ name, size: bytes.length, digest: `sha256:${sha(bytes)}` });
       }
     }
-    if (command === "edit") releases.get(tag).draft = !args.includes("--draft=false");
+    if (command === "edit") {
+      if (args.includes("--target")) releases.get(tag).target = args[args.indexOf("--target") + 1];
+      if (args.includes("--draft=false")) releases.get(tag).draft = false;
+    }
     if (command === "delete") releases.delete(tag);
     return "";
   };
   return { gh, calls, releases };
+}
+
+// The Linux archive in stagedRelease came from an earlier build, not from
+// this draft's uploads. It too has to be present before publication.
+function includeReusedArchive(github) {
+  const sha256 = "c".repeat(64);
+  github.releases.get(depsTag(FINGERPRINT)).assets.push({
+    name: depsAssetName("linux-x64", sha256), size: 42, digest: `sha256:${sha256}`,
+  });
 }
 
 test("draft uploads every asset and the new dependencies archive to drafts, checked by size and SHA-256", (t) => {
@@ -220,7 +235,7 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   const github = fakeGitHub();
   const body = join(release, "..", "body.md");
   writeFileSync(body, "- A change\n");
-  const target = "a".repeat(40);
+  const target = TARGET;
   assert.deepEqual(draftRelease({ release, deps, target, title: "Orion 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
     { tag: "nightly-20261212", depsTag: "deps-ffffffffffff-r4" });
   const nightly = github.releases.get("nightly-20261212");
@@ -232,9 +247,69 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   assert.deepEqual(create.slice(create.indexOf("--target"), create.indexOf("--target") + 2), ["--target", target]);
   assert.ok(create.includes("--notes-file"));
   assert.throws(() => draftRelease({ release, deps, target: "main", title: "x", bodyFile: body, gh: github.gh, log: quiet }), /--target must be the full commit/);
+  assert.throws(() => draftRelease({ release, deps, target: "0".repeat(40), title: "x", bodyFile: body, gh: github.gh, log: quiet }), /manifest commit/);
   // A published release never changes; a published deps release holding the same file is reused.
   github.releases.get("nightly-20261212").draft = false;
   assert.throws(() => draftRelease({ release, deps, target, title: "x", bodyFile: body, gh: github.gh, log: quiet }), /nightly-20261212 is already published/);
+});
+
+test("one kept manifest that cannot be used does not free the other betas' build numbers", (t) => {
+  const { unsigned } = signedRelease(t);
+  const history = temporaryFolder("orion-kept-betas-", t);
+  const keep = (version, now) => keepManifest(history, "beta",
+    signUnsigned({ ...unsigned, manifest: { ...unsigned.manifest, version } }, keys.privateKey, { now, publicKeys }).formatTwo, "publish", now);
+  const damaged = keep("27.2.0-beta.20261211", Date.parse("2026-12-11T12:00:00Z"));
+  keep("27.2.0-beta.20261212", Date.parse("2026-12-12T12:00:00Z"));
+  keep("27.2.0-beta.20261212.2", Date.parse("2026-12-12T18:00:00Z"));
+  writeFileSync(damaged, "{}\n");
+  assert.deepEqual(keptBetaVersions(history, undefined, publicKeys), ["27.2.0-beta.20261212", "27.2.0-beta.20261212.2"]);
+  assert.deepEqual(keptBetaVersions(join(history, "missing")), []);
+});
+
+test("a draft refreshes its target and notes without deleting unrelated assets or a release", (t) => {
+  const { release, deps } = signedRelease(t);
+  const body = join(release, "..", "body.md");
+  writeFileSync(body, "notes\n");
+  const stale = (tag) => ({ id: 1, tag, draft: true, prerelease: true, assets: [{ name: "old.zip", size: 1, digest: null }] });
+  const github = fakeGitHub(new Map(["nightly-20261212", "deps-ffffffffffff-r4"].map((tag) => [tag, stale(tag)])));
+  const draft = () => draftRelease({ release, deps, target: TARGET, title: "New title", bodyFile: body, gh: github.gh, log: quiet });
+  assert.throws(draft, /unexpected asset.*old.zip/);
+  // The automatic cleanup job also runs after a failed draft step.
+  discardRelease({ release, gh: github.gh, log: quiet });
+  assert.equal(github.calls.filter(args => args[0] !== "api").length, 0, "leave a differing draft intact for inspection");
+  github.releases.get("nightly-20261212").assets = [];
+  draft();
+  const edits = github.calls.filter((args) => args[1] === "edit");
+  assert.deepEqual(edits.map(args => args[2]), ["nightly-20261212"]);
+  assert.ok(edits[0].includes(TARGET) && edits[0].includes("New title") && edits[0].includes(body));
+  assert.equal(github.calls.some((args) => args[1] === "delete"), false);
+  assert.ok(github.releases.get("deps-ffffffffffff-r4").assets.some(asset => asset.name === "old.zip"));
+  discardRelease({ release, gh: github.gh, log: quiet });
+  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "a shared dependency draft survives cleanup");
+});
+
+test("nothing is published when the target or files change after draft verification", (t) => {
+  const { release, deps } = signedRelease(t);
+  const body = join(release, "..", "body.md");
+  writeFileSync(body, "notes\n");
+  const github = fakeGitHub();
+  draftRelease({ release, deps, target: TARGET, title: "Release", bodyFile: body, gh: github.gh, log: quiet });
+  const draft = github.releases.get("nightly-20261212");
+  const publish = () => publishRelease({ release, gh: github.gh, log: quiet });
+  draft.target = "b".repeat(40);
+  assert.throws(publish, /manifest commit/);
+  draft.target = TARGET;
+  const file = draft.assets.pop();
+  assert.throws(publish, /missing/);
+  draft.assets.push(file, { name: "unexpected.zip" });
+  assert.throws(publish, /unexpected asset/);
+  draft.assets.pop();
+  assert.throws(publish, /modules-linux-x64.*missing/);
+  includeReusedArchive(github);
+  github.releases.get("deps-ffffffffffff-r4").assets[0].size++;
+  assert.throws(publish, /bytes/);
+  assert.ok([...github.releases.values()].every(item => item.draft));
+  assert.equal(github.calls.some(args => args.includes("--draft=false")), false);
 });
 
 test("a dry run's drafts are deleted, a published release is not; publish makes the deps release public first", (t) => {
@@ -242,14 +317,15 @@ test("a dry run's drafts are deleted, a published release is not; publish makes 
   const body = join(release, "..", "body.md");
   writeFileSync(body, "notes\n");
   const github = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: github.gh, log: quiet });
   github.releases.get("deps-ffffffffffff-r4").draft = false;
   discardRelease({ release, gh: github.gh, log: quiet });
   assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "the draft went; the published deps release stayed");
   assert.equal(github.calls.filter((args) => args[1] === "delete").every((args) => !args.includes("--cleanup-tag")), true, "a tag is never deleted");
 
   const again = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: again.gh, log: quiet });
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: again.gh, log: quiet });
+  includeReusedArchive(again);
   publishRelease({ release, gh: again.gh, log: quiet });
   const edits = again.calls.filter((args) => args[1] === "edit").map((args) => args[2]);
   assert.deepEqual(edits, ["deps-ffffffffffff-r4", "nightly-20261212"]);
@@ -277,7 +353,8 @@ test("a stable published by an earlier attempt is left as it is, so the re-run r
   const body = join(release, "..", "body.md");
   writeFileSync(body, "notes\n");
   const github = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  includeReusedArchive(github);
   publishRelease({ release, gh: github.gh, log: quiet });
   assert.ok(github.calls.find((args) => args[1] === "edit" && args[2] === "v27.2.0").includes("--latest"));
   assert.equal(github.releases.get("v27.2.0").draft, false);

@@ -2,6 +2,7 @@
 // called EDITH before 5.5. Shared by install.ps1 (Windows) and install.sh (macOS,
 // Linux), which run it with Node.js 22.13+:
 //   node install.mjs --dir <folder> [--channel stable|beta] [--base <url>] [--runtime-dir <folder>]
+// After editing this file, update $installerSha256 in install.ps1.
 // It installs the newest release of the channel from the release server, or
 // brings the copy installed in <folder> up to date. This file is only the
 // bootstrap; the release installs itself:
@@ -43,7 +44,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -298,15 +299,20 @@ export function windowsSystemTool(name, resolve = realpathSync.native) {
 
 // curl, for networks that refuse fetch (some proxies, TLS setups and web
 // filters only let curl through): the same flags as src/update/curl.js.
+// -q must be first to skip the user's curl config.
+export function curlArgs(url, maxBytes) {
+  const secure = new URL(url).protocol === "https:";
+  return ["-q", "--fail", "--silent", "--show-error", "--location", "--max-redirs", "5", "--proto", "=https,http",
+    "--proto-redir", secure ? "=https" : "=https,http", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
+    "--header", "Cache-Control: no-cache", ...(process.platform === "win32" ? ["--ssl-revoke-best-effort"] : []),
+    "--max-filesize", String(maxBytes), url];
+}
+
 // Resolves the bytes, or null when curl could not get them; a missing file
 // rejects with NotFound.
 function curlDownload(url, maxBytes) {
   const curl = process.platform === "win32" ? windowsSystemTool("curl.exe") : "curl";
-  const secure = new URL(url).protocol === "https:";
-  const args = ["--fail", "--silent", "--show-error", "--location", "--max-redirs", "5", "--proto", "=https,http",
-    "--proto-redir", secure ? "=https" : "=https,http", "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
-    "--header", "Cache-Control: no-cache", ...(process.platform === "win32" ? ["--ssl-revoke-best-effort"] : []),
-    "--max-filesize", String(maxBytes), url];
+  const args = curlArgs(url, maxBytes);
   return new Promise((done, fail) => {
     const chunks = [];
     let size = 0, stderr = "";
@@ -514,8 +520,14 @@ const disk = process.getBuiltinModule?.("original-fs") ?? fs;
 // src/core/remove-tree.js, copied because this file runs alone. A busy
 // entry is tried again, five times at most.
 export function removeTreeNoFollow(path, { maxRetries = 5, retryDelay = 200 } = {}) {
+  // A trailing separator makes even lstat follow a directory link.
+  const { base } = parse(path);
+  if (!base || base === "." || base === "..") throw new Error("Cleanup needs a named file or folder.");
+  let end = path.length;
+  while (end && (path[end - 1] === sep || path[end - 1] === "/")) end--;
+  const entry = path.slice(0, end);
   for (let attempt = 1; ; attempt++) {
-    try { return removeEntryNoFollow(path); }
+    try { return removeEntryNoFollow(entry, entry !== path); }
     catch (error) {
       if (attempt > maxRetries || !["EBUSY", "EMFILE", "ENFILE", "ENOTEMPTY", "EPERM"].includes(error?.code)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelay * attempt);
@@ -523,7 +535,7 @@ export function removeTreeNoFollow(path, { maxRetries = 5, retryDelay = 200 } = 
   }
 }
 
-function removeEntryNoFollow(path) {
+function removeEntryNoFollow(path, directoryOnly = false) {
   let stats;
   try { stats = disk.lstatSync(path); }
   catch (error) { if (["ENOENT", "ENOTDIR"].includes(error.code)) return; throw error; }
@@ -539,6 +551,7 @@ function removeEntryNoFollow(path) {
     try { rmdirSync(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
     return;
   }
+  if (directoryOnly) return;
   try { unlinkSync(path); }
   catch (error) {
     // Only a read-only file with no other name (hard links share the bit).

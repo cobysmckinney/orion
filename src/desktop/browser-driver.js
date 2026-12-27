@@ -85,10 +85,10 @@ const KEY_CODES = {
 
 export class PageRefusal extends Error {}
 
-function withTimeout(promise, ms, message) {
+function withTimeout(promise, ms, message, signal) {
   let timer;
   const timeout = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return waitOrAbort(Promise.race([promise, timeout]), signal).finally(() => clearTimeout(timer));
 }
 
 // The DevTools key events for one parsed key ({ key, modifiers }).
@@ -129,7 +129,7 @@ function evaluationError(details) {
 // saveTable(csv) stores a table read with save and returns its path;
 // connectTimeoutMs bounds setting up the tab's connection.
 export function createPageDriver(webContents, { isDisplayed = () => true, saveImage, saveTable, onDialogChange = () => {}, waitingForUser = () => false, onPageRequest = () => {},
-  connectTimeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  connectTimeoutMs = CONNECT_TIMEOUT_MS, refSequence = { next: 1 } } = {}) {
   const debug = webContents.debugger;
   const dialogToken = randomBytes(12).toString("hex");
   // The page's own document: its frame id (once asked) and its isolated world.
@@ -146,18 +146,14 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const requests = new Map();
   // When the operation in hand started: what it set going is waited for.
   let operationStarted = 0;
-  // Refs are numbered for the tab, not for each document: a new document's
-  // refs start after the last one any earlier document handed out, so a ref
-  // the model kept from a page that is gone fails instead of naming another
-  // control (src/browser/page-agent.js).
-  let nextRef = 1;
   // Whether the operation in hand has started sending the page its input
   // (one operation runs at a time in a tab).
   let dispatched = false;
   // The tab is gone for good: the DevTools connection ends with "target
   // closed" as the page goes, which can be a moment before isDestroyed().
-  let targetClosed = false;
-  const tabClosed = () => targetClosed || webContents.isDestroyed();
+  const lifetime = new AbortController();
+  const endPage = () => lifetime.abort(new Error("The tab closed."));
+  const tabClosed = () => lifetime.signal.aborted || webContents.isDestroyed();
   // Page dialogs waiting for an answer (src/browser/page-dialogs.js), oldest
   // first; `dialog` is the one to answer next, in the tool's words. Each held
   // dialog has an id of its own in this tab, so a page that asks the same
@@ -268,7 +264,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     }
   });
   debug.on("detach", (_event, reason) => {
-    if (reason === "target closed") targetClosed = true;
+    if (reason === "target closed") endPage();
     attached = null;
     pageReplaced();
     frameSessions.clear();
@@ -281,7 +277,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   let attached = null;
   function attach() {
     if (!attached || !debug.isAttached()) {
-      const setup = withTimeout(connect(), connectTimeoutMs, "The page did not respond in time. It may be busy; try again in a moment.");
+      const setup = withTimeout(connect(), connectTimeoutMs, "The page did not respond in time. It may be busy; try again in a moment.", lifetime.signal);
       attached = setup;
       setup.catch(() => { if (attached === setup) attached = null; });
     }
@@ -322,19 +318,23 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     return true;
   }
 
-  // sessionId: the connection of another site's frame (none: the page's own).
-  async function cdp(method, params = {}, timeoutMs = COMMAND_TIMEOUT_MS, sessionId = null) {
+  // Check for a Stop after any setup and immediately before sending input.
+  // A release paired with a press already sent must still go through.
+  async function cdp(method, params = {}, { timeoutMs = COMMAND_TIMEOUT_MS, session, signal } = {}) {
+    if (tabClosed()) throw new Error("The tab closed.");
     await attach();
-    return withTimeout(send(method, params, sessionId), timeoutMs ?? COMMAND_TIMEOUT_MS, "The page did not respond in time. It may be busy or showing a dialog; take a snapshot to see its state.");
+    signal?.throwIfAborted();
+    if (tabClosed()) throw new Error("The tab closed.");
+    return withTimeout(send(method, params, session), timeoutMs, "The page did not respond in time. It may be busy or showing a dialog; take a snapshot to see its state.", lifetime.signal);
   }
 
   // The isolated world of the page (frame: page) or of one of its frames.
   async function worldContext(frame) {
     if (frame.world !== null) return frame.world;
     const frameId = frame === page ? (await cdp("Page.getFrameTree")).frameTree.frame.id : frame.id;
-    const { executionContextId } = await cdp("Page.createIsolatedWorld", { frameId, worldName: WORLD_NAME }, undefined, frame.session);
+    const { executionContextId } = await cdp("Page.createIsolatedWorld", { frameId, worldName: WORLD_NAME }, { session: frame.session });
     // The page agent goes into the new world once; later calls name it.
-    const installed = await cdp("Runtime.evaluate", { expression: PAGE_AGENT_INSTALL, contextId: executionContextId, returnByValue: true }, undefined, frame.session);
+    const installed = await cdp("Runtime.evaluate", { expression: PAGE_AGENT_INSTALL, contextId: executionContextId, returnByValue: true }, { session: frame.session });
     if (installed.exceptionDetails) throw new Error(evaluationError(installed.exceptionDetails));
     frame.world = executionContextId;
     return executionContextId;
@@ -362,14 +362,14 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   // Runs a page-agent method, in the frame of args.ref unless frame names
   // one (null: the page's own document). handle: true returns the result's
   // remote object id (an element) instead of its value.
-  async function evaluate(method, args = {}, { handle = false, frame = frameOfRef(args.ref), timeoutMs } = {}) {
+  async function evaluate(method, args = {}, { handle = false, frame = frameOfRef(args.ref), timeoutMs, signal } = {}) {
     if (dialog) throw dialogRefusal();
     const where = frame ?? page;
     for (let attempt = 0; ; attempt++) {
       let response;
       try {
-        const expression = pageAgentCall(method, { ...args, firstRef: nextRef, reportRefs: !handle });
-        response = await cdp("Runtime.evaluate", { expression, contextId: await worldContext(where), returnByValue: !handle, awaitPromise: false }, timeoutMs, where.session);
+        const expression = pageAgentCall(method, { ...args, firstRef: refSequence.next, reportRefs: !handle });
+        response = await cdp("Runtime.evaluate", { expression, contextId: await worldContext(where), returnByValue: !handle, awaitPromise: false }, { timeoutMs, session: where.session, signal });
       } catch (error) {
         // The document changed under us: its world is gone. Try the new one once.
         if (attempt === 0 && /context|Execution context|uniqueContextId/i.test(error.message)) { where.world = null; continue; }
@@ -385,9 +385,9 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       }
       if (handle) return response.result.objectId;
       const { result, nextRef: reached } = response.result.value;
-      if (reached > nextRef) {
-        if (where !== page) refSpans.add(nextRef, reached, where.id);
-        nextRef = reached;
+      if (reached > refSequence.next) {
+        if (where !== page) refSpans.add(refSequence.next, reached, where.id);
+        refSequence.next = reached;
       }
       return result;
     }
@@ -401,8 +401,8 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   async function childFrame(parent, slot) {
     const objectId = await evaluate("frameSlot", { slot }, { handle: true, frame: parent === page ? null : parent, timeoutMs: FRAME_TIMEOUT_MS });
     let node;
-    try { ({ node } = await cdp("DOM.describeNode", { objectId }, FRAME_TIMEOUT_MS, parent.session)); }
-    finally { cdp("Runtime.releaseObject", { objectId }, undefined, parent.session).catch(() => {}); }
+    try { ({ node } = await cdp("DOM.describeNode", { objectId }, { timeoutMs: FRAME_TIMEOUT_MS, session: parent.session })); }
+    finally { cdp("Runtime.releaseObject", { objectId }, { session: parent.session }).catch(() => {}); }
     const id = node?.frameId;
     if (!id) throw new Error("The frame has no document yet.");
     // The parent's agent keeps the frame element under its frame id, for clicks in the frame.
@@ -467,7 +467,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     const first = await pointFor(ref);
     if (first.refused) return first;
     dispatched = true;
-    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y, modifiers: 0, button: "none" });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y, modifiers: 0, button: "none" }, { signal });
     await sleep(AIM_MS, signal);
     return pointFor(ref);
   }
@@ -500,19 +500,24 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   // them again.
   async function nudge() {
     if (isDisplayed() || tabClosed()) return;
-    try { await withTimeout(webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }), 2_000, "nudge"); } catch { /* best effort */ }
+    try { await withTimeout(webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }), 2_000, "nudge", lifetime.signal); } catch { /* best effort */ }
   }
 
   // The page as an image. A tab that just moved between the panel and the
   // holder may have no frame to capture for a moment: try a few times.
-  async function capture() {
+  async function capture(signal) {
     let problem = "The page could not be captured (it has no size yet).";
     for (let attempt = 0; attempt < 6; attempt++) {
-      if (attempt) await sleep(200);
+      if (attempt) await sleep(200, signal);
+      signal?.throwIfAborted();
+      if (tabClosed()) throw new Error("The tab closed.");
       try {
-        const image = await withTimeout(webContents.capturePage(), COMMAND_TIMEOUT_MS, "The page could not be captured in time.");
+        const image = await withTimeout(webContents.capturePage(), COMMAND_TIMEOUT_MS, "The page could not be captured in time.", lifetime.signal);
         if (!image.isEmpty()) return image;
-      } catch (error) { problem = `The page could not be captured: ${error.message}.`; }
+      } catch (error) {
+        if (tabClosed()) throw error;
+        problem = `The page could not be captured: ${error.message}.`;
+      }
     }
     throw new Error(`${problem} Use snapshot or read instead, or try again after wait_for.`);
   }
@@ -557,34 +562,40 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   const closedTab = () => ({ tab_closed: true,
     note: "The action was sent, and the tab then closed: the page closed it (sign-in and consent windows do when they are done) or the user did. Use operation tabs for the tabs still open." });
 
+  function reportDialog() {
+    if (!dialog) return {};
+    reportedDialogId = heldDialogs[0].id;
+    return { dialog: { ...dialog }, note: "The page opened a dialog. Answer it with operation dialog before anything else." };
+  }
+
   // What an action left behind: where the page is, and any dialog it opened.
   async function afterAction(before, signal, extra = {}) {
     const loading = await settle(signal);
     if (tabClosed()) return { ok: true, ...extra, ...closedTab() };
     const now = location();
-    if (dialog) reportedDialogId = heldDialogs[0].id;
     return {
       ok: true, ...extra, ...now,
       ...(now.url !== before.url ? { navigated: true } : {}),
       ...(loading ? { loading: true, note: "The page is still loading; use wait_for before reading it." } : {}),
-      ...(dialog ? { dialog: { ...dialog }, note: "The page opened a dialog. Answer it with operation dialog before anything else." } : {}),
+      ...reportDialog(),
     };
   }
 
   async function mouseClick(x, y, { button = "left", double = false } = {}, signal) {
     dispatched = true;
     const point = { x, y, modifiers: 0 };
-    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point, button: "none" });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", ...point, button: "none" }, { signal });
     for (let count = 1; count <= (double ? 2 : 1); count++) {
-      signal?.throwIfAborted();
-      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button, clickCount: count });
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button, clickCount: count }, { signal });
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button, clickCount: count });
     }
   }
 
-  async function pressKey(parsed) {
+  async function pressKey(parsed, signal) {
     dispatched = true;
-    for (const event of keyEvents(parsed)) await cdp("Input.dispatchKeyEvent", event);
+    const [down, up] = keyEvents(parsed);
+    await cdp("Input.dispatchKeyEvent", down, { signal });
+    await cdp("Input.dispatchKeyEvent", up);
   }
 
   // What a text field holds after typing, for a result. Never a password.
@@ -594,11 +605,12 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   // Types text into a field and reads back what it then holds (null when the
   // field went away as it was filled). beforeSend() runs right before the
   // page gets the input.
-  async function enterText({ ref, text, replace }, beforeSend = () => {}) {
-    const field = await evaluate("focusField", { ref, replace });
+  async function enterText({ ref, text, replace }, signal, beforeSend = () => {}) {
+    const field = await evaluate("focusField", { ref, replace }, { signal });
     if (field.refused) throw new PageRefusal(field.refused);
-    if (text) { beforeSend(); dispatched = true; await cdp("Input.insertText", { text }); }
-    else if (replace && field.had_text) { beforeSend(); await pressKey({ key: "Delete", modifiers: [] }); }
+    if (text) { beforeSend(); dispatched = true; await cdp("Input.insertText", { text }, { signal }); }
+    else if (replace && field.had_text) { beforeSend(); await pressKey({ key: "Delete", modifiers: [] }, signal); }
+    signal?.throwIfAborted();
     let value = null;
     try { value = await evaluate("fieldValue", { ref }); } catch { /* the field went away as it was filled */ }
     return { target: field.target, value };
@@ -657,12 +669,12 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     if (field.options !== undefined) {
       beforeSend();
       dispatched = true;
-      const chosen = await evaluate("chooseOptions", { ref: field.ref, options: field.options });
+      const chosen = await evaluate("chooseOptions", { ref: field.ref, options: field.options }, { signal });
       // A refusal comes before any change.
       if (chosen.refused) { progress.sending = false; throw new PageRefusal(chosen.refused); }
       return { selected: chosen.selected };
     }
-    const { value } = await enterText({ ref: field.ref, text: field.text, replace: field.replace ?? true }, beforeSend);
+    const { value } = await enterText({ ref: field.ref, text: field.text, replace: field.replace ?? true }, signal, beforeSend);
     return value ? heldText(value) : { unconfirmed: "The text was sent, but the field was gone before it could be read back." };
   }
 
@@ -731,7 +743,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     let opened = false;
     if (kind.kind !== "listbox") await evaluate("markOptions", { ref });
     if (kind.kind === "field") {
-      await enterText({ ref, text: options[0], replace: true });
+      await enterText({ ref, text: options[0], replace: true }, signal);
       opened = true;
     } else if (kind.kind === "opener" && !kind.expanded) {
       const spot = await aimAt(ref, signal);
@@ -746,7 +758,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const spot = option.ref ? await aimAt(option.ref, signal) : null;
       if (!option.ref || spot.refused) {
         // What this call opened is closed again, so the page is as it was.
-        if (opened && !selected.length) await pressKey({ key: "Escape", modifiers: [] });
+        if (opened && !selected.length) await pressKey({ key: "Escape", modifiers: [] }, signal);
         const reason = option.refused ?? spot?.refused ?? (option.shown?.length
           ? `No option ${JSON.stringify(label)} in ${kind.target}. It shows: ${option.shown.map((name) => JSON.stringify(name)).join(", ")}${option.count > option.shown.length ? ` and ${option.count - option.shown.length} more` : ""}.`
           : `${kind.target} showed no list of options${kind.kind === "field" ? " after its text was typed" : ""}.`);
@@ -771,18 +783,22 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       return { ok: true, ...pageOutline(await wholeOutline(links), { query, offset, maxItems }) };
     },
 
-    async read({ ref, offset, max_chars: maxChars, format, save, links }) {
+    async read({ ref, offset, max_chars: maxChars, format, save, links }, signal) {
       if (format === "table" && save && typeof saveTable !== "function") throw new PageRefusal("Saving a table is not available here.");
       await nudge();
       if (format !== "table") return { ok: true, ...(await evaluate("read", { ref, offset, maxChars })) };
       const table = await evaluate("readTable", { ref, links });
+      signal?.throwIfAborted();
+      if (tabClosed()) throw new Error("The tab closed.");
       return { ok: true, ...tableResult(table, { offset, maxChars, saveCsv: save ? saveTable : null }) };
     },
 
-    async screenshot() {
+    async screenshot(_args, signal) {
       if (typeof saveImage !== "function") throw new Error("Screenshots are not available.");
       const info = dialog ? null : await evaluate("pageInfo");
-      let image = await capture();
+      let image = await capture(signal);
+      signal?.throwIfAborted();
+      if (tabClosed()) throw new Error("The tab closed.");
       // One image pixel per CSS pixel, so a point in the image is a click x, y.
       const size = image.getSize();
       const width = info?.viewport.width || size.width, height = info?.viewport.height || size.height;
@@ -822,14 +838,14 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
         ({ x, y, target } = found);
       } else if (dialog) throw dialogRefusal();
       dispatched = true;
-      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers: 0, button: "none" });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers: 0, button: "none" }, { signal });
       return afterAction(before, signal, { hovering: target ?? { x, y } });
     },
 
     async type({ ref, text, replace = false, submit = false }, signal) {
       const before = location();
-      const { target, value } = await enterText({ ref, text, replace });
-      if (submit) await untilDialog(pressKey({ key: "Enter", modifiers: [] }));
+      const { target, value } = await enterText({ ref, text, replace }, signal);
+      if (submit) await untilDialog(pressKey({ key: "Enter", modifiers: [] }, signal));
       return afterAction(before, signal, { typed_into: target, ...heldText(value), ...(submit ? { submitted: "Enter pressed" } : {}) });
     },
 
@@ -872,36 +888,36 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
       const before = location();
       let target;
       if (ref !== undefined) {
-        const focused = await evaluate("focusRef", { ref });
+        const focused = await evaluate("focusRef", { ref }, { signal });
         if (focused.refused) throw new PageRefusal(focused.refused);
         ({ target } = focused);
       } else if (dialog) throw dialogRefusal();
-      await untilDialog(pressKey(parseKey(key)));
+      await untilDialog(pressKey(parseKey(key), signal));
       return afterAction(before, signal, { pressed: key, ...(target ? { on: target } : {}) });
     },
 
     async select({ ref, options }, signal) {
       const before = location();
       dispatched = true;
-      const chosen = await evaluate("chooseOptions", { ref, options });
+      const chosen = await evaluate("chooseOptions", { ref, options }, { signal });
       if (chosen.custom) { dispatched = false; return chooseInList(ref, options, before, signal); }
       if (chosen.refused) throw new PageRefusal(chosen.refused);
       return afterAction(before, signal, { selected: chosen.selected, in: chosen.target });
     },
 
-    async scroll({ ref, delta_x: deltaX, delta_y: deltaY }) {
-      const result = await evaluate("scroll", { ref, deltaX, deltaY });
+    async scroll({ ref, delta_x: deltaX, delta_y: deltaY }, signal) {
+      const result = await evaluate("scroll", { ref, deltaX, deltaY }, { signal });
       await nudge();
       return { ok: true, ...result, ...location(), ...(result.moved.x || result.moved.y ? {} : { note: "Nothing scrolled: already at the end in that direction, or this area does not scroll." }) };
     },
 
-    async upload({ ref, files }) {
+    async upload({ ref, files }, signal) {
       const frame = frameOfRef(ref);
       const session = frame?.session ?? null;
       const objectId = await evaluate("fileInput", { ref, count: files.length }, { handle: true, frame });
       dispatched = true;
-      try { await cdp("DOM.setFileInputFiles", { files, objectId }, undefined, session); }
-      finally { cdp("Runtime.releaseObject", { objectId }, undefined, session).catch(() => {}); }
+      try { await cdp("DOM.setFileInputFiles", { files, objectId }, { session, signal }); }
+      finally { cdp("Runtime.releaseObject", { objectId }, { session }).catch(() => {}); }
       // Many upload widgets replace their field once it has a file: the
       // files were given to it all the same.
       let attached = null;
@@ -914,20 +930,27 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
 
     async wait_for({ text, text_gone: textGone, url_contains: urlContains, settled, timeout_ms: timeoutMs = DEFAULT_WAIT_MS }, signal) {
       const started = Date.now();
-      let previous = null, state = null;
-      for (;;) {
-        await waitOrAbort(nudge(), signal);
-        // A stop ends the wait at once, also while a busy page has not answered.
-        state = await waitOrAbort(evaluate("waitState", { text: text ?? textGone, settled: settled === true }), signal);
+      // The limit includes time spent waiting for a busy page to answer.
+      const limit = AbortSignal.timeout(timeoutMs);
+      const waiting = signal ? AbortSignal.any([signal, limit]) : limit;
+      const interval = Math.min(POLL_MS, Math.ceil(timeoutMs / 4));
+      let previous = null;
+      try {
+        for (;;) {
+          await waitOrAbort(nudge(), waiting);
+          const state = await waitOrAbort(evaluate("waitState", { text: text ?? textGone, settled: settled === true }, { signal: waiting }), waiting);
+          waiting.throwIfAborted();
+          const satisfied = text !== undefined ? state.found === true
+            : textGone !== undefined ? state.found === false
+            : urlContains !== undefined ? state.url.includes(urlContains)
+            : state.ready === "complete" && !webContents.isLoadingMainFrame() && previous === `${state.url} ${state.size}`;
+          if (satisfied) return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, ...location() };
+          previous = settled ? `${state.url} ${state.size}` : null;
+          await sleep(interval, waiting);
+        }
+      } catch (error) {
         signal?.throwIfAborted();
-        const satisfied = text !== undefined ? state.found === true
-          : textGone !== undefined ? state.found === false
-          : urlContains !== undefined ? state.url.includes(urlContains)
-          : state.ready === "complete" && !webContents.isLoadingMainFrame() && previous === `${state.url} ${state.size}`;
-        if (satisfied) return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, ...location() };
-        if (Date.now() - started + POLL_MS > timeoutMs) break;
-        previous = settled ? `${state.url} ${state.size}` : null;
-        await sleep(POLL_MS, signal);
+        if (!limit.aborted || error !== limit.reason) throw error;
       }
       return { ok: true, satisfied: false, timed_out: true, elapsed_ms: Date.now() - started, ...location(),
         note: "Not seen within the time limit. That does not mean it will not appear: take a snapshot to see the page." };
@@ -949,21 +972,24 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   async function navigate(url, signal) {
     dispatched = true;
     const loaded = webContents.loadURL(url).then(() => ({ status: "loaded" }), (error) => ({ status: "failed", code: error.code ?? "", message: error.message }));
-    // A load held for the user's answer is reported as still loading at once.
-    let over = false;
-    const held = (async () => { while (!over && !waitingForUser()) await sleep(100, signal); return { status: "loading" }; })();
-    // The time limit's wait ends with the race, so no timer outlives the call.
+    // A dialog or certificate choice can hold the load until it is answered.
+    // Both timers end with the race, so neither outlives the call.
     const raceOver = new AbortController();
-    const limit = sleep(LOAD_TIMEOUT_MS, signal ? AbortSignal.any([signal, raceOver.signal]) : raceOver.signal, { settle: "resolve" }).then(() => ({ status: "loading" }));
-    const outcome = await Promise.race([loaded, held, limit]).finally(() => { over = true; raceOver.abort(); });
+    const waiting = signal ? AbortSignal.any([signal, raceOver.signal]) : raceOver.signal;
+    const held = (async () => { while (!holding()) await sleep(100, waiting); return { status: "loading" }; })();
+    const limit = sleep(LOAD_TIMEOUT_MS, waiting).then(() => ({ status: "loading" }));
+    const outcome = await Promise.race([loaded, held, limit]).finally(() => raceOver.abort());
     signal?.throwIfAborted();
+    if (tabClosed()) return { ok: true, ...closedTab() };
     // ERR_ABORTED: the page redirected itself or the address was a download.
     if (outcome.status === "failed" && outcome.code !== "ERR_ABORTED") {
       return { error: `The page could not be loaded: ${outcome.code || outcome.message}.`, ...location() };
     }
     const loading = await settle(signal);
     if (tabClosed()) return { ok: true, ...closedTab() };
-    return { ok: true, ...location(), ...(loading || outcome.status === "loading" ? { loading: true, note: "The page is still loading; use wait_for before reading it." } : {}) };
+    return { ok: true, ...location(),
+      ...(loading || outcome.status === "loading" ? { loading: true, note: "The page is still loading; use wait_for before reading it." } : {}),
+      ...reportDialog() };
   }
 
   // back, forward or reload, then the same report as navigate.
@@ -1013,6 +1039,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
   // page received what was being sent. (A tab that closes after its input
   // was delivered is a result, not an error: see afterAction.)
   async function carryOut(work, signal) {
+    signal?.throwIfAborted();
     dispatched = false;
     operationStarted = Date.now();
     try { return await work(); }
@@ -1052,6 +1079,9 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     location,
     // The dialog to answer next, with its id (for the panel; not the model's).
     pendingDialog: () => (dialog ? { ...dialog, id: heldDialogs[0].id } : null),
-    dispose() { try { if (debug.isAttached()) debug.detach(); } catch { /* already gone */ } },
+    dispose() {
+      endPage();
+      try { if (debug.isAttached()) debug.detach(); } catch { /* already gone */ }
+    },
   };
 }

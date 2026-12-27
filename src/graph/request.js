@@ -4,6 +4,7 @@
 // cloud's own Graph host.
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
+import { waitOrAbort } from "../abortable-sleep.js";
 import { requestSignal } from "../request-signal.js";
 import { readLimited, networkReason } from "../http-body.js";
 import { resolveAbsPath } from "../paths.js";
@@ -12,7 +13,7 @@ import { writeOutputFile } from "../output-files.js";
 import { dispositionFilename, documentExtension, saveDocument } from "../web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
 import { cloudNamed, publicCloudName } from "./clouds.js";
-import { batchRequests, classifyGraphRequest, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath } from "./policy.js";
+import { batchRequests, classifyGraphRequest, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath, segmentName } from "./policy.js";
 import { SignInRequired } from "./session.js";
 import { lacksPermission, permissionDescription, requiredPermission } from "./permissions.js";
 
@@ -324,7 +325,24 @@ function failedResult(response, { json, text }, { effect, permissions, required 
   return { ...result, not_executed: true };
 }
 
-async function readAnswer(response, { download = false, getUrl } = {}) {
+// A direct file response can itself be text or a JSON collection. Keep the
+// original bytes even without a redirect, filename or media type.
+function fileContent(segments) {
+  const last = segments.at(-1)?.toLowerCase();
+  const parent = segments.at(-2) ?? "";
+  if (last === "$value") return segmentName(segments.at(-3) ?? "") === "attachments" ||
+    (parent.includes("(") && segmentName(parent) === "attachments");
+  if (last !== "content") return false;
+  if (segmentName(parent) === "driveitem") return true;
+  return segments.some((part, index) => {
+    const area = segmentName(part);
+    if (area !== "drive" && area !== "drives") return false;
+    const resource = index + (area === "drives" && !part.includes("(") ? 2 : 1);
+    return ["items", "root", "root:", "special"].includes(segmentName(segments[resource] ?? ""));
+  });
+}
+
+async function readAnswer(response, { download = false, getUrl, segments } = {}) {
   if (response.status === 204 || response.status === 205) return {};
   const type = mediaType(response);
   const { bytes, truncated } = await readLimited(response, MAX_DOCUMENT_BYTES);
@@ -333,7 +351,8 @@ async function readAnswer(response, { download = false, getUrl } = {}) {
   // Files can be empty, or text (a OneDrive CSV must not be clipped to a
   // tool reply). Error responses from the download host are still messages.
   const file = getUrl && response.status === 200 &&
-    (documentExtension(type, getUrl, disposition) || (type && !isJson(type) && !isText(type)));
+    (fileContent(segments) || /^\s*attachment\s*(?:;|$)/i.test(disposition) ||
+      documentExtension(type, getUrl, disposition) || (type && !isJson(type) && !isText(type)));
   if (response.ok && (download || file)) return { bytes, type, disposition };
   if (!bytes.length) return {};
   if (isJson(type)) {
@@ -433,6 +452,7 @@ function discard(response) {
 async function followDownload(response, { fetch, signal }) {
   const location = response.headers.get("location");
   discard(response);
+  signal?.throwIfAborted();
   let target;
   try { target = new URL(location); } catch { throw new Error("Microsoft Graph redirected to an invalid address."); }
   if (target.protocol !== "https:") throw new Error("Microsoft Graph redirected to an address that is not https.");
@@ -452,14 +472,22 @@ export async function sendGraphRequest(args = {}, {
   session, fetch = globalThis.fetch, signal, saveOutput = writeOutputFile, saveDownload = saveDocument, onRequest = () => {},
   timeZone = localTimeZone(), expectedAccount, forReview = false,
 } = {}) {
+  signal?.throwIfAborted();
   let effect;
   try { effect = classifyGraphRequest(args).effect; } catch (error) { return { error: error.message, not_executed: true }; }
+  // A renewal can serve other requests. Stop only this caller's wait.
+  const accessToken = (force = false) => {
+    signal?.throwIfAborted();
+    return waitOrAbort(session.accessToken({ force, expectedAccount }), signal);
+  };
   let grant;
   let request;
   try {
-    grant = await session.accessToken({ expectedAccount });
+    grant = await accessToken();
+    signal?.throwIfAborted();
     request = buildGraphRequest(args, grant.cloud, { timeZone });
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof SignInRequired) return signInRequiredResult(error);
     return { error: error.message, not_executed: true };
   }
@@ -470,8 +498,11 @@ export async function sendGraphRequest(args = {}, {
     : lacksPermission(permissions, required) ? missingPermissionResult(required, grant.cloud.name) : null;
   const missing = permissionGap();
   if (missing) return missing;
-  const send = (token) => fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
-    headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
+  const send = (token) => {
+    signal?.throwIfAborted();
+    return fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
+      headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
+  };
   const started = Date.now();
   let timeoutMs = REQUEST_TIMEOUT_MS;
   let response;
@@ -481,7 +512,7 @@ export async function sendGraphRequest(args = {}, {
     if (response.status === 401) {
       discard(response);
       let renewed;
-      try { renewed = await session.accessToken({ force: true, expectedAccount }); }
+      try { renewed = await accessToken(true); }
       catch (error) {
         if (signal?.aborted || error instanceof SignInRequired) throw error;
         onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started, error });
@@ -516,7 +547,8 @@ export async function sendGraphRequest(args = {}, {
       response = await followDownload(response, { fetch, signal });
       answer = await readAnswer(response, { download: true });
     }
-    answer ??= await readAnswer(response, { getUrl: request.method === "GET" ? request.url : null });
+    answer ??= await readAnswer(response, { getUrl: request.method === "GET" ? request.url : null, segments: request.segments });
+    signal?.throwIfAborted();
     const outcome = batch && response.ok ? batchOutcome(batchRequests(args.body), answer.json?.responses) : {};
     onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started,
       ...(outcome.error ? { error: new Error("Incomplete Microsoft 365 batch") } : {}) });
@@ -524,8 +556,12 @@ export async function sendGraphRequest(args = {}, {
     // Internal metadata lookups never go to the model or an output file.
     // Review the full recipient list even when the tool's text budget is small.
     if (forReview && effect === "read") {
-      return answer.json ? { status: response.status, ...shapeJson(answer.json) }
-        : { error: "The item could not be read for review." };
+      // Dropping a malformed continuation would make a partial check look complete.
+      const next = answer.json?.["@odata.nextLink"];
+      if (!answer.json || (next != null && (typeof next !== "string" || !next.trim()))) {
+        return { error: "The item could not be read for review." };
+      }
+      return { status: response.status, ...shapeJson(answer.json) };
     }
     return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
   } catch (error) {

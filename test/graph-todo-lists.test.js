@@ -79,6 +79,21 @@ test("only a list the user owns that is not shared stays routine", async () => {
   assert.equal(quiet.asked.length, 0);
 });
 
+test("To Do ownership checks use the target Graph version even for a batch", async () => {
+  for (const args of [
+    { method: "POST", path: "/beta/me/todo/lists/Mine/tasks" },
+    { method: "POST", version: "beta", path: "/me/todo/lists/Mine/tasks" },
+    { method: "POST", path: "/beta/$batch", body: { requests: [
+      { id: "1", method: "POST", url: "/me/todo/lists/Mine/tasks" },
+      { id: "2", method: "PATCH", url: "/me/todo/lists/Mine/tasks/T" },
+    ] } },
+  ]) {
+    const { lookup, asked } = fakeLookup();
+    assert.equal(await todoListReason(args, { lookup }), null);
+    assert.deepEqual(asked.map(item => item.path), ["/beta/me/todo/lists/Mine"]);
+  }
+});
+
 test("a write to a shared To Do list always asks, and an unattended run is refused it", async () => {
   const { lookup, asked } = fakeLookup();
   const feature = featureWith(lookup);

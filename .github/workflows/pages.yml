@@ -40,6 +40,15 @@ env:
 permissions:
   contents: read
 
+# One site at a time, from reading release-state to deploying it: otherwise a
+# run that read the branch before a release or pause could deploy after the
+# run that followed it, and put the old manifests back. A waiting run may be
+# replaced by a newer one, which reads newer state; a dry run never replaces
+# a run that deploys. Not the "release" group, which the deploy job takes.
+concurrency:
+  group: pages-${{ (inputs.dry_run || (github.ref != 'refs/heads/next' && github.ref != 'refs/heads/master')) && 'dry-run' || 'live' }}
+  cancel-in-progress: false
+
 jobs:
   assemble:
     name: Build the site
@@ -111,6 +120,7 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+      queue: max
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

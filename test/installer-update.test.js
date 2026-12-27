@@ -5,16 +5,18 @@
 // releases that carry this checkout's installer and updater
 // (test/installer-release.js), run the bootstrap over them, and check the
 // result with the app's launcher and updater: there is one implementation.
+import "./helpers/machine-guard.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { launcherEnv } from "./helpers/fixture-home.js";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
-import { checkChannel, lockFingerprint, pruneVersions } from "../src/update/updater.js";
+import { checkChannel, LAST_UPDATE_PATH, lockFingerprint, pruneVersions } from "../src/update/updater.js";
 import { activeVersionEntry, activeVersionRoot, lockStaging, readActive, versionPath } from "../src/update/versions.js";
 import { install, installOptions, reportResult, silentReporter, DEFAULT_BASE, NOTHING_TO_DO } from "../site/public/install.mjs";
 import { installerSources, releaseFiles } from "./installer-release.js";
@@ -75,6 +77,40 @@ async function installed(t, options, first = release("5.0.0", ONE, "2026-11-20T1
   assert.equal((await install({ directory: target, base: site.base, ...options })).status, "installed");
   return { site, target };
 }
+
+test("a new install leaves files that appeared during the download and other staging folders alone", async t => {
+  const site = await server(t, release("5.0.0", ONE, "2026-11-20T10:00:00.000Z"));
+  const parent = folder(t), target = join(parent, "Orion");
+  const other = target + ".partial-" + process.pid;
+  mkdirSync(other);
+  writeFileSync(join(other, "keep"), "unrelated");
+  mkdirSync(target);
+  const options = quietOptions(t);
+  const installing = install({ ...options, directory: target, base: site.base, install: async directory => {
+    await options.install(directory);
+    writeFileSync(join(target, "keep"), "new");
+  } });
+  await assert.rejects(installing, /folder.*changed|no longer empty/i);
+  assert.equal(readFileSync(join(target, "keep"), "utf8"), "new");
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
+  assert.deepEqual(names(parent), ["Orion", "Orion.partial-" + process.pid]);
+  rmSync(join(target, "keep"));
+  assert.equal((await install({ ...options, directory: target, base: site.base })).status, "installed");
+  assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
+});
+
+test("an update to a machine copy leaves the user's last-update record alone", async t => {
+  const options = quietOptions(t);
+  const { site, target } = await installed(t, options);
+  const before = existsSync(LAST_UPDATE_PATH) ? readFileSync(LAST_UPDATE_PATH, "utf8") : null;
+  for (const [date, commit, machine] of [["22", TWO, { runtimeDirectory: join(folder(t), "runtime") }], ["23", THREE, { resultPath: null }]]) {
+    site.publish(release("5.1.0", commit, "2026-11-" + date + "T10:00:00.000Z"));
+    const result = await install({ ...options, resultPath: undefined, ...machine, directory: target, base: site.base });
+    assert.equal(result.status, "updated");
+    assert.equal(readActive(target).stable, commit);
+    assert.equal(existsSync(LAST_UPDATE_PATH) ? readFileSync(LAST_UPDATE_PATH, "utf8") : null, before);
+  }
+});
 
 test("the installer run again stages the newer release beside the installed copy, where the launcher finds it", async (t) => {
   const ran = [];
@@ -167,6 +203,27 @@ test("changed dependencies get a shared set by lockfile, and releases nothing us
   assert.equal(readFileSync(join(versionPath(target, FOUR), "node_modules", "dep", "index.js"), "utf8"), "export default 1;");
   assert.deepEqual(pruneVersions(target), [versionPath(target, THREE), versionPath(target, FOUR)], "the app's pruning agrees");
   assert.deepEqual(names(join(target, "versions", "modules")), [fingerprint]);
+});
+
+test("a damaged selection stays available for recovery and setup can recreate it once set aside", async t => {
+  const options = quietOptions(t);
+  const { target, site } = await installed(t, options);
+  const path = join(target, "versions", "active.json");
+  writeFileSync(path, '{"channel":"beta"');
+  site.publish(release("5.1.0-beta", TWO, "2026-11-21T10:00:00.000Z", { channel: "beta" }));
+  const retry = () => install({ directory: target, channel: "beta", base: site.base, ...options });
+  await assert.rejects(retry(), /active\.json.*rename.*installer/i);
+  assert.equal(readFileSync(path, "utf8"), '{"channel":"beta"');
+  assert.equal(activeVersionRoot(target), target, "the original launcher remains usable");
+  renameSync(path, path + ".saved");
+  const stable = await install({ directory: target, base: site.base, ...options });
+  assert.equal(stable.status, "up-to-date", "an already current launcher needs no selection file");
+  assert.equal(stable.channel, "stable");
+  assert.equal(existsSync(path), false);
+  assert.equal((await retry()).commit, TWO);
+  assert.equal(readActive(target).channel, "beta");
+  assert.equal(activeVersionRoot(target), versionPath(target, TWO));
+  assert.equal(readFileSync(path + ".saved", "utf8"), '{"channel":"beta"');
 });
 
 test("an installed copy keeps the channel it follows unless one is asked for", async (t) => {
@@ -364,26 +421,33 @@ const unixOnly = { skip: !["linux", "darwin"].includes(process.platform) && "ins
 function runInstallSh(directory, env = {}) {
   const stubs = join(directory, "stubs");
   mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash\nif [[ \${1:-} == -p ]]; then echo 24.11.0; exit 0; fi\nshift\necho "$*" >> "${directory}/arguments"\nexit \${STUB_EXIT:-0}\n`, { mode: 0o755 });
+  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash
+if [[ $1 == -p ]]; then echo 24.11.0; exit 0; fi
+if [[ $1 == */src/main.js ]]; then printf '%s\\0' "$@"; exit 0; fi
+shift
+printf '%s\\0' "$@" >> "$HOME/arguments"
+exit \${STUB_EXIT:-0}
+`, { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
   mkdirSync(join(directory, "edith", "src"), { recursive: true });
   writeFileSync(join(directory, "edith", "src", "main.js"), "// installed");
   const result = spawnSync("bash", [join(import.meta.dirname, "../site/public/install.sh")], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: join(directory, "edith"), EDITH_BIN_DIR: join(directory, "bin"), ...env } });
-  return { ...result, directory, passed: existsSync(join(directory, "arguments")) ? readFileSync(join(directory, "arguments"), "utf8").trim() : "" };
+  const record = join(directory, "arguments");
+  return { ...result, directory, passed: existsSync(record) ? readFileSync(record, "utf8").split("\0").slice(0, -1) : [] };
 }
 
 test("install.sh run again updates: it asks for a channel only when one was given, and says what happened", unixOnly, (t) => {
   const updated = runInstallSh(folder(t));
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
   assert.match(updated.stdout, /Updating Orion/);
-  assert.equal(updated.passed, `--dir ${join(updated.directory, "edith")}`, "no --channel: the copy keeps the one it follows");
+  assert.deepEqual(updated.passed, ["--dir", join(updated.directory, "edith")], "no --channel: the copy keeps the one it follows");
   assert.match(updated.stdout, /Orion is updated\./);
   assert.ok(existsSync(join(updated.directory, "bin", "edith")), "the edith command is written again");
 
   const current = runInstallSh(folder(t), { STUB_EXIT: "3", EDITH_CHANNEL: "beta" });
   assert.equal(current.status, 0, current.stdout + current.stderr);
-  assert.equal(current.passed, `--dir ${join(current.directory, "edith")} --channel beta`);
+  assert.deepEqual(current.passed, ["--dir", join(current.directory, "edith"), "--channel", "beta"]);
   assert.match(current.stdout, /Orion is installed\. Nothing needed to change\./);
 
   const failed = runInstallSh(folder(t), { STUB_EXIT: "1" });
@@ -394,13 +458,17 @@ test("install.sh run again updates: it asks for a channel only when one was give
 
 test("install.sh writes the edith command with the install folder's real path", unixOnly, (t) => {
   // The launcher of a copy installed earlier does nothing when it is reached through a link.
-  const directory = folder(t);
+  const directory = join(folder(t), "My Apps");
+  mkdirSync(directory);
   const linked = join(directory, "linked");
   symlinkSync(join(directory, "edith"), linked);
   const result = runInstallSh(directory, { EDITH_INSTALL_DIR: linked });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const command = readFileSync(join(result.directory, "bin", "edith"), "utf8");
-  assert.ok(command.includes(` ${realpathSync(join(result.directory, "edith"))}/src/main.js "$@"`), command);
+  const launched = spawnSync(join(directory, "bin", "edith"), ["two words"], {
+    cwd: directory, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+  });
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync(join(directory, "edith")), "src", "main.js"), "two words", ""]);
 });
 
 test("install.sh honors WINGMAN_ settings and recommends the first available command without replacing other programs", unixOnly, (t) => {
@@ -430,29 +498,43 @@ test("install.sh honors WINGMAN_ settings and recommends the first available com
 });
 
 // install.ps1 in each PowerShell this computer has (test/powershells.js)
-// against a local stand-in for the site, whose install.mjs says what it was
-// given and exits with the given code.
+// against a local stand-in for the site. Record each argument separately so
+// a path with spaces must reach install.mjs intact, including on CI.
 const windowsOnly = { skip: process.platform !== "win32" && "install.ps1 runs in PowerShell on Windows" };
 
 async function runInstallPs1(t, host, exitCode, env = {}) {
-  const standIn = `// EDITH installer (test stand-in)\nconsole.log("STAND-IN RAN " + process.argv.slice(2).join(" ") + " END");\nprocess.exit(${exitCode});\n`;
+  const directory = folder(t);
+  const destination = join(directory, "My Apps", "EDITH");
+  const record = join(directory, "installer-args.json");
+  const standIn = `// EDITH installer (test stand-in)
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)));
+process.exit(${exitCode});
+`;
   const listener = http.createServer((request, response) => { response.writeHead(200, { "Content-Type": "text/javascript" }); response.end(standIn); });
   await new Promise((done) => listener.listen(0, "127.0.0.1", done));
   t.after(() => listener.close());
-  const directory = folder(t);
-  mkdirSync(join(directory, "EDITH", "src"), { recursive: true });
-  writeFileSync(join(directory, "EDITH", "src", "main.js"), "// installed");
+  mkdirSync(join(destination, "src"), { recursive: true });
+  writeFileSync(join(destination, "src", "main.js"), "// installed");
   const source = readFileSync(new URL("../site/public/install.ps1", import.meta.url), "utf8");
   const local = source.replace("$site = 'https://agent.ascii.computer'", `$site = 'http://127.0.0.1:${listener.address().port}'`);
   assert.notEqual(local, source, "the site address was replaced");
   writeFileSync(join(directory, "install.ps1"), local);
-  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ORION|WINGMAN|EDITH)_/i.test(name)));
+  const environment = launcherEnv();
   // Not spawnSync: the stand-in site above answers from this process.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
-    { env: { ...environment, EDITH_INSTALL_DIR: join(directory, "EDITH"), EDITH_ELECTRON_PATH: process.execPath, ...env }, windowsHide: true });
+    { env: { ...environment, EDITH_INSTALL_DIR: destination, EDITH_ELECTRON_PATH: process.execPath, ...env }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
   await new Promise((done) => child.once("close", done));
+  assert.ok(existsSync(record), output);
+  const args = JSON.parse(readFileSync(record, "utf8"));
+  // An administrator (CI) also passes the runtime under Program Files (#983).
+  if (args.at(-2) === "--runtime-dir") {
+    assert.match(args.at(-1), /\\Wingman\\electron$/);
+    args.splice(-2);
+  }
+  assert.deepEqual(args, ["--dir", destination, ...(env.EDITH_CHANNEL ? ["--channel", env.EDITH_CHANNEL] : [])]);
   return output.replace(/\s+/g, " ");
 }
 
@@ -460,13 +542,10 @@ for (const host of everyPowerShell()) {
 test(`install.ps1 run again updates: it asks for a channel only when one was given, and says what happened (${host.image})`, windowsOnly, async (t) => {
   const failed = await runInstallPs1(t, host, 1);
   assert.match(failed, /Updating Orion/);
-  // Run as an administrator (CI), the runtime folder under Program Files too (#983).
-  assert.match(failed, /STAND-IN RAN --dir \S+EDITH( --runtime-dir .+\\Wingman\\electron)? END/, "no --channel: the copy keeps the one it follows");
   assert.match(failed, /Nothing was changed\./);
   assert.doesNotMatch(failed, /Nothing was installed/);
   // Updated, then the installed copy's own setup is looked for (this stand-in has none).
   const updated = await runInstallPs1(t, host, 0, { EDITH_CHANNEL: "beta" });
-  assert.match(updated, /STAND-IN RAN --dir \S+EDITH --channel beta( --runtime-dir .+\\Wingman\\electron)? END/);
   assert.match(updated, /Orion is updated, but its setup did not finish/);
   const current = await runInstallPs1(t, host, 3);
   assert.match(current, /Orion is installed, but its setup did not finish/);

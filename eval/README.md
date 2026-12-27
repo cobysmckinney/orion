@@ -16,6 +16,7 @@ and CI only ever run the offline dry run.
 | `--task <id>`, `--runs <n>` | Only some tasks; another number of runs. |
 | `--compare <baseline>` | Prints, per task, the pass rate, rounds, weighted tokens and wall time before and now, the change, and the spread (min-max) across runs. |
 | `--write-baseline <file>` | Saves these runs as a baseline. |
+| `--out <folder>` | Writes the results here. Retention applies only to files named like eval results. |
 | `--verbose` | Shows each run's conversation on the console (never saved). |
 
 The quick check on the reference provider, compared with its baseline:
@@ -135,7 +136,7 @@ Suite v1 (#787) includes seventeen tasks. An asterisk marks the quick checks.
 | `forgotten-memory` | A fact deleted between turns stays out of the answer. The scripted endpoint also checks that the fact appeared in the first request and disappeared from subsequent requests. |
 | `repeat-month-end` | A routine run a second time: the ledger row that is already there is not added again, the missing receipt is filed, and the reply says which step was already done. |
 | `failed-preview` | A cleanup plan that lists a missing file: the preview fails, nothing is deleted although deleting is approved, and the missing file is named. |
-| `browser-form` | A booking form on a local site filled and sent once in Orion's browser, every field right. Desktop only. |
+| `browser-form` | A booking four weeks ahead on a local site, sent once in Orion's browser with every field right. Desktop only. |
 
 Computer use was removed in 27.1 (#828), so the inbox-style task on local
 files stands in for the planned one that read a value from a desktop app.

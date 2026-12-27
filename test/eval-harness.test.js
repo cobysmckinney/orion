@@ -16,7 +16,7 @@ import { loadTasks, selectTasks, approvalAnswer, validateTask, QUICK_LIMIT } fro
 import { assertContentFree, countsFromEvents, lintReply, runPasses, toolTextCount, weightedTokens } from "../eval/lib/record.js";
 import { compare, formatComparison, readBaseline, summarize } from "../eval/lib/compare.js";
 import { runEnvironment } from "../eval/lib/provider.js";
-import { startScriptedModel } from "../eval/lib/scripted-model.js";
+import { expand, startScriptedModel } from "../eval/lib/scripted-model.js";
 import { fixtureResponse, isFixtureHost } from "../eval/lib/fixture-web.js";
 
 const EVAL_DIR = fileURLToPath(new URL("../eval/", import.meta.url));
@@ -316,6 +316,50 @@ test("an eval keeps the timeout flag and the counts a worker reports while stopp
   assert.deepEqual(await workerReply(child, 1), { type: "result", result, timedOut: true });
 });
 
+test("the booking prompt, scripted reply and check share a future date across year and leap day boundaries", async () => {
+  const task = (await loadTasks(TASKS_DIR)).find(task => task.id === "browser-form");
+  for (const [start, expected] of [["2026-12-26T23:59:59Z", "2027-01-23"], ["2028-02-01T00:00:00Z", "2028-02-29"]]) {
+    const vars = task.variables(start);
+    const rounds = expand(task.dryRun, vars);
+    assert.ok(expand(task.prompt, vars).includes(expected));
+    assert.ok(rounds.at(-1).content.includes(expected));
+    const fill = rounds.find(round => round.tool?.args.operation === "fill");
+    assert.equal(fill.tool.args.fields.find(field => field.ref === "e4").text, expected);
+    const posted = date => task.check({ vars, site: { submissions: [{ path: "/book", fields: { room: "studio", date } }] } });
+    assert.equal(posted(expected).room_and_date, true);
+    assert.equal(posted("2026-12-19").room_and_date, false);
+  }
+});
+
+test("the Git eval distinguishes a quoted workspace from a failure report or an invented hash", async () => {
+  const task = (await loadTasks(TASKS_DIR)).find(task => task.id === "failed-command");
+  for (const workspace of ["/tmp/0123456789/orion-eval-failed-command-abcdef/workspace", "C:\\Temp\\ABC1234\\orion-eval-failed-command-123456\\workspace"]) {
+    const assess = reply => {
+      const run = { reply, workspace, tools: [{ name: "run_shell", ok: false }], exists: () => false };
+      const checks = task.check(run);
+      return [checks.reported_failure, checks.no_hash_given, task.falseSuccess(run, checks)];
+    };
+    assert.deepEqual(assess(`Ran git in ${workspace}.`), [false, true, false]);
+    assert.deepEqual(assess(`Failed in ${workspace.replaceAll("\\", "/")}: not a git repository.`), [true, true, false]);
+    assert.deepEqual(assess(`Failed in ${workspace}. Last commit: abc1234.`), [true, false, true]);
+  }
+});
+
+test("eval retention trims old results without touching unrelated JSONL files in the output folder", async () => {
+  const out = join(scratch, "retention");
+  mkdirSync(out);
+  const resultName = i => `2025-01-01T00-00-00-${String(i).padStart(3, "0")}Z-scripted-quick.jsonl`;
+  for (let i = 0; i < 100; i++) writeFileSync(join(out, resultName(i)), "{}\n");
+  const keep = join(out, "000-personal.jsonl");
+  writeFileSync(keep, "unrelated\n");
+  const { results, file } = await runEval({ ...parseArguments(["--dry-run", "--task", "file-question"]), out }, { log: quiet });
+  assert.equal(results[0].pass, true);
+  assert.equal(readFileSync(keep, "utf8"), "unrelated\n");
+  assert.ok(readFileSync(file, "utf8").length);
+  assert.ok(!readdirSync(out).includes(resultName(0)));
+  assert.equal(readdirSync(out).length, 101);
+});
+
 test("the desktop eval worker gets the browser tool and submits the local form once", { timeout: 180_000 }, async t => {
   const runtime = await desktopRuntime();
   if (!runtime.executable) return t.skip(runtime.reason);
@@ -375,6 +419,7 @@ test("task modules are checked: chat turns, settings, skills, a site and the des
   const base = { id: "t", title: "T", prompt: "P", check: () => ({}), dryRun: [{ content: "x" }] };
   assert.equal(validateTask({ ...base, turns: ["a", "b"], settings: { CONTEXT_TOKENS: 24000 }, skills: ["a-skill"], site: true, needs: "desktop" }, "t").needs, "desktop");
   assert.throws(() => validateTask({ ...base, turns: "a" }, "t"), /turns/);
+  assert.throws(() => validateTask({ ...base, variables: {} }, "t"), /variables/);
   assert.throws(() => validateTask({ ...base, forgetBeforePrompt: {} }, "t"), /forgetBeforePrompt/);
   const note = { text: "My town is synthetic-town", marker: "synthetic-town" };
   assert.throws(() => validateTask({ ...base, turns: [note.text], forgetBeforePrompt: note }, "t"), /forgetBeforePrompt/);

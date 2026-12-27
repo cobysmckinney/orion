@@ -524,7 +524,7 @@ test("6.4's reads and writes through the link: atomic replace, new files, folder
   renameSync(join(config, "config.tmp"), join(config, "config"));
   mkdirSync(join(config, "sessions", "new"), { recursive: true });
   writeFileSync(join(config, "sessions", "new", "s2.json"), "{}");
-  const { rmSync, unlinkSync } = await import("node:fs");
+  const { unlinkSync } = await import("node:fs");
   unlinkSync(join(config, "skills", "notes.md"));
   removeTree(join(config, "sessions", "new"));
   const moved = join(place, ".orion");

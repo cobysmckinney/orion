@@ -9,6 +9,8 @@
 //   src/desktop/crashed.html, which runs no renderer bundle and has no bridge.
 //   Its Reload and Quit are links main answers (crashPageAction).
 
+import { CHECKED_FRAMES } from "../core/error-stack.js";
+
 const KINDS = { component: "component_error", script: "script_error", rejection: "unhandled_rejection" };
 const AREA = /^[a-z][a-z-]{0,29}$/;
 const ERROR_NAME = /^[A-Za-z]{1,40}$/;
@@ -31,15 +33,15 @@ export function checkRendererError(report) {
 }
 
 // An error-shaped value for reportIncident: its category says what kind of
-// error it was, its fingerprint comes from the names only, and its stack
-// holds the frames, then the components.
+// error it was and its fingerprint comes from the names only. Pass the
+// checked bundle positions directly, without inventing a native stack.
 export function rendererIncidentError({ kind, area, name, frames, components }) {
-  const lines = [...frames.map((frame) => `    at ${frame}`), ...components.map((component) => `    at <${area}> ${component}`)];
+  const lines = [...frames.map((frame) => `at ${frame}`), ...components.map((component) => `at <${area}> ${component}`)];
   return {
     name,
     failureKind: KINDS[kind],
     message: `${kind} in ${area}: ${[...frames, ...components].join(" ")}`,
-    stack: [`${name}: in ${area}`, ...lines].join("\n"),
+    [CHECKED_FRAMES]: lines.slice(0, MAX_FRAMES),
   };
 }
 

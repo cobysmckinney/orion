@@ -19,7 +19,7 @@ export function storeReducer(store, action) {
     case 'error': return localError(store, action.chatId, action.text, action.now);
     case 'reasoning': return setReasoning(store, action.chatId, action.visible);
     case 'drawer': return { ...store, drawerOpen: action.open ?? !store.drawerOpen };
-    case 'setup-done': return { ...store, setupRequired: false };
+    case 'setup-done': return store.setupRequest === action.request ? { ...store, setupRequired: false } : store;
     case 'learned-undone': return markLearnedUndone(store, action.chatId, action.entryId);
     case 'side-dismiss': return dismissSide(store, action.chatId, action.id);
     case 'input-restored': return inputRestored(store, action.chatId, action.nonce);

@@ -42,6 +42,7 @@ const DRY_RUN_TIMEOUT_MS = 120_000;
 const STOP_GRACE_MS = 30_000;
 // Result files kept in the results folder; older ones are removed.
 const KEEP_RESULT_FILES = 100;
+const RESULT_FILE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-z0-9][a-z0-9-]{0,39}-(quick|full|custom)\.jsonl$/;
 const MAX_RUNS = 10;
 
 const USAGE = `Usage: npm run eval -- [options]
@@ -179,7 +180,9 @@ async function runOnce(task, runIndex, options, context) {
   const startedAt = new Date().toISOString();
   try {
     site = task.site ? await startFixtureSite(task.id, fixture.root, { sitesDir: context.sitesDir }) : null;
-    const vars = site ? { SITE: site.url } : {};
+    // The scripted model and the worker load the task separately. Give
+    // both the same values even if the run crosses midnight.
+    const vars = { ...task.variables?.(startedAt), ...(site && { SITE: site.url }) };
     model = options.dryRun ? await startScriptedModel(task, { WORKSPACE: fixture.workspace, ...vars }) : null;
     const provider = model ? scriptedProvider(model.url) : context.provider;
     const env = runEnvironment(fixture, provider, { settingNames: context.settingNames });
@@ -218,8 +221,10 @@ function writeResults(results, options, providerId) {
   mkdirSync(options.out, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const file = join(options.out, `${stamp}-${providerId}-${options.suite}.jsonl`);
-  writeFileSync(file, results.map((result) => JSON.stringify(result)).join("\n") + "\n");
-  const files = readdirSync(options.out).filter((name) => name.endsWith(".jsonl")).sort();
+  writeFileSync(file, results.map((result) => JSON.stringify(result)).join("\n") + "\n", { flag: "wx" });
+  // --out can be a folder the user shares with other tools.
+  const files = readdirSync(options.out, { withFileTypes: true })
+    .filter(entry => entry.isFile() && RESULT_FILE.test(entry.name)).map(entry => entry.name).sort();
   for (const old of files.slice(0, Math.max(0, files.length - KEEP_RESULT_FILES))) rmSync(join(options.out, old), { force: true });
   return file;
 }

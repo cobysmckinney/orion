@@ -2,7 +2,7 @@
 // with a disposable mailbox. No credentials, model or network access.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fixtureHome, removeTree } from './helpers/fixture-home.js';
 import { watchTiming } from '../src/outlook-watch.js';
 
@@ -14,6 +14,7 @@ const { outlookPicker, checkOutlook } = await import('../src/graph/outlook-watch
 const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs } = await import('../src/schedule.js');
 const { createBot, recentRuns, deleteBot } = await import('../src/bots.js');
 const { runDirectJobHere, startScheduler } = await import('../src/scheduler.js');
+const { LOCK_PATH } = await import('../src/scheduler-lock.js');
 const { listRunStems } = await import('../src/run-records.js');
 const { scheduleView } = await import('../src/desktop/data.js');
 const { reviewList } = await import('../src/desktop/run-review.js');
@@ -46,6 +47,7 @@ function mailbox() {
     if (box.fail) return Response.json({ error: { message: 'Mailbox unavailable' } }, { status: box.fail });
     if (pathname.endsWith('/me')) return Response.json({ mail: 'alias@example.org', userPrincipalName: account.username });
     if (pathname.endsWith('/sentitems')) return Response.json({ id: 'sent' });
+    if (box.page) return Response.json(box.page(searchParams));
     const page = searchParams.get('$skiptoken');
     const filtering = searchParams.get('$filter')?.startsWith('conversationId');
     if (page && box.failPage) return Response.json({}, { status: 500 });
@@ -113,6 +115,45 @@ test('the picker binds one opaque selection to a mailbox and a short time window
   assert.deepEqual(await box.picker.threads(), { needsSignIn: true, rows: [] });
   assert.deepEqual(readJobs(), []);
   assert.equal(box.reads.length, 1);
+});
+
+test('the picker follows short pages for up to 50 messages, counting drafts and duplicate conversations', async () => {
+  const box = mailbox();
+  const next = 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=a%2Bb%3D';
+  const second = Array.from({ length: 50 }, (_, index) => mail('id' + index, box.start,
+    { conversationId: 'thread' + index, subject: 'Subject ' + index }));
+  box.page = query => query.has('$skiptoken') ? { value: second, '@odata.nextLink': next }
+    : { value: [mail('draft', box.start, { isDraft: true }), ...box.messages, mail('duplicate', box.start)], '@odata.nextLink': next };
+  const { rows } = await box.picker.threads();
+  assert.equal(rows.length, 48);
+  assert.equal(rows[0].title, subject);
+  assert.equal(rows.at(-1).title, 'Subject 46');
+  assert.equal(box.reads.length, 2);
+  assert.equal(box.reads[1].searchParams.get('$skiptoken'), 'a+b=');
+  assert.equal(box.reads[1].searchParams.has('$top'), false);
+});
+
+test('Outlook stops on a repeated page and never follows an unrelated continuation', async () => {
+  for (const [link, reads] of [
+    ['https://graph.microsoft.com/v1.0/me/messages?$skiptoken=loop', 2],
+    ['https://graph.microsoft.com/v1.0/me/contacts?$skiptoken=x', 1],
+    ['https://elsewhere.example/v1.0/me/messages?$skiptoken=x', 1],
+  ]) {
+    const box = mailbox();
+    box.page = () => ({ value: [], '@odata.nextLink': link });
+    await assert.rejects(box.picker.threads(), /whole Outlook thread/);
+    assert.equal(box.reads.length, reads);
+  }
+});
+
+test('a malformed Outlook continuation cannot turn a partial check into a no-reply report', async () => {
+  const box = mailbox();
+  const job = await box.create({ mode: 'deadline' });
+  box.page = () => ({ value: box.messages, '@odata.nextLink': { invalid: true } });
+  const result = await box.check(job.id, 62);
+  assert.equal(result.outcome, 'Partial');
+  assert.doesNotMatch(result.reply, /No incoming|reply arrived/);
+  assert.equal(findJob(job.id).outlook.closed, 'Check failed');
 });
 
 test('ten unchanged checks make no reports, a new incoming reply alerts once across restarts', async () => {
@@ -285,6 +326,28 @@ test('a watch that could not start at its deadline pauses instead of running eve
     assert.equal(findJob(job.id).enabled, false);
     assert.equal(findJob(job.id).runs, 1);
     assert.equal(listRunStems(job.id).length, 1);
+  } finally { scheduler.stop(); await scheduler.idle(); }
+});
+
+test('reclaiming a dead scheduler cannot replay the interrupted final check of a watch', async () => {
+  const box = mailbox();
+  const job = await box.create();
+  const due = new Date(box.start - minute).toISOString();
+  updateJobs(jobs => jobs.map(entry => ({ ...entry, next_run_at: due, last_run_at: due, last_status: 'running',
+    outlook: { ...entry.outlook, started: box.start - 2 * minute, deadline: Date.parse(due) } })));
+  writeFileSync(LOCK_PATH, JSON.stringify({ owner: 'dead', pid: 2147483647, started: due }));
+  const attempts = [], notices = [];
+  const scheduler = startScheduler({ notify: notice => notices.push(notice.result.outcome),
+    runJob: async entry => { attempts.push(entry.id); return { outcome: 'Crashed' }; } });
+  try {
+    await scheduler.tick();
+    await scheduler.tick();
+    assert.deepEqual(attempts, []);
+    assert.deepEqual(notices, ['Interrupted']);
+    const stopped = findJob(job.id);
+    assert.deepEqual([stopped.last_status, stopped.enabled, stopped.next_run_at], ['Interrupted', false, null]);
+    assert.equal(listRunStems(job.id).length, 1);
+    assert.equal(setJobEnabled(job.id, true).enabled, true, 'the user can still choose to resume');
   } finally { scheduler.stop(); await scheduler.idle(); }
 });
 

@@ -10,6 +10,13 @@ export const RUN_ID = randomUUID().slice(0, 8);
 // A model request's failure carries its kind (src/request-failure.js); that
 // identifier is kept as it is, never the provider's text.
 const REQUEST_FAILURE_KIND = /^[a-z][a-z_]{2,39}$/;
+const ERROR_CODE = /\b(?:ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENOTFOUND|ENOENT|EACCES|EPERM|ENOSPC|EINTEGRITY|E404|ETARGET|ERR_MODULE_NOT_FOUND|CERT_HAS_EXPIRED|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)\b/;
+
+// A rejection can be any value, including one without a string conversion.
+function errorText(error) {
+  try { return String(error?.message ?? error ?? ""); }
+  catch { return "unknown error"; }
+}
 
 // A malformed or protocol-violating model request (BridgeProtocolError,
 // src/protocol.js), told by its class, so no wording of the message can
@@ -18,9 +25,12 @@ const REQUEST_FAILURE_KIND = /^[a-z][a-z_]{2,39}$/;
 const isBridgeProtocolError = (error) => error instanceof Error && error.constructor?.name === "BridgeProtocolError";
 
 export function failureKind(error) {
-  if (isBridgeProtocolError(error)) return "protocol_error";
-  if (typeof error?.failureKind === "string" && REQUEST_FAILURE_KIND.test(error.failureKind)) return error.failureKind;
-  const text = String(error?.message ?? error ?? "");
+  try {
+    if (isBridgeProtocolError(error)) return "protocol_error";
+    const kind = error?.failureKind;
+    if (typeof kind === "string" && REQUEST_FAILURE_KIND.test(kind)) return kind;
+  } catch { return "other"; }
+  const text = errorText(error);
   for (const [code, pattern] of [
     ["npm_missing", /npm is missing/i],
     ["package_missing", /cannot find (?:package|module)|module_not_found/i],
@@ -52,7 +62,7 @@ export function failureKind(error) {
 }
 
 export function errorFingerprint(error) {
-  return createHash("sha256").update(String(error?.message ?? error)).digest("hex").slice(0, 16);
+  return createHash("sha256").update(errorText(error)).digest("hex").slice(0, 16);
 }
 
 // Short identifiers only: names of tools, operations, models, phases.
@@ -76,8 +86,8 @@ export const NUMBER_FIELDS = Object.freeze([
 
 // Deliberately store metadata only. Arbitrary error messages can echo passwords,
 // shell arguments, page text or provider request bodies and are not exportable.
-export function sanitizeDiagnostic(event, fields = {}) {
-  const entry = { at: new Date().toISOString(), elapsed_ms: Date.now() - started, event: String(event) };
+function metadata(event, fields) {
+  const entry = { event: typeof event === "string" && /^[a-z0-9_]{1,64}$/i.test(event) ? event : "other" };
   for (const key of NAME_FIELDS) {
     const value = fields[key];
     if (typeof value === "string" && (FIELD_PATTERNS[key] ?? NAME_PATTERN).test(value)) entry[key] = value;
@@ -85,9 +95,28 @@ export function sanitizeDiagnostic(event, fields = {}) {
   for (const key of NUMBER_FIELDS) {
     if (typeof fields[key] === "boolean" || Number.isFinite(fields[key])) entry[key] = fields[key];
   }
+  return entry;
+}
+
+// The log can also contain events from older releases. Apply the current
+// field rules again, without copying unknown fields or reinterpreting text.
+export function loggedDiagnostic(fields) {
+  const entry = metadata(fields.event, fields);
+  const { at, run, elapsed_ms, failure, error_code, error_fingerprint } = fields;
+  if (typeof at === "string" && Number.isFinite(Date.parse(at))) entry.at = new Date(at).toISOString();
+  if (typeof run === "string" && /^[a-f0-9]{8}$/.test(run)) entry.run = run;
+  if (Number.isFinite(elapsed_ms)) entry.elapsed_ms = elapsed_ms;
+  if (typeof failure === "string" && REQUEST_FAILURE_KIND.test(failure)) entry.failure = failure;
+  if (typeof error_code === "string" && error_code.match(ERROR_CODE)?.[0] === error_code) entry.error_code = error_code;
+  if (typeof error_fingerprint === "string" && /^[a-f0-9]{16}$/.test(error_fingerprint)) entry.error_fingerprint = error_fingerprint;
+  return entry;
+}
+
+export function sanitizeDiagnostic(event, fields = {}) {
+  const entry = { at: new Date().toISOString(), elapsed_ms: Date.now() - started, ...metadata(event, fields) };
   if (fields.error) {
     entry.failure = failureKind(fields.error);
-    const code = String(fields.error?.message ?? fields.error).match(/\b(?:ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENOTFOUND|ENOENT|EACCES|EPERM|ENOSPC|EINTEGRITY|E404|ETARGET|ERR_MODULE_NOT_FOUND|CERT_HAS_EXPIRED|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|ERR_TLS_CERT_ALTNAME_INVALID)\b/);
+    const code = errorText(fields.error).match(ERROR_CODE);
     if (code) entry.error_code = code[0];
     entry.error_fingerprint = errorFingerprint(fields.error);
   }
@@ -96,7 +125,7 @@ export function sanitizeDiagnostic(event, fields = {}) {
 
 export function recordDiagnostic(event, fields = {}) {
   const entry = sanitizeDiagnostic(event, fields);
-  events.push(entry);
+  events.push({ ...entry });
   if (events.length > 300) events.shift();
   appendEventLine({ ...entry, run: RUN_ID });
   return entry;

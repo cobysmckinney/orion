@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
@@ -392,6 +393,60 @@ test("cancellation through AbortSignal stops the command promptly", { skip: !win
   const before = await session.run({ command: "$keep" }, { signal: AbortSignal.abort() });
   assert.match(before.error, /Cancelled before execution/);
   assert.equal((await session.run({ command: "$keep" })).stdout.trim(), "kept");
+});
+
+// A session process that starts but never reports ready.
+function silentHost() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.unref = () => {};
+  child.kill = () => { setImmediate(() => child.emit("exit", null)); return true; };
+  return child;
+}
+
+test("Stop answers at once while a session is starting, and nothing runs", { skip: !windows }, async () => {
+  const starts = [];
+  const session = newSession({ startupTimeoutMs: 1_000, spawn: (...args) => { starts.push(args); return silentHost(); } });
+  const controller = new AbortController();
+  const started = Date.now();
+  const running = session.run({ command: "'ran'" }, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 50);
+  const result = await running;
+  assert.ok(Date.now() - started < 800, `took ${Date.now() - started}ms`);
+  assert.deepEqual(result, { command: "'ran'", error: "Cancelled before execution; the command was not run." });
+  await session.reset(); // after the start was given up on
+  assert.equal(starts.length, 1);
+});
+
+test("Stop answers at once for a command waiting behind another, which keeps running", { skip: !windows }, async () => {
+  const session = newSession();
+  await session.run({ command: "$count = 0" });
+  const first = session.run({ command: "Start-Sleep -Seconds 3; $count++; 'first'" });
+  let firstDone = false;
+  first.then(() => { firstDone = true; });
+  const controller = new AbortController();
+  const waiting = session.run({ command: "$count = 100" }, { signal: controller.signal });
+  controller.abort();
+  assert.match((await waiting).error, /Cancelled before execution/);
+  assert.equal(firstDone, false);
+  assert.equal((await first).stdout.trim(), "first");
+  assert.equal((await session.run({ command: "$count" })).stdout.trim(), "1");
+});
+
+test("closing a session while it fails to start never runs the command on its own", { skip: !windows }, async () => {
+  let fail;
+  const start = new Promise((_, reject) => { fail = reject; });
+  let fallbacks = 0;
+  const session = newSession({ launcher: () => start, onStartFailure: () => { fallbacks++; return { ran: true }; } });
+  const running = session.run({ command: "'ran'" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await session.dispose();
+  fail(new Error("no host"));
+  const result = await running;
+  assert.match(result.error, /session was closed; the command was not run/);
+  assert.equal(result.not_executed, true);
+  assert.equal(fallbacks, 0);
 });
 
 test("interactive prompts fail fast instead of hanging", { skip: !windows }, async () => {

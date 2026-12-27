@@ -44,10 +44,11 @@ import { lstatSync, statSync } from "node:fs";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { APPROVALS_PATH } from "./constants.js";
 import { defineStore } from "./core/store.js";
 import { isRecord } from "./is-record.js";
-import { resolveAbsPath, canonicalPath, wildcardToRegExp, expandHome, shellFolder } from "./paths.js";
+import { canonicalPath, wildcardToRegExp, expandHome, shellFolder as resolveInFolder } from "./paths.js";
 import { workspaceDirectory } from "./workspace.js";
 import { classifyCommand, defaultShell, mergeFindings } from "./command-safety.js";
 import { preflightShellCommand } from "./script-check.js";
@@ -135,8 +136,8 @@ function unavailableRules(error) {
 }
 
 function entryStats(path) {
-  const entry = lstatSync(path, { throwIfNoEntry: false });
-  return entry?.isSymbolicLink() ? statSync(path) : entry;
+  const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return entry?.isSymbolicLink() ? statSync(path, { bigint: true }) : entry;
 }
 
 const fileStamp = (path) => {
@@ -148,7 +149,9 @@ const fileStamp = (path) => {
     return null;
   }
   if (!stats.isFile()) throw new Error("The approvals path does not point to a file.");
-  return `${stats.mtimeMs}:${stats.size}:${stats.ino}`;
+  // A same-size, in-place edit can preserve mtime. Keep the change time
+  // too, and the full file identity (Windows file ids can exceed 53 bits).
+  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
 };
 
 const toSlashes = (path) => path.replace(/\\/g, "/");
@@ -265,17 +268,37 @@ export function loadApprovalRules(path = APPROVALS_PATH) {
   }
 }
 
+// An Always allow choice must wait for an in-progress edit before the
+// action starts. Release the lock before running the tool, then check the
+// same snapshot again under the save lock if the action succeeded.
+export function waitForApprovalRules(path = APPROVALS_PATH) {
+  return approvalsStore(path).updateAsync(() => undefined);
+}
+
+export function approvalRulesUnchanged(snapshot, path = APPROVALS_PATH) {
+  try { return fileStamp(path) === (snapshot.stamp ?? null); }
+  catch { return false; }
+}
+
 // Local files a call reads under another name: what the graph tool uploads
 // or attaches, what the browser tool puts in a file input. A deny or ask rule
 // guards its folder against these too.
-const GUARDED_FILE_FIELDS = ["body_file", "attachment_file", "files"];
+const GUARDED_FILE_FIELDS = [...PATH_FIELDS, "body_file", "attachment_file", "files"];
 
-// The canonical paths a call names. guarded: also the files it only reads.
-function toolPaths(args = {}, guarded = false) {
-  return (guarded ? [...PATH_FIELDS, ...GUARDED_FILE_FIELDS] : PATH_FIELDS)
-    .flatMap((field) => (guarded && Array.isArray(args[field]) ? args[field] : [args[field]]))
-    .filter((value) => typeof value === "string" && value)
-    .map((value) => toSlashes(canonicalPath(resolveAbsPath(value))));
+// Resolve the paths once per decision. Blocks and asks also guard files a
+// call only reads; an allow rule must not start covering those calls.
+function toolPaths(args, workspace) {
+  const named = [], guarded = [];
+  for (const field of GUARDED_FILE_FIELDS) {
+    const value = args[field];
+    for (const path of Array.isArray(value) ? value : [value]) {
+      if (typeof path !== "string" || !path) continue;
+      const canonical = toSlashes(canonicalPath(resolveInFolder(path, workspace)));
+      if (PATH_FIELDS.includes(field) && !Array.isArray(value)) named.push(canonical);
+      guarded.push(canonical);
+    }
+  }
+  return { named, guarded };
 }
 
 // Where a call runs and which script files it runs, for the rules tied to
@@ -289,7 +312,9 @@ function callScope(tool, { workspace = workspaceDirectory(), location } = {}) {
   const unknown = location === null && !(typeof args.cwd === "string" && args.cwd.trim());
   let folder;
   let scripts;
+  let paths;
   const scope = {
+    paths: () => paths ??= toolPaths(args, workspace),
     // The canonical folder a shell command runs in; null for any other call
     // and when the folder is not known.
     folder: () => (folder ??= { value: shell && !unknown ? toSlashes(canonicalPath(shellCommandCwd(args, workspace, location))) : null }).value,
@@ -317,9 +342,9 @@ function scopeMatches(rule, tool, scope) {
 // rule's path: a copy with one end elsewhere is not what was allowed. A deny
 // or ask rule guards its path, so one path inside is enough: a move or copy
 // out of a blocked folder, or into it, is blocked like a read of it.
-function pathRuleMatches(rule, args) {
+function pathRuleMatches(rule, scope) {
   const guards = rule.decision !== "allow";
-  const paths = toolPaths(args, guards);
+  const paths = guards ? scope.paths().guarded : scope.paths().named;
   const inside = (path) => rule.path.test(path);
   return paths.length > 0 && (guards ? paths.some(inside) : paths.every(inside));
 }
@@ -329,7 +354,7 @@ export function ruleMatches(rule, tool, scope = callScope(tool)) {
   const args = tool.args ?? {};
   if (rule.command && !commandMatches(rule, args.command)) return false;
   if (rule.operation && args.operation !== rule.operation) return false;
-  if (rule.path && !pathRuleMatches(rule, args)) return false;
+  if (rule.path && !pathRuleMatches(rule, scope)) return false;
   return scopeMatches(rule, tool, scope);
 }
 
@@ -337,7 +362,8 @@ export function ruleMatches(rule, tool, scope = callScope(tool)) {
 // the call needs working out first. A deny rule tied to a folder is left to
 // decideApproval, which knows where the call runs.
 export function deniedEverywhere(rules, tool) {
-  return rules.some((rule) => rule.decision === "deny" && rule.cwd === undefined && ruleMatches(rule, tool));
+  const scope = callScope(tool);
+  return rules.some((rule) => rule.decision === "deny" && rule.cwd === undefined && ruleMatches(rule, tool, scope));
 }
 
 // The command-safety findings for a run_shell call, or null when the call is
@@ -366,7 +392,7 @@ function shellCommandCwd(args, workspace, location) {
   const given = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : "";
   if (!given && location === null) return parse(resolve(workspace)).root;
   if (!given && typeof location === "string" && location) return location;
-  return shellFolder(given || workspace, workspace);
+  return resolveInFolder(given || workspace, workspace);
 }
 
 // Parses a PowerShell run_shell command with PowerShell's own parser before
@@ -490,14 +516,17 @@ function broadFolder(folder) {
   return samePath(folder, home) || insideFolder(home, folder);
 }
 
-// A path as a rule glob that matches only itself (or, rarely, a name that
-// differs only where the path has * or ?).
-const literalGlob = (path) => path.replace(/[*?]/g, "?");
+// The stored glob format has no escape for a literal * or ?. Keep asking
+// instead of saving a rule that would cover other names too.
+function literalGlob(path) {
+  if (/[*?]/.test(path)) throw new Error("the path contains wildcard characters that a rule cannot match literally.");
+  return path;
+}
 
 // The chat's folder and everything below it when every path the call names
 // is there; else the one path it names. workspace: the chat's folder.
 function pathAlwaysAllowRule(tool, workspace) {
-  const paths = toolPaths(tool.args ?? {});
+  const { named: paths } = toolPaths(tool.args ?? {}, workspace);
   if (!paths.length) throw new Error("the call names no path.");
   const folder = toSlashes(canonicalPath(workspace));
   if (!broadFolder(folder) && paths.every((path) => insideFolder(path, folder))) {
@@ -513,9 +542,9 @@ function pathAlwaysAllowRule(tool, workspace) {
 // folder: where a shell command runs, as decideApproval reported it; when
 // left out it is worked out from the cwd argument and the workspace.
 // workspace: the chat's folder.
-export function alwaysAllowRule(tool, { folder, workspace = workspaceDirectory() } = {}) {
+export function alwaysAllowRule(tool, { folder, location, workspace = workspaceDirectory() } = {}) {
   const args = tool.args ?? {};
-  if (tool.name === "run_shell" && typeof args.command === "string") return shellAlwaysAllowRule(tool, folder === undefined ? callScope(tool, { workspace }).folder() : folder);
+  if (tool.name === "run_shell" && typeof args.command === "string") return shellAlwaysAllowRule(tool, folder === undefined ? callScope(tool, { workspace, location }).folder() : folder);
   if (REMOTE_COMMAND_TOOLS.has(tool.name) && typeof args.command === "string") return { tool: tool.name, command: `^${escapeRegExp(args.command)}$`, decision: "allow" };
   if (typeof args.operation === "string" && args.operation) return { tool: tool.name, operation: args.operation, decision: "allow" };
   if (Object.hasOwn(PATH_RULE_SCOPES, tool.name)) return pathAlwaysAllowRule(tool, workspace);
@@ -536,7 +565,9 @@ function alwaysAllowScope(tool, rule, { location, workspace }) {
   if (rule.command !== undefined && rule.cwd !== undefined) {
     const files = Object.values(rule.scripts ?? {}).filter((hash) => hash !== MISSING_SCRIPT).length;
     const unchanged = files === 1 ? " and the script file it runs is unchanged" : files ? ` and the ${files} script files it runs are unchanged` : "";
-    return `this exact command when it runs in ${shellCommandCwd(args, workspace, location)}${unchanged}`;
+    const cwd = shellCommandCwd(args, workspace, location);
+    const shown = toSlashes(canonicalPath(cwd)) === rule.cwd ? cwd : rule.cwd;
+    return `this exact command when it runs in ${shown}${unchanged}`;
   }
   if (rule.command !== undefined) return "this exact command, on any host";
   if (rule.operation !== undefined) return `every ${tool.name} ${rule.operation} action, whatever its target`;
@@ -544,7 +575,7 @@ function alwaysAllowScope(tool, rule, { location, workspace }) {
     const words = PATH_RULE_SCOPES[tool.name];
     if (rule.path.endsWith("/**")) return words.folder(resolve(workspace));
     const field = PATH_FIELDS.find((name) => typeof args[name] === "string" && args[name]);
-    return words.path(resolveAbsPath(args[field]));
+    return words.path(resolveInFolder(args[field], workspace));
   }
   return `every ${tool.name} call, whatever its arguments`;
 }
@@ -556,7 +587,7 @@ function alwaysAllowScope(tool, rule, { location, workspace }) {
 // and reported them for a shell command.
 export function alwaysAllowOffer(tool, { folder, location, workspace = workspaceDirectory(), now = new Date() } = {}) {
   let rule;
-  try { rule = alwaysAllowRule(tool, { folder, workspace }); } catch (error) { return { unavailable: error.message }; }
+  try { rule = alwaysAllowRule(tool, { folder, location, workspace }); } catch (error) { return { unavailable: error.message }; }
   return { rule: { ...rule, note: ruleNote("From an approval", now) }, scope: alwaysAllowScope(tool, rule, { location, workspace }) };
 }
 
@@ -570,7 +601,7 @@ const withoutNote = (rule) => {
 // its note says), or the rule saved earlier for the same command in the same
 // folder (its script files have changed since, so it covers nothing any more).
 function replacedBy(existing, rule) {
-  if (JSON.stringify(withoutNote(existing)) === JSON.stringify(withoutNote(rule))) return true;
+  if (isDeepStrictEqual(withoutNote(existing), withoutNote(rule))) return true;
   return rule.cwd !== undefined && rule.command !== undefined && Boolean(existing) && typeof existing === "object"
     && ["tool", "decision", "command", "cwd", "path", "operation"].every((field) => existing[field] === rule[field]);
 }

@@ -120,8 +120,10 @@ test('beta notes list the fragments first and leave out Test:, CI:, Merge and Re
     limit: 8000,
   });
   assert.equal(notes, '- People notice this.\n- Desktop: a clearer error\n- Releases page: wording');
-  assert.ok(['Test: x', 'CI: x', 'ci : x', 'Merge x', 'Release 27.1.0'].every(isInternalSubject));
-  assert.ok(!['Testing: x', 'Desktop: Release button', 'Merged view'].some(isInternalSubject));
+  assert.ok(['Test: x', 'CI: x', 'ci : x', 'Merge x', 'Release 27.1.0', 'Release: sign both channels', 'Release notes for the beta',
+    'Release scripts: hold a beta to its version', 'Release signing: renew', 'release-state import writes .gitattributes'].every(isInternalSubject));
+  assert.ok(!['Testing: x', 'Desktop: Release button', 'Merged view', 'Release the microphone on failed flushes',
+    'Release only the lock we acquired and keep nested saves from claiming it'].some(isInternalSubject));
   assert.equal(betaNotes({ fragments: [], subjects: ['Desktop: one change'], limit: 8000 }), 'Desktop: one change', 'one entry as it is');
   const long = betaNotes({ fragments: [], subjects: Array.from({ length: 100 }, (_, index) => `Change ${index} ${'x'.repeat(30)}`), limit: 500 });
   assert.ok(long.length <= 500);

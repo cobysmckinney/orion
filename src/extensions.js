@@ -1,5 +1,5 @@
 import { validateToolSchema } from "./tool-schema.js";
-import { lstatSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
@@ -21,35 +21,26 @@ const BUILT_IN_SKILL_NAMES = new Set([
   ...readBuiltInSkills().map((skill) => skill.name.toLowerCase()), "computer-use",
 ]);
 
-// ES module imports are cached by URL, so editing a file in ~/.edith/tools used
-// to have no effect until Orion restarted. Each module is imported with its
-// modification time in the query string, which reloads it exactly once per
-// change instead of accumulating a new module instance on every request.
-const toolModuleCache = new Map();
+// Editors can replace a file while preserving its modification time and
+// size. Include its identity and change time for tools and skills alike.
+const fileStamp = ({ mtimeMs, ctimeMs, size, ino }) => `${mtimeMs}:${ctimeMs}:${size}:${ino}`;
 
+// ES modules are already cached by URL. Only a changed file needs a new URL.
 async function importToolModule(fullPath) {
-  const modified = statSync(fullPath).mtimeMs;
-  const cached = toolModuleCache.get(fullPath);
-  if (cached && cached.modified === modified) return cached.module;
-
-  const moduleUrl = `${pathToFileURL(fullPath).href}?mtime=${modified}`;
-  const module = await import(moduleUrl);
-  toolModuleCache.set(fullPath, { modified, module });
-  return module;
+  const stats = lstatSync(fullPath);
+  if (!stats.isFile()) throw new Error("A custom tool must be a regular file.");
+  return import(`${pathToFileURL(fullPath).href}?mtime=${fileStamp(stats)}`);
 }
 
-// refreshExtensions() re-reads skills on every tool round of every turn (a
-// long agentic turn can be 100+ rounds), but the directory listing itself is
-// cheap (stat-only) and almost never changes mid-turn. What's expensive is
-// re-reading and re-normalizing file content, so that part is cached per
-// file, keyed by mtime and size — correct even for an in-place edit with no rename,
-// unlike a coarser directory-mtime gate would be. A file that failed is kept
-// the same way ({ mtime, failure }), so it is not parsed again until it changes.
+// refreshExtensions() lists skills on every tool round. Cache both parsed
+// skills and failures by each file's stamp so an in-place edit is picked up
+// even when the directory's modification time stays the same.
 const skillFileCache = botCache(() => new Map());
 
 function normalizeSkillText(content) {
-  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(content)) throw new Error("A skill must be plain text without terminal control codes.");
-  return content.replace(/\r\n?/g, "\n");
+  const normalized = content.replace(/\r\n?/g, "\n");
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)) throw new Error("A skill must be plain text without terminal control codes.");
+  return normalized;
 }
 
 function loadSkillFile(name, filename, fullPath) {
@@ -71,12 +62,9 @@ function loadSkillFile(name, filename, fullPath) {
 // The skill of a file, or why it did not load: { skill } or { failure:
 // { filename, path, error } }. Served from the cache while the file is unchanged.
 function cachedSkillFile(cache, name, filename, fullPath) {
-  // Size as well as time: two saves inside one tick of the file system's
-  // clock (coarse on Windows) leave the modified time unchanged.
   const stats = lstatSync(fullPath);
   if (!stats.isFile() || stats.nlink > 1) throw new Error("The bot needs a regular library file.");
-  const { mtimeMs, ctimeMs, size, ino } = stats;
-  const stamp = `${mtimeMs}:${ctimeMs}:${size}:${ino}`;
+  const stamp = fileStamp(stats);
   const cached = cache.get(fullPath);
   if (cached?.stamp === stamp) return cached;
   let entry;
@@ -180,7 +168,7 @@ export async function loadCustomTools(policy = machinePolicy()) {
       try {
         const mod = await importToolModule(fullPath);
         const toolDef = mod.default || mod;
-        if (!toolDef || typeof toolDef !== "object") continue;
+        if (!toolDef || typeof toolDef !== "object") throw new Error("A custom tool must export a tool object.");
         const fn = toolDef.function || toolDef;
         const name = Object.hasOwn(fn, "name") ? fn.name : file.name.replace(/\.(m?js)$/i, "");
         if (typeof name !== "string" || !TOOL_NAME_PATTERN.test(name)) {
@@ -222,7 +210,7 @@ export async function loadCustomTools(policy = machinePolicy()) {
           name: file.name,
           filename: file.name,
           path: fullPath,
-          error: err.message,
+          error: typeof err?.message === "string" && err.message.trim() ? err.message : "The custom tool could not be loaded.",
         });
       }
     }

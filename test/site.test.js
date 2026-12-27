@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { removeTree } from "./helpers/fixture-home.js";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { launcherEnv, removeTree } from "./helpers/fixture-home.js";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { DEFAULT_UPDATE_URL, lockFingerprint } from "../src/update/updater.js";
@@ -19,7 +20,7 @@ import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powersh
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
-import { assertRecordingPrivate } from "../site/demo/recording-privacy.js";
+import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -395,7 +396,7 @@ test("the installer retries with curl when the network answers fetch with a bloc
 
 test("where only curl gets through, a channel with no release is still missing, not unreachable", async (t) => {
   const curl = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "curl.exe") : "curl";
-  if (spawnSync(curl, ["--version"]).status !== 0) return t.skip("no curl on this computer");
+  if (spawnSync(curl, ["-q", "--version"]).status !== 0) return t.skip("no curl on this computer");
   // Nothing has gone to beta yet; fetch is refused, so curl asks for both.
   const site = await server(t, release(FILES, { commit: "1111111" }));
   const refused = async () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
@@ -419,11 +420,27 @@ test("the installer says when the network sent something else in place of the re
 });
 
 const installPs1 = readFileSync(new URL("../site/public/install.ps1", import.meta.url), "utf8");
+const installMjs = readFileSync(new URL("../site/public/install.mjs", import.meta.url));
+const installerPin = /^  \$installerSha256 = '([a-f0-9]{64})'$/m.exec(installPs1);
 const INSTALLER_MARK = "// EDITH installer"; // kept: install.ps1 copies already out there check this first line
 
 test("install.ps1 recognises install.mjs by its first line", () => {
-  assert.ok(readFileSync(new URL("../site/public/install.mjs", import.meta.url), "utf8").startsWith(INSTALLER_MARK));
+  assert.ok(installMjs.toString("utf8").startsWith(INSTALLER_MARK));
   assert.ok(installPs1.includes(`'${INSTALLER_MARK}'`), "install.ps1 checks for the same first line");
+});
+
+test("install.ps1 pins the exact install.mjs bytes copied to Pages", () => {
+  assert.equal(installerPin?.[1], sha(installMjs), "update $installerSha256 in site/public/install.ps1 when install.mjs changes");
+});
+
+test("the shell and PowerShell installers put -q first on every curl download", () => {
+  const shell = readFileSync(new URL("../site/public/install.sh", import.meta.url), "utf8");
+  assert.match(shell, /^  curl -q .*"\$site\/install\.mjs"/m);
+  assert.match(installPs1, /\$status = & \$curl -q /);
+  for (const script of [installPs1, readFileSync(new URL("../scripts/install-orion.ps1", import.meta.url), "utf8")]) {
+    const runtime = /function Save-RuntimeArchive\b[\s\S]*?Start-Process -FilePath \$curl -ArgumentList \(\$arguments -join ' '\)/.exec(script)?.[0];
+    assert.match(runtime, /\$arguments = @\('-q', /);
+  }
 });
 
 // Runs install.ps1 in host (each PowerShell this computer has,
@@ -446,7 +463,7 @@ async function runInstallPs1(t, host, answer, installDirectory = (directory) => 
   // Node.js stands in for the desktop runtime (EDITH_ELECTRON_PATH), which
   // runs install.mjs as Node; nothing is downloaded.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-    { env: { ...process.env, EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
   const status = await new Promise((done) => child.once("close", done));
@@ -514,9 +531,8 @@ async function runRuntimeDownload(t, host, { pin = (archive) => archive, env: ex
   assert.match(local, runAs, "intercept the machine setup process whether elevated or not");
   writeFileSync(join(directory, "install.ps1"), local.replace(runAs, "try { throw 'A test may not ask Windows for an administrator.' }"));
   mkdirSync(join(directory, "Temp"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["EDITH_ELECTRON_PATH", "EDITH_PER_USER"].includes(name.toUpperCase())));
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
-    { env: { ...env, EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
       TEMP: join(directory, "Temp"), TMP: join(directory, "Temp"), ...extra }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
@@ -768,14 +784,52 @@ test("install.ps1 runs as an administrator only a copy under Program Files with 
   assert.match(runner, /Join-Path \(\[Environment\]::GetFolderPath\(''ProgramFiles''\)\) ''Wingman''/, "Program Files is found through Windows, not the environment");
   assert.match(runner, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$steps\) -Destination `\$elevatedStepsCopy/);
   assert.match(runner, /Get-FileHash -LiteralPath `\$elevatedStepsCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\) \{ exit 87 \}; Get-Content -LiteralPath `\$elevatedStepsCopy -Raw -Encoding UTF8 \| Invoke-Expression/);
-  // Written and read as UTF-8 by Windows PowerShell and PowerShell 7 alike, so other characters in paths survive.
-  assert.match(runner, /\[IO\.File\]::WriteAllText\(\$steps, .*New-Object Text\.UTF8Encoding \$true/);
+  assert.match(runner, /\$hash = Save-ElevatedSteps \$steps \$Lines/);
+  assert.doesNotMatch(runner, /Get-FileHash -LiteralPath \$steps\b/i);
+  const save = psFunctionBody("Save-ElevatedSteps");
+  assert.match(save, /Get-FileHash -InputStream \$stream -Algorithm SHA256[\s\S]*WriteAllBytes\(\$Path, \$bytes\)/);
   // PowerShell 7 from Program Files, else Windows PowerShell from System32, never by bare name.
   assert.match(runner, /\$program = Get-PowerShellProgram/);
   assert.match(runner, /Start-Process -FilePath \$program\.Path /);
   assert.doesNotMatch(runner, /SystemRoot|FilePath (powershell|pwsh)/i);
   assert.doesNotMatch(runner, /Invoke-Expression[^;]*\$steps/, "the file in the temporary folder is never run itself");
 });
+
+// Run only the serialization and checksum checks in a temporary folder.
+// Neither the generated steps nor either copy of install.mjs is executed.
+for (const host of everyPowerShell()) {
+test(`the steps carrying the pin keep the same UTF-8 bytes and checksum (${host.image})`, windowsOnly, (t) => {
+  const path = join(folder(t), "steps.ps1");
+  const lines = ["# first line", "# a path containing \u00e9"];
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    `function Save-ElevatedSteps {\r\n${psFunctionBody("Save-ElevatedSteps")}\r\n}`,
+    `Save-ElevatedSteps ${psLiteral(path)} @(${lines.map(psLiteral).join(", ")})`,
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  const bytes = Buffer.from(`\uFEFF${lines.join("\r\n")}\r\n`);
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.equal(result.stdout.trim().toLowerCase(), sha(bytes));
+});
+
+test(`the elevated checksum check accepts only the pinned installer (${host.image})`, windowsOnly, (t) => {
+  const root = folder(t);
+  writeFileSync(join(root, "correct.mjs"), installMjs);
+  writeFileSync(join(root, "other.mjs"), `${INSTALLER_MARK}\n`);
+  const check = installPs1.split(/\r?\n/).find((line) => line.includes("Get-FileHash -LiteralPath `$installerCopy"))?.trim().replace(/,$/, "");
+  assert.ok(check && installerPin);
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    installerPin[0],
+    `$elevatedOutput = ${psLiteral(root)}`,
+    `$verify = [scriptblock]::Create((${check}) + "\`n" + 'Split-Path -Leaf $installerCopy')`,
+    "foreach ($file in @('correct.mjs', 'other.mjs')) { $installerCopy = Join-Path $elevatedOutput $file; & $verify }",
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "correct.mjs");
+  assert.match(readFileSync(join(root, "errors.txt"), "utf8"), /did not match its pinned SHA-256/);
+});
+}
 
 // Installed under Program Files, install.mjs runs as an administrator with
 // the desktop runtime, in the same elevated step, so Windows asks once. The
@@ -791,7 +845,10 @@ test("install.ps1 installs under Program Files as an administrator, running only
   assert.match(installPs1, /\$machineRuntimes = Join-Path \$machineFolder 'electron'/);
   assert.match(installer, /Join-Path \(\[Environment\]::GetFolderPath\('ProgramFiles'\)\) 'Wingman'\) \('\.installer-'/);
   assert.match(installer, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$Installer\) -Destination `\$installerCopy/);
-  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\)/);
+  assert.doesNotMatch(installer, /Get-FileHash -LiteralPath \$Installer\b/i);
+  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$installerSha256'\).*; return \}/);
+  const checked = installer.indexOf("Get-FileHash -LiteralPath `$installerCopy");
+  assert.ok(installer.indexOf("-Destination `$installerCopy") < checked && checked < installer.indexOf("$process = Start-Process"));
   assert.match(installer, /Start-Process -FilePath \$\(ConvertTo-Literal \$runtime\.Path\) -ArgumentList \('`"' \+ `\$installerCopy/);
   assert.doesNotMatch(installer, /elevatedStepsCopy|`\$copy\b/);
   // Every Orion install records the release it runs. Outside Program Files in
@@ -864,36 +921,55 @@ test("install.ps1's elevated steps write and unpack only in a new folder under P
 // install.sh with stand-ins for node and curl on PATH: nothing is downloaded
 // or installed, and the launcher it writes is what is checked.
 const unixOnly = { skip: !["linux", "darwin"].includes(process.platform) && "install.sh runs on macOS and Linux" };
+const unixInstaller = fileURLToPath(new URL("../site/public/install.sh", import.meta.url));
 
 // #816: Node.js 24 is the minimum. Node.js is never installed for you: the
 // script names the version needed and where to get it, and downloads nothing.
-test("install.sh stops on Node.js 22 and says which version is needed", unixOnly, (t) => {
-  const directory = folder(t);
-  const stubs = join(directory, "stubs");
-  mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 22.13.0; fi\nexit 0\n", { mode: 0o755 });
-  writeFileSync(join(stubs, "curl"), `#!/usr/bin/env bash\necho called > "${join(directory, "curl-called")}"\nexit 1\n`, { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
-    env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: join(directory, "edith"), EDITH_BIN_DIR: join(directory, "bin") } });
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /Orion needs Node\.js 24 or newer \(found 22\.13\.0\)\./);
-  assert.match(result.stdout + result.stderr, /https:\/\/nodejs\.org|brew install node/);
-  assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
-  assert.equal(existsSync(join(directory, "bin", "edith")), false);
-});
+for (const [label, version, code] of [
+  ["Node.js 22", "22.13.0", 0], ["an unavailable version", "unavailable", 0],
+  ["an incomplete version", "24", 0], ["a failed version check", "24.11.0", 1],
+]) {
+  test(`install.sh stops on ${label} and says which version is needed`, unixOnly, t => {
+    const directory = folder(t);
+    const stubs = join(directory, "stubs");
+    mkdirSync(stubs);
+    writeFileSync(join(stubs, "node"), '#!/usr/bin/env bash\necho "$STUB_VERSION"\nexit "$STUB_CODE"\n', { mode: 0o755 });
+    writeFileSync(join(stubs, "curl"), '#!/usr/bin/env bash\necho called > "$HOME/curl-called"\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
+      env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, STUB_VERSION: version, STUB_CODE: String(code),
+        ORION_INSTALL_DIR: join(directory, "app"), ORION_BIN_DIR: join(directory, "bin") } });
+    const message = result.stdout + result.stderr;
+    assert.equal(result.status, 1, message);
+    assert.match(message, /Orion needs Node\.js 24 or newer/);
+    if (version === "22.13.0") assert.match(message, /\(found 22\.13\.0\)/);
+    assert.match(message, /https:\/\/nodejs\.org|brew install node/);
+    assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
+    assert.equal(existsSync(join(directory, "bin", "orion")), false);
+  });
+}
 
 test("install.sh writes absolute paths into the edith command when given relative folders", unixOnly, (t) => {
   const directory = folder(t);
-  const stubs = join(directory, "stubs");
+  const stubs = join(directory, "node tools");
   mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 24.11.0; fi\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash
+if [[ $1 == -p ]]; then echo 24.11.0
+elif [[ $1 == */src/main.js ]]; then printf '%s\\0' "$@"
+fi
+`, { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
+  const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: "./edith", EDITH_BIN_DIR: "bin" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const launcher = readFileSync(join(directory, "bin", "edith"), "utf8");
-  assert.ok(launcher.includes(`exec ${join(stubs, "node")} ${join(directory, "edith", "src", "main.js")} "$@"`), launcher);
   assert.match(result.stdout, /Orion is installed\./);
+  // Start it elsewhere without the stub on PATH. Bash resolves a linked
+  // working folder (on macOS /var is /private/var) and quotes spaces.
+  const args = ["two words", "$HOME", ""];
+  const launched = spawnSync(join(directory, "bin", "edith"), args, {
+    cwd: stubs, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+  });
+  assert.equal(launched.status, 0, launched.stderr);
+  assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync.native(directory), "edith", "src", "main.js"), ...args, ""]);
 });
 
 for (const host of everyPowerShell()) {
@@ -923,6 +999,25 @@ test(`install.ps1 says in a few lines when the network refuses the download, and
 
 const recording = JSON.parse(readFileSync(new URL("../site/demo/recorded.json", import.meta.url), "utf8"));
 
+test("a shortened shell preview replaces only the known fixture command on long Windows paths", async () => {
+  const { toolLocation } = await import("../src/agent/tool-dispatch.js");
+  const home = "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\" + "demo-".repeat(20) + "alex";
+  const shown = "C:\\Users\\alex";
+  const check = event => assertRecordingPrivate(JSON.stringify(event), { home, user: "FixtureUser" });
+  for (const scenario of SCENARIOS.filter(item => ["cleanup", "invoices"].includes(item.id))) {
+    const command = scenario.rounds.find(round => round.tool?.name === "run_shell").tool.args.command;
+    const label = path => "run_shell\n" + toolLocation({ command: command.replaceAll("{HOME}", path) });
+    const event = { type: "activity", text: label(home), level: "detail" };
+    assert.throws(() => check(event), /local details/);
+    const displayed = displayActivity(event, scenario.rounds, home, shown, toolLocation);
+    assert.deepEqual(displayed, { ...event, text: label(shown) });
+    check(displayed);
+    for (const other of [{ ...event, type: "prompt" }, { ...event, text: event.text.replace("Item", "Other") }]) {
+      assert.throws(() => check(displayActivity(other, scenario.rounds, home, shown, toolLocation)), /local details/);
+    }
+  }
+});
+
 test("the demo rejects local paths in serialized JSON regardless of slash direction or case", () => {
   const local = { home: "D:\\Profiles\\Pat", user: "fixture-login", temp: "D:\\Build Temp", fixture: "E:\\runs\\demo-123" };
   const check = value => assertRecordingPrivate(JSON.stringify({ value }), local);
@@ -937,17 +1032,25 @@ test("the demo rejects local paths in serialized JSON regardless of slash direct
 });
 
 test("the demo recording covers every scenario and holds no local details", () => {
+  assertRecordingOutcomes(recording.scenarios);
   for (const scenario of SCENARIOS) {
     for (const branch of scenario.branches ?? [null]) {
       const recorded = recording.scenarios.find((item) => item.id === scenario.id && item.branch === branch);
       assert.ok(recorded, `${scenario.id} ${branch ?? ""} is recorded`);
       assert.equal(recorded.request, scenario.request, `${scenario.id} was recorded from the current request; run npm run site:record`);
-      assert.equal(recorded.events.at(-1).event.type === "finished" || recorded.events.some(({ event }) => event.type === "finished"), true);
     }
   }
   const text = JSON.stringify(recording);
   assert.doesNotMatch(text, /[A-Z]:\\\\Users\\\\(?!alex\\\\|alex")/i, "only the demo user's home appears");
   assert.doesNotMatch(text, /127\.0\.0\.1|AppData|\\\\Temp\\\\/);
+});
+
+test("the recorder refuses a blocked task even when the renderer finished the turn", () => {
+  const run = { id: "cleanup", events: [{ event: { type: "finished", outcome: "Blocked" } }] };
+  assert.doesNotThrow(() => assertRecordingOutcomes([{ ...run, branch: "deny" }]));
+  for (const scenario of [run, { ...run, branch: "approve" }, { ...run, events: [] }]) {
+    assert.throws(() => assertRecordingOutcomes([scenario]), /Unexpected result recording cleanup/);
+  }
 });
 
 // Replays every scenario through the backend into the renderer's own store.

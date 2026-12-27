@@ -60,23 +60,35 @@ function reader(connection, expected, send) {
   return { account, get };
 }
 
+// Graph may return fewer rows than requested. The picker can stop early,
+// but a watch must finish the thread before reporting that nobody replied.
+async function* messagePages(get, query) {
+  const seen = new Set();
+  let page = await get('/me/messages', query);
+  for (let count = 1; ; count++) {
+    if (!Array.isArray(page.items) || page.items.length > query.$top) throw new Error(incomplete);
+    yield page.items;
+    if (!page.next_link) return;
+    const next = URL.parse(page.next_link);
+    if (count >= 5 || next?.pathname.toLowerCase() !== '/v1.0/me/messages' || seen.has(next.href)) throw new Error(incomplete);
+    seen.add(next.href);
+    page = await get(page.next_link);
+  }
+}
+
 async function readThread(get, id) {
-  let page = await get('/me/messages', { $filter: 'conversationId eq ' + literal(id), $select: fields, $top: 100 });
   const messages = [];
-  for (let count = 0; count < 5; count++) {
-    if (!Array.isArray(page.items) || page.items.length > 100) throw new Error(incomplete);
-    for (const row of page.items) {
+  const query = { $filter: 'conversationId eq ' + literal(id), $select: fields, $top: 100 };
+  for await (const items of messagePages(get, query)) {
+    for (const row of items) {
       if (row?.conversationId !== id || !row.id || typeof row.id !== 'string' ||
           typeof row.isDraft !== 'boolean' || (!row.isDraft && (!row.parentFolderId ||
           !Number.isFinite(Date.parse(row.receivedDateTime)) || !(address(row.from) || address(row.sender))))) throw new Error(incomplete);
       if (!row.isDraft) messages.push(row);
     }
-    if (!page.next_link && messages.length) return messages;
-    if (!page.next_link || count === 4) break;
-    if (new URL(page.next_link).pathname.toLowerCase() !== '/v1.0/me/messages') throw new Error(incomplete);
-    page = await get(page.next_link);
   }
-  throw new Error(incomplete);
+  if (!messages.length) throw new Error(incomplete);
+  return messages;
 }
 
 // Only choices issued here may become watches. Neither a mailbox id, a
@@ -90,8 +102,12 @@ export function outlookPicker({ connection = sharedGraphConnection(), send = sen
     if (!status.signedIn || !status.persistent) return { needsSignIn: true, rows: [] };
     const { get, account } = reader(connection, null, send);
     const filter = subject.trim() ? { $filter: 'contains(subject,' + literal(subject.trim()) + ')' } : { $orderby: 'receivedDateTime desc' };
-    const { items } = await get('/me/messages', { ...filter, $select: 'id,conversationId,subject,from,receivedDateTime,isDraft', $top: 50 });
-    if (!Array.isArray(items) || items.length > 50) throw new Error(incomplete);
+    const query = { ...filter, $select: 'id,conversationId,subject,from,receivedDateTime,isDraft', $top: 50 };
+    const items = [];
+    for await (const page of messagePages(get, query)) {
+      items.push(...page.slice(0, query.$top - items.length));
+      if (items.length === query.$top) break;
+    }
     const seen = new Set();
     const rows = [];
     for (const message of items) {

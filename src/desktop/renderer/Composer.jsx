@@ -140,7 +140,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
   const input = inputRef;
   // Whether this box is still on screen, for a send that fails later.
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const marker = useRef(null);
   // The @ button previews an insertion. Leaving by shortcut may unmount
   // this field without a blur, so save the draft before that insertion.
@@ -313,11 +313,18 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       });
     },
   };
+  // Restore a failed send in the originating chat, keeping any newer text.
+  const restoreRejected = (error, value, attached = []) => {
+    onError(error);
+    if (!mounted.current) { onUnsent?.(value, attached); return; }
+    restoreIfEmpty(value);
+    if (attached.length) setAttachments(current => mergeAttachments(attached, current));
+  };
   // A side question leaves the task and any staged attachments as they are.
   const askAside = (value, question) => {
     if (!question) { onError(new Error(EMPTY_SIDE_QUESTION_MESSAGE)); return; }
     setText(''); setSelected(0);
-    onSide(question).catch(error => { onError(error); restoreIfEmpty(value); });
+    onSide(question).catch(error => restoreRejected(error, value));
   };
   const send = event => {
     event.preventDefault();
@@ -336,13 +343,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
     marker.current = null;
     setCursor(-1);
     const request = busy ? onUpdate(value) : onSubmit(value, attached.map(item => item.id), invited.length ? invited.map(member => member.id) : undefined);
-    request.catch(error => {
-      onError(error);
-      // What was typed since stays; an empty box gets the message back.
-      if (!mounted.current) { onUnsent?.(value, attached); return; }
-      restoreIfEmpty(value);
-      if (attached.length) setAttachments(current => mergeAttachments(attached, current));
-    });
+    request.catch(error => restoreRejected(error, value, attached));
   };
   // Up in an empty box shows the previous message sent in this chat, Down the
   // next; not while the box holds other text (recallStep), where the arrows
@@ -361,7 +362,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
   const keyDown = event => {
     if (event.nativeEvent.isComposing || dictating) return;
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && recall(event)) return;
-    if (suggestions.length && !event.shiftKey && ['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) {
+    if (suggestions.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) {
       event.preventDefault();
       if (event.key === 'Tab') choose(highlighted);
       else setSelected((highlighted + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length);
@@ -378,6 +379,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
     }
   };
   const aside = sideQuestion(text) !== null;
+  const showFollowUp = busy && !answering;
   const placeholder = dictating ? 'Listening… your words appear here as you speak' : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…` : busy ? 'Send a follow-up, or /btw to ask a side question'
     : done ? `Message ${recipient} to continue…` : `Message ${recipient}…`;
   const inputLabel = aside ? 'Ask a side question' : busy ? 'Follow up on the running task' : `Message ${recipient}`;
@@ -406,11 +408,11 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       <span id="mode-chip" className="mode-chip mode-auto" title="Orion asks before sensitive actions"><Icon name="shield" size={16} />Works on its own</span>
       <FolderChip folder={folder} locked={waiting || busy} />
-      <div className="composer-actions hstack">
+      <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}
         <DictationButton disabled={waiting} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
         <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={dictating || tooMany || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
-        <button id="update-task" className="send-button update-button" type="submit" hidden={!busy || answering} disabled={dictating || !text.trim()}
+        <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={dictating || !text.trim()}
           aria-label={aside ? 'Ask the side question' : 'Send follow-up'}
           title={aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>{aside ? 'Ask' : 'Follow up'}</button>
       </div>

@@ -2,7 +2,7 @@
 // record of one that is sent to the reflection model call.
 import { redactText, redactValue } from "./redact.js";
 import { isCompleted } from "../outcomes.js";
-import { rankMemories } from "../memory.js";
+import { memoryRevision, rankMemories, scopeLabel } from "../memory.js";
 
 // Bookkeeping tools are not work.
 const BOOKKEEPING = new Set(["update_plan", "task_notes", "use_skill"]);
@@ -100,10 +100,9 @@ const MAX_STEPS = 60;
 // Only a skill whose whole procedure was shown can be updated automatically.
 export const reflectedSkillText = (skill) => redactText(String(skill.content ?? "")).slice(0, 6_000);
 
-// The TASK RECORD the reflection reads. Everything is redacted and bounded.
-const scopeLabel = (memory) => [memory.project && `project=${memory.project}`, memory.application && `application=${memory.application}`].filter(Boolean).join(", ");
-
-export function buildDigest(info, { skills = [], usedSkillContents = [], memories = [] } = {}) {
+// The TASK RECORD the reflection reads. Keep revisions of just the entries
+// shown to it on the host, so a late review cannot replace a newer memory.
+export function buildDigest(info, { skills = [], usedSkillContents = [], memories = [], reviewedMemories } = {}) {
   const calls = workCalls(info.toolLog);
   const lines = [`USER GOAL: ${flat(info.userText, 1_500)}`, `OUTCOME: ${info.outcome}`];
   if (info.corrections?.length) lines.push(`USER CORRECTIONS: ${info.corrections.map((text) => flat(text, 400)).join(" | ")}`);
@@ -128,6 +127,7 @@ export function buildDigest(info, { skills = [], usedSkillContents = [], memorie
   // isn't invisible to the review just because of its file name.
   const relevant = memories.length > 120 ? rankMemories(info.userText, memories).map(entry => entry.memory) : [];
   for (const memory of [...new Set([...relevant, ...memories])].slice(0, 120)) {
+    reviewedMemories?.set(memory.name, memoryRevision(memory));
     const scope = scopeLabel(memory);
     lines.push(`- ${memory.name} (${memory.type})${scope ? ` [${scope}]` : ""}: ${flat(memory.description || "", 160)}`);
   }

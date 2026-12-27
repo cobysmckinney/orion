@@ -15,6 +15,7 @@ const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
+const { stageAttachmentFromBytes, unstageAttachment } = await import("../src/attachments.js");
 const { createModelDone, windowInFront } = await import("../src/desktop/chats/model-done.js");
 const { preferencesView, checkPreferenceChanges } = await import("../src/desktop/preferences.js");
 const { createStore, receiveEvents, undoShowsChat } = await import("../src/desktop/renderer/chat-store.js");
@@ -89,6 +90,24 @@ test("a chat Orion marked done moves only after it was seen and left, with Undo"
   manager.activate(second);
   assert.equal(summaryOf(manager, first).settled, false);
   await manager.quitAll({ timeoutMs: 2000 });
+});
+
+test("automatic Done leaves a draft attachment and a browser tab in the user's hands alone", async t => {
+  let clock = Date.now(), waiting = [];
+  const { manager, first } = await managerWith({ now: () => clock, browserWaiting: () => waiting });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  await manager.submit(first, "Please finish the report").done;
+  const { staged } = manager.get(first);
+  const file = stageAttachmentFromBytes(staged, "draft.txt", Buffer.from("new work"));
+  await newChat(manager);
+  assert.equal(summaryOf(manager, first).settled, false, "an attached file prevents Done by Orion");
+  clock += 8 * 24 * 60 * 60 * 1000;
+  assert.deepEqual(manager.autoDone(7), [], "the same applies to the idle rule");
+  unstageAttachment(staged, file.id);
+  waiting = [first];
+  assert.deepEqual(manager.autoDone(7), [], "both rules use the browser's waiting list");
+  waiting = [];
+  assert.deepEqual(manager.autoDone(7), [first]);
 });
 
 test("a reply finished while the chat was not shown waits until it is seen", async () => {

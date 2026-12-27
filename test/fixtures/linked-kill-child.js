@@ -1,9 +1,12 @@
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { useFixtureHome } from '../../scripts/fixture-environment.js';
+
 const [phase, root, recoveryId, mode] = process.argv.slice(2);
 const home = join(root, 'home'), workspace = join(root, 'workspace');
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-process.env.HOME = home; process.env.USERPROFILE = home; process.chdir(workspace);
+useFixtureHome(home);
+process.chdir(workspace);
 Object.assign(process.env, { API_URL: 'https://fixture.invalid/v1', API_KEY: 'fixture-only', MODEL: 'fixture', TOOL_MODE: mode });
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import('../../src/constants.js');
 const { createAgent } = await import('../../src/agent.js');

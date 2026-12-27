@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeTree, removeTreeSync } from "../src/core/remove-tree.js";
 import { isEntryPoint } from "../src/entry-point.js";
+import { useFixtureHome } from "./fixture-environment.js";
 
 const PARENT = "--orion-fixture-parent=";
 
@@ -49,10 +50,11 @@ export function useDesktopFixture(app, root, { home = root, env = process.env } 
     return path;
   };
   const temp = folder("tmp");
-  delete env.ORION_HOME;
-  delete env.WINGMAN_HOME;
+  useFixtureHome(home, env);
+  // Crash recovery uses the event log in this isolated profile.
+  env.ORION_LOG ||= "1";
   Object.assign(env, {
-    HOME: home, USERPROFILE: home, TEMP: temp, TMP: temp, TMPDIR: temp,
+    TEMP: temp, TMP: temp, TMPDIR: temp,
     ORION_BIN_DIR: folder("bin"), XDG_DATA_HOME: folder("share"),
     APPDATA: folder("AppData", "Roaming"), LOCALAPPDATA: folder("AppData", "Local"),
   });

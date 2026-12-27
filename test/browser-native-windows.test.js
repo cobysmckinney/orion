@@ -12,7 +12,8 @@ import { pageDialogScript, frameWindowScript, parseDialogRequest, DIALOG_PATH, P
 import { createPageDriver, MAX_HELD_DIALOGS } from "../src/desktop/browser-driver.js";
 import { browserViewOf } from "../src/desktop/renderer/browser-panel-view.js";
 import { refuseBluetoothChoice, refuseDevicePermissions } from "../src/browser/devices.js";
-import { temporaryFolder, removeTree } from "./helpers/fixture-home.js";
+import { withStoreLock } from "../src/store-file.js";
+import { temporaryFolder, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const TOKEN = "ab12cd34ef56ab12cd34ef56";
 const PICKERS = ["showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker"];
@@ -240,6 +241,28 @@ test("a page cannot pile up held dialogs: past the cap each is declined at once 
   assert.equal(driver.pendingDialog().message, "m0", "the oldest still waits for its answer");
 });
 
+test("a dialog holding a navigation is reported while the load still needs its answer", async () => {
+  const tab = standInTab();
+  const driver = createPageDriver(tab.webContents);
+  await driver.prepare();
+  const token = /"([a-f0-9]{24})"/.exec(tab.sent.find(command => command.method === "Page.addScriptToEvaluateOnNewDocument").params.source)[1];
+  const question = { type: "confirm", message: "Continue?" };
+  const request = { url: `https://shop.example${DIALOG_PATH}${token}?d=${encodeURIComponent(JSON.stringify(question))}` };
+  const load = Promise.withResolvers();
+  tab.webContents.loadURL = () => {
+    setImmediate(() => tab.emit("Fetch.requestPaused", { requestId: "during-load", request }));
+    return load.promise;
+  };
+  try {
+    const result = await driver.navigate("https://shop.example/", AbortSignal.timeout(1_500));
+    assert.deepEqual(result.dialog, question);
+    assert.match(result.note, /answer.*dialog/i);
+    assert.equal(tab.sent.some(command => command.method === "Fetch.fulfillRequest"), false);
+    const answered = await driver.run("dialog", { accept: false });
+    assert.deepEqual(answered.answered, { type: "confirm", accepted: false });
+  } finally { load.resolve(); driver.dispose(); }
+});
+
 test("each held dialog has an id of its own, so the same question asked twice is a new card (#997)", async () => {
   const tab = standInTab();
   const driver = createPageDriver(tab.webContents);
@@ -388,6 +411,94 @@ test("a link where a screenshot folder should be is never followed", { skip: pro
   createScreenshotStore({ directory }).prune({ pid: 1, alive: () => false });
   assert.deepEqual(readdirSync(target).sort(), ["keep.txt", "page-4343-1.png"]);
   assert.equal(readdirSync(directory).length, 2);
+});
+
+test("two windows taking over a crashed browser profile cannot both win", () => {
+  const profile = join(emptyFolder("profile-takeover"), "browser");
+  const record = profileOwnerPath(profile);
+  const first = { pid: 1001, startedAt: 11 }, second = { pid: 1002, startedAt: 12 };
+  writeFileSync(record, JSON.stringify({ pid: 999, startedAt: 10 }));
+  // A second window starts between checking the old owner and replacing it.
+  let other;
+  const won = claimProfile(profile, { ...first, alive() {
+    other = claimProfile(profile, { ...second, alive: () => false });
+    return false;
+  } });
+  assert.equal(won, true);
+  assert.equal(other, false);
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), first);
+});
+
+test("taking over a browser profile stops if an older release replaced the record", () => {
+  const profile = join(emptyFolder("profile-replaced"), "browser");
+  const record = profileOwnerPath(profile);
+  const replacement = { pid: 1006, startedAt: Date.now() };
+  writeFileSync(record, JSON.stringify({ pid: 1005, startedAt: 10 }));
+  assert.equal(claimProfile(profile, { alive() {
+    writeFileSync(record, JSON.stringify(replacement));
+    return false;
+  } }), false);
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), replacement);
+});
+
+test("a busy browser profile is left alone during creation, refresh and exit", () => {
+  const profile = join(emptyFolder("profile-busy"), "browser");
+  const record = profileOwnerPath(profile);
+  const owner = { pid: 1003, startedAt: Date.now() };
+  withStoreLock(record, () => {
+    writeFileSync(record, "");
+    assert.equal(claimProfile(profile, owner), false);
+    assert.equal(readFileSync(record, "utf8"), "");
+    writeFileSync(record, JSON.stringify(owner));
+    const previous = statSync(record).mtimeMs;
+    assert.equal(refreshProfileClaim(profile, { ...owner, now: previous + PROFILE_REFRESH_MS }), false);
+    releaseProfile(profile, owner);
+    assert.equal(statSync(record).mtimeMs, previous);
+  });
+  assert.equal(refreshProfileClaim(profile, owner), true);
+  releaseProfile(profile, owner);
+  assert.equal(existsSync(record), false);
+  removeTree(dirname(profile));
+  assert.equal(refreshProfileClaim(profile, owner), false);
+  releaseProfile(profile, owner);
+  assert.equal(existsSync(dirname(profile)), false, "cleanup must not restore a removed profile folder");
+});
+
+test("Windows reports a profile lock refusal without a holder as an access error", t => {
+  const profile = join(emptyFolder("profile-denied"), "browser");
+  const record = profileOwnerPath(profile);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === `${record}.lock`) throw Object.assign(new Error("Access denied"), { code: "EPERM" });
+      return write(file, ...args);
+    });
+    assert.throws(() => claimProfile(profile), { code: "EPERM" });
+    assert.equal(existsSync(record), false);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    restore();
+  }
+});
+
+test("a read error is not evidence that the browser profile is free", t => {
+  const profile = join(emptyFolder("profile-read"), "browser");
+  const record = profileOwnerPath(profile);
+  const owner = { pid: 1004, startedAt: Date.now() };
+  writeFileSync(record, JSON.stringify(owner));
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === record) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+      return read(file, ...args);
+    });
+    assert.throws(() => claimProfile(profile), { code: "EIO" });
+  } finally { restore(); }
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), owner);
 });
 
 test("one Orion process at a time holds the browser's profile", () => {

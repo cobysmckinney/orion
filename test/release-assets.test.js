@@ -37,6 +37,10 @@ test("the model release's tag and assets come from parakeet-model.json", () => {
   for (const asset of release.assets) assert.equal(asset.source, `${CONTENT_URL}models/${model.id}/${asset.name}`);
 });
 
+test("publishing fixed assets joins the release queue without replacing a waiting release", () => {
+  assert.match(workflow, /^concurrency:\n  group: release\n  cancel-in-progress: false\n  queue: max$/m);
+});
+
 test("the workflow names the same tags the pins give, and only its own script uploads", () => {
   for (const release of plannedReleases("both")) assert.ok(workflow.includes(release.tag), `${release.tag} is named in the workflow`);
   assert.match(workflow, /node scripts\/release-assets\.js --which "\$WHICH"/);

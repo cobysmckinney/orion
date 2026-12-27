@@ -44,7 +44,9 @@ export function parseStatusText(output) {
   for (const raw of String(output ?? '').split(/\r?\n/)) {
     const line = raw.trim();
     const signedIn = /Logged in to (\S+) (?:account|as) (\S+) \(([^)]*)\)/.exec(line);
-    const failed = /Failed to log in to (\S+) (?:account|using token) ?(\S*)(?: \(([^)]*)\))?/.exec(line);
+    // "using token from GH_TOKEN" names a source only, never a login.
+    if (/Failed to log in to \S+ using token/.test(line)) { current = null; continue; }
+    const failed = /Failed to log in to (\S+) account (\S+)(?: \(([^)]*)\))?/.exec(line);
     if (signedIn || failed) {
       const [, host, login, source] = signedIn || failed;
       current = { host, login, source, ok: Boolean(signedIn), active: false, scopes: '', protocol: '', problem: '' };
@@ -64,8 +66,11 @@ export async function readAccounts({ status = ghStatus, run = runGh } = {}) {
   const gh = status();
   if (!gh.installed) return { installed: false, accounts: [], problem: gh.problem };
   const json = await run(gh.path, ['auth', 'status', '--json', 'hosts']);
-  const fromJson = json.code === 0 ? parseStatusJson(json.stdout) : null;
-  if (fromJson) return { installed: true, accounts: fromJson, problem: '' };
+  // A failing account can make gh exit 1 while still listing the accounts.
+  const fromJson = parseStatusJson(json.stdout);
+  if (fromJson && (json.code === 0 || (json.code === 1 && fromJson.length))) {
+    return { installed: true, accounts: fromJson, problem: '' };
+  }
   const plain = await run(gh.path, ['auth', 'status']);
   const output = `${plain.stdout}\n${plain.stderr}`;
   const accounts = parseStatusText(output);
@@ -90,6 +95,7 @@ export function signInPrompt(output) {
 
 // The sign-in, switch and sign-out, plus a cached status for the page.
 export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = spawn, env = process.env } = {}) {
+  const lifetime = new AbortController();
   let snapshot = null;     // the last readAccounts() result
   let reading = null;      // its promise while gh runs
   let attempt = null;      // { child, code, url, cancelled } while a sign-in waits
@@ -97,11 +103,17 @@ export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = 
 
   let changing = null;
 
+  // On shutdown, stop pending reads and never start the older CLI fallback.
+  const runStatus = (file, args) => {
+    lifetime.signal.throwIfAborted();
+    return run(file, args, { signal: lifetime.signal, env });
+  };
+
   // A sign-in can finish while an older status check is still pending.
   // Only the latest request may publish its result.
   function refresh(force = false) {
     if (reading && !force) return reading;
-    const current = readAccounts({ status, run }).catch(problem => ({
+    const current = readAccounts({ status, run: runStatus }).catch(problem => ({
       installed: true, accounts: snapshot?.accounts ?? [], problem: text(problem?.message, 300) || 'GitHub CLI could not check your accounts.',
     })).then(result => {
       if (reading === current) { snapshot = result; reading = null; }
@@ -120,10 +132,14 @@ export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = 
   async function view() {
     if (changing) return changing;
     if (!attempt) await refresh();
-    return plain();
+    // A sign-in can start a fresh check, or a change can claim the check
+    // this caller just awaited. An idle answer stops the page polling.
+    while (!attempt && reading) await reading;
+    return changing ?? plain();
   }
 
   function signIn() {
+    lifetime.signal.throwIfAborted();
     if (changing) throw new Error('A GitHub account change is in progress.');
     if (attempt) throw new Error('A GitHub sign-in is already waiting to be finished.');
     const gh = status();
@@ -153,7 +169,11 @@ export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = 
       }
       refresh(true);
     };
-    child.on('error', problem => { error = `GitHub CLI could not be started: ${text(problem?.message, 300)}`; finish(-1); });
+    child.on('error', problem => {
+      if (attempt !== current) return;
+      if (!current.cancelled && !error) error = `GitHub CLI could not be started: ${text(problem?.message, 300)}`;
+      finish(-1);
+    });
     child.on('close', finish);
     return plain();
   }
@@ -165,6 +185,7 @@ export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = 
 
   // Do not start another status check when the pending child exits.
   function dispose() {
+    lifetime.abort();
     const current = attempt;
     if (!current) return;
     attempt = null;
@@ -177,11 +198,12 @@ export function createGitHubAccounts({ status = ghStatus, run = runGh, launch = 
     if (!gh.installed) throw new Error(gh.problem);
     error = '';
     const { accounts, problem } = await refresh();
+    lifetime.signal.throwIfAborted();
     if (problem) throw new Error(problem);
     const target = accounts.find(item => item.host === host && item.login === login);
     if (!target) throw new Error('That GitHub account is no longer listed. Check your accounts again.');
     if (/_TOKEN$/.test(target.source)) throw new Error('This GitHub account is set by an environment variable.');
-    const result = await run(gh.path, ['auth', action, '--hostname', host, '--user', login]);
+    const result = await run(gh.path, ['auth', action, '--hostname', host, '--user', login], { env });
     if (result.code !== 0) error = text(result.stderr || result.stdout, 400) ||
       (action === 'switch' ? 'GitHub CLI could not switch accounts.' : 'GitHub CLI could not sign out.');
     await refresh(true);

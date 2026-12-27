@@ -99,6 +99,7 @@ test("a superseded tool proposal cannot save a lasting Always allow rule", async
   answer.resolve("always");
   await running;
   assert.equal(existsSync(join(workspace, "withdrawn")), false);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
   assert.deepEqual(loadApprovalRules().rules, before);
 });
 
@@ -125,5 +126,6 @@ test("a follow-up while Always allow waits for the rules lock cancels the save",
   rmSync(lock);
   await running;
   assert.equal(existsSync(join(workspace, "waiting-for-lock")), false);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
   assert.deepEqual(loadApprovalRules().rules, before);
 });
