@@ -214,6 +214,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     : live && turn.outcome === 'Finished' ? 'done' : 'still';
   return <article className={`turn turn-${tone}`} aria-label={`${author} reply${active ? ', in progress' : ''}`} aria-busy={active || undefined}>
     <Author label={author} state={face}>
+      {turn.provider && <span className="turn-provider">via {turn.provider}</span>}
       {outcome && <span className={`outcome outcome-${tone}`}>{outcome.label}</span>}
       {summary && (listed ? <button type="button" className={summaryClass} aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <Disclosure open={open} />

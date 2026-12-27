@@ -9,7 +9,7 @@
 3. Pick a shape and color. Orion suggests a face that’s easy to tell apart from your other bots. Reusing a template also suggests a name with a free @handle, such as **Research 2**. Select the face to preview its expressions.
 4. Check **Local computer** if you want to share Orion's folder or browser. Choose **Create bot** to start messaging. A bot can work entirely on demand.
 
-**Briefing** includes a separate **Daily brief** task. Choose a local time (8 AM by default), or switch it off to ask for a brief on demand. It summarizes your connected sources and reports gaps. Change, pause or remove it later in **Tasks**.
+**Briefing** includes a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace, check the next local run (8 AM by default), or switch off the schedule to ask for a brief on demand. Change, pause or remove it later in **Tasks**.
 
 Try a suggestion under the message box to get started. For example, **Compare sources** helps you ask Research a question. Choose another suggestion to replace it. Orion keeps what you typed and waits for you to send the message.
 
@@ -77,9 +77,11 @@ On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` f
 
 ### Set up a daily brief
 
-Choose **Tasks → Set up a daily brief** on any bot, or start a new **Briefing** bot. Adjust the time and instructions. The template asks the bot to check current meetings and threads, including sent replies, before listing decisions, meeting preparation and promises that still need attention. Keep the suggested headings for an interactive list. Your existing saved tasks keep their instructions.
+Choose **Tasks → Set up a daily brief** on any bot, or create a **Briefing** bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
 
-Read the source and check time beside each item. **Could not check** lists gaps the bot found. For a suggested reply, **Draft in chat** reveals text you can copy or revise. If there is no suggested wording, it prepares a request in the message box for you to send to the bot. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
+The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Orion records whether it actually checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
+
+Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
 
 ### Watch for an Outlook reply
 
@@ -93,15 +95,15 @@ Checks need scheduling on and the computer awake. **Pause** keeps the history. O
 
 ### When tasks run
 
-The terminal and desktop app both run the scheduler. In **Settings → Behavior**, turn off **Run scheduled tasks** to pause all schedules. You can still message your bots. You can also set `SCHEDULER_ENABLED=0` in the configuration file.
+The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
 
 On Windows and macOS, installed copies of Orion start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Orion’s browser and show notifications. The icon’s menu lets you open Orion, pause scheduling or quit.
 
-Closing the window keeps Orion available in the tray when you have active or scheduled work. **Quit** asks before stopping active messages. It also stops any scheduled task in progress and marks it interrupted. Open Orion from the tray icon, a shortcut or a notification to pick up where you left off.
+On Windows and macOS, closing the window keeps Orion in the tray or menu bar when you have active or scheduled work and choose to keep working. **Quit** asks before interrupting a running chat or scheduled task. Open Orion from the tray icon, a shortcut or a notification to pick up where you left off.
 
 In **Settings → Updates**, you choose when to restart while the window is open. If the window is hidden and both chats and scheduled tasks have been idle for two minutes, a downloaded update can restart Orion automatically in the tray.
 
-On Linux, the background scheduler starts at sign-in through `~/.config/autostart/edith-scheduler.desktop`. Closing the desktop window also starts the scheduler. You can pause all schedules from **Settings → Behavior**.
+On Linux, the background scheduler starts at sign-in through `~/.config/autostart/edith-scheduler.desktop`. Closing the window lets an active scheduled run finish in its current process, even if it is the last run. The background scheduler takes over the next runs.
 
 `npm start scheduler` runs the same scheduler by hand (for a systemd user service, say); only one background scheduler runs at a time. A lock file prevents a second active runner. After a crash, a stale lock from a scheduler that exited uncleanly is reclaimed automatically unless a task process it started is still running; stop that process first, and check its uncertain effects. A claimed slot is not replayed on restart, and external writes have no exactly-once guarantee. A missed job may run at startup. An interrupted task is marked interrupted and never re-run automatically.
 

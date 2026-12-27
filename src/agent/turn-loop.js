@@ -269,6 +269,7 @@ export function installTurnLoop(ctx) {
       ...(turn.lastRoundOptions ?? {}),
       mode: turn.mode,
       tools: providerTools,
+      onProvider: (label) => { if (isCurrent(current) && !signal.aborted) sink.processingProvider?.(label); },
       onSilence: silent,
       onReasoning: (delta) => {
         if (accept("Thinking")) thinking.write(delta);

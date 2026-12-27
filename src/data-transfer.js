@@ -138,6 +138,7 @@ export const CATEGORIES = Object.freeze([
 export const NOT_MOVED = Object.freeze([
   "the Microsoft 365 sign-in (encrypted for this Windows account on this computer): sign in again in Settings, Accounts",
   "the GitHub CLI sign-in (connect your own account in Settings, Accounts)",
+  "connected app sign-ins and tokens (reconnect in Settings, Accounts)",
   "Orion's browser profile, with its sign-ins, cookies and site data: sign in to those sites again in the Browser panel",
   "remote host credentials (encrypted for this account): store them again with host_credential_set",
   "connections.json, the retired connector's tokens, which Orion never reads",

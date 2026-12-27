@@ -11,16 +11,77 @@ import { SCENARIOS } from "../site/demo/scenarios.js";
 
 const { PromptCard } = await import("../src/desktop/renderer/ApprovalCard.jsx");
 const { Composer } = await import("../src/desktop/renderer/Composer.jsx");
+const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
+const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
+const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 
 const NOOP = () => {};
 const cleanup = SCENARIOS.find((item) => item.id === "cleanup").request;
 // The recorded run that stops at a risky command, played up to its approval.
 const waiting = await play(cleanup);
 const prompt = waiting.store.chats[waiting.chatId].prompt;
+
+test("Needs review explains only available actions and shows expired groups without a dead report link", () => {
+  const page = (items, extra) => markup(ReviewPage, { handlers: {}, review: { data: { items }, ...extra } });
+  const empty = page([]);
+  assert.match(empty, /You’re caught up/);
+  assert.doesNotMatch(empty, /0 runs|Review in chat|Mark reviewed|latest 50|Scheduled runs|review-list/);
+  const live = page([], { waiting: [{ key: "a", owner: "main", bot: "Orion", since: Date.now(), reason: "Approval needed" }] });
+  assert.match(live, /Waiting now[^]*Open chat/);
+  assert.doesNotMatch(live, /caught up|Review in chat|Mark reviewed|latest 50/);
+  const item = { id: "main/task/run", owner: "main", bot: "Orion", task: "Digest", started: "2026-12-07T08:00:00.000Z", outcome: "Blocked" };
+  const saved = page([item]);
+  assert.match(saved, /Review in chat drafts a follow-up[^]*View report[^]*Mark reviewed/);
+  const expired = page([{ ...item, expired: true, count: 4 }]);
+  assert.match(expired, /4 runs[^]*4 earlier issues[^]*reports have expired[^]*Mark 4 reviewed/);
+  assert.match(expired, /latest 50 reports[^]*latest 25 issues/);
+  assert.doesNotMatch(expired, /Review in chat|View report|No written report/);
+});
+
+test("the live and finished reply names the processing provider as text", () => {
+  const chat = waiting.store.chats[waiting.chatId];
+  const entries = chat.entries.filter(entry => entry.turnId === chat.currentTurn);
+  const show = (fields) => markup(Turn, { entries, turn: { ...chat.turns[chat.currentTurn], ...fields }, phase: "Working" });
+  assert.match(show({ provider: "Primary" }), /class="turn-provider">via Primary</);
+  assert.match(show({ provider: "Backup <team>", finishedAt: Date.now() }), /class="turn-provider">via Backup &lt;team&gt;</);
+  assert.doesNotMatch(show({ provider: "" }), /turn-provider/);
+});
+
+test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
+  const listed = { reachable: true, auth: "ok", models: ["missing"], message: "Models listed" };
+  const show = (check) => markup(CheckResult, { check: { ...listed, ...check } });
+  assert.doesNotMatch(show({}), /form-ok|form-error/);
+  const missing = show({ kind: "model_not_found", model: "missing", message: "Unavailable" });
+  assert.match(missing, /form-error.*role="alert".*Unavailable.*Change model/);
+  assert.doesNotMatch(missing, /form-ok/);
+  assert.match(show({ kind: "authentication", auth: "rejected" }), /Edit key/);
+  assert.match(show({ reachable: false }), /Check service/);
+  assert.match(show({ generation: "pass", nativeTools: "fail", model: "m1", toolMode: "bridge" }), /form-ok/);
+});
+
+test("settings separate a named backup at quota from broad load balancing", () => {
+  const provider = (id, toolMode = "bridge") => ({ id, name: id.toUpperCase(), kind: "api", apiUrl: `https://${id}.invalid/v1`, toolMode, keyConfigured: true, models: ["m"] });
+  const providers = [provider("one"), provider("two"), provider("other", "native")];
+  const show = (enabled = false) => markup(ProvidersSettings, { view: { active: "one", model: "m", balance: { enabled, providers: [] }, providers } });
+  const settings = show();
+  const choices = settings.split('id="provider-fallback-one"')[1].split("</select>")[0];
+  assert.match(choices, /selected="">Only use this provider/);
+  assert.match(choices, /Use TWO/);
+  assert.doesNotMatch(choices, /Use ONE|Use OTHER/);
+  assert.match(settings, /Load balance across API providers/);
+  providers[0].quotaFallbackId = "two";
+  assert.match(show(), /value="two" selected="">Use TWO/);
+  providers[0].quotaFallbackReady = false;
+  assert.match(show(), /No backup available for m/);
+  providers.push({ ...provider("second"), name: "TWO" });
+  assert.match(show(), /Use TWO · https:\/\/two.invalid/);
+  assert.doesNotMatch(show(true), /id="provider-fallback-one"/);
+  assert.match(show(true), /overrides each API provider/);
+});
 
 test("the shared schedule controls keep mission timing, run reports and administrator limits distinct", () => {
   const bot = { id: "bot", name: "Scout", enabled: true, schedule: "every 10m", lastStatus: "running", workspace: "team", recentRuns: [] };
@@ -148,10 +209,10 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
   // Four controls under the box: attach (with its folder choice), the
-  // microphone (only once dictation is installed), the mode label, and the model picker; each has a name that does not rely on title.
+  // microphone (only once dictation is installed), the Rules button, and the model picker; each has a name that does not rely on title.
   assert.match(idle, /<div class="composer-tools">/);
   assert.match(idle, /<button id="attach" type="button" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-label="Attach files or work in a folder"/);
-  assert.match(idle, /<span id="mode-chip"[^>]*>.*Works on its own/);
+  assert.match(idle, /<button id="mode-chip" type="button"[^>]*>.*Review rules/);
   assert.doesNotMatch(idle, /Asks first|Plans first/);
   assert.doesNotMatch(idle, /folder-chip/, "no folder chip until a folder is chosen");
   const inFolder = markup(Composer, { ...base, busy: false, waiting: false, folder: { ready: true, onPick: NOOP, onClear: NOOP, directory: "C:\\Users\\Ana\\Reports" } });
@@ -187,7 +248,20 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   // A bot's chat names the bot; the same autonomous behavior applies.
   const bot = markup(Composer, { ...base, busy: false, waiting: false, mode: undefined, recipient: "Inbox bot" });
   assert.match(bot, /aria-label="Message Inbox bot"/);
-  assert.match(bot, /Works on its own/);
+  assert.match(bot, /Review rules/);
+});
+
+test("an unsent message stays separate from the active text, files and invitees", () => {
+  const failed = { id: 1, kind: "submit", text: "Check @Scout <sample>", attachments: [{ id: "f", name: "invoice.txt" }], invitees: ["scout"] };
+  const show = saved => markup(Composer, { chatId: "chat-a", commands: [], saved, failedSends: [failed] });
+  const newer = show({ text: "Another message" });
+  assert.match(newer, /Unsent message.*Check @Scout &lt;sample&gt;.*invoice.txt.*Invited bots: 1/);
+  assert.doesNotMatch(newer, /attachment-chip|class="invited-bots"/);
+  assert.match(newer, /<textarea[^>]+>Another message<\/textarea>/);
+  assert.match(newer, />Retry<.*disabled="">Restore<.*>Discard</);
+  assert.match(show({ attachments: [{ id: "g", name: "notes.txt" }] }), /disabled="">Restore</);
+  assert.match(show(), />Restore</);
+  assert.doesNotMatch(show(), /disabled="">Restore</);
 });
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
@@ -300,4 +374,31 @@ test("the terminals say the same next steps; error toasts stay, notices time out
   assert.match(RETRY_HINT, /\/continue/);
   assert.equal(toastTimesOut("error"), false);
   assert.equal(toastTimesOut("info"), true);
+});
+
+test("home prioritizes decisions and unsent work, and offers only starters the account can use", async () => {
+  const { Welcome, Greeting, everydayStarters } = await import("../src/desktop/renderer/Welcome.jsx");
+  const { welcomeWork, botPresence, orion } = await import("../src/desktop/renderer/bots-view.js");
+  const profiles = [orion, { id: "scout", name: "Scout" }];
+  const waiting = [{ chatId: "review", owner: "scout", bot: "Scout", reason: "Needs approval" }];
+  const rows = welcomeWork([{ id: "home" }, { id: "old", settled: true }, { id: "review", botId: "scout" },
+    { id: "draft" }, { id: "busy", title: "Compare prices", status: "working" }],
+  profiles, "home", waiting, id => ["draft", "review"].includes(id) ? { text: "Call supplier <later>" } : null);
+  assert.deepEqual(rows.map(row => row.chatId), ["review", "draft", "busy"]);
+  const main = markup(Welcome, { mainBot: orion, unfinished: rows, overview: { memories: 0, personalSkills: 0 } });
+  assert.match(main, /Needs approval[^]*Scout[^]*Draft[^]*Call supplier &lt;later&gt;[^]*Working[^]*Compare prices/);
+  assert.match(main, /Summarize a file[^]*Compare quotes[^]*Research a topic[^]*Plan a meeting[^]*Draft an email/);
+  assert.doesNotMatch(main, /Set up a recurring task|Tell Orion what to keep|Browse skills|my calendar|my mailbox/);
+  assert.doesNotMatch(markup(Greeting), /Good morning|Good afternoon|Working late|welcome-date/);
+  assert.equal(botPresence(orion, null).sub, "");
+  assert.equal(botPresence(orion, { outcome: "Finished", status: "idle" }).sub, "Finished");
+  const account = { permissions: ["Mail.Read", "Calendars.ReadWrite"] };
+  const starters = everydayStarters({ account, signedIn: true });
+  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Find emails needing a reply"]);
+  const google = { granted: ["calendar", "gmail"] };
+  assert.match(everydayStarters(null, google)[2].text, /Gmail and Google Calendar/);
+  assert.deepEqual(everydayStarters(null, { ...google, removing: true }), everydayStarters(null));
+  assert.equal(starters.filter(item => item.attach).length, 1);
+  assert.deepEqual(everydayStarters({ account, signedIn: false }), everydayStarters(null));
+  assert.deepEqual(everydayStarters({ account: { permissions: ["Mail.Send"] }, signedIn: true }), everydayStarters(null));
 });

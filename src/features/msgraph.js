@@ -45,6 +45,16 @@ const REQUEST_PARAMETERS = {
   version: param.string("Default v1.0.", { enum: GRAPH_VERSIONS }),
 };
 
+function readOnlyView(tool) {
+  const { path, query, headers, version } = REQUEST_PARAMETERS;
+  return definition("graph_request", "Read Microsoft 365 as the signed-in user. Use GET for mail and calendar lists. " +
+    "POST is limited to read-only queries and batches. A list returns items and an optional next_link. Report permission or sign-in gaps.", {
+    method: param.string("Default GET.", { enum: ["GET", "POST"] }), path, query, headers, version,
+    body: { type: "object", description: "JSON for a read-only query or batch." },
+  }, ["path"], { effect: args => args.body_file || args.attachment_file || args.body_text ? "mutating" : tool.effect(args),
+    inspectionKey: tool.inspectionKey });
+}
+
 const GUIDANCE = "Microsoft 365: when the user is signed in (graph_status), graph_request is their mail, calendar, contacts, To Do tasks and OneDrive; " +
   "prefer it to driving Outlook or a browser. If a call returns sign_in_required, call graph_sign_in (ask which cloud when unknown) and retry. " +
   "If it returns missing_permission, the request was not sent: tell the user what that permission allows, call graph_sign_in with the result's " +
@@ -221,6 +231,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       "to full_output_path; downloaded file content is saved to saved_path.",
       REQUEST_PARAMETERS, ["path"], {
         effect: (args) => classifyGraphRequest(args).effect === "read" ? "read-only" : "mutating",
+        readOnlyView,
         inspectionKey: args => graphInspectionKey(args, session.status().account),
         approvalDetail,
       }),

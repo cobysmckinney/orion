@@ -1,5 +1,6 @@
 // Pure view logic for the Bots page, kept out of JSX so it can be tested in Node.
 import { outcomeTone } from '../../outcomes.js';
+import { executionPhase } from '../../run-outcome.js';
 import { outcomeTagClass, toneTagClass, RUNNING_TAG, PAUSED_TAG } from './outcome-tags.js';
 import { filterByWords } from './search-view.js';
 import { diffCounts } from './learning-view.js';
@@ -9,6 +10,7 @@ import { chatStatusView, chatTitle } from './chat-store.js';
 import { ORION_BOT, botRosterHandles } from '../../bot-mentions.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
+import { isDailyBrief } from '../../daily-brief.js';
 
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
 export const runTone = outcome => outcomeTone(outcome);
@@ -16,17 +18,18 @@ export const runTone = outcome => outcomeTone(outcome);
 // The row tag for a bot ({ label, className, error? }), or null when idle and healthy.
 export function botStatus(bot) {
   if (!bot || typeof bot !== 'object') return null;
-  if (bot.runsDisabled) return { label: 'Paused by administrator', className: PAUSED_TAG };
-  if (bot.lastStatus === 'running') return { label: 'Running', className: RUNNING_TAG };
-  if (!bot.enabled) return { label: 'Paused', className: PAUSED_TAG };
-  if (bot.waitingForNetwork) return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
+  const phase = executionPhase(bot);
+  if (phase === 'disabled') return { label: 'Paused by administrator', className: PAUSED_TAG };
+  if (phase === 'running') return { label: 'Running', className: RUNNING_TAG };
+  if (phase === 'paused') return { label: 'Paused', className: PAUSED_TAG };
+  if (phase === 'waiting') return { label: NETWORK_WAIT_LABEL, className: RUNNING_TAG };
+  if (phase === 'queued') return { label: 'Queued', className: toneTagClass('good') };
   const tone = bot.lastStatus ? runTone(bot.lastStatus) : 'good';
   if (tone === 'bad') {
     const error = typeof bot.lastError === 'string' && bot.lastError.trim() ? bot.lastError.trim() : '';
     return { label: bot.lastStatus, className: outcomeTagClass(bot.lastStatus), ...(error ? { error } : {}) };
   }
   if (tone !== 'good') return { label: bot.lastStatus, className: outcomeTagClass(bot.lastStatus) };
-  if (bot.nextRunAt && !bot.schedule) return { label: 'Queued', className: toneTagClass('good') };
   return null;
 }
 
@@ -118,6 +121,7 @@ export function entryKindLabel(entry) {
 }
 
 export function entryLearningText(entry) {
+  if (isDailyBrief(entry?.item)) return 'read only';
   if (entry?.type === 'bot' || entry?.item?.botId) return 'learns from each run';
   return isHealthJob(entry?.item) ? '' : 'learns from each run: off';
 }
@@ -253,15 +257,38 @@ export function otherBotWork(list, bots, primary, savedDraft) {
   for (const chat of chatsWithoutBots(list, bots)) {
     if (chat.id === primary?.id) continue;
     const draft = savedDraft?.(chat.id);
-    const unsent = draft?.text?.trim() || (draft?.attachments?.length ? 'Attachment' : '');
+    const unsent = draft?.failedCount || draft?.text?.trim() || draft?.attachments?.length;
     if (chat.settled && !unsent) continue;
     const status = chatStatusView(chat);
     const rank = ['attention', 'error', 'working', 'done'].indexOf(status.tone);
     if (rank < 0 && !unsent && !chat.kept) continue;
-    items.push({ id: chat.id, title: chatTitle(chat), label: status.label || (unsent ? 'Draft' : 'Pinned'),
+    items.push({ id: chat.id, title: chatTitle(chat), label: status.label || (draft?.failedCount ? 'Unsent' : unsent ? 'Draft' : 'Pinned'),
       rank: rank < 0 ? 4 : rank, at: chat.lastActivity || chat.createdAt || 0 });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
+}
+
+// The empty main chat can put the user straight back at a question, a
+// draft or a task in progress. Never repeat the same chat for two reasons.
+export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
+  const work = new Map();
+  for (const row of waiting) {
+    if (row.chatId === selected || work.has(row.chatId)) continue;
+    work.set(row.chatId, { ...row, label: row.reason, detail: row.owner === MAIN_BOT ? row.title : row.bot });
+  }
+  const byName = new Map(profiles.map(profile => [profile.id, profile.qualifiedName ?? profile.name]));
+  const other = [];
+  for (const chat of list) {
+    if (chat.id === selected || work.has(chat.id)) continue;
+    const draft = savedDraft(chat.id);
+    const text = draft?.text?.trim().slice(0, 100) || (draft?.attachments?.length ? 'Attachment' : '');
+    const status = chatStatusView(chat);
+    if (!text && (chat.settled || !['working', 'error'].includes(status.tone))) continue;
+    const name = chat.botId && byName.get(chat.botId);
+    const detail = text ? [name, text].filter(Boolean).join(' · ') : name || chatTitle(chat);
+    other.push({ chatId: chat.id, label: text ? 'Draft' : status.label, detail, at: chat.lastActivity, rank: text ? 0 : 1 });
+  }
+  return [...work.values(), ...other.sort((a, b) => a.rank - b.rank || b.at - a.at)].slice(0, 3);
 }
 
 // There is one stop per bot, independent of how many chats are open.
@@ -295,11 +322,16 @@ export function botPresence(bot, chat, when, draft) {
   const main = bot.id === MAIN_BOT;
   const { tone, sub } = botSidebarView(bot, when, chat);
   const state = chat?.browserPaused && tone === 'working' ? 'waiting' : botExpression(tone, chat?.phase);
-  const fallback = main ? (chat?.sessionId || chat?.customTitle ? chatTitle(chat) : 'How can I help?') : bot.mission;
+  const fallback = main ? (chat?.sessionId || chat?.customTitle ? chatTitle(chat) : '') : bot.mission;
+  if (tone === 'idle' && draft?.failedCount) {
+    return { tone, state, sub: draft.failedCount === 1 ? 'Unsent message' : `${draft.failedCount} unsent messages`, draft: true };
+  }
   if (tone === 'idle' && (draft?.text?.trim() || draft?.attachments?.length)) {
     return { tone, state, sub: draft.text?.trim().slice(0, 100) || 'Attachment', draft: true };
   }
-  return { tone, state, sub: (!sub || sub === 'On demand') && fallback ? fallback : sub };
+  if (tone !== 'idle') return { tone, state, sub };
+  const outcome = chat?.outcome || (bot.lastRunAt && bot.lastStatus);
+  return { tone, state, sub: outcome || (sub && sub !== 'On demand' ? sub : fallback) };
 }
 
 // Name the status as well as the current step. The icon-only sidebar

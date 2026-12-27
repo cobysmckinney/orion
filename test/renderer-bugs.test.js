@@ -641,8 +641,7 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   let store = createStore();
   store = receiveEvent(store, { type: "chats:status", activeChatId: "chat-a", chats: [{ id: "chat-a", title: "A" }, { id: "chat-b", title: "B" }] }, 1);
   assert.ok(store.chats["chat-a"] && store.chats["chat-b"]);
-  // The message box of chat A went away (B is shown): the message waits for
-  // A's box, and fills it only if nothing was typed there since.
+  // Draft handbacks and late file staging still reach the right chat.
   const handedBack = unsentInput(store, "chat-a", "book the flight", 42);
   assert.ok(handedBack.draftRevision > store.draftRevision, "the roster and History can see the returned draft");
   assert.deepEqual(handedBack.chats["chat-a"].restoreInput, { text: "book the flight", nonce: 42, ifEmpty: true });
@@ -663,7 +662,8 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.equal(reported.chats["chat-b"].entries.length, 0);
 
   const composer = await rendererSource("Composer.jsx");
-  assert.match(composer, /if \(!mounted\.current\) \{ onUnsent\?\.\(value, attached\); return; \}\n\s+restoreIfEmpty\(value\);/);
+  assert.match(composer, /deliver\(item\)\.catch\(error => \{\s+onFailed\(item\);\s+onError\(error\);/);
+  assert.doesNotMatch(composer, /mergeAttachments\(attached, current\)/);
   assert.match(composer, /if \(draft\.ifEmpty\) \{ restoreIfEmpty\(draft\.text\)/);
   assert.match(composer, /base\.fallback \?\?= value/);
   assert.match(composer, /finishDictation\(base, text, words\)/);
@@ -768,7 +768,7 @@ test("Microsoft 365 sign-in options outlive a failed or cancelled attempt (#672a
   const form = componentBody(source, "SignInForm");
   assert.doesNotMatch(form, /useState\((?:''|true)\)/, "tenant and the toggle are not the form's own state");
   assert.match(form, /open=\{optionsOpen\}/, "More options reopens when an option was changed");
-  assert.match(componentBody(source, "MicrosoftSettings"), /useState\(SIGN_IN_DEFAULTS\)/);
+  assert.match(componentBody(source, "useMicrosoftApp"), /useState\(SIGN_IN_DEFAULTS\)/);
 });
 
 test("the scheduler reports its status without offering to switch sign-in (#672c)", async () => {

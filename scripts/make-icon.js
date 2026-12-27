@@ -1,4 +1,4 @@
-// Package the supplied Orion artwork for Windows, the app and the web.
+// Package the shared vector mark for Windows, the app and the web.
 // From the source checkout: node src/desktop/launch.js scripts/make-icon.js
 // The original stays in design/, outside the release archive.
 import { app, BrowserWindow } from 'electron';
@@ -10,46 +10,44 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const iconDir = join(root, 'src', 'desktop', 'icons');
 // Every size Windows asks a shortcut or taskbar button for, at 100-200% scaling.
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
-const original = readFileSync(join(root, 'design', 'orion.png')).toString('base64');
+const original = readFileSync(join(root, 'design', 'orion.svg')).toString('base64');
 
-// The app tile occupies this square inside the original black canvas.
-// Use the same rounded frame at every size, with a small desktop margin
-// from 48 px up. The renderer and site handle their own spacing.
+// Chromium rasterizes the same vector at each requested size. Supersample
+// small taskbar marks to preserve the eyes and the path of the orbit.
 async function drawAssets(source, sizes) {
   const image = new Image();
-  image.src = 'data:image/png;base64,' + source;
+  image.src = 'data:image/svg+xml;base64,' + source;
   await image.decode();
-  if (image.width !== 1241 || image.height !== 1268) throw new Error('Check the Orion tile bounds for this artwork.');
   const icons = sizes.map(([size, desktop]) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const g = canvas.getContext('2d');
     const inset = desktop && size >= 48 ? Math.round(size / 32) : 0;
     const edge = size - 2 * inset;
+    const large = document.createElement('canvas');
+    large.width = large.height = edge * (size < 128 ? 4 : 2);
+    large.getContext('2d').drawImage(image, 0, 0, large.width, large.height);
     g.imageSmoothingQuality = 'high';
-    g.roundRect(inset, inset, edge, edge, edge * .264);
-    g.clip();
-    g.drawImage(image, 85, 97, 1073, 1070, inset, inset, edge, edge);
+    g.drawImage(large, inset, inset, edge, edge);
     return canvas.toDataURL('image/png').split(',')[1];
   });
 
-  // Link previews use the original tile at its native aspect ratio.
   const card = document.createElement('canvas');
   card.width = 1200;
   card.height = 630;
   const g = card.getContext('2d');
-  g.fillStyle = '#000';
+  g.fillStyle = '#0c0b16';
   g.fillRect(0, 0, card.width, card.height);
   g.imageSmoothingQuality = 'high';
-  g.drawImage(image, 104, 98, 425, 434);
+  g.drawImage(image, 77, 126, 378, 378);
   g.fillStyle = '#f7f8ff';
   g.font = '600 156px "Segoe UI Variable Display", "Segoe UI", sans-serif';
   g.letterSpacing = '-6px';
-  g.fillText('Orion', 561, 334);
+  g.fillText('Orion', 504, 333);
   g.fillStyle = '#b3b9cf';
-  g.font = '400 45px "Segoe UI", sans-serif';
+  g.font = '400 40px "Segoe UI", sans-serif';
   g.letterSpacing = '-1px';
-  g.fillText('One bot or a whole team.', 569, 410);
+  g.fillText('Know what needs your attention.', 511, 412, 630);
   return [...icons, card.toDataURL('image/png').split(',')[1]];
 }
 

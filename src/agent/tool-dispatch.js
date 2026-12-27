@@ -202,6 +202,15 @@ export function installToolDispatch(ctx) {
   const hookContext = (extra) => ({ taskId: ctx.activeTaskEvidence?.taskId ?? null, ...extra });
   const isHeadless = () => ctx.isHeadless();
   const readOnly = (turn, tool) => isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args);
+  // The host's ceiling covers every frame before feature claims, approvals
+  // or Always allow rules. A refused proposal never opens a pending write.
+  function readOnlyRefusal(turn, tool) {
+    const refusal = ctx.dependencies?.admitTool?.(tool);
+    if (refusal) return refusal;
+    if (!ctx.dependencies?.readOnly || readOnly(turn, tool)) return null;
+    return { error: "Not executed. This run is read-only. Report the missing step without retrying it.",
+      denied: true, not_executed: true };
+  }
   function inspectionKey(turn, tool) {
     const definition = turn.toolset.definitions.find(item => item.function?.name === tool.name);
     try { return definition?.inspectionKey?.(ownToolArgs(tool.name, tool.args)); }
@@ -276,7 +285,7 @@ export function installToolDispatch(ctx) {
       approvalMode: () => ctx.currentMode() };
     // A frame's own policy (a subagent's access, budget, desktop claim) is
     // checked before anything else, so a refused call never asks the user.
-    const refused = turn.admit?.(tool);
+    const refused = readOnlyRefusal(turn, tool) ?? turn.admit?.(tool);
     if (refused) return refused;
     if (toolDisabled(tool.name, managed)) {
       recordDiagnostic("approval", { tool: tool.name, decision: "refused", source: "policy" });
@@ -527,7 +536,8 @@ export function installToolDispatch(ctx) {
     for (const { tool, index } of batch) {
       // Features may claim a call (a batch row for edit_file) or refuse it
       // before anything in this batch is dispatched or checkpointed.
-      const prepared = prepareFeatureCall(ctx.featureStates, tool, hookContext({ signal }));
+      const refused = readOnlyRefusal(turn, tool);
+      const prepared = refused ? { refused } : prepareFeatureCall(ctx.featureStates, tool, hookContext({ signal }));
       if (prepared.refused) featureRefusals.set(tool, prepared.refused);
       else featureClaims.set(tool, prepared.claims);
       if (!featureRefusals.has(tool) && !turn.verificationFollowUp && recordsEvidence(tool) && !readOnly(turn, tool)) {

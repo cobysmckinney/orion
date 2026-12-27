@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Orion · One bot or a whole team</title>
-  <meta name="description" content="Work with one main bot or create specialists for research, admin and recurring tasks. Switch between bots, see their progress and review their work in Orion.">
+  <title>Orion · Know what needs your attention.</title>
+  <meta name="description" content="Ask Orion to flag emails that need a reply, compare quotes or prepare a report. Schedule repeat checks and review the results in chat.">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent.ascii.computer/">
-  <meta property="og:title" content="Orion · One bot or a whole team">
-  <meta property="og:description" content="Give each bot a job, a working folder and a schedule. Pick up right where you left off.">
+  <meta property="og:title" content="Orion · Know what needs your attention.">
+  <meta property="og:description" content="Ask Orion to flag emails that need a reply, compare quotes or prepare a report. Schedule repeat checks and review the results in chat.">
   <meta property="og:image" content="https://agent.ascii.computer/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Orion’s silver orbit logo with the words One bot or a whole team">
+  <meta property="og:image:alt" content="Orion · Know what needs your attention.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="favicon.png" type="image/png" sizes="96x96">
   <link rel="stylesheet" href="styles.css">
@@ -38,11 +38,11 @@
 
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
-      <h1 id="hero-title">One bot or a whole team.</h1>
+      <h1 id="hero-title">Know what needs your attention.</h1>
       <div class="hero-row">
         <div>
-          <p class="claim">Start with Orion, your main bot. Give it a job or create specialists for research, invoices and daily briefings.</p>
-          <p class="lead">Each bot has its own messages and schedule. Switch bots while they work, then pick up where you left off. <a href="#demo">Try the demo</a></p>
+          <p class="claim">Ask Orion to flag emails that need a reply, compare quotes or prepare a report.</p>
+          <p class="lead">Schedule regular checks on your computer. See pending decisions in Needs review and follow up in chat. <a href="#demo">Try the demo</a></p>
         </div>
         <div class="install glow" data-install>
           <div class="install-bar">
@@ -65,23 +65,23 @@
 
     <section class="demo" id="demo" aria-labelledby="demo-title">
       <header class="chapter">
-        <h2 id="demo-title">Try Orion</h2>
-        <p>Choose a task to replay it in the real interface. Open a step to see what the bot did, or try approving and declining a request.</p>
+        <h2 id="demo-title">Interactive replay</h2>
+        <p>Choose a task to try the real Orion interface with sample data, scripted responses and simulated search results.</p>
       </header>
       <div class="window glow">
-        <div class="tasks" role="group" aria-label="Run a demo task">
-          <button type="button" data-scenario="research"><strong>Research</strong><span>Compare three CRM vendors</span></button>
-          <button type="button" data-scenario="invoices"><strong>Invoices</strong><span>Rename and total the invoices</span></button>
-          <button type="button" data-scenario="cleanup"><strong>Approvals</strong><span>Delete old build folders</span></button>
-          <button type="button" data-scenario="schedule"><strong>Scheduling</strong><span>A weekday inbox digest</span></button>
-          <button type="button" data-scenario="remember"><strong>Memory</strong><span>Remember a preference</span></button>
+        <div class="tasks" role="group" aria-label="Choose a task to replay">
+          <button type="button" data-scenario="research"><strong>Research</strong><span>Compare CRM quotes</span></button>
+          <button type="button" data-scenario="invoices"><strong>Invoices</strong><span>Rename and total</span></button>
+          <button type="button" data-scenario="cleanup"><strong>Approvals</strong><span>Delete old builds</span></button>
+          <button type="button" data-scenario="schedule"><strong>Scheduling</strong><span>Weekday digest</span></button>
+          <button type="button" data-scenario="remember"><strong>Memory</strong><span>Save a preference</span></button>
         </div>
         <div class="frame" data-frame>
-          <iframe src="demo/" title="Orion live demo" loading="lazy" data-demo></iframe>
-          <noscript><p class="noscript">The live demo needs JavaScript.</p></noscript>
+          <iframe src="demo/" title="Orion interactive replay" loading="lazy" data-demo></iframe>
+          <noscript><p class="noscript">The replay needs JavaScript.</p></noscript>
         </div>
       </div>
-      <p class="demo-note">Recorded with a local model and sample files. Nothing you type leaves this page.</p>
+      <p class="demo-note">Open a step to see what happened. Try allowing or declining a deletion in Approvals. The replay can’t access your accounts or change your files.</p>
     </section>
 
     <section class="flow" aria-labelledby="flow-title">
@@ -89,10 +89,10 @@
         <h2 id="flow-title">How a task runs</h2>
       </header>
       <ol class="steps">
-        <li><span class="num" aria-hidden="true">01</span><h3>Pick a bot</h3><p>Use Orion for anything, or give a specialist a name, a face and instructions.</p></li>
-        <li><span class="num" aria-hidden="true">02</span><h3>Give it a task</h3><p>Ask in your own words. Attach files, run a task now or set a schedule.</p></li>
-        <li><span class="num" aria-hidden="true">03</span><h3>Follow along</h3><p>Watch the steps or switch bots. A badge tells you when a bot needs you.</p></li>
-        <li><span class="num" aria-hidden="true">04</span><h3>Review the result</h3><p>Find the report with the bot that did the work. Ask a follow-up right there.</p></li>
+        <li><span class="num" aria-hidden="true">01</span><h3>Describe the task</h3><p>Ask Orion for a weekly summary or give a specialist bot its own instructions.</p></li>
+        <li><span class="num" aria-hidden="true">02</span><h3>Choose the sources</h3><p>Attach files or connect an account. Run the task now or set a schedule.</p></li>
+        <li><span class="num" aria-hidden="true">03</span><h3>Review decisions</h3><p>Open Needs review to find pending requests and problems with scheduled work.</p></li>
+        <li><span class="num" aria-hidden="true">04</span><h3>Follow up</h3><p>Read the report in the bot’s chat. Ask a question or schedule another check.</p></li>
       </ol>
     </section>
 
@@ -107,11 +107,11 @@
         </li>
         <li>
           <h3>Approvals</h3>
-          <p>Orion works on its own. For sensitive actions, it explains what will change and asks for your approval.</p>
+          <p>See what an action will change before you approve or decline it. Set rules for future requests.</p>
         </li>
         <li>
           <h3>Memory</h3>
-          <p>Each bot remembers your preferences. Ask it to recall a detail, or open Memory from its sidebar menu to edit or remove it.</p>
+          <p>Ask a bot to remember a preference. Open Memory from its menu to edit or remove it.</p>
         </li>
         <li>
           <h3>Schedules by bot</h3>
@@ -131,7 +131,7 @@
         </li>
         <li>
           <h3>Background work</h3>
-          <p>Keep working with another bot while a report runs. You can close the window and come back for the result.</p>
+          <p>Switch bots while a report runs. In Settings, choose what happens to active work when you close the window.</p>
         </li>
       </ul>
     </section>
@@ -139,7 +139,7 @@
     <section class="trust" id="trust" aria-labelledby="trust-title">
       <header class="chapter">
         <h2 id="trust-title">Security</h2>
-        <p>Orion stores your work on this computer. Your selected model provider receives the context needed to answer your request.</p>
+        <p>Orion stores chats on this computer. Your model provider can receive messages, file excerpts and tool results needed for a task.</p>
       </header>
       <div class="trust-row">
         <figure class="home">

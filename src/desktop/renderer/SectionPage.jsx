@@ -7,16 +7,17 @@ import { MemoryPage } from './MemoryPage.jsx';
 import { BotsPage } from './BotsPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
 import { ReviewPage, ChangesPage } from './ReviewPage.jsx';
+import { HistoryPage } from './HistoryPage.jsx';
 import { UsageSettings } from './UsageSettings.jsx';
-import { libraryOwnerProps } from './bots-view.js';
+import { libraryOwnerProps, orion } from './bots-view.js';
 import { HelpPage } from './HelpPage.jsx';
 import { escapeGoesBack } from './place-keys.js';
 import { SidebarOpener } from './Sidebar.jsx';
 
 // Remount a library on owner change so drafts and late replies cannot cross bots.
-function placeContent({ page, review, chatId, owner, refresh, requests, handlers, onError, directory, timetable, onBack, onLibraryChanged,
+function placeContent({ page, review, chatId, list, owner, refresh, requests, handlers, onError, directory, timetable, onBack, onLibraryChanged,
   providers, onProvidersChanged, update, onStartTour, unknownWindows }) {
-  if (['memory', 'skills'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
+  if (['memory', 'skills', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
   switch (page) {
     case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
@@ -24,6 +25,8 @@ function placeContent({ page, review, chatId, owner, refresh, requests, handlers
       onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
     case 'skills': return <SkillsPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} onError={onError} onCompose={handlers.composeForBot} />;
     case 'review': return <ReviewPage review={review} handlers={handlers} />;
+    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list}
+      handlers={handlers} onTasks={requests.showBots} refresh={refresh} />;
     case 'action-history': return <ChangesPage key={chatId} chatId={chatId} refresh={refresh} />;
     case 'usage': return <main className="page" aria-label="Usage"><UsageSettings refresh={refresh} /></main>;
     case 'help': return <HelpPage request={requests.helpRequest} />;
@@ -65,8 +68,10 @@ export function SectionPage(props) {
   const focus = props.page === 'bots' && props.requests.botFocus;
   const creating = focus?.target === 'new' || focus?.section === 'duplicate';
   const onBack = props.onBack;
-  const owner = props.directory.profiles.find(profile => profile.id === props.requests.botFocus?.target);
-  const library = ['skills', 'memory'].includes(props.page);
+  const selected = props.page === 'bot-history' && props.list.find(chat => chat.id === props.chatId);
+  const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
+  const owner = props.directory.profiles.find(profile => profile.id === target);
+  const library = ['skills', 'memory', 'bot-history'].includes(props.page);
   const title = creating ? 'New bot' : focus?.section === 'appearance' ? 'Bot appearance'
     : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
   const content = placeContent({ ...props, owner, onBack });

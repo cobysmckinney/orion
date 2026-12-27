@@ -18,9 +18,10 @@ import { installerSources, releaseFiles, INSTALLER_ENTRY as RELEASE_INSTALLER } 
 import { zipFiles } from "../scripts/zip.js";
 import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powershells.js";
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
+import { classifyCommand } from "../src/command-safety.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
-import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
+import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -999,6 +1000,35 @@ test(`install.ps1 says in a few lines when the network refuses the download, and
 
 const recording = JSON.parse(readFileSync(new URL("../site/demo/recorded.json", import.meta.url), "utf8"));
 
+test("the comparison prices EU hosting conditionally and only the explicit preference is saved", () => {
+  const research = SCENARIOS.find(item => item.id === "research");
+  const reply = research.rounds.at(-1).content;
+  assert.match(reply, /If EU hosting is required.*Contoso Relate.*\$45 per seat/);
+  assert.match(reply, /Otherwise.*Fabrikam Cloud.*\$38 per seat.*three-year/);
+  assert.match(reply, /Northwind CRM.*\$42.*\$6 extra \(\$48 total\)/);
+  const saves = SCENARIOS.flatMap(({ id, rounds }) => rounds.filter(round => round.tool?.name === "memory_save")
+    .map(({ tool }) => [id, tool.args.provenance]));
+  assert.deepEqual(saves, [["remember", "user-explicit"]]);
+  const run = { id: "research", events: [{ event: { type: "finished", outcome: "Finished" } }], effects: { memories: [{}] } };
+  assert.throws(() => assertRecordingOutcomes([run]), /must not save a preference/);
+});
+
+test("the cleanup fixture keeps the recursive deletion warning and refuses unexpected approvals", () => {
+  const home = "C:\\Users\\alex";
+  const builds = home + "\\builds";
+  const args = SCENARIOS.find(item => item.id === "cleanup").rounds[0].tool.args;
+  const cwd = args.cwd.replaceAll("{HOME}", home);
+  assert.equal(cwd, builds);
+  const risk = classifyCommand(args.command.replaceAll("{HOME}", home), { shell: "powershell", cwd, workspace: home });
+  const effect = { kind: "delete", where: builds, count: 3, undoable: "no" };
+  const prompt = { kind: "confirm", tool: "run_shell", effect, risk };
+  assert.doesNotThrow(() => assertCleanupPrompt(prompt, builds));
+  for (const unexpected of [
+    { effect: { ...effect, count: 4 } }, { effect: { ...effect, where: home } }, { effect: { ...effect, undoable: "yes" } },
+    { risk: { findings: [] } }, { risk: { findings: [...risk.findings, { label: "Unexpected warning" }] } },
+  ]) assert.throws(() => assertCleanupPrompt({ ...prompt, ...unexpected }, builds), /three sample builds/);
+});
+
 test("a shortened shell preview replaces only the known fixture command on long Windows paths", async () => {
   const { toolLocation } = await import("../src/agent/tool-dispatch.js");
   const home = "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\" + "demo-".repeat(20) + "alex";
@@ -1038,6 +1068,16 @@ test("the demo recording covers every scenario and holds no local details", () =
       const recorded = recording.scenarios.find((item) => item.id === scenario.id && item.branch === branch);
       assert.ok(recorded, `${scenario.id} ${branch ?? ""} is recorded`);
       assert.equal(recorded.request, scenario.request, `${scenario.id} was recorded from the current request; run npm run site:record`);
+      if (scenario.id === "research") {
+        const details = recorded.events.filter(({ event }) => event.type === "step-finish").map(({ event }) => event.detail).join("\n");
+        assert.match(details, /Northwind CRM,42,10,12,.*\$6/, "the sample quote includes the EU surcharge");
+        assert.doesNotMatch(details, /memory_(created|updated)/);
+      }
+      if (scenario.id === "cleanup") {
+        const prompts = recorded.events.filter(({ event }) => event.type === "prompt");
+        assert.equal(prompts.length, 1);
+        assertCleanupPrompt(prompts[0].event, "C:\\Users\\alex\\builds");
+      }
     }
   }
   const text = JSON.stringify(recording);
@@ -1054,9 +1094,9 @@ test("the recorder refuses a blocked task even when the renderer finished the tu
 });
 
 // Replays every scenario through the backend into the renderer's own store.
-async function play(text, answer) {
+async function play(text, answer, now = Date.now) {
   const timers = new Set();
-  const backend = createDemoBackend(recording, { schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
+  const backend = createDemoBackend(recording, { now, schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
   const api = backend.api;
   let store = createStore();
   api.chats.onEvent((event) => { store = receiveEvents(store, [event]); });
@@ -1101,10 +1141,36 @@ test("every demo scenario replays into the renderer's store and finishes", async
     assert.equal(Boolean(turn.hasActions), history.actions.length > 0, "the replay shows receipts when available");
     assert.deepEqual(history.files, [], "a recording cannot offer a real Undo");
     assert.equal(chat.entries.find((entry) => entry.role === "YOU").text, scenario.request);
-    assert.ok(chat.entries.some((entry) => isReplyRole(entry.role) && entry.text.length > 20), `${scenario.id} answered`);
+    assert.equal(chat.entries.findLast(entry => isReplyRole(entry.role))?.text, scenario.rounds.at(-1).content,
+      `${scenario.id} needs the current scripted answer; run npm run site:record`);
     assert.ok(chat.entries.filter((entry) => entry.role === "STEP").every((step) => step.status === "done"), `${scenario.id} steps done`);
     assert.equal(store.list[0].status, "idle");
   }
+});
+
+test("the demo uses local calendar times for Tasks and the expanded scheduling step", async () => {
+  // Friday afternoon before the US switches to daylight saving time.
+  const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
+  const original = JSON.stringify(recording);
+  const scenario = SCENARIOS.find(item => item.id === "schedule");
+  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks/);
+  const now = Date.parse(local(6, 17, 14));
+  const { api, chat } = await play(scenario.request, null, () => now);
+  const { jobs } = await api.schedule();
+  const job = schedule => jobs.find(item => item.schedule === schedule);
+  assert.equal(job("0 8 * * 1-5").lastRunAt, local(6, 8));
+  assert.equal(job("0 8 * * 1-5").nextRunAt, local(9, 8));
+  assert.equal(job("0 16 * * 5").lastRunAt, local(6, 16));
+  assert.equal(job("0 16 * * 5").nextRunAt, local(13, 16));
+  const interval = recording.data.schedule.jobs.find(item => item.schedule === "every 1d");
+  assert.deepEqual(job("every 1d"), shiftDates(interval, now - Date.parse(recording.recordedAt)));
+  const digest = job("30 7 * * 1-5");
+  assert.equal(digest.lastRunAt, null);
+  assert.equal(digest.nextRunAt, local(9, 7, 30));
+  const { events } = await api.chats.snapshot(chat.id);
+  const step = events.find(event => event.type === "step-finish" && event.detail?.includes("task_scheduled"));
+  assert.equal(JSON.parse(step.detail).next_run_at, digest.nextRunAt);
+  assert.equal(JSON.stringify(recording), original, "the recording remains reusable");
 });
 
 test("a demo approval follows the user's choice", async () => {
@@ -1161,6 +1227,9 @@ test("the demo answers requests it has no recording for, and refuses what it can
   assert.match(chat.entries.findLast((entry) => entry.role === "ORION").text, /replays a few recorded tasks/);
   await assert.rejects(api.saveMemory({ name: "x" }), /demo/);
   await assert.rejects(api.learning.undo("x"), /demo/);
+  assert.deepEqual(await api.searchHistory(chat.id, "budget", "all", 0), { items: [], next: null });
+  await assert.rejects(api.historyDetail("x"), /demo/);
+  await assert.rejects(api.revealHistoryFile("x"), /demo/);
   assert.equal(matchScenario("please remember my seat preference")?.id, "remember");
   assert.equal(matchScenario("hello"), null);
   assert.equal(titleFor("a".repeat(80)).length, 60);
@@ -1203,11 +1272,15 @@ test("the landing page describes Orion bots, scopes, commands and supported plat
   }
   assert.doesNotMatch(page + script, /wingman/i);
   assert.match(page, /<title>Orion /);
+  assert.match(page, /<h1[^>]*>Know what needs your attention\.<\/h1>/);
+  assert.match(page.split("<iframe")[0], /Interactive replay[\s\S]*real Orion interface with sample data, scripted responses and simulated search results/);
+  assert.match(page, /can’t access your accounts or change your files/);
   assert.match(page, /Schedules by bot/);
   assert.match(page, /All bots run under your computer account/);
   assert.doesNotMatch(page, /Ask, Auto or Plan/);
   assert.doesNotMatch(page, /Asks first|Plans first/);
-  assert.match(page, /Orion works on its own/);
+  assert.match(page, /approve or decline it\. Set rules for future requests/);
+  assert.match(page, /Needs review/);
   assert.match(page, /Node\.js 24 or newer/);
   assert.match(page, /<code>orion<\/code> command/);
 });

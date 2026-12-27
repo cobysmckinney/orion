@@ -27,10 +27,14 @@ function handlers(chats = {}) {
   return { call: (name, ...args) => registered.get(name)(...args), registered };
 }
 
-test("the renderer cannot enumerate or search stored conversations or change them by session id", () => {
+test("the renderer can search and read through a bot's chat but cannot list or edit arbitrary sessions", () => {
   assert.deepEqual([...handlers().registered.keys()], [
+    "history:search", "history:detail", "history:reveal",
     "chats:changes", "chats:undo-change", "chats:clear-changes", "chats:keep", "sessions:storage",
   ]);
+  const { call } = handlers({ activeChatId: "current", get: () => ({ botId: null }) });
+  assert.throws(() => call("history:search", "other", "", "all", 0), /Open this bot/);
+  assert.throws(() => call("history:detail", "other", "old", 0), /Open this bot/);
 });
 
 test("a bot can recall a word from inside a saved conversation with a redacted excerpt", () => {

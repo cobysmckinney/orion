@@ -3,7 +3,6 @@
 export async function populate() {
   const { orion: api, a11yDemo: demo } = window;
   demo.enableDictation();
-  demo.windows = true;
   const view = await api.bots.view();
   const schedule = await api.schedule();
   const hours = n => new Date(Date.now() + n * 3_600_000).toISOString();
@@ -13,11 +12,16 @@ export async function populate() {
     while (time <= Date.now() || day !== undefined && day !== time.getDay()) time.setDate(time.getDate() + 1);
     return time.toISOString();
   };
+  const daysBefore = (at, days) => {
+    const time = new Date(at);
+    time.setDate(time.getDate() - days);
+    return time.toISOString();
+  };
   const roles = [
     ['Research', 'Compare suppliers, prices and delivery dates.'],
     ['Inbox', 'Review new mail and draft replies.'],
     ['Writing', 'Turn notes into clear emails and reports.'],
-    ['Briefing', 'Summarize the day’s priorities every morning.'],
+    ['Daily brief', 'Summarize the day’s priorities every morning.'],
     ['Travel', 'Plan trips and compare itineraries.'],
   ];
   const bots = roles.map(([name, mission], i) => ({
@@ -33,7 +37,7 @@ export async function populate() {
   let nextId = 10101010;
   const task = (owner, name, when, at) => ({
     id: String(nextId++), botId: owner.id, name, schedule: when, nextRunAt: at,
-    enabled: !!at, workspace: owner.workspace, approvalMode: 'ask', lastRunAt: hours(-24), lastStatus: 'Finished',
+    enabled: !!at, workspace: owner.workspace, approvalMode: 'auto', lastRunAt: at ? daysBefore(at, 1) : hours(-24), lastStatus: 'Finished',
     prompt: owner.mission, recentRuns: [], newResults: 0, runs: 5,
   });
   const jobs = [
@@ -43,16 +47,20 @@ export async function populate() {
     task(briefing, 'Prepare my daily brief', '0 7 * * *', next(7)),
   ];
   research.recentRuns = [
-    [0, -6, 'Finished', 'Three suppliers checked. The lowest price is still within budget.'],
-    [1, -25, 'Finished', 'Two suppliers now offer a shorter lead time.'],
-    [0, -49, 'Needs attention', 'One supplier page required a fresh sign-in.'],
-  ].map(([i, time, outcome, report]) => ({ taskName: jobs[i].name, taskId: jobs[i].id, started: hours(time), outcome, report }));
-  for (const job of jobs) job.recentRuns = research.recentRuns.filter(run => run.taskId === job.id);
+    [0, 1, 'Finished', 'Three suppliers checked. The lowest price is still within budget.'],
+    [1, 7, 'Finished', 'Two suppliers now offer a shorter lead time.'],
+    [0, 2, 'Needs attention', 'One supplier page required a fresh sign-in.'],
+  ].map(([i, days, outcome, report]) => ({
+    taskName: jobs[i].name, taskId: jobs[i].id, started: daysBefore(jobs[i].nextRunAt, days), outcome, report,
+  })).sort((a, b) => b.started.localeCompare(a.started));
+  for (const job of jobs) {
+    job.recentRuns = research.recentRuns.filter(run => run.taskId === job.id);
+    if (job.recentRuns.length) job.lastRunAt = job.recentRuns[0].started;
+  }
   api.bots.view = async () => ({ ...view, bots });
   api.schedule = async () => ({ ...schedule, jobs });
-  api.autostart.status = async () => ({ supported: true, enabled: false, tray: 'the notification area' });
-  await api.chats.setMode((await api.chats.list()).activeChatId, 'ask');
   demo.deliver({ type: 'schedule-changed' });
+  return research.id;
 }
 
 export async function postBoard() {
@@ -103,5 +111,5 @@ export async function browserExamples(showTabs) {
       handoff: { reason: 'Sign in to check the updated rates. I’ll continue when you’re ready.', since: Date.now() - 20_000, waiting: true } },
     { id: 't2', url: 'https://atlas.example.org', title: 'Atlas Library' },
   ] : [];
-  deliver({ type: 'browser-state', view: { chatId, tabs, activeTabId: 't2', downloads: [], ownBrowser: true } });
+  deliver({ type: 'browser-state', view: { chatId, tabs, activeTabId: showTabs ? 't2' : null, downloads: [], ownBrowser: true, maxAgentTabs: 8 } });
 }

@@ -382,7 +382,8 @@ test("removing a rule from a list that is out of date is refused, not applied to
 test("the Permissions page no longer claims that the first matching rule wins for every rule", () => {
   const page = readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /The first matching rule wins/);
-  assert.match(page, /Block rules stop a call wherever they are in the list/);
+  assert.match(page, /Block rules always win\. Otherwise, the first matching rule applies\./);
+  assert.match(page, /How rules work/);
   assert.match(page, /movePermission/);
 });
 

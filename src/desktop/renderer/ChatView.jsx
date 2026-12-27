@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
 import { BotAvatar, BotOwner, SpeakingBot } from './BotAvatar.jsx';
-import { botPresence, taskCountText, orion } from './bots-view.js';
+import { botPresence, orion } from './bots-view.js';
 import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
@@ -167,23 +167,23 @@ function ContinuingChip({ continuation, onNewTask, onResume }) {
 }
 
 // Which providers this chat's requests use (balancing, a provider off after
-// a usage limit), refreshed when its model or the provider list changes.
-function useRouting(chatId, selection, providers) {
+// a usage limit), refreshed after a run and on provider or model changes.
+function useRouting(chatId, selection, providers, busy) {
   const [routing, setRouting] = useState(null);
   const key = selection ? `${selection.providerId}|${selection.model}` : '';
   useEffect(() => {
-    if (!chatId) return undefined;
+    if (!chatId || busy) return undefined;
     let live = true;
     window.orion.chats.routing(chatId).then(value => { if (live) setRouting(value); }, () => { if (live) setRouting(null); });
     return () => { live = false; };
-  }, [chatId, key, providers]);
+  }, [chatId, key, providers, busy]);
   return routing;
 }
 
 // The model picker in the message box (board M4): hidden only while the one
 // provider's full model list has one model (model-picker-view.js).
 function ComposerModel({ summary, providers, busy, unknownWindow, onUse, onManage, onSetWindow, onError }) {
-  const routing = useRouting(summary?.id, summary?.selection, providers);
+  const routing = useRouting(summary?.id, summary?.selection, providers, busy);
   if (!showsModelPicker(providers)) return null;
   return <ModelPicker view={providers} selection={summary?.selection} routing={routing} busy={busy} unknownWindow={unknownWindow}
     onUse={(providerId, model) => onUse(providerId, model, summary?.id)} onError={onError} onManage={onManage} onSetWindow={onSetWindow} />;
@@ -248,8 +248,8 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
   onKeep, onSettle, onRename, onDelete, onToggleActivity, onToggleBrowser, onToggleArtifacts, onOpenUsage, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
-  const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus || taskCountText(bot, 'Ready')
-    : (summary?.sessionId || summary?.customTitle) && title !== profile.name ? title : 'Main bot';
+  const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus
+    : (summary?.sessionId || summary?.customTitle) && title !== profile.name ? title : '';
   const settled = summary?.settled === true;
   const { showUsage } = usePreferences();
   const [renaming, setRenaming] = useState(false);
@@ -279,9 +279,10 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
     </div>
     <div className="chat-tools hstack">
       {!bot && !settled && canSettle(summary) && <Button id="settle-chat" small className="settle-button inline-row" icon="check" onClick={() => onSettle(true)}
-        title="Finish this task and save the conversation">Done</Button>}
-      <button type="button" className="header-button header-new-bot" aria-label="New bot" title="New bot" onClick={actions.newBot}>
-        <Icon name="plus" size={16} /><span>New bot</span></button>
+        title="Finish this task and save the conversation">Mark done</Button>}
+      <button id="history-toggle" type="button" className="header-button" onClick={() => actions.navigate('bot-history')}
+        aria-label={`History for ${profile.name}`} title={withShortcut('Search this bot’s history', 'find-history', { mac: IS_MAC })}>
+        <Icon name="history" size={18} /><span>History</span></button>
       <button id="browser-toggle" type="button" className="header-button" onClick={onToggleBrowser} aria-pressed={browserOpen === true}
         aria-label="Browser" title={withShortcut("Watch the bot work on a site or sign in yourself", 'toggle-browser', { mac: IS_MAC })}>
         <Icon name="globe" size={19} /></button>
@@ -299,7 +300,7 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
 export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll,
-  composeRequest, attachRequest }) {
+  composeRequest, attachRequest, unfinished, onResumeWork }) {
   const actions = useChatActions();
   const conversation = useRef(null);
   const input = useRef(null);
@@ -484,6 +485,9 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
       <div className="composer-dock">
         <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+          failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
+          onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
+          onRules={() => actions.navigate('settings', 'permissions')}
           onUnsent={(text, attached) => actions.restoreUnsent(chat.id, text, attached)}
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={text => actions.updateTask(chat.id, text)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
@@ -495,7 +499,8 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
             onManage={() => actions.navigate('settings', 'models')} onSetWindow={() => actions.navigate('settings', 'models')} />} />
       </div>
     </footer>
-    {empty && <Welcome bot={bot} mainBot={mainBot} onTasks={id => actions.manageBot(id, 'tasks')} overview={overview} tourOffer={setupRequired ? null : tourOffer} onStart={start}
+    {empty && <Welcome bot={bot} mainBot={mainBot} onTasks={id => actions.manageBot(id, 'tasks')} overview={overview} unfinished={unfinished} onResumeWork={onResumeWork}
+      tourOffer={setupRequired ? null : tourOffer} onStart={start}
       onNavigate={actions.navigate} onAttach={() => actions.attach(chat.id)} onOpenRun={actions.openRun} />}
     </div>
   </main>;

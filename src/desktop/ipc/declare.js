@@ -16,6 +16,7 @@ export const v = Object.freeze({
   bounds: () => ['bounds'],
   bookmarkFields: () => ['bookmarkFields'],
   signIn: () => ['signIn'],
+  appScopes: () => ['appScopes'],
   credential: () => ['credential'],
   errorReport: () => ['errorReport'],
   samples: () => ['samples'],

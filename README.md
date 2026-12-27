@@ -2,7 +2,7 @@
 
 Message Orion for everyday work or create a specialist for a recurring activity. Each bot has its own instructions, personal skills, memory and optional scheduled tasks. Right-click the bot in the sidebar to manage it. New specialists start with a separate working folder and browser profile. Choose **Computer** to change either one.
 
-Orion can research a question in its own browser, work with Microsoft 365, edit files, create documents, run shell commands and learn reusable skills. Connect a cloud or local model, or use a Codex or Claude Code sign-in. The desktop runs from source in Electron. On Windows it uses the Node.js inside the approved runtime. On macOS and Linux it uses Node.js.
+Orion can check your inbox and calendar, research a question in its own browser, edit files, create documents, run shell commands and learn reusable skills. In **Settings → Accounts**, [connect apps](docs/connected-apps.md) such as Google Workspace, Microsoft 365, Slack and Notion. Choose a cloud or local model, or use a Codex or Claude Code sign-in. The desktop runs from source in Electron. On Windows it uses the Node.js inside the approved runtime. On macOS and Linux it uses Node.js.
 
 ## Install
 
@@ -54,6 +54,7 @@ Orion saves a debug pack to `~/.orion/debug` whenever something fails. Packs hol
 - [Skills and subagents](docs/skills-and-subagents.md) covers bot-specific workflows, learning from documents and delegation.
 - [Web, memory and plans](docs/web-and-memory.md): web search and pages, memory, plans and notes
 - [How Orion recalls related memories](docs/memory-recall.md) and the designs considered
+- [Connected apps](docs/connected-apps.md) covers sign-in, permissions, scheduled access and disconnecting.
 - [Microsoft 365](docs/microsoft-365.md): mail, calendar, contacts, To Do and OneDrive through Microsoft Graph
 - [Tools](docs/tools.md): every built-in tool, tool modes, custom tools
 - [Context and recovery](docs/context-and-recovery.md): the request budget, compaction, recovery, saved conversations

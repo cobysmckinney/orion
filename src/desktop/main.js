@@ -55,6 +55,9 @@ import { saveRestartRestore, takeRestartRestore, restartWaitsMessage } from './r
 import { createTourStore } from './tour.js';
 import { releaseNotesOf } from '../update/release.js';
 import { createConnectionsController } from './connections.js';
+import { createAppConnections, readGoogleClient } from './app-connections.js';
+import { appService } from '../apps/index.js';
+import { googleSignIn, GOOGLE_SCOPES } from '../apps/google.js';
 import { createGitHubAccounts } from '../github/accounts.js';
 import { createProvidersController, settingsGuards } from './providers-controller.js';
 import { startFeatureBackground } from '../features/index.js';
@@ -88,7 +91,7 @@ import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
   createResidentClaim, startsHidden, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
-import { readJobs } from '../schedule.js';
+import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
 import { startWatchdog } from '../watchdog.js';
 import { livePowerShellHosts } from '../ps-session.js';
@@ -106,10 +109,11 @@ const crashPage = new URL('./crashed.html', import.meta.url).href;
 // a size for each scaling; Linux and the macOS dock take the PNG. Without it
 // the window and taskbar show the Electron runtime's own icon.
 const appIcon = process.platform === 'win32' ? ICON_ICO : ICON_PNG;
-// inBackground: the window closed while chats were working; they finish
-// here, then Orion exits. stopEverything: a quit that must not leave work
-// running (Ctrl+C, the launcher, Force quit).
-let window, chats, updates, transfers, browser, artifacts, dictation, power, closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
+// inBackground: the window closed while chats or a scheduled task were
+// working. They finish here, then Orion exits. stopEverything: a quit that
+// must not leave work running (Ctrl+C, the launcher, Force quit).
+let window, chats, scheduler, updates, transfers, browser, artifacts, dictation, power;
+let closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
 // window is hidden and Orion goes on in the tray. STARTED_HIDDEN: the
 // sign-in entry (or a hidden restart into an update) started it so.
@@ -180,7 +184,14 @@ function backgroundStatus() {
   }
   return signInStatus.value;
 }
-const withBackground = async view => ({ ...view, background: await backgroundStatus() });
+// Both task and bot rows use the same scheduling snapshot. Read the switch
+// once per view. A paused individual schedule can still run on request.
+async function withBackground(view) {
+  if (view.scheduler?.enabled === false && !view.scheduler.runsDisabled) {
+    for (const item of view.jobs ?? view.bots ?? []) item.runNowDisabled = SCHEDULING_PAUSED;
+  }
+  return { ...view, background: await backgroundStatus() };
+}
 
 // A run's notification, raised here while this window runs the scheduler, so
 // that a click brings Orion forward on that bot's chat or that task's run
@@ -303,8 +314,9 @@ function exitApp(code = 0) {
 const quitGracefully = () => {
   stopEverything = true;
   if (!inBackground) { app.quit(); return; }
+  scheduler.stop({ endRun: true });
   const exit = () => exitApp(0);
-  chats.quitAll({ timeoutMs: 5000 }).then(exit, exit);
+  Promise.allSettled([chats.quitAll({ timeoutMs: 5000 }), scheduler.idle({ timeoutMs: 5000 })]).then(exit);
 };
 process.on('SIGINT', quitGracefully);
 process.on('SIGTERM', quitGracefully);
@@ -633,7 +645,7 @@ function installAttachmentHandlers() {
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
-  installHistoryHandlers({ handle, chats, sessionList });
+  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
 
@@ -675,6 +687,7 @@ function installSettingsHandlers() {
   handle('provider-models', id => providers.models(id));
   handle('provider-check', fields => providers.check(fields));
   handle('provider-balance', enabled => providers.setBalancing(enabled));
+  handle('provider-quota-fallback', (id, backupId) => providers.setQuotaFallback(id, backupId));
   handle('provider-refresh-catalogs', () => providers.refreshCatalogs());
   handle('use-model', (id, model, chatId) => providers.useModel(id, model, chatId));
 }
@@ -768,6 +781,24 @@ function installConnectionHandlers() {
   handle('github-cancel', () => github.cancelSignIn());
   handle('github-switch', (host, login) => github.switchAccount(host, login));
   handle('github-sign-out', (host, login) => github.signOut(host, login));
+  const apps = createAppConnections({
+    service: appService, googleScopes: GOOGLE_SCOPES, googleSignIn, openExternal: url => shell.openExternal(url),
+    async chooseClient() {
+      const choice = await dialog.showOpenDialog(window, {
+        title: 'Choose a Google desktop client JSON file', filters: [{ name: 'Google desktop client', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      return choice.canceled || choice.filePaths.length !== 1 ? null : readGoogleClient(choice.filePaths[0]);
+    },
+  });
+  onQuit(apps.dispose);
+  handle('apps-status', apps.view);
+  handle('apps-connect', apps.token);
+  handle('apps-google', apps.google);
+  handle('apps-cancel', apps.cancel);
+  handle('apps-refresh', apps.refresh);
+  handle('apps-disconnect', apps.disconnect);
+  handle('apps-scheduled', apps.allowScheduled);
 }
 
 // Where a native page (a browser tab, an artifact) is drawn: an area inside
@@ -1095,20 +1126,39 @@ function installAppIdentity() {
   if (launcher) refreshCommands(launcherRoot, launcher);
 }
 
-// Closing the window while chats work: ask, unless the answer was saved
-// (Settings, General) or the close must not ask (quitting, restarting into
-// an update). Resolves "background", "stop" or null (cancelled).
+// An explicit Quit can interrupt a scheduled run even if no chat is working.
+// The hidden window cannot parent a dialog when the tray menu is open.
+let confirmingQuit = false;
+async function confirmQuit() {
+  if (confirmingQuit) return false;
+  confirmingQuit = true;
+  try {
+    const options = quitPromptOptions(chats.runningTasks().length, scheduler.runInFlight);
+    const answer = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
+    return answer.response === 0;
+  } finally { confirmingQuit = false; }
+}
+
+// Closing the window normally lets a scheduled run finish. The saved
+// preference is about chats, so it alone must never stop a scheduled run.
+// Resolves "background", "stop" or null (cancelled).
 async function closeChoice() {
   if (stopEverything) return 'stop';
-  if (relaunchRequested || !chats.anyTaskRunning()) return 'background';
+  if (relaunchRequested) return 'background';
+  if (quitRequests.asked() && scheduler.runInFlight) return await confirmQuit() ? 'stop' : null;
+  if (!chats.anyTaskRunning()) return 'background';
   let saved = 'ask';
   try { saved = onCloseSetting(readSavedConfig()); } catch { /* ask */ }
-  if (saved !== 'ask') return saved;
+  if (saved !== 'ask' && !(saved === 'stop' && scheduler.runInFlight)) return saved;
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const tray = TRAY && !quitRequests.asked() ? { trayPlace: trayPlace() } : {};
-  const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, closePromptOptions(chats.runningTasks(), tray)));
+  const runInFlight = scheduler.runInFlight;
+  const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
+  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
+  const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, options));
+  // A scheduled run could have started while the chat question was open.
+  if (choice === 'stop' && !runInFlight && scheduler.runInFlight && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
@@ -1164,12 +1214,12 @@ function installTrayHost(scheduler) {
     trayIcon.refresh();
     sendEvent({ type: 'schedule-changed' });
   }
-  // Quit asks only while chats are working. It stops every chat and a run in
-  // progress, and the scheduler lock is released before the window goes.
+  // Quit stops every chat and a run in progress. Cancel leaves the host,
+  // scheduler and tray claim intact.
   async function quitFromTray({ ask = true } = {}) {
     if (closing || stopEverything) return;
-    const working = chats.runningTasks().length;
-    if (ask && working && (await dialog.showMessageBox(quitPromptOptions(working))).response !== 0) return;
+    if (ask && (scheduler.runInFlight || chats.anyTaskRunning()) && !await confirmQuit()) return;
+    if (closing || stopEverything || relaunchRequested) return;
     stopEverything = true;
     recordDiagnostic('desktop_tray', { outcome: ask ? 'quit' : 'idle_quit' });
     scheduler.stop({ endRun: true });
@@ -1182,7 +1232,7 @@ function installTrayHost(scheduler) {
   // the active release), hidden; or quit when nothing keeps Orion here.
   // Never while the window is shown.
   hostCheck = createHostCheck({
-    hidden: () => inTray && !closing,
+    hidden: () => inTray && !closing && !stopEverything && !confirmingQuit,
     chatsWorking: () => chats.anyWorking(),
     runInFlight: () => scheduler.running,
     updateReady: () => Boolean(updates?.view().ready),
@@ -1254,7 +1304,10 @@ app.whenReady().then(async () => {
     const action = crashPageAction(url, window.webContents.getURL(), crashPage);
     if (action) recordDiagnostic('renderer_crash_page', { outcome: action });
     if (action === 'reload') { recentCrashes.length = 0; reloadPage(); }
-    else if (action === 'quit') quitGracefully();
+    else if (action === 'quit') {
+      if (scheduler?.runInFlight) app.quit(); // Let the user cancel before stopping this run.
+      else quitGracefully();
+    }
   });
   // Only the microphone, for dictation; every other permission is refused.
   const permissions = microphonePermissions({ contents: () => window?.webContents, page,
@@ -1299,7 +1352,7 @@ app.whenReady().then(async () => {
     }
   }
   // A run that needs the model waits for the network after sleep (#777).
-  const scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
+  scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   // Waking from sleep: a run waiting for the network counts its wait from now.
@@ -1346,32 +1399,45 @@ app.whenReady().then(async () => {
   // Offered when a stop does not finish: release the scheduler lock and every
   // chat's checkpoint (agent.quit does that first, synchronously), then exit
   // without waiting on the stuck work.
-  handle('force-quit', () => {
-    scheduler.stop();
+  handle('force-quit', async () => {
+    if (scheduler.runInFlight && !await confirmQuit()) return false;
+    if (closing || stopEverything || relaunchRequested) return false;
+    scheduler.stop({ endRun: true });
     closing = true;
     stopEverything = true;
     const exit = () => exitApp(0);
-    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle()]).then(exit);
+    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle(), scheduler.idle({ timeoutMs: 1500 })]).then(exit);
     return true;
   });
-  // Closing the window while chats work keeps them going without a window
-  // when the user chooses so (closeChoice), and always when restarting into
-  // an update; Orion exits once they finish. On Windows and macOS the
+  // A scheduled run and any chats the user kept working (closeChoice)
+  // finish without a window, then Orion exits. On Windows and macOS the
   // window is hidden in the tray instead while Orion has work (closeOutcome).
   // Opening Orion again shows them as finishing in the background.
   // relaunching: Restart to update starts the new release, whose window runs
   // the scheduler; the background scheduler is not started besides it (#914).
-  // Restart waits while chats work (restartFromWindow), so this is only a
-  // chat that started working as the window closed: the new release starts
+  // Restart waits for work (restartFromWindow), so this is only work
+  // that started as the window closed. The new release starts
   // once it has finished, never beside this process while it still holds the
   // window's storage and the browser's profile (#998).
-  const continueInBackground = ({ relaunching = false } = {}) => {
+  const continueInBackground = ({ relaunching, trayClosed }) => {
     inBackground = true;
     scheduler.stop();
     if (!relaunching) handOverScheduler();
-    // Another window may now start and take over the scheduler and updates.
-    app.releaseSingleInstanceLock();
-    const count = chats.drain({ onDone: () => { if (relaunching) startNewWindow(); app.quit(); } });
+    // A restart holds the place for its new window until it can start.
+    if (!relaunching) app.releaseSingleInstanceLock();
+    // drain can finish synchronously with no busy chats. Keep the owner
+    // and its browser alive until the current run has reported and released
+    // the lock, even if it takes longer than a normal shutdown timeout.
+    const drained = Promise.withResolvers();
+    const count = chats.drain({ onDone: drained.resolve });
+    Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed]).then(() => {
+      if (relaunching) {
+        browser.dispose();
+        artifacts.dispose();
+        startNewWindow();
+      }
+      app.quit();
+    });
     recordDiagnostic('desktop_background', { count });
     // Pages nobody can see any more: the user's close, Orion's go quiet.
     browser.continueWithoutWindow();
@@ -1417,7 +1483,7 @@ app.whenReady().then(async () => {
     try { chats.windowLeft(); } catch { /* best effort */ }
     // Only a task goes on without the window; an open picker or setup prompt does not.
     const outcome = closeOutcome({ tray: TRAY && !quitRequests.asked(), choice: stopEverything ? 'stop' : choice, relaunching: relaunchRequested,
-      tasksRunning: chats.anyTaskRunning(), scheduledWork: scheduledWorkExists() });
+      tasksRunning: chats.anyTaskRunning(), runInFlight: scheduler.runInFlight, scheduledWork: scheduledWorkExists() });
     if (outcome === 'tray') { enterTray({ explain: true }); return; }
     closing = true;
     clearInterval(autoDoneTimer);
@@ -1431,7 +1497,7 @@ app.whenReady().then(async () => {
     dictation.dispose();
     if (outcome === 'background') {
       if (transfers.pending) transfers.finish(false).catch(error => dialog.showErrorBox('Import cancelled', error.message));
-      continueInBackground({ relaunching });
+      continueInBackground({ relaunching, trayClosed });
       return;
     }
     // Restart to update starts the new release only once this one has let go
@@ -1440,7 +1506,7 @@ app.whenReady().then(async () => {
     // browser's hidden window goes first, so closing this one ends Orion.
     const finish = async chatsClosed => {
       try {
-        const idle = relaunching && await scheduler.idle({ timeoutMs: 10_000 });
+        const idle = (relaunching || stopEverything) && await scheduler.idle({ timeoutMs: 10_000 });
         await trayClosed;
         browser.dispose();
         artifacts.dispose();
@@ -1457,7 +1523,7 @@ app.whenReady().then(async () => {
         if (!window.isDestroyed()) window.destroy();
       }
     };
-    scheduler.stop();
+    scheduler.stop({ endRun: stopEverything });
     if (!relaunching) handOverScheduler();
     chats.quitAll({ timeoutMs: 15_000 }).then(finish, finish).catch(() => {});
   };

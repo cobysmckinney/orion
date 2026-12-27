@@ -1,0 +1,290 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
+import { fixtureHome } from "./helpers/fixture-home.js";
+import { appRequest } from "../src/apps/request.js";
+import { createAppService } from "../src/apps/service.js";
+import { createAppConnections } from "../src/desktop/app-connections.js";
+import { matchingApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+
+const { root } = fixtureHome("connected-apps");
+const { createAppAccounts } = await import("../src/apps/accounts.js");
+const { APP_CATALOG } = await import("../src/apps/index.js");
+const { GOOGLE_SCOPES } = await import("../src/apps/google.js");
+const { createAppsFeature } = await import("../src/features/apps.js");
+const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+const { methodForChannel } = await import("../src/desktop/ipc/index.js");
+const secret = "sample-sign-in-123";
+const app = {
+  id: "sample", name: "Sample", category: "Files", auth: "bearer", hosts: ["api.example.invalid"],
+  check: async request => (await request({ url: "https://api.example.invalid/me" })).name,
+  actions: {
+    find: { description: "Search documents", required: ["query"], run: (args, request) =>
+      request({ url: "https://api.example.invalid/search?" + new URLSearchParams({ q: args.query }) }) },
+    item: { description: "Get a document", required: ["id"], run: (args, request) =>
+      request({ url: "https://api.example.invalid/docs/" + encodeURIComponent(args.id) }) },
+  },
+};
+const args = { app: "sample", action: "find", query: "meeting notes" };
+const remember = { remember: true, scheduled: false };
+const session = { remember: false, scheduled: false };
+
+let serial = 0;
+function sample(options = {}) {
+  const secrets = new Map();
+  const directory = join(root, String(++serial));
+  const vault = {
+    description: "in the test vault",
+    put: async (name, value) => secrets.set(name, value),
+    get: async name => secrets.get(name),
+    remove: async name => secrets.delete(name),
+  };
+  const makeAccounts = () => createAppAccounts({ directory, vault });
+  const accounts = makeAccounts();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, ...init });
+    return Response.json(url.endsWith("/me") ? { name: "Pat" } : { items: [{ name: "Agenda" }] });
+  };
+  const service = createAppService({ accounts, catalog: [app], fetchImpl, ...options });
+  return { service, calls, directory, secrets, makeAccounts, accounts, vault };
+}
+
+test("a saved connection is verified, the UI never receives a key, and unattended access is opt-in", async () => {
+  const { calls, directory, service, makeAccounts, secrets } = sample();
+  await service.connect(app.id, secret, remember);
+  assert.equal(calls[0].headers.get("Authorization"), "Bearer " + secret);
+  assert.equal(calls[0].redirect, "error");
+  assert.equal(calls[0].credentials, "omit");
+  assert.equal(service.directory().apps[0].connection.account, "Pat");
+  assert.equal(JSON.stringify(service.directory()).includes(secret), false);
+  assert.equal(readFileSync(join(directory, "accounts.json"), "utf8").includes(secret), false);
+  assert.equal(secrets.size, 1);
+  assert.equal(service.connected({ unattended: true }).length, 0);
+  assert.equal((await service.read(args, { unattended: true })).reason, "disabled");
+  assert.equal(calls.length, 1);
+  await service.allowScheduled(app.id, true);
+  const result = await service.read(args, { unattended: true });
+  assert.equal(result.data.items[0].name, "Agenda");
+  assert.ok(Date.parse(result.checked_at));
+  assert.equal(calls[1].url, "https://api.example.invalid/search?q=meeting+notes");
+  const otherProcess = makeAccounts();
+  assert.equal(otherProcess.current(app.id).scheduled, true);
+  await otherProcess.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+  assert.equal((await service.read(args)).reason, "unconfigured");
+  assert.equal(service.connected().length, 0);
+  assert.equal(calls.length, 2);
+});
+
+test("temporary access ends with the process and cannot be granted to background jobs", async () => {
+  const { service, calls, makeAccounts, secrets } = sample();
+  await service.connect(app.id, secret, session);
+  assert.equal(makeAccounts().current(app.id), null);
+  assert.equal(service.directory().apps[0].connection.session, true);
+  assert.equal(secrets.size, 0);
+  await assert.rejects(service.allowScheduled(app.id, true));
+  for (const input of [
+    { ...args, url: "https://example.invalid" }, { ...args, headers: {} }, { ...args, limit: 26 },
+    { ...args, query: "\0" }, { ...args, action: "toString" }, { ...args, app: "__proto__" },
+    { app: "sample", action: "item", id: "../secret" }, { app: "sample", action: "item", id: ".." },
+    { ...args, query: " " }, { ...args, action: "__proto__" },
+  ]) assert.equal((await service.read(input)).reason, "invalid");
+  assert.equal(calls.length, 1);
+  assert.equal((await service.read(args)).data.items.length, 1);
+  await service.disconnect(app.id);
+  assert.equal(service.connected().length, 0);
+});
+
+test("app credentials are restricted to exact HTTPS hosts and a bounded, non-redirecting request", async () => {
+  const called = [];
+  const request = appRequest(app, { accessToken: secret }, {
+    fetchImpl: async url => { called.push(url); return Response.json({ ok: true }); },
+  });
+  for (const url of ["http://api.example.invalid", "https://api.example.invalid.trap.invalid",
+    "https://api.example.invalid@other.invalid/test", "https://api.example.invalid:9999", "https://someone@api.example.invalid"]) {
+    await assert.rejects(request({ url }));
+  }
+  const url = "https://api.example.invalid/check";
+  await assert.rejects(request({ url, method: "DELETE" }));
+  await assert.rejects(request({ url, headers: { Authorization: "value" } }));
+  await assert.rejects(request({ url, headers: { host: "another.invalid" } }));
+  await assert.rejects(request({ url, headers: { cookie: "a=b" } }));
+  assert.equal(called.length, 0);
+  assert.deepEqual(await request({ url }), { ok: true });
+  const cancel = new AbortController();
+  cancel.abort();
+  await assert.rejects(appRequest(app, { accessToken: secret }, { signal: cancel.signal })({ url }), { name: "AbortError" });
+});
+
+test("provider failure, echoed auth, malformed or oversized responses never escape to the caller or persist", async () => {
+  for (const fetchImpl of [
+    async () => { throw new Error(secret); }, async () => Response.json({ name: secret }),
+    async () => new Response(secret, { status: 401 }), async () => Response.json({ info: secret }, { status: 403 }),
+    async () => new Response("not-json"), async () => new Response("x".repeat(4 * 1024 * 1024 + 1)),
+  ]) {
+    const { service, secrets } = sample({ fetchImpl });
+    await assert.rejects(service.connect(app.id, secret, remember), error => !error.message.includes(secret));
+    assert.equal(secrets.size, 0);
+    assert.deepEqual(service.connected(), []);
+  }
+});
+
+test("an account change in another process invalidates a pending result and an old refresh", async () => {
+  let answer;
+  const reply = new Promise(resolve => { answer = resolve; });
+  let dispatched;
+  const started = new Promise(resolve => { dispatched = resolve; });
+  const { service, accounts, makeAccounts, secrets } = sample({ fetchImpl: async url => {
+    if (url.endsWith("/me")) return Response.json({ name: "Pat" });
+    dispatched();
+    return reply;
+  } });
+  await service.connect(app.id, secret, remember);
+  const before = accounts.current(app.id);
+  const result = service.read(args);
+  await started;
+  await makeAccounts().disconnect(app.id);
+  await service.connect(app.id, "new-sample-token", remember);
+  answer(Response.json({ contacts: ["old-account"] }));
+  assert.equal((await result).reason, "changed");
+  await assert.rejects(accounts.rotate(before, { accessToken: "obsolete" }));
+  assert.equal(secrets.size, 1);
+  assert.equal((await accounts.load(accounts.current(app.id))).accessToken, "new-sample-token");
+});
+
+test("a failed key deletion revokes reads first and can be retried", async () => {
+  const { service, vault, secrets } = sample();
+  await service.connect(app.id, secret, remember);
+  const remove = vault.remove;
+  vault.remove = async () => { throw new Error("locked"); };
+  await assert.rejects(service.disconnect(app.id), /disabled/);
+  assert.equal(service.directory().apps[0].connection.removing, true);
+  assert.equal((await service.read(args)).reason, "unconfigured");
+  vault.remove = remove;
+  await service.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+});
+
+test("a Google connection uses only granted reads, renews the credential and refuses a late cancelled sign-in", async () => {
+  const google = { ...app, id: "google", actions: { find: { ...app.actions.find, scope: "drive" }, item: { ...app.actions.item, scope: "calendar" } } };
+  const { service, accounts, calls } = sample({ catalog: [google], googleAccess: async previous => ({ ...previous, refreshToken: "updated" }) });
+  const controller = createAppConnections({
+    service, googleScopes: [{ id: "drive", name: "Drive" }], chooseClient: async () => "{}",
+    googleSignIn: async () => ({ granted: ["drive"], accessToken: secret, refreshToken: "original" }),
+  });
+  assert.throws(() => controller.google(["other"], true, false), /Invalid/);
+  assert.throws(() => controller.token("google", secret, true, false), /Invalid/);
+  assert.throws(() => controller.token("unlisted", secret, true, false), /Invalid/);
+  assert.equal(controller.google(["drive"], true, false).pending.phase, "signing-in");
+  controller.cancel();
+  await setImmediate();
+  assert.deepEqual(service.connected(), []);
+  controller.google(["drive"], true, false);
+  while (controller.view().pending) await setImmediate();
+  assert.deepEqual(service.connected()[0].actions.map(item => item.name), ["find"]);
+  assert.equal((await service.read({ app: "google", action: "item", id: "abc" })).reason, "permissions");
+  assert.equal(calls.length, 1);
+  assert.equal((await service.read({ ...args, app: "google" })).data.items[0].name, "Agenda");
+  assert.equal((await accounts.load(accounts.current("google"))).refreshToken, "updated");
+  await controller.disconnect("google");
+  assert.equal(service.connected().length, 0);
+});
+
+test("a narrower Google grant after renewal immediately blocks the read and updates the directory", async () => {
+  const google = { ...app, id: "google", actions: { find: { ...app.actions.find, scope: "drive" } } };
+  const { service, calls } = sample({
+    catalog: [google],
+    googleAccess: async previous => ({ ...previous, granted: ["calendar"] }),
+  });
+  await service.connect("google", { accessToken: secret, granted: ["calendar", "drive"] }, remember);
+  assert.equal((await service.read({ ...args, app: "google" })).reason, "permissions");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(service.directory().apps[0].connection.granted, ["calendar"]);
+  assert.deepEqual(service.connected()[0].actions, []);
+});
+
+test("the whole directory connects through the real transport and exposes only granted operations to tools", async () => {
+  const identities = {
+    google: { email: "alex@example.org", email_verified: true },
+    slack: { ok: true, team_id: "T1", team: "Design" },
+    notion: { id: "bot-1", name: "Library" },
+    linear: { data: { viewer: { id: "A1", name: "Mina" } } },
+    asana: { data: { gid: "34", name: "Sam" } },
+    todoist: { id: "12", full_name: "Casey", token: secret },
+    clickup: { user: { id: 123, username: "Morgan" } },
+    airtable: { id: "usr12" },
+    dropbox: { account_id: "dbid:ID", name: { display_name: "Alex" } },
+    calendly: { resource: { uri: "https://api.calendly.com/users/USER-1", name: "Morgan" } },
+    gitlab: { username: "dev" }, figma: { handle: "artist" }, hubspot: { results: [] },
+    box: { name: "Box User" }, bitbucket: { display_name: "Coder" },
+    toggl: [{ name: "Studio", api_token: secret }], monday: { data: { me: { name: "Planner" } } },
+    webflow: { sites: [{ displayName: "Blog" }] }, miro: { data: [{ id: "abc=", team: { name: "Lab" } }] },
+    raindrop: { result: true, user: { fullName: "Reader" } },
+  };
+  const auth = {
+    linear: ["Authorization", secret], clickup: ["Authorization", secret], monday: ["Authorization", secret],
+    gitlab: ["Private-Token", secret], figma: ["X-Figma-Token", secret],
+    toggl: ["Authorization", "Basic " + Buffer.from(secret + ":api_token").toString("base64")],
+  };
+  const granted = GOOGLE_SCOPES.map(scope => scope.id);
+  let current;
+  const { service, secrets } = sample({
+    catalog: APP_CATALOG, googleAccess: async previous => previous,
+    fetchImpl: async (address, { headers, redirect, credentials }) => {
+      const { id, hosts } = current;
+      const url = new URL(address);
+      assert.equal(url.protocol, "https:");
+      assert.ok(hosts.includes(url.hostname), id);
+      const [name, value] = auth[id] ?? ["Authorization", "Bearer " + secret];
+      assert.equal(headers.get(name), value, id);
+      assert.equal(redirect, "error");
+      assert.equal(credentials, "omit");
+      if (url.pathname.endsWith("/conversations.history")) return Response.json({ ok: false, error: "not_in_channel" });
+      if (url.pathname.endsWith("/users.conversations")) return Response.json({ ok: true, channels: [{ id: "C42", name: "plans", token: secret }] });
+      return Response.json(identities[id]);
+    },
+  });
+  assert.deepEqual(APP_CATALOG.map(app => app.id).sort(), Object.keys(identities).sort());
+  for (current of APP_CATALOG) {
+    await service.connect(current.id, current.id === "google" ? { accessToken: secret, granted } : secret, remember);
+    await service.check(current.id);
+  }
+  assert.ok(service.directory().apps.every(app => app.connection?.account));
+  assert.equal(JSON.stringify(service.directory()).includes(secret), false);
+  const { handlers } = createAppsFeature(service);
+  const unattended = { headless: () => true };
+  assert.deepEqual(handlers.apps_list({}, unattended).apps, []);
+  const listing = handlers.apps_list().apps;
+  assert.deepEqual(listing.map(x => x.app), APP_CATALOG.map(app => app.id));
+  assert.equal(listing.flatMap(x => x.actions).length, 75);
+  current = APP_CATALOG.find(app => app.id === "slack");
+  await service.allowScheduled("slack", true);
+  assert.deepEqual(handlers.apps_list({}, unattended).apps.map(item => item.app), ["slack"]);
+  const details = handlers.apps_list({ app: "slack" }, unattended).apps[0].actions;
+  assert.deepEqual(details.find(a => a.name === "list_messages").required, ["parent"]);
+  const channels = await handlers.app_read({ app: "slack", action: "list_channels" }, unattended);
+  assert.equal(channels.data.items[0].name, "plans");
+  assert.ok(!JSON.stringify(channels).includes(secret));
+  const failure = await handlers.app_read({ app: "slack", action: "list_messages", parent: "C42" });
+  assert.match(failure.error, /Invite the Slack app/);
+  for (const entry of APP_CATALOG) await service.disconnect(entry.id);
+  assert.equal(secrets.size, 0);
+  assert.deepEqual(handlers.apps_list().apps, []);
+});
+
+test("app IPC rejects unknown input shapes before use and app search stays local", () => {
+  for (const invalid of [[], ["drive", "drive"], ["https://other.invalid"], [{}], ["a".repeat(33)]]) {
+    assert.throws(() => checkArguments(methodForChannel("apps-google"), [invalid, true, false]));
+  }
+  assert.throws(() => checkArguments(methodForChannel("apps-connect"), ["abc", secret, "yes", false]));
+  assert.deepEqual(checkArguments(methodForChannel("apps-google"), [["gmail", "calendar"], false, false]), [["gmail", "calendar"], false, false]);
+  const apps = sortedApps([{ id: "test", name: "Folder", category: "Files", account: "Example", connected: true },
+    { id: "google", name: "Google Workspace", actions: ["Read Gmail"] }]);
+  assert.equal(apps[0].id, "google");
+  assert.deepEqual(matchingApps(apps, "", "GOOGLE gmail"), [apps[0]]);
+  assert.deepEqual(matchingApps(apps, "connected"), [apps[1]]);
+  assert.deepEqual(matchingApps(apps, "Files", "example"), [apps[1]]);
+});

@@ -183,14 +183,12 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .roster-name { gap: 7px; }
 .roster-name .chat-title { font-size: var(--t-body); font-weight: 600; letter-spacing: -.015em; }
 .main-label { flex: none; border: 1px solid var(--line-strong); border-radius: 5px; font-size: var(--t-small); padding: 0 5px; color: var(--muted); }
-.roster-name .chat-time { flex: none; font-size: var(--t-small); margin-left: auto; }
 .chat-sub { color: var(--faint); font-size: var(--t-ui); }
 .chat-title, .chat-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-actions { display: none; position: absolute; right: 6px; top: 3px; border-radius: var(--radius); background: var(--hover); }
 .bot-item.selected .chat-actions { background: var(--selected); }
 .bot-item:is(:hover,:focus-within) .chat-actions { display: inline-flex; }
 .bot-item:is(:hover,:focus-within) .roster-name { padding-right: 27px; }
-.bot-item:is(:hover,:focus-within) .chat-time { display: none; }
 .bot-item:is(.bot-unread,.bot-attention,.bot-error)::after { content: ''; position: absolute; top: 38px; left: 40px; width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 2px var(--rail); pointer-events: none; }
 .bot-item.bot-attention::after { background: var(--attention); }
 .bot-item.bot-error::after { background: var(--danger); }
@@ -263,9 +261,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .bot-title h1 { font-size: var(--t-title); letter-spacing: -.025em; }
 .bot-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-ui); color: var(--faint); }
 .bot-bar { gap: 4px; }
-.chat-tools .manage-bot, .chat-tools .header-new-bot { color: var(--ink); background: var(--raised); font-weight: 600; }
-.chat-tools .header-new-bot { display: none; }
-.sidebar-collapsed .header-new-bot { display: inline-flex; }
+.chat-tools .manage-bot { color: var(--ink); background: var(--raised); font-weight: 600; }
 .chat-tools .header-button { padding-inline: 8px; }
 .chat-tools .manage-bot { padding-inline: 12px; margin-left: 6px; }
 .bot-mission { max-width: 56ch; max-height: 4.5em; line-height: 1.5; overflow: auto; margin: 12px auto 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
@@ -317,6 +313,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 
 .message, .turn { min-width: 0; }
 .message-author { gap: 2px 9px; margin-bottom: 8px; font-weight: 600; }
+.turn-provider { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-weight: 400; }
 .author-name { max-width: calc(100% - 33px); overflow-wrap: anywhere; }
 .avatar { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; }
 /* Bot expressions. Every state has a static pose for reduced motion. */
@@ -571,7 +568,6 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .risk-findings { list-style: none; margin: 12px 0 0; padding: 0; gap: 6px; }
 .risk-findings li { padding: 8px 12px; border-radius: var(--radius); background: var(--danger-tint); color: var(--ink); }
 .risk-findings strong { color: var(--danger); }
-.risk-category { margin-left: 8px; font-size: var(--t-small); font-weight: 600; color: var(--muted); }
 .risk-findings p { margin-top: 2px; font-size: var(--t-ui); color: var(--ink); }
 /* Commands that run as Administrator (run_shell_elevated). */
 .agent-badge { margin: 4px 0 2px; color: var(--attention); font-size: var(--t-ui); font-weight: 600; }
@@ -598,7 +594,6 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .landing #conversation { flex: none; min-height: 0; margin-top: auto; padding-block: 24px 28px; overflow: visible; }
 .welcome { text-align: center; }
 .welcome .bot-avatar { margin: 0 auto 14px; }
-.welcome-date { font-size: var(--t-ui); color: var(--faint); }
 .welcome h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin-top: 8px; font: 600 40px/1.15 var(--display); letter-spacing: -.04em; overflow-wrap: anywhere; overflow: hidden; }
 .landing .chat-footer { padding-bottom: 28px; }
 @media (max-height: 580px) {
@@ -621,6 +616,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .brief-row svg:last-child { transform: rotate(-90deg); }
 .starters { display: flex; flex-wrap: wrap; gap: 8px; }
 #welcome .starters { justify-content: center; }
+#welcome .everyday-starters { max-width: 540px; margin-inline: auto; }
 .starter { gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 20px; }
 
 /* Chat footer: plan, status, composer */
@@ -668,6 +664,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .composer-actions > .model-trigger { overflow: hidden; text-align: left; }
 .mode-chip { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 8px; border-radius: var(--radius); font-size: var(--t-ui); white-space: nowrap; }
 .mode-chip svg { color: var(--faint); }
+.mode-chip:hover { background: var(--hover); color: var(--ink); }
 .folder-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; height: 28px; padding: 0 2px 0 9px; border-radius: 14px; background: var(--raised); color: var(--ink); font-size: var(--t-ui); }
 .folder-chip svg { flex: none; }
 .folder-chip .icon-button { flex: none; width: 22px; height: 22px; font-size: var(--t-body); }
@@ -714,6 +711,13 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .attachment-chip { gap: 5px; max-width: min(260px, 100%); padding: 2px 2px 2px 9px; border-radius: var(--radius); background: var(--hover); color: var(--muted); font-size: var(--t-small); }
 .attachment-note { margin: 3px 0 0; }
 .attachment-chip .icon-button { width: 22px; height: 22px; font-size: var(--t-body); }
+.failed-sends { list-style: none; margin: 0; padding: 2px 2px 8px; overflow: auto; max-height: clamp(90px, 22vh, 180px); border-bottom: 1px solid var(--line); }
+.failed-send { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--t-ui); }
+.failed-send + li { margin-top: 8px; }
+.failed-send-preview { display: grid; flex: 1 1 200px; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
+.failed-send-preview strong { color: var(--danger); }
+.failed-send-text { white-space: pre-wrap; }
+.failed-send-actions { gap: 6px; }
 #invite-bot { font-size: var(--t-title); font-weight: 500; }
 #composer #suggestions.bot-options { width: min(460px, 100%); justify-self: start; }
 .landing #composer #suggestions.bot-options { justify-self: center; }
@@ -776,8 +780,8 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .model-group header .tag-rose { margin-left: auto; }
 .model-balance-note { margin: 0; padding: 8px 12px 0; line-height: 1.45; }
 .balance-settings { gap: 10px; }
-.balance-status { gap: 12px; }
-.balance-status p { margin: 0; color: var(--muted); font-size: var(--t-small); line-height: 1.45; }
+.balance-status { gap: 12px; flex-wrap: wrap; }
+.balance-status p { flex: 1 1 16em; margin: 0; color: var(--muted); font-size: var(--t-small); line-height: 1.45; }
 .model-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 12; width: min(420px, calc(100vw - 32px)); max-height: min(460px, 70vh); border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 18px 44px var(--shadow); }
 .model-menu .search-field { position: sticky; top: 8px; flex: none; height: auto; min-width: 0; margin: 8px; border-radius: 6px; background: var(--panel); box-shadow: 0 0 0 8px var(--raised); }
 .model-menu .search-field:focus-within { outline: 1px solid var(--focus); }
@@ -969,6 +973,11 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .bot-editor > fieldset > .page-note { margin: -10px 0 20px; }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }
 .bot-fields details > :not(summary) { margin-top: 16px; }
+.bot-appearance summary .bot-avatar { display: inline-block; vertical-align: middle; margin-left: 4px; }
+.bot-appearance .avatar-picker { grid-template-columns: 1fr minmax(228px, 1fr); max-width: 560px; }
+.bot-fields .brief-preview h3 { color: var(--ink); }
+.brief-sources dd { line-height: 1.45; }
+.brief-sources select { width: 100%; max-width: 100%; min-width: 0; }
 .brief-schedule { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .brief-schedule .setting-toggle { flex: 1 1 176px; }
 .brief-schedule input[type=time] { width: auto; max-width: 100%; }
@@ -1333,6 +1342,8 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .background-banner { gap: 10px; margin-bottom: 20px; padding: 12px 14px; border-radius: var(--radius); background: var(--success-tint); color: var(--ink); font-size: var(--t-ui); }
 .provider-row { gap: 14px; }
 .provider-row .row-title { flex-wrap: wrap; }
+.provider-fallback { gap: 6px 10px; margin-top: 7px; color: var(--muted); font-size: var(--t-small); }
+.provider-fallback select { min-width: 0; max-width: 100%; width: min(22em, 100%); text-overflow: ellipsis; font-size: var(--t-small); }
 .provider-actions { display: flex; flex-shrink: 0; gap: 6px; }
 .subagent-row.is-off .row-main { opacity: .55; }
 .subagent-row > .editor { margin: 18px -20px -18px; border-width: 2px 0 0; border-style: solid; border-color: var(--ground); border-radius: 0 0 var(--radius) var(--radius); background: var(--ground); }
@@ -1478,7 +1489,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .bot-title { gap: 3px; flex-direction: column; align-items: stretch; }
   .bot-title h1 { font-size: var(--t-body); }
   .bot-title > span { font-size: var(--t-small); }
-  .chat-tools :is(.manage-bot,.header-new-bot,.bot-tasks) span { display: none; }
+  .chat-tools :is(.manage-bot,#history-toggle,.bot-tasks) span { display: none; }
   .chat-tools .header-button { padding-inline: 6px; margin: 0; }
   .chat-tools, .bot-bar { gap: 1px; }
   .chat-heading .status-pill, .model-provider, .composer-tools .folder-chip .folder-name { display: none; }

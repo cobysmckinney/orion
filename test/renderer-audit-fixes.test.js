@@ -98,5 +98,5 @@ test("the welcome screen and tour offer no work in apps on screen", () => {
   const welcome = markup(Welcome, {});
   const tour = fullTour().steps[0].body;
   for (const text of [welcome, tour]) assert.doesNotMatch(text, /on (your |my )?screen|app on screen/i);
-  assert.match(welcome, /Do something on a website/);
+  assert.match(welcome, /Compare sources on the web/);
 });

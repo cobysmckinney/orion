@@ -5,6 +5,7 @@
 // them. Anything the demo cannot do rejects with a short explanation, which
 // the renderer shows like any other refused request.
 import { matchScenario, SCENARIOS } from './scenarios.js';
+import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
@@ -26,9 +27,9 @@ export const DEMO_HELP = [
     '### /btw <question>', 'Ask a side question while Orion works.', '',
     '### /schedule', 'Opens Tasks for the selected bot. In the desktop app, each bot can run several scheduled tasks.'].join('\n') },
   { id: 'about-the-demo', title: 'About this demo', markdown: [
-    'This page replays tasks recorded from the real app. In Orion, Help holds the whole manual: ' +
-    'the desktop, bots, scheduled tasks, Microsoft 365, approvals and every setting.', '',
-    '### Scheduled tasks', 'Open Tasks beside a bot to see its schedule. Upcoming shows the next runs for all bots.'].join('\n') },
+    'This interactive replay uses the real Orion interface with sample data, scripted replies and simulated search results. ' +
+    'It cannot run commands or connect to your accounts.', '',
+    '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
 ];
 const helpHeadings = markdown => [...markdown.matchAll(/^### (.+)$/gm)].map(match => match[1]);
 export function demoHelpTopics(query = '') {
@@ -49,6 +50,38 @@ export function shiftDates(value, delta) {
   if (Array.isArray(value)) return value.map(item => shiftDates(item, delta));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, shiftDates(item, delta)]));
   return value;
+}
+
+// Relative ages work for messages and intervals. A weekday morning in the
+// recording must still be a weekday morning on the visitor's local clock.
+function alignSchedules(items, now) {
+  for (const item of items ?? []) {
+    if (!item.enabled || !item.nextRunAt || !item.schedule) continue;
+    const spec = parseSchedule(item.schedule);
+    if (spec.kind !== 'cron') continue;
+    // Every calendar example runs at least weekly. Include a day of margin
+    // for a clock change when finding the preceding run of an existing task.
+    let next = nextRunAfter(spec, item.lastRunAt ? now - 8 * 86_400_000 : now);
+    while (next !== null && next <= now) {
+      item.lastRunAt = new Date(next).toISOString();
+      next = nextRunAfter(spec, next);
+    }
+    item.nextRunAt = next === null ? null : new Date(next).toISOString();
+  }
+}
+
+// Keep the date in the expanded scheduling step in sync with the Tasks tab.
+function alignScheduledStep({ events, effects }, now) {
+  const jobs = effects?.jobs;
+  if (!jobs?.length) return;
+  alignSchedules(jobs, now);
+  for (const { event } of events) {
+    if (event.type !== 'step-finish' || typeof event.detail !== 'string' || !event.detail.includes('"next_run_at"')) continue;
+    let detail;
+    try { detail = JSON.parse(event.detail); } catch { continue; }
+    const job = jobs.find(item => item.id === detail?.id);
+    if (job && detail.action === 'task_scheduled') event.detail = JSON.stringify({ ...detail, next_run_at: job.nextRunAt }, null, 2);
+  }
 }
 
 // Recorded ids are per process; each replay in a chat gets fresh ones.
@@ -92,8 +125,13 @@ export function genericTurn(text) {
 }
 
 export function createDemoBackend(recording, { now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout, openLink } = {}) {
-  const data = shiftDates(recording.data, now() - Date.parse(recording.recordedAt));
-  const scenarios = recording.scenarios.map(item => ({ ...item, effects: shiftDates(item.effects ?? {}, now() - Date.parse(recording.recordedAt)) }));
+  const started = now();
+  const delta = started - Date.parse(recording.recordedAt);
+  const data = shiftDates(recording.data, delta);
+  alignSchedules(data.schedule?.jobs, started);
+  alignSchedules(data.bots?.bots, started);
+  const scenarios = shiftDates(recording.scenarios, delta);
+  for (const scenario of scenarios) alignScheduledStep(scenario, started);
   const startup = scenarios[0]?.startup ?? [];
   const version = data.tour?.version ?? '';
   const listeners = new Set();
@@ -387,6 +425,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       routing: value(() => ({ ...data.routing, model })),
       onEvent: callback => { listeners.add(callback); return () => listeners.delete(callback); },
     },
+    // A replay has no saved conversations, reports or files to search.
+    searchHistory: value(() => ({ items: [], next: null })),
     historyStorage: value(() => ({ unreadable: { count: 0, folder: 'sessions/unreadable' }, conversations: 0, kept: 0, bytes: 0,
       limits: { conversations: 1000, bytes: 1_000_000_000 } })),
     // The demo shows usage figures, as an install that had them keeps them.
@@ -412,6 +452,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // Settings, Accounts: the demo is not signed in anywhere, and signing in is refused like any other change.
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
+      apps: { status: value(() => ({ apps: [], googleScopes: [], pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),
@@ -458,12 +499,13 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
+  'historyDetail', 'revealHistoryFile',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
   ...['show', 'reload', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
-  'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'refreshProviderCatalogs',
+  'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory',
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall'].map(name => `learning.${name}`),
@@ -471,6 +513,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
+  ...['connect', 'google', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
   ...['download', 'cancel', 'remove', 'prepare', 'transcribe'].map(name => `dictation.${name}`),
 ]);
 

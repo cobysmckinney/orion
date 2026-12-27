@@ -113,7 +113,7 @@ test("the tray host restarts into an update only by Restart to update's own path
   assert.match(mainSource, /relaunchCommand\(\{ node, root: installRoot\(PACKAGE_ROOT\), hidden: relaunchHidden \}\)/);
   assert.equal(mainSource.match(/relaunchHidden = true/g).length, 1, "only the hidden host's restart starts the new release hidden");
   // The check only ever acts while the window is hidden in the tray.
-  assert.match(mainSource, /hidden: \(\) => inTray && !closing,/);
+  assert.match(mainSource, /hidden: \(\) => inTray && !closing && !stopEverything && !confirmingQuit,/);
   // A hidden start shows the window only when the user opens it.
   assert.match(mainSource, /if \(inTray\) \{ restoreMaximized = maximized; return; \}/);
   // Closing decides with closeOutcome before anything is torn down.
@@ -129,7 +129,7 @@ test("Quit from the tray stops the run in progress and waits for the scheduler l
 // background scheduler; a close while hidden in the tray takes the tray icon
 // and the background scheduler's place with it.
 const closeWindowSource = mainSource.slice(mainSource.indexOf("const closeWindow = choice => {"), mainSource.indexOf("app.on('window-all-closed'"));
-const continueSource = mainSource.slice(mainSource.indexOf("const continueInBackground = "), mainSource.indexOf("let choosing = false;"));
+const continueSource = mainSource.slice(mainSource.indexOf("const continueInBackground = "), mainSource.indexOf("let choosing = false"));
 
 test("dictation ends on a forced exit and before background work or a restart, but stays available in the tray", () => {
   const stop = closeWindowSource.indexOf("dictation.dispose();");
@@ -238,7 +238,7 @@ test("Restart to update does not also start the background scheduler (#914)", ()
     assert.match(source, /if \(!relaunching\) handOverScheduler\(\);/);
     assert.doesNotMatch(source.replace(/if \(!relaunching\) handOverScheduler\(\);/g, ""), /handOverScheduler\(\)/);
   }
-  assert.match(closeWindowSource, /const relaunching = relaunchPending\(\);[\s\S]*continueInBackground\(\{ relaunching \}\)/);
+  assert.match(closeWindowSource, /const relaunching = relaunchPending\(\);[\s\S]*continueInBackground\(\{ relaunching, trayClosed \}\)/);
 });
 
 test("a close while hidden in the tray takes the tray icon and the background scheduler's place with it (#914)", () => {

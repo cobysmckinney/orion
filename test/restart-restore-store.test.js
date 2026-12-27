@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { restartRestoreOf, saveRestartRestore, takeRestartRestore, restartWaitsMessage, RESTORE_MAX_AGE_MS, MAX_RESTORE_TEXT, RESTART_RESTORE_PATH }
   from "../src/desktop/restart-restore-store.js";
@@ -132,8 +133,25 @@ test("the window's storage is flushed before the new release starts", () => {
   assert.ok(flush > start.indexOf("if (!relaunchPending()) return;") && flush < start.indexOf("spawn("), "after the check, before the spawn");
 });
 
-test("a close that finishes chats in the background starts the new release only once they are done", () => {
+test("a background restart waits for chats, the scheduler and the tray claim before launching once", async () => {
   const background = between("const continueInBackground = ", "window.on('close', event => {");
-  assert.match(background, /chats\.drain\(\{ onDone: \(\) => \{ if \(relaunching\) startNewWindow\(\); app\.quit\(\); \} \}\)/);
-  assert.equal(background.split("startNewWindow();").length - 1, 1, "not also at once, beside the draining process");
+  for (const last of ["chats", "scheduler", "tray"]) {
+    const events = [], idle = Promise.withResolvers(), tray = Promise.withResolvers();
+    const done = { scheduler: idle.resolve, tray: tray.resolve };
+    const close = runInNewContext(background + "\ncontinueInBackground", {
+      inBackground: false, scheduler: { stop() {}, idle: () => idle.promise },
+      chats: { drain: ({ onDone }) => { done.chats = onDone; return 1; } },
+      app: { releaseSingleInstanceLock: () => assert.fail("released before startNewWindow"), quit: () => events.push("quit") },
+      browser: { continueWithoutWindow() {}, dispose: () => events.push("browser") },
+      artifacts: { dispose: () => events.push("artifacts") }, window: { destroy() {} }, recordDiagnostic() {},
+      startNewWindow: () => events.push("restart"), handOverScheduler: () => assert.fail("two schedulers"),
+    });
+    close({ relaunching: true, trayClosed: tray.promise });
+    for (const name of Object.keys(done)) if (name !== last) done[name]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, [], `still waiting for ${last}`);
+    done[last]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ["browser", "artifacts", "restart", "quit"]);
+  }
 });

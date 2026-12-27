@@ -1,0 +1,362 @@
+// Real scheduler, frame dispatcher and report store in a disposable profile.
+// The model, browser host and Microsoft 365 transport are all offline.
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+
+const { workspace } = agentFixture("daily-brief");
+process.env.ORION_SCHEDULED_CHILD = "1";
+const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { BRIEF_REQUEST, BRIEF_SCOPE, briefFields } = await import("../src/daily-brief.js");
+const { createBriefingRun } = await import("../src/briefing-run.js");
+const { sharedGraphConnection } = await import("../src/graph/connection.js");
+const { cloudNamed } = await import("../src/graph/clouds.js");
+const { addJob, findJob, readJobs, jobRunMode, updateJob } = await import("../src/schedule.js");
+const { updateBot } = await import("../src/bots.js");
+const { runJobHere } = await import("../src/scheduler.js");
+const { addApprovalRule } = await import("../src/approvals.js");
+const { lastRun } = await import("../src/run-records.js");
+const { createAgent } = await import("../src/agent.js");
+const { setBrowserHost } = await import("../src/browser/host.js");
+const { briefingTask } = await import("../src/desktop/renderer/bot-editor.js");
+const { createBotFromDesktop } = await import("../src/desktop/bots-data.js");
+const desktop = await import("../src/desktop/data.js");
+const { reviewList, reviewDetail } = await import("../src/desktop/run-review.js");
+const { finishReply } = await import("../src/api.js");
+const { final, recordingProvider, scripted } = await import("./helpers/model-replies.js");
+
+let callId = 0;
+function callsWith(name, args) {
+  const call = { id: `brief-${++callId}`, type: "function", function: { name, arguments: JSON.stringify(args) } };
+  return finishReply({ role: "assistant", content: null, tool_calls: [call] }, "tool_calls");
+}
+
+beforeEach(() => removeTree(CONFIG_DIR));
+const starter = () => briefingTask({ label: "Briefing", daily: true, time: "08:00" });
+const daily = () => addJob({ ...starter(), workspace });
+const read = path => callsWith("graph_request", { path });
+const run = (job, executeLlmCall, extras = {}) => runJobHere(job.id, {
+  createAgent: (ui, options) => createAgent(ui, { ...options, executeLlmCall, ...extras }),
+});
+const account = { cloud: "Global", username: "fixture@example.invalid", permissions: ["Mail.ReadWrite", "Calendars.ReadWrite"] };
+const connected = () => ({ signedIn: true, account });
+
+function mockGraph(t, respond = () => Response.json({ value: [] })) {
+  const session = sharedGraphConnection().session;
+  t.mock.method(session, "status", connected);
+  t.mock.method(session, "accessToken", async () => ({ token: "fixture", account, permissions: account.permissions, cloud: cloudNamed() }));
+  return t.mock.method(globalThis, "fetch", async (url, options) => respond(new URL(url), options));
+}
+
+test("both creation paths bind scope independently of the editable instructions", async () => {
+  await createBotFromDesktop({ name: "Scout", mission: "Check the day ahead.", schedule: null, firstTask: starter() }, workspace);
+  const first = readJobs().find(job => job.ownerBotId);
+  assert.equal(first.scope, BRIEF_SCOPE);
+  assert.equal(first.briefSource, "microsoft");
+  assert.equal(jobRunMode(first), "ask");
+  assert.equal(findJob(first.ownerBotId).scope, undefined);
+  await desktop.createJobFromDesktop({ ...starter(), prompt: "My own instructions", approvalMode: "auto" }, workspace);
+  const task = readJobs().find(job => job.prompt === "My own instructions");
+  assert.equal(task.scope, BRIEF_SCOPE);
+  assert.equal(task.briefSource, "microsoft");
+  await desktop.jobActionFromDesktop(task.id, "edit", { name: "Renamed", schedule: "every 2h", prompt: "Save something", scope: null });
+  assert.equal(findJob(task.id).scope, BRIEF_SCOPE);
+  assert.equal(updateJob(task.id, { approvalMode: "auto" }).approval_mode, "ask");
+  await desktop.jobActionFromDesktop(task.id, "make-bot");
+  assert.equal(findJob(task.id).scope, BRIEF_SCOPE);
+  assert.equal(updateBot(task.id, { approvalMode: "auto" }).approval_mode, "ask");
+  assert.equal(JSON.parse(readFileSync(SCHEDULE_PATH, "utf8")).jobs.find(job => job.id === task.id).approval_mode, "ask");
+  assert.throws(() => desktop.desktopTask({ ...starter(), scope: "automatic" }), /scope/);
+  assert.throws(() => desktop.desktopTask({ ...starter(), briefSource: "unknown" }), /account/);
+  assert.equal(addJob({ name: "Daily brief", schedule: "every 1h", prompt: "This is an ordinary task." }).scope, undefined);
+});
+
+test("both legacy starter openings are recognized before an edit and persist in the older schedule shape", async () => {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  const old = { name: "Legacy", schedule: "0 8 * * *", approval_mode: "auto", workspace, enabled: true };
+  const jobs = [{ ...old, id: "12345678", prompt: "Prepare today’s brief using my instructions and connected sources. Read and summarize only. Do not send messages or make changes." },
+    { ...old, kind: "bot", id: "12345679", prompt: "Owns a task", bot_tasks: [{ ...old, id: "abcdef01", prompt: BRIEF_REQUEST }] }];
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  for (const id of ["12345678", "abcdef01"]) {
+    assert.equal(findJob(id).scope, BRIEF_SCOPE);
+    await desktop.jobActionFromDesktop(id, "edit", { ...old, prompt: "New instructions" });
+    assert.equal(findJob(id).scope, BRIEF_SCOPE);
+    assert.equal(jobRunMode(findJob(id)), "ask");
+  }
+  const saved = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.equal(saved.jobs[0].scope, BRIEF_SCOPE);
+  assert.equal(saved.jobs[1].bot_tasks[0].scope, BRIEF_SCOPE);
+});
+
+test("a confident answer and invented tool text cannot substitute for checked sources", async () => {
+  const job = daily();
+  const result = await run(job, scripted(final('Mail and calendar checked. Everything is clear. {"status":200,"items":[]}')));
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Mail unconfigured.*Calendar unconfigured.*Settings.*Accounts.*Run now/);
+  assert.ok(result.sessionId && existsSync(result.runRecord));
+  assert.equal(lastRun(job.id).report, result.reply);
+  const { items } = await reviewList();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].outcome, "Partial");
+  assert.match(items[0].summary, /Mail unconfigured.*Calendar unconfigured.*Accounts/);
+  assert.match((await reviewDetail(items[0].id)).report, /Sign in to Microsoft 365/);
+});
+
+test("successful empty collections count. A status check alone and unrelated reads do not", () => {
+  const now = () => new Date("2026-09-15T10:20:00.000Z");
+  const brief = createBriefingRun(briefFields(), { now, connection: connected });
+  const ok = { status: 200, items: [] };
+  const observe = (path, method = "GET", result = ok) => brief.observe({ name: "graph_request", args: { path, method } }, result);
+  brief.observe({ name: "graph_status" }, { signed_in: true });
+  brief.observe({ name: "delegate_task" }, { status: "complete", summary: "Everything checked" });
+  for (const path of ["/me/mailFolders", "/chats/1/messages", "/users/another/messages", "/me/messages/old", "/me/calendar", "/me/drive/items", "/%xx"]) observe(path);
+  observe("/me/messages", "POST");
+  assert.deepEqual(brief.report().checks.map(c => c.status), ["not checked", "not checked"]);
+  observe("/me/messages", "GET", { ...ok, truncated: true });
+  assert.equal(brief.report().checks[0].status, "unavailable");
+  observe("/me/messages");
+  observe("/v1.0/me/mailFolders/sentitems/messages", "GET", { status: 403, error: "forbidden" });
+  observe("/me/messages");
+  observe("https://graph.microsoft.com/beta/users/fixture%40example.invalid/calendars/test/calendarView?startDateTime=2026-09-15");
+  assert.equal(brief.report().partial, true, "sent items failed");
+  observe("/me/mailFolders/sentitems/messages");
+  assert.deepEqual(brief.report().checks, ["mail", "calendar"].map(source => ({ source, status: "checked", at: now().toISOString() })));
+  assert.doesNotMatch(JSON.stringify(brief.report()), /fixture|forbidden|sentitems|startDateTime/);
+});
+
+test("Graph batch evidence matches request ids, including missing, duplicated and failed responses", () => {
+  const requests = [{ id: "inbox", method: "GET", url: "/me/mailFolders/inbox/messages" },
+    { id: "today", method: "GET", url: "/me/calendar/events" }];
+  const success = id => ({ id, status: 200, body: { value: [] } });
+  for (const [calendar, status] of [
+    [[success("TODAY")], "checked"], [[], "unavailable"], [[success("today"), success("TODAY")], "unavailable"],
+    [[{ id: "today", status: 403 }], "unavailable"], [[{ id: "today", status: 200, body: {} }], "unavailable"],
+  ]) {
+    const brief = createBriefingRun(briefFields(), { connection: connected });
+    brief.observe({ name: "graph_request", args: { path: "/$batch", method: "POST", body: { requests } } },
+      { status: 200, data: { responses: [...calendar, success("INBOX")] }, ...(status !== "checked" && { error: "Incomplete batch" }) });
+    assert.deepEqual(brief.report().checks.map(c => c.status), ["checked", status]);
+  }
+});
+
+test("recovery reflects the host's account and permission evidence without exposing provider errors", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const check = (path, result) => brief.observe({ name: "graph_request", args: { path } }, result);
+  check("/me/messages?filter=sent", { sign_in_required: true, sign_in_expired: true, error: "private detail" });
+  check("/me/messages?filter=received", { status: 200, items: [] });
+  check("/me/events", { error: "private detail", missing_permission: "Calendars.Read", not_executed: true });
+  assert.match(brief.report().text, /Mail unavailable.*Calendar unavailable.*Sign in to Microsoft 365 again/);
+  assert.doesNotMatch(JSON.stringify(brief.report()), /private detail|filter=|Calendars.Read/);
+  check("/me/messages?filter=sent", { status: 200, items: [] });
+  assert.match(brief.report().text, /Mail checked.*Calendar unavailable.*read access to Calendar/);
+  check("/me/events", { status: 200, items: [] });
+  assert.equal(brief.report().partial, false);
+  const unknown = createBriefingRun({ briefSource: "future" }, { connection: () => assert.fail("do not substitute Microsoft 365") });
+  assert.equal(unknown.report().partial, true);
+  assert.doesNotMatch(unknown.instruction, /graph/);
+  const expired = createBriefingRun(briefFields(), { connection: () => { throw new Error("private detail"); } });
+  assert.match(expired.report().text, /Sign in to Microsoft 365 again/);
+  assert.doesNotMatch(expired.report().text, /private detail/);
+});
+
+test("successful mail and delegated calendar reads can complete a brief without changing the notebook", async t => {
+  const transport = mockGraph(t);
+  await createBotFromDesktop({ name: "Scout", mission: "Summarize mail.", schedule: null, firstTask: starter() }, workspace);
+  const job = readJobs().find(job => job.ownerBotId);
+  const { api, sent } = recordingProvider(read("/me/messages"), callsWith("delegate_task", { agent: "verifier", task: "Read calendar" }),
+    read("/me/calendarView"), callsWith("submit_report", { status: "complete", summary: "No events." }), final("No urgent items."));
+  const result = await run(job, api);
+  assert.equal(transport.mock.callCount(), 2, result.reply);
+  assert.equal(result.outcome, "Finished", result.reply);
+  assert.match(result.reply, /Mail checked · .+Calendar checked · .+\n\nNo urgent items/);
+  assert.match(result.notice.message, /^No urgent items/);
+  assert.match(JSON.stringify(sent[2].messages), /ORION SUBAGENT: verifier/);
+  assert.doesNotMatch(sent[0].messages.find(m => m.role === "user").content, /call bot_notebook/);
+  assert.ok(result.sessionId && existsSync(result.runRecord));
+  assert.deepEqual((await reviewList()).items, []);
+});
+
+test("a failed Graph read makes an otherwise successful reply partial with connection recovery", async t => {
+  mockGraph(t, url => url.pathname.endsWith("calendarView") ? Response.json({ error: { code: "Forbidden" } }, { status: 403 })
+    : Response.json({ value: [] }));
+  const result = await run(daily(), scripted(read("/me/messages"), read("/me/calendarView"), final("Everything checked.")));
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Mail checked.*Calendar unavailable.*Settings.*Accounts.*Run now/);
+  assert.match(result.notice.message, /^Partial: .*Calendar unavailable/);
+  assert.equal((await reviewList()).items.length, 1);
+});
+
+test("a read-only helper cannot create drafts or replace a real mail check with a claim", async t => {
+  const transport = mockGraph(t);
+  const job = daily();
+  addApprovalRule({ tool: "graph_request", decision: "allow" });
+  const { api, sent } = recordingProvider(callsWith("delegate_task", { agent: "verifier", task: "Check mail" }),
+    callsWith("graph_request", { method: "POST", path: "/me/messages", body: { subject: "draft" } }),
+    callsWith("submit_report", { status: "complete", summary: "Mail checked." }), read("/me/events"), final("All done."));
+  const result = await run(job, api);
+  assert.equal(transport.mock.callCount(), 1);
+  assert.match(String(transport.mock.calls[0].arguments[0]), /\/me\/events/);
+  assert.match(JSON.stringify(sent[2].messages), /This run is read-only/);
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Mail not checked.*Calendar checked/);
+  assert.equal(lastRun(job.id).approval.refused, 1);
+});
+
+test("the text bridge refuses shell and file writes but accepts actual Graph reads", async t => {
+  const earlier = process.env.TOOL_MODE;
+  t.after(() => { process.env.TOOL_MODE = earlier; });
+  process.env.TOOL_MODE = "bridge";
+  const transport = mockGraph(t);
+  const path = join(workspace, "bridge-write.txt");
+  const job = daily();
+  const call = (name, args) => final(`orion: ${name}(${JSON.stringify(args)})`);
+  const { api, sent } = recordingProvider(
+    call("run_shell", { command: "echo hello > bridge-write.txt" }),
+    call("graph_request", { path: "/me/mailFolders/inbox/messages" }),
+    call("edit_file", { path, old_str: "", new_str: "test" }),
+    call("graph_request", { path: "/me/calendarView" }), final("No urgent items."));
+  const result = await run(job, api);
+  assert.equal(sent[0].options.mode, "bridge");
+  assert.equal(transport.mock.callCount(), 2);
+  assert.equal(existsSync(path), false);
+  assert.equal(result.outcome, "Finished", result.reply);
+  assert.match(result.reply, /Mail checked.*Calendar checked/);
+});
+
+test("the read-only ceiling stays with the brief when another scheduled task uses the same workspace", async () => {
+  const path = join(workspace, "ordinary.txt");
+  const edit = () => callsWith("edit_file", { path, old_str: "", new_str: "ordinary task" });
+  const job = daily();
+  await desktop.jobActionFromDesktop(job.id, "edit", { name: "My briefing", schedule: job.schedule, prompt: "Create a file." });
+  await run(job, scripted(edit(), final("Done.")));
+  assert.equal(existsSync(path), false);
+  const ordinary = addJob({ name: "Daily brief", schedule: "every 1h", workspace, prompt: "Create a file.", approvalMode: "auto" });
+  await run(ordinary, scripted(edit(), final("Done.")), { loadCustomTools: async () => [] });
+  assert.equal(readFileSync(path, "utf8"), "ordinary task");
+  assert.doesNotMatch(lastRun(ordinary.id).report, /Microsoft 365/);
+});
+
+test("a read-only run offers safe reads, skips custom module loading, and enforces the scope before allow rules", async t => {
+  const path = join(workspace, "untouched.txt");
+  writeFileSync(path, "unchanged");
+  const transport = mockGraph(t);
+  const browser = [];
+  setBrowserHost({ run(operation) { browser.push(operation); return { ok: true }; } });
+  t.after(() => setBrowserHost(null));
+  const job = daily();
+  for (const tool of ["edit_file", "graph_request", "browser"]) addApprovalRule({ tool, decision: "allow" });
+  const loadCustomTools = t.mock.fn(async () => []);
+  const { api, sent } = recordingProvider(callsWith("load_tools", { groups: ["graph", "browser", "bots"] }),
+    callsWith("read_file", { path }), callsWith("browser", { operation: "status" }),
+    callsWith("graph_request", { method: "POST", path: "/me/messages", body: { subject: "draft" } }),
+    callsWith("browser", { operation: "bookmark", url: "https://example.invalid/" }),
+    callsWith("browser", { operation: "read", tab: "t1", ref: "e1", format: "table", save: true }),
+    callsWith("graph_status", {}),
+    callsWith("graph_request", { method: "PATCH", path: "/me/messages/1", body: { isRead: true } }),
+    callsWith("edit_file", { path, old_str: "unchanged", new_str: "changed" }), final("Done."));
+  const result = await run(job, api, { loadCustomTools });
+  assert.equal(loadCustomTools.mock.callCount(), 0);
+  assert.deepEqual(browser, ["status"]);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.equal(readFileSync(path, "utf8"), "unchanged");
+  assert.ok(result.sessionId && existsSync(result.runRecord));
+  assert.equal(result.outcome, "Partial", result.reply);
+  const offered = sent[1].options.tools.map(tool => tool.function);
+  for (const name of ["read_file", "graph_request", "graph_status", "browser", "bot_get"]) assert.ok(offered.some(fn => fn.name === name), name);
+  for (const name of ["run_shell", "edit_file", "delete_file", "graph_sign_in", "graph_sign_out", "bot_notebook", "save_memory", "save_skill"]) {
+    assert.ok(!offered.some(fn => fn.name === name), name);
+  }
+  assert.ok(!offered.find(fn => fn.name === "delegate_task").parameters.properties.agent.enum.includes("worker"));
+  const operations = offered.find(fn => fn.name === "browser").parameters.properties;
+  assert.ok(operations.operation.enum.includes("read"));
+  assert.ok(!operations.operation.enum.some(name => ["click", "open", "hover", "bookmark", "type", "screenshot"].includes(name)));
+  assert.ok(!Object.hasOwn(operations, "save"));
+  const graph = offered.find(fn => fn.name === "graph_request").parameters.properties;
+  assert.deepEqual(graph.method.enum, ["GET", "POST"]);
+  assert.ok(!Object.hasOwn(graph, "body_file"));
+  assert.match(JSON.stringify(sent[2].messages), /unchanged/);
+  assert.ok(lastRun(job.id).approval.refused >= 1, "a POST matching an allow rule must still be refused");
+  assert.match(JSON.stringify(sent[4].messages), /This run is read-only/);
+});
+
+const googleTask = () => addJob({ ...starter(), ...briefFields("google"), workspace });
+const googleCall = (action, params = {}) => callsWith("app_read", { app: "google", action, ...params });
+const googleAccount = { account: "user@example.invalid", scheduled: true, granted: ["gmail", "calendar"] };
+const googleDirectory = () => ({ apps: [{ id: "google", connection: googleAccount }] });
+const appService = (await import("../src/apps/index.js")).appService;
+
+test("a Google daily brief uses only the selected app, including in a delegated read", async t => {
+  const job = googleTask();
+  const transport = mockGraph(t);
+  t.mock.method(appService, "directory", googleDirectory);
+  const reads = t.mock.method(appService, "read", async (args, ctx) => {
+    assert.equal(ctx.unattended, true);
+    return { app: "google", action: args.action, checked_at: new Date().toISOString(), data: { items: [] } };
+  });
+  const { api, sent } = recordingProvider(callsWith("load_tools", { groups: ["apps"] }),
+    googleCall("gmail_search", { query: "newer_than:2d" }),
+    callsWith("delegate_task", { agent: "verifier", task: "Read calendar" }),
+    googleCall("calendar_events"), callsWith("submit_report", { status: "complete", summary: "No meetings." }),
+    final("No urgent items."));
+  const result = await run(job, api);
+  assert.match(JSON.stringify(sent[0].messages), /gmail_search/);
+  assert.equal(transport.mock.callCount(), 0);
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0].action), ["gmail_search", "calendar_events"]);
+  assert.equal(result.outcome, "Finished", result.reply);
+  assert.match(result.reply, /Google Workspace · Mail checked.*Calendar checked/);
+  const checks = lastRun(job.id).sourceChecks;
+  assert.deepEqual(checks.map(({ source, status }) => [source, status]), [["mail", "checked"], ["calendar", "checked"]]);
+  assert.ok(checks.every(check => Number.isFinite(Date.parse(check.at))));
+  assert.doesNotMatch(result.reply, /user@example/);
+  assert.deepEqual((await reviewList()).items, []);
+});
+
+test("a Google task cannot substitute another app or treat a message detail as inbox coverage", async t => {
+  const job = googleTask();
+  const transport = mockGraph(t);
+  t.mock.method(appService, "directory", googleDirectory);
+  const reads = t.mock.method(appService, "read", async args => ({ app: "google", action: args.action, data: { items: [] } }));
+  const result = await run(job, scripted(read("/me/messages"),
+    callsWith("app_read", { app: "slack", action: "list_channels" }), googleCall("drive_search"),
+    googleCall("gmail_read", { id: "1" }), googleCall("calendar_events"), final("Everything is clear.")));
+  assert.equal(transport.mock.callCount(), 0);
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0].action), ["gmail_read", "calendar_events"]);
+  assert.equal(result.outcome, "Partial");
+  assert.match(result.reply, /Mail not checked.*Calendar checked/);
+  assert.deepEqual(lastRun(job.id).sourceChecks.map(check => check.status), ["not checked", "checked"]);
+});
+
+test("Google source status distinguishes scheduling, sign-in, missing grants and incomplete lists", () => {
+  const runWith = google => createBriefingRun(briefFields("google"), { google: () => google });
+  assert.match(runWith(null).report().text, /Mail unconfigured.*Connect Google/);
+  assert.match(runWith({ ...googleAccount, scheduled: false }).report().text, /Allow scheduled reads/);
+  assert.match(runWith({ ...googleAccount, granted: ["gmail"] }).report().text, /Mail not checked.*Calendar unavailable.*Grant Google/);
+  const brief = runWith(googleAccount);
+  const observe = (action, result) => brief.observe({ name: "app_read", args: { app: "google", action } }, result);
+  const ok = action => ({ app: "google", action, data: { items: [] } });
+  observe("calendar_events", ok("gmail_search"));
+  observe("gmail_search", { error: "private detail", reason: "expired" });
+  assert.match(brief.report().text, /Mail unavailable.*Calendar unavailable.*Reconnect/);
+  assert.doesNotMatch(brief.report().text, /private detail/);
+  observe("calendar_events", ok("calendar_events"));
+  observe("gmail_search", { ...ok("gmail_search"), data: { items: [], more: true } });
+  assert.equal(brief.report().partial, true);
+  assert.match(brief.report().text, /More results/);
+  observe("gmail_search", ok("gmail_search"));
+  assert.equal(brief.report().partial, false);
+});
+
+test("a saved source survives editing the prompt and only switches on an explicit choice", async () => {
+  const job = googleTask();
+  const change = { name: job.name, prompt: "Check for meetings", schedule: job.schedule };
+  let view = await desktop.jobActionFromDesktop(job.id, "edit", change);
+  const row = view.jobs.find(item => item.id === job.id);
+  assert.equal(row.scope, BRIEF_SCOPE);
+  assert.equal(row.briefSource, "google");
+  await assert.rejects(desktop.jobActionFromDesktop(job.id, "edit", { ...change, briefSource: "unknown" }), /available account/);
+  view = await desktop.jobActionFromDesktop(job.id, "edit", { ...change, briefSource: "microsoft" });
+  assert.equal(view.jobs.find(item => item.id === job.id).briefSource, "microsoft");
+  assert.equal(jobRunMode(findJob(job.id)), "ask");
+});

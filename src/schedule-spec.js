@@ -112,22 +112,79 @@ function cronDayMatches(schedule, day, weekday) {
   return (schedule.dayOfMonth.any || dom) && (schedule.dayOfWeek.any || dow);
 }
 
-// True when a scheduled minute fell into a DST gap (a nonexistent local time)
-// immediately before `date`. Such a slot fires at the first valid minute after.
+// A wall time is a local calendar minute kept in UTC fields, so it can
+// name even a minute the local clock skipped.
+function matchesWall(schedule, time) {
+  const wall = new Date(time);
+  return schedule.month.values.has(wall.getUTCMonth() + 1) && cronDayMatches(schedule, wall.getUTCDate(), wall.getUTCDay()) &&
+    schedule.hour.values.has(wall.getUTCHours()) && schedule.minute.values.has(wall.getUTCMinutes());
+}
+
+// The first scheduled minute in a DST gap immediately before `date`, or
+// null. Such a slot fires at the first valid minute after the gap.
 function skippedSlotBefore(schedule, date) {
   const previous = new Date(date.getTime() - 60_000);
   const offset = date.getTimezoneOffset();
   const gap = previous.getTimezoneOffset() - offset;
-  if (gap <= 0) return false;
+  if (gap <= 0) return null;
   // Read the missing wall times as UTC fields so Date cannot normalize
   // them away. The gap can belong to the day before this one (Nuuk).
   const end = date.getTime() - offset * 60_000;
   for (let at = end - gap * 60_000; at < end; at += 60_000) {
-    const wall = new Date(at);
-    if (schedule.month.values.has(wall.getUTCMonth() + 1) && cronDayMatches(schedule, wall.getUTCDate(), wall.getUTCDay()) &&
-        schedule.hour.values.has(wall.getUTCHours()) && schedule.minute.values.has(wall.getUTCMinutes())) return true;
+    if (matchesWall(schedule, at)) return at;
   }
-  return false;
+  return null;
+}
+
+const minuteOf = at => Math.floor(at / 60_000) * 60_000;
+const wallAt = at => minuteOf(at) - new Date(at).getTimezoneOffset() * 60_000;
+
+// Save the occurrence, including its calendar day. Recomputing from "now"
+// after travel can lose a missed run or repeat one already taken that day.
+export function cronWallTime(schedule, at) {
+  if (schedule.kind !== "cron" || !Number.isFinite(at)) return null;
+  if (!schedule.hour.any) {
+    const skipped = skippedSlotBefore(schedule, new Date(minuteOf(at)));
+    if (skipped !== null) return skipped;
+  }
+  const wall = wallAt(at);
+  return matchesWall(schedule, wall) ? wall : null;
+}
+
+// Older files have only an instant. Look for a matching calendar minute in
+// the range of civil UTC offsets. If several would fit, prefer the smallest
+// move from the local time, leaving a matching slot where it is.
+function legacyWallTime(schedule, at) {
+  const here = wallAt(at);
+  let best = null;
+  // Current civil offsets are multiples of 15 minutes. An arbitrary
+  // different minute can be an explicitly assigned slot, not travel.
+  for (let offset = -12 * 60; offset <= 14 * 60; offset += 15) {
+    const wall = minuteOf(at) + offset * 60_000;
+    if (matchesWall(schedule, wall) && (best === null || Math.abs(wall - here) < Math.abs(best - here))) best = wall;
+  }
+  return best;
+}
+
+// Resolve the saved calendar occurrence on this computer's current clock.
+// Wildcard hours count both passes of a repeated hour. Fixed times take
+// the first pass. A gap normalizes forward, so back up to its first minute.
+export function localScheduleSlot(schedule, at, { wall, lastRunAt, createdAt } = {}) {
+  if (schedule.kind !== "cron" || !Number.isFinite(at)) return at;
+  const here = cronWallTime(schedule, at);
+  if (schedule.hour.any && here !== null) return at;
+  if (!Number.isSafeInteger(wall) || Math.abs(wall - at) > 2 * 86_400_000 || !matchesWall(schedule, wall)) {
+    wall = here ?? legacyWallTime(schedule, at);
+  }
+  if (wall === null) return at;
+  const date = new Date(wall);
+  let slot = new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes()).getTime();
+  while (wallAt(slot - 60_000) >= wall) slot -= 60_000;
+  if (slot === minuteOf(at)) return at;
+  const last = typeof lastRunAt === "string" ? Date.parse(lastRunAt) : NaN;
+  const created = typeof createdAt === "string" ? Date.parse(createdAt) : NaN;
+  const after = Math.max(slot - 1, Number.isFinite(created) ? created : -Infinity, Number.isFinite(last) ? last : -Infinity);
+  return nextRunAfter(schedule, after, Number.isFinite(last) ? last : null) ?? at;
 }
 
 // On resume, intervals count from the previous start. Editing an active
@@ -178,7 +235,7 @@ function nextCron(schedule, after) {
   const laterThan = (found) => (found > after ? found : nextCron(schedule, after + 60_000));
   while (date.getTime() < limit) {
     // A wildcard hour counts real minutes, so a gap holds no slot of its own.
-    if (!everyHour && skippedSlotBefore(schedule, date)) return laterThan(date.getTime());
+    if (!everyHour && skippedSlotBefore(schedule, date) !== null) return laterThan(date.getTime());
     if (!schedule.month.values.has(date.getMonth() + 1)) {
       date.setTime(new Date(date.getFullYear(), date.getMonth() + 1, 1).getTime()); continue;
     }

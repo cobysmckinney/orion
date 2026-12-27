@@ -21,6 +21,18 @@ import { toolDefinition, param } from "./tool-definition.js";
 export const BROWSER_TOOL_NAME = "browser";
 const UNAVAILABLE = "Orion's browser is only available in the desktop app. Use web_fetch for public pages or tell the user this step needs the desktop app.";
 
+// No input, navigation, hand-offs, or saving tables and screenshots in a
+// read-only run. Hover and scroll can also trigger a site's event handlers.
+const passive = ["status", "tabs", "snapshot", "read", "wait_for", "downloads", "bookmarks"];
+function readOnlyView(tool) {
+  const { tab, ref, query, links, format, offset, max_items, max_chars, text, text_gone, url_contains, settled, download, timeout_ms } =
+    tool.function.parameters.properties;
+  return toolDefinition(BROWSER_TOOL_NAME, "Inspect an existing browser tab, page, download or bookmark. Use snapshot for page refs.", {
+    operation: { type: "string", enum: passive }, tab, ref, query, links, format, offset, max_items, max_chars,
+    text, text_gone, url_contains, settled, download, timeout_ms,
+  }, ["operation"], { effect: args => !args.save && passive.includes(args.operation) ? tool.effect(args) : "mutating" });
+}
+
 const definition = toolDefinition(BROWSER_TOOL_NAME,
   "Work on sites in Orion's desktop browser. Users can watch or take over in the Browser panel for sign-ins or CAPTCHAs. " +
     "Bots and scheduled runs have separate tabs. A bot's tasks use its browser profile. Signing out affects everyone using that profile. " +
@@ -96,6 +108,7 @@ const definition = toolDefinition(BROWSER_TOOL_NAME,
   }, ["operation"], {
     // Looking (snapshot, read, screenshot, wait_for, ...) changes nothing; every other operation can.
     effect: (args) => browserOperationEffect(args?.operation),
+    readOnlyView,
     // Saving a bookmark is a note in Orion's own list, like saving a memory:
     // it never asks. Removing one follows the usual approval rules.
     approval: (args) => (args?.operation === "bookmark" ? "never" : undefined),

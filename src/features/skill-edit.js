@@ -69,6 +69,8 @@ const definition = {
   },
   // Reading is read-only; an update is a change (approval rules, evidence).
   effect: (args) => (updates(args) ? "mutating" : "read-only"),
+  readOnlyView: tool => ({ ...tool, function: { name: TOOL, description: "Read a personal skill's Markdown and version.",
+    parameters: { ...tool.function.parameters, properties: { name: tool.function.parameters.properties.name } } } }),
   // Subagents never change the user's skills.
   subagents: false,
   approvalDetail,

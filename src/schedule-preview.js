@@ -2,7 +2,7 @@
 // it is saved: the task editor's preview. Pure, with no side effects and no
 // model: the same rules as the scheduler (nextRunAfter, src/schedule-spec.js),
 // so the preview is what the scheduler will do. The renderer bundles it.
-import { parseSchedule, nextRunAfter, slotAfterStart } from "./schedule-spec.js";
+import { parseSchedule, nextRunAfter, slotAfterStart, cronWallTime } from "./schedule-spec.js";
 
 // How long a due run that needs the model waits for the network before it
 // starts anyway and reports what failed (#777). The scheduler's wait
@@ -26,7 +26,8 @@ const offsetAt = (time) => new Date(time).getTimezoneOffset();
 export function clockChangeAt(schedule, at, previous) {
   const date = new Date(at);
   if (schedule.kind === "cron" && !schedule.hour.any &&
-      (!schedule.hour.values.has(date.getHours()) || !schedule.minute.values.has(date.getMinutes()))) return "skipped";
+      (!schedule.hour.values.has(date.getHours()) || !schedule.minute.values.has(date.getMinutes())) &&
+      cronWallTime(schedule, at) !== null) return "skipped";
   const fixedHour = schedule.kind === "once" || (schedule.kind === "cron" && !schedule.hour.any);
   if (fixedHour) {
     // The clock can go back by less than an hour. A second pass exists

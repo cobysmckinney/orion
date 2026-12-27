@@ -26,14 +26,29 @@ export function assertRecordingPrivate(text, { home, user, temp, fixture }) {
   if (local || otherProfile) throw new Error('The recording still contains local details. Nothing was published.');
 }
 
+// Only answer the known cleanup prompt. A different warning can mean the
+// temporary workspace is itself in a protected location. Keep the real
+// approval intact and have the operator choose a suitable fixture folder.
+export function assertCleanupPrompt(prompt, builds) {
+  const { effect, risk } = prompt ?? {};
+  if (prompt?.tool !== 'run_shell' || prompt.kind !== 'confirm' || effect?.kind !== 'delete' ||
+      effect.count !== 3 || effect.undoable !== 'no' || normalized(effect.where ?? '') !== normalized(builds) ||
+      risk?.findings?.length !== 1 || risk.findings[0].label !== 'Deletes files recursively') {
+    throw new Error('Expected approval to delete only the three sample builds. Check the fixture and use a temporary folder outside system directories.');
+  }
+}
+
 // A blocked or failed run still produces a finished event. Only the
 // deliberate refusal should end blocked in the public walkthrough.
 export function assertRecordingOutcomes(scenarios) {
-  for (const { id, branch, events } of scenarios) {
+  for (const { id, branch, events, effects } of scenarios) {
     const expected = branch === 'deny' ? 'Blocked' : 'Finished';
     const finished = events.filter(({ event }) => event.type === 'finished');
     if (finished.length !== 1 || finished[0].event.outcome !== expected) {
       throw new Error(`Unexpected result recording ${id}${branch ? ' ' + branch : ''}. The existing demo was left in place.`);
+    }
+    if (id === 'research' && effects?.memories?.length) {
+      throw new Error('The comparison must not save a preference. The existing demo was left in place.');
     }
   }
 }

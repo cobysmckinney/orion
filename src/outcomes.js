@@ -29,6 +29,9 @@ const OUTCOMES = Object.freeze({
 
 const entry = (outcome) => (typeof outcome === "string" && Object.hasOwn(OUTCOMES, outcome) ? OUTCOMES[outcome] : null);
 
+// An expired report keeps a status, never free text from a file's header.
+export const knownOutcome = outcome => entry(outcome) ? outcome : "Unknown";
+
 // good, warn, bad or stopped. A word this table does not know is bad: it
 // cannot be shown as a success.
 export function outcomeTone(outcome) {

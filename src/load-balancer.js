@@ -12,7 +12,7 @@
 //     slow to start, and keeps whichever starts first.
 // The single retry loop in api.js walks this order; there is no second budget.
 import { executeLlmCall } from "./api.js";
-import { readProviders, balanceRoutes, disableProvider, isProviderDisabled, providerToolMode, providerTransport, endpointProvider } from "./providers.js";
+import { readProviders, balanceRoutes, quotaFallbackRoute, disableProvider, isProviderDisabled, providerToolMode, providerTransport, endpointProvider } from "./providers.js";
 import { normalizeToolMode } from "./config.js";
 import { nextDayStart, unstatedLimitEnd, untilLabel, usageLimitResetAt } from "./usage-limits.js";
 import { recordDiagnostic } from "./diagnostics.js";
@@ -210,7 +210,8 @@ function selectedEndpoint(state, selection) {
 
 // The plan for one request:
 //   endpoint: the chat's own provider (null: the process-wide default);
-//   routes:   balanced or fallback providers (see balanceRoutes);
+//   routes:   providers that can start the request (see balanceRoutes);
+//   backup:   a single standby for a quota refusal before any output;
 //   blocked:  the provider, when it is switched off by a usage limit and no
 //             other provider serves the model (the request fails at once);
 //   provider: the saved provider the request's endpoint is (null: none is);
@@ -219,18 +220,25 @@ function selectedEndpoint(state, selection) {
 //             (deleted while it worked); the plan shows the default.
 export function requestPlan(env = process.env, read = readProviders, selection = null) {
   const { state, error: readError } = safeRead(read);
-  if (!state) return { state: null, activeId: null, endpoint: null, model: env.MODEL, routes: [], blocked: null, provider: null, readError, selectionMissing: false };
+  if (!state) return { state: null, activeId: null, endpoint: null, model: env.MODEL, routes: [], backup: null, blocked: null, provider: null, readError, selectionMissing: false };
   const endpoint = selectedEndpoint(state, selection);
   const view = endpoint ? { ...state, active: endpoint.id } : state;
   const model = endpoint?.model ?? env.MODEL;
   const active = view.providers.find((provider) => provider.id === view.active);
   const dialect = endpoint ? endpoint.dialect : env.API_DIALECT;
-  const routes = (active?.dialect ?? "openai") !== (dialect ?? "openai") ? [] : balanceRoutes(view, endpoint
-    ? { model, toolMode: endpoint.toolMode, kind: endpoint.kind }
-    : { model, toolMode: normalizeToolMode(env.TOOL_MODE || "bridge"), kind: env.MODEL_RUNTIME || "api" });
+  // A terminal opened before a settings change, or an environment override,
+  // must never inherit another endpoint's permission to share requests.
+  const target = endpoint ? active : defaultProvider(state, env);
+  // An explicitly balanced API pool can supply its own addresses even
+  // when the process has no default URL. A named backup cannot.
+  const poolOnly = view.balance?.enabled && !env.API_URL && (active?.kind ?? "api") === "api";
+  const compatible = (target === active || poolOnly) && (active?.dialect ?? "openai") === (dialect ?? "openai");
+  const request = endpoint ? { model, toolMode: endpoint.toolMode, kind: endpoint.kind }
+    : { model, toolMode: normalizeToolMode(env.TOOL_MODE || "bridge"), kind: env.MODEL_RUNTIME || "api" };
+  const routes = compatible ? balanceRoutes(view, request) : [];
+  const backup = compatible && !isProviderDisabled(active) ? quotaFallbackRoute(view, active, request) : null;
   // Without routes the request goes to its own endpoint: the chat's provider or the default one.
-  const target = endpoint ? view.providers.find((provider) => provider.id === endpoint.id) : defaultProvider(state, env);
-  return { state, activeId: view.active, endpoint, model, routes, blocked: isProviderDisabled(target) && !routes.length ? target : null,
+  return { state, activeId: view.active, endpoint, model, routes, backup, blocked: isProviderDisabled(target) && !routes.length ? target : null,
     provider: target ?? null, readError: null, selectionMissing: Boolean(selection && !endpoint) };
 }
 
@@ -300,7 +308,7 @@ export function recordUsageLimit(id, { now = new Date(), resetAt = null, disable
 // task can pause and continue then (src/agent/quota-pause.js).
 function blockedError(provider, model) {
   return Object.assign(new Error(`${provider.name} reached its usage limit and is off until ${untilLabel(provider.disabledUntil)}. ` +
-    `No other saved provider serves ${model || "this model"}. Choose another provider or model in the model picker, or re-enable ` +
+    `No permitted backup is available for ${model || "this model"}. Choose another provider or model in the model picker, or re-enable ` +
     `${provider.name} in Settings, AI model.`), { usageLimit: true, resumeAt: new Date(provider.disabledUntil) });
 }
 
@@ -330,7 +338,7 @@ const switchedOff = new Set();
 export async function balancedLlmCall(messages, onText, signal, options = {}, { env = process.env, read = readProviders, record = recordUsageLimit } = {}) {
   const { selection = null, ...rest } = options;
   const plan = rest.routes
-    ? { ...requestPlan(env, read, selection), routes: rest.routes, blocked: null }
+    ? { ...requestPlan(env, read, selection), routes: rest.routes, backup: null, blocked: null }
     : requestPlan(env, read, selection);
   // A chat that chose its own provider is never sent to the default one
   // (perhaps a cloud service instead of a local model) because the saved
@@ -354,14 +362,14 @@ export async function balancedLlmCall(messages, onText, signal, options = {}, { 
     if (saved && id) switchedOff.add(id);
     limited.push({ name, until: saved ?? stated });
   };
-  const routed = plan.routes.length ? { routes: plan.routes, balancer } : {};
+  const routed = plan.routes.length ? { routes: plan.routes, balancer } : { quotaFallback: plan.backup };
   const selected = plan.endpoint ?? (env.API_DIALECT === "envision" ? {
     kind: "api", dialect: env.API_DIALECT, apiUrl: env.API_URL, apiKey: env.API_KEY, model: env.MODEL,
     timeoutSeconds: plan.provider?.timeoutSeconds, toolMode: "bridge",
   } : null);
   const endpoint = selected ? { endpoint: selected, mode: rest.mode ?? selected.toolMode } : {};
   try {
-    return await executeLlmCall(messages, onText, signal, { ...rest, ...endpoint, ...routed, onUsageLimit });
+    return await executeLlmCall(messages, onText, signal, { ...rest, ...endpoint, ...routed, providerName: plan.provider?.name, onUsageLimit });
   } catch (error) {
     const last = limited.at(-1);
     if (!error.usageLimit || !last) throw error;

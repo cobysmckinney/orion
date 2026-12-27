@@ -1,0 +1,1 @@
+Search Settings → Accounts to connect Google Workspace or 19 other read-only services including Slack, Notion, Dropbox and Linear. Choose the Google services you want, check access and allow scheduled reads per account. Daily briefs can now check Gmail and Google Calendar.

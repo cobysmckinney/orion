@@ -289,7 +289,8 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.deepEqual(BOT_STARTERS.map(s => s.name), ["Inbox", "Writing", "Research", "Briefing", ""]);
   const briefing = { ...fresh, ...BOT_STARTERS[3] };
   assert.equal(briefingTask(briefing).schedule, "0 8 * * *");
-  assert.equal(briefingTask(briefing).approvalMode, "auto");
+  assert.equal(briefingTask(briefing).approvalMode, "ask");
+  assert.equal(briefingTask(briefing).scope, "daily-brief-read-only");
   assert.equal(briefingTask({ ...briefing, time: "14:35" }).schedule, "35 14 * * *");
   assert.equal(briefingTask({ ...briefing, daily: false }), null);
   assert.equal(briefingTask({ ...briefing, ...BOT_STARTERS[0] }), null);

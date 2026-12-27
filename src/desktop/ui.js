@@ -204,6 +204,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     setMeta(value) { meta = value; emit('meta', { meta, model: value?.model || process.env.MODEL || '' }); },
     setState(value, running = false) { phase = value; emit('state', { phase, busy: running }); },
     beginRun() { files.startRun(); emit('run-start'); },
+    processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
     setPlan(plan) { emit('plan', { plan: plan.map(({ text, status }) => ({ text, status })) }); },
     // The chat's model does not report its context window (#742): the model

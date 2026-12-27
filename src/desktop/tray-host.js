@@ -36,26 +36,28 @@ export const startsHidden = (argv = process.argv) => Array.isArray(argv) && argv
 // Where the icon is, as people read it.
 export const trayPlace = (platform = process.platform) => (platform === "darwin" ? "the menu bar" : "the notification area");
 
-// Whether a scheduled task or bot will run by itself: it is on and has a
-// next run. A paused task, or a bot that only runs when asked, does not keep
-// Orion in the tray.
+// Whether a scheduled task or bot will run by itself. The scheduler knows
+// separately whether this process is already running one: a claimed one-off
+// has no next run, and a "running" record can belong to another process.
 export function hasScheduledWork(jobs) {
   return Array.isArray(jobs) && jobs.some((job) => job?.enabled === true && typeof job.next_run_at === "string" && job.next_run_at !== "");
 }
 
 // What closing the window does:
 //   "tray"        hide the window; Orion goes on in the tray
-//   "background"  chats with a task finish without a window, then Orion
-//                 exits (src/desktop/background.js; also Restart to update)
+//   "background"  chats and the current scheduled run finish without a
+//                 window, then Orion exits (also Restart to update)
 //   "quit"        stop and quit
 // tray: this platform has one and the close is not part of a quit the user
 // asked for (the macOS Dock's Quit, logging out). choice: the close
 // question's answer about working chats ("background" or "stop").
 // relaunching: Restart to update, whose new window takes over.
-export function closeOutcome({ tray = false, choice = "background", relaunching = false, tasksRunning = false, scheduledWork = false } = {}) {
+export function closeOutcome({ tray = false, choice = "background", relaunching = false, tasksRunning = false,
+  runInFlight = false, scheduledWork = false } = {}) {
   if (choice === "stop") return "quit";
-  if (!relaunching && tray && (tasksRunning || scheduledWork)) return "tray";
-  return tasksRunning ? "background" : "quit";
+  const working = tasksRunning || runInFlight;
+  if (!relaunching && tray && (working || scheduledWork)) return "tray";
+  return working ? "background" : "quit";
 }
 
 // How often the hidden host checks whether it may restart or quit, and how
@@ -143,13 +145,14 @@ export function trayMenuTemplate({ paused = false, runsDisabled = false, open, t
   ];
 }
 
-// Quit from the tray asks only while chats are working: they stop. count:
-// how many. Chat titles are not shown here; the window lists them.
-export function quitPromptOptions(count) {
+// Explicit Quit stops the chats and any run this scheduler owns. The
+// scheduler runs one task at a time, regardless of the number of chats.
+export function quitPromptOptions(count, runInFlight = false) {
   return {
     type: "question", title: "Orion",
-    message: workInProgress(count),
-    detail: "Quitting stops all work in progress, including scheduled tasks.",
+    message: runInFlight && !count ? "A scheduled task is still in progress." : workInProgress(count + Number(runInFlight)),
+    detail: "Quitting stops all work in progress, including scheduled tasks." +
+      (runInFlight ? " Orion won’t retry this run automatically. Check what it did before running it again." : ""),
     buttons: ["Quit", "Cancel"], defaultId: 1, cancelId: 1, noLink: true,
   };
 }

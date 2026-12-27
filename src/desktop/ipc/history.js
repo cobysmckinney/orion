@@ -1,9 +1,25 @@
-// Conversation storage totals and window preferences.
-import { arg, methodsFor, v } from './declare.js';
+// Search is scoped by the chat on screen. No caller chooses a bot or a path.
+import { arg, chat, methodsFor, v } from './declare.js';
 
 const history = methodsFor('history', '');
+const session = () => arg('sessionId', v.string({ nonBlank: true, max: 160 }));
 
 export default [
+  history('searchHistory', 'history:search', {
+    params: [chat(), arg('query', v.string({ max: 200 })),
+      arg('filter', v.oneOf('all', 'chats', 'pinned', 'reports', 'tasks', 'files')), arg('offset', v.integer({ min: 0 }), { default: 0 })],
+    invalid: 'Invalid history search.', returns: '`{ items, next, incomplete }`',
+    notes: 'One batch of local matches for the current bot. An empty query shows recent work. Use next as the offset for older items.',
+  }),
+  history('historyDetail', 'history:detail', {
+    params: [chat(), session(), arg('page', v.integer({ min: 0 }), { default: 0 })],
+    invalid: 'Invalid conversation.', returns: '`{ report, pageCount, truncated, entries? }`',
+    notes: 'A page of an earlier conversation with this bot. Reading it leaves the live chat and draft alone.',
+  }),
+  history('revealHistoryFile', 'history:reveal', {
+    params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' }))], invalid: 'Invalid file.', returns: '`true`',
+    notes: 'Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
+  }),
   history('historyStorage', 'sessions:storage', {
     returns: '`{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }`',
     notes: 'Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage.',

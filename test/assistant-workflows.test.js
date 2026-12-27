@@ -4,8 +4,8 @@ import { waitingNow } from '../src/desktop/renderer/waiting-now.js';
 import { browserViewOf } from '../src/desktop/renderer/browser-panel-view.js';
 import { createChat, applyChatEvent } from '../src/desktop/renderer/chat-store.js';
 import { restoredRequest } from '../src/desktop/renderer/turns.js';
-import { BOT_STARTERS, briefingTask, repeatDraft } from '../src/desktop/renderer/bot-editor.js';
-import { BRIEF_REQUEST, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
+import { BOT_STARTERS, briefingAccount, briefingTask, repeatDraft, skillDraft } from '../src/desktop/renderer/bot-editor.js';
+import { BRIEF_REQUEST, briefActions, briefParts, briefDraft } from '../src/desktop/renderer/briefing.js';
 
 test('Waiting now tracks live prompt and tab identities independently of saved run outcomes', () => {
   const a = 'chat-aaaaaaaaaaaa', b = 'chat-bbbbbbbbbbbb', c = 'chat-cccccccccccc';
@@ -53,6 +53,15 @@ test('repeat takes the original user request only, leaving prior messages, answe
   }
 });
 
+test('a skill starts with editable instructions, without attached contents or live mentions', () => {
+  const draft = skillDraft({ text: 'Make a report\n@Jo check the dates\n\n📎 costs.csv\nHidden details' });
+  assert.match(draft, /^\/author-skill make-a-report-jo-check-the-dates /);
+  assert.match(draft, /files to use each time/);
+  assert.match(draft, /\n> Make a report\n> @Jo check/);
+  assert.doesNotMatch(draft, /csv|Hidden/);
+  assert.match(skillDraft({ text: '添付\nATTACHED FILES (copies saved by Orion)\nsecret' }), /^\/author-skill my-workflow /);
+});
+
 test('a restored multi-step answer can repeat the right request without crossing host notices', () => {
   const roles = ['HISTORY', 'ORION', 'TOOL HISTORY', 'ORION', 'HISTORY', 'ORION', 'RUN REPORT', 'ORION'];
   const chat = roles.reduce((current, role, id) => applyChatEvent(current, {
@@ -80,11 +89,37 @@ test('daily briefs keep source links, check times, updated meeting times and gap
   assert.match(items[0].item, /14:30/);
   assert.match(items[1].item, /Overdue.*example.org\/quote/);
   assert.match(items[1].draft, /revised quote/);
+  assert.deepEqual(briefActions(items[0]), { reply: false, watch: false });
+  assert.deepEqual(briefActions(items[1]), { reply: true, watch: false });
   assert.match(parts[0].text, /Run report/);
   assert.match(parts.at(-1).text, /calendar unavailable/);
   const draft = briefDraft(items[1].item, items[1].draft);
   assert.match(draft, /Do not create a mailbox draft, send anything/);
   assert.doesNotMatch(draft, /14:30|Agenda/);
+});
+
+test('brief follow-ups fit the item and keep Outlook watches away from unrelated sources', () => {
+  const actions = (item, section = 'Decide today') => briefActions({ item, section });
+  assert.deepEqual(actions('Update the forecast'), { reply: false, watch: false });
+  assert.deepEqual(actions('No reply needed on this email.'), { reply: false, watch: false });
+  assert.deepEqual(actions('Read the email before the meeting.', 'Meeting prep'), { reply: false, watch: false });
+  assert.deepEqual(actions('Read [the notes](https://example.org/thread)'), { reply: false, watch: false });
+  assert.deepEqual(actions('Reply to the quote.'), { reply: true, watch: true });
+  assert.deepEqual(actions('Overdue [quote](https://outlook.office.com/mail/inbox/id/1)'), { reply: true, watch: true });
+  assert.deepEqual(actions('Check [the reply](https://mail.google.com/mail/u/0/#inbox/1)'), { reply: true, watch: false });
+});
+
+test('brief creation distinguishes unreadable, signed-out, temporary and under-permissioned accounts', () => {
+  assert.match(briefingAccount(undefined).name, /Checking/);
+  assert.match(briefingAccount(null).warning, /connection/);
+  assert.match(briefingAccount({ signedIn: false }).warning, /Sign in/);
+  assert.match(briefingAccount({ signedIn: true, saved: false }).warning, /temporary/);
+  const account = permissions => briefingAccount({ signedIn: true, saved: true,
+    account: { username: 'fixture@example.invalid', permissions } });
+  assert.deepEqual(account(['Mail.ReadWrite', 'Calendars.Read']), { name: 'fixture@example.invalid' });
+  assert.match(account(['Mail.Read']).warning, /calendar/);
+  assert.match(account(['Calendars.Read']).warning, /mail/);
+  assert.match(account(['User.Read']).warning, /mail and calendar/);
 });
 
 test('briefs distinguish a dated check from a negative statement, ambiguous time or invalid date', () => {

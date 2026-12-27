@@ -212,6 +212,7 @@ function providerFixture({ working = false, configured = true, inUse = { ids: []
     readProviders: () => ({ providers: [...providers.values()] }),
     setProviderCatalogAsync: async (id, models) => calls.push(["catalog", id, models]),
     setBalancingAsync: async (enabled) => calls.push(["balance", enabled]),
+    setQuotaFallbackAsync: async (id, backup) => calls.push(["fallback", id, backup]),
     setProviderWindowAsync: async (id, model, tokens) => calls.push(["window", id, model, tokens]),
   };
   const used = [];
@@ -305,6 +306,24 @@ test("Settings, AI model sets one model's context window, checked first (#742)",
   await assert.rejects(controller.setWindow("local", "m1", "131072"), /Enter the window in tokens\./);
   await assert.rejects(controller.setWindow("local", "m1", 1.5), /Enter the window in tokens\./);
   assert.equal(calls.length, 4, "nothing saved for a refused value");
+});
+
+test("the provider controller validates quota choices and refuses to add destinations mid-task", async () => {
+  const { controller, calls } = providerFixture();
+  for (const args of [["../other", null], ["local", ""], ["local", undefined], ["local", 1], ["local", "Bad id"]]) {
+    await assert.rejects(controller.setQuotaFallback(...args), /Invalid provider/);
+  }
+  await assert.rejects(controller.setQuotaFallback("local", "local"), /different provider/);
+  await assert.rejects(controller.save({ id: "local", quotaFallbackId: "backup" }), /Invalid provider/);
+  assert.deepEqual(calls, []);
+  assert.equal((await controller.setQuotaFallback("local", "backup")).active, "local");
+  await controller.setQuotaFallback("local", null);
+  assert.deepEqual(calls, [["fallback", "local", "backup"], ["after"], ["fallback", "local", null], ["after"]]);
+  const busy = providerFixture({ working: true });
+  await assert.rejects(busy.controller.setQuotaFallback("local", "backup"), /Finish or stop/);
+  await assert.rejects(busy.controller.setBalancing(true), /Finish or stop/);
+  await busy.controller.setQuotaFallback("local", null);
+  assert.deepEqual(busy.calls, [["fallback", "local", null], ["after"]]);
 });
 
 test("model lists, load balancing and connection checks", async () => {

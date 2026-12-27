@@ -820,12 +820,12 @@ export function listSessions() {
   return listing(Infinity).sessions.map(metadata => structuredClone(metadata));
 }
 
-// Recall needs only identity, ownership and ordering, never the raw titles
-// in History. Bound the work to fill a cold listing as well as the index.
+// Recall and history need identity, ownership and ordering, never the raw
+// titles from a cache. Bound the work to fill a cold listing as well as the index.
 export function recallCandidates(maxReads) {
   const { sessions, incomplete } = listing(maxReads);
-  return { incomplete, sessions: sessions.map(({ id, conversationId, botChat, scheduled, scheduledBot }) =>
-    ({ id, conversationId, botChat, scheduled, scheduledBot, key: listedKey(id) })) };
+  return { incomplete, sessions: sessions.map(({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept }) =>
+    ({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept, key: listedKey(id) })) };
 }
 
 // Records written by this build carry the owner's start time, so an owner

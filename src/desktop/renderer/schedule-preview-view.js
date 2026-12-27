@@ -5,9 +5,8 @@
 // task, calls a model or writes anything: the times come from
 // src/schedule-preview.js and the rest from views the page already has.
 import { upcomingRuns, NETWORK_WAIT_MINUTES } from '../../schedule-preview.js';
-import { parseSchedule, sameSchedule, scheduleSlot } from '../../schedule-spec.js';
+import { localScheduleSlot, parseSchedule, sameSchedule, scheduleSlot } from '../../schedule-spec.js';
 import { UNATTENDED_MODE_NOTES } from '../../approval-wording.js';
-import { formatDate } from './date-format.js';
 import { MAIN_BOT } from './bot-appearance.js';
 
 // What a clock change does to a run (clockChangeAt, src/schedule-preview.js).
@@ -24,7 +23,8 @@ const text = value => (typeof value === 'string' && value.trim() ? value.trim() 
 
 // "Mon, Dec 21, 8:00 AM EST", with the year only when it is not this one.
 export function runTimeText(at, now = Date.now()) {
-  return formatDate(at, { weekday: 'short', month: 'short', day: 'numeric',
+  // A cached formatter would keep the zone from when the editor opened.
+  return new Date(at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
     year: new Date(at).getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric',
     hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
 }
@@ -51,7 +51,9 @@ export function previewSlot(spec, item, now) {
   if (!same && scheduled === null) throw new Error('Choose a date and time in the future.');
   const kept = Date.parse(item?.nextRunAt ?? '');
   const manual = queuedTime(item) !== null;
-  const first = manual || (same && !paused && Number.isFinite(kept)) ? kept : scheduled;
+  // The editor may still have the previous zone's snapshot.
+  const first = manual ? kept : same && !paused && Number.isFinite(kept)
+    ? localScheduleSlot(schedule, kept, item) : scheduled;
   return { first, manual, paused, schedule, stopAfter: item?.pauseAfterRun && !reactivating };
 }
 

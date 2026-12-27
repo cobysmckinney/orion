@@ -36,6 +36,8 @@ const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 const BOT_ID = /^[a-f0-9]{8}$/;
 const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
+// An artifact or the opaque reference of a saved attachment copy.
+const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
 const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
@@ -43,7 +45,7 @@ const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
 const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 const ID_PATTERNS = Object.freeze({
-  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
@@ -66,6 +68,8 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 const CHECKS = Object.freeze({
+  appScopes: value => Array.isArray(value) && value.length > 0 && value.length <= 20 &&
+    new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id)),
   boolean: value => typeof value === 'boolean',
   // options: min/max length, nonBlank (more than white space), pattern (a name in ID_PATTERNS).
   string: (value, { min, max, nonBlank, pattern } = {}) => typeof value === 'string'
@@ -263,6 +267,9 @@ const METHODS = [
   {"path":"chats.onEvent","events":true,"params":[{"name":"cb"}]},
   {"path":"chats.routing","channel":"chats:routing","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.context","channel":"chats:context","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
+  {"path":"searchHistory","channel":"history:search","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"query","check":["string",{"max":200}]},{"name":"filter","check":["oneOf",["all","chats","pinned","reports","tasks","files"]]},{"name":"offset","check":["integer",{"min":0}],"default":0}],"invalid":"Invalid history search."},
+  {"path":"historyDetail","channel":"history:detail","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"page","check":["integer",{"min":0}],"default":0}],"invalid":"Invalid conversation."},
+  {"path":"revealHistoryFile","channel":"history:reveal","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"sessionId","check":["string",{"nonBlank":true,"max":160}]},{"name":"id","check":["string",{"pattern":"HISTORY_FILE_ID"}]}],"invalid":"Invalid file."},
   {"path":"historyStorage","channel":"sessions:storage","params":[]},
   {"path":"preferences","channel":"preferences:get","params":[]},
   {"path":"setPreferences","channel":"preferences:set","params":[{"name":"changes","check":["plainObject"],"shape":["copy"]}],"invalid":"Invalid preferences."},
@@ -317,6 +324,7 @@ const METHODS = [
   {"path":"providerModels","channel":"provider-models","params":[{"name":"id"}]},
   {"path":"checkProvider","channel":"provider-check","params":[{"name":"fields"}]},
   {"path":"setBalancing","channel":"provider-balance","params":[{"name":"enabled"}]},
+  {"path":"setQuotaFallback","channel":"provider-quota-fallback","params":[{"name":"id","check":["string"]},{"name":"backupId","check":["nullOr",["string"]]}],"invalid":"Invalid quota fallback."},
   {"path":"refreshProviderCatalogs","channel":"provider-refresh-catalogs","params":[]},
   {"path":"useModel","channel":"use-model","params":[{"name":"providerId"},{"name":"model"},{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true,"optional":true}]},
   {"path":"permissions","channel":"permissions","params":[]},
@@ -390,6 +398,13 @@ const METHODS = [
   {"path":"updates.restart","channel":"update-restart","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
   {"path":"updates.retry","channel":"update-retry","params":[{"name":"restore","check":["restartRestore"],"default":null,"shape":["restartRestore"]}],"invalid":"Invalid restart request."},
   {"path":"updates.dismissFallback","channel":"update-dismiss-fallback","params":[]},
+  {"path":"connections.apps.status","channel":"apps-status","params":[]},
+  {"path":"connections.apps.connect","channel":"apps-connect","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"token","check":["string",{"min":6,"max":8192,"nonBlank":true}]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]}],"invalid":"Invalid app connection."},
+  {"path":"connections.apps.google","channel":"apps-google","params":[{"name":"scopes","check":["appScopes"]},{"name":"remember","check":["boolean"]},{"name":"scheduled","check":["boolean"]}],"invalid":"Invalid Google access request."},
+  {"path":"connections.apps.cancel","channel":"apps-cancel","params":[]},
+  {"path":"connections.apps.refresh","channel":"apps-refresh","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]}],"invalid":"Invalid app."},
+  {"path":"connections.apps.disconnect","channel":"apps-disconnect","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]}],"invalid":"Invalid app."},
+  {"path":"connections.apps.scheduled","channel":"apps-scheduled","params":[{"name":"app","check":["string",{"min":1,"max":26,"nonBlank":true}]},{"name":"allow","check":["boolean"]}],"invalid":"Invalid app access."},
   {"path":"connections.status","channel":"connections","params":[]},
   {"path":"connections.signIn","channel":"connection-sign-in","params":[{"name":"options","check":["signIn"],"default":{}}],"invalid":"Invalid sign-in request."},
   {"path":"connections.cancelSignIn","channel":"connection-cancel","params":[]},

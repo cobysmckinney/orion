@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AppDirectory } from './AppDirectory.jsx';
 import { Icon } from './Icons.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
@@ -87,7 +88,7 @@ function Connected({ view, onRefresh, onSignOut }) {
 
 // Settings, Accounts, Microsoft 365: sign in and out, and see that the
 // connection is being kept fresh.
-function MicrosoftSettings({ onError }) {
+function useMicrosoftApp(onError) {
   const [view, setView] = useState(null);
   const [signInOptions, setSignInOptions] = useState(SIGN_IN_DEFAULTS);
   const show = useCallback(next => setView(next.microsoft), []);
@@ -98,7 +99,7 @@ function MicrosoftSettings({ onError }) {
   const act = request => request.then(show, error => { onError(error); load(); });
   const state = connectionState(view);
 
-  return <SettingsGroup id="settings-connection-microsoft" title="Microsoft 365"
+  const panel = <SettingsGroup id="account-microsoft" title="Microsoft 365"
     description="Mail, calendar, contacts, To Do and OneDrive for your bots. Sending, deleting and sharing always ask you first.">
     {!view && <p className="settings-empty">Loading…</p>}
     {view && state === 'waiting' && <Waiting view={view} onCancel={() => act(api.connections.cancelSignIn())} onError={onError} />}
@@ -117,6 +118,9 @@ function MicrosoftSettings({ onError }) {
     </div>}
     {view && <FormError>{view.error}</FormError>}
   </SettingsGroup>;
+  return { id: 'microsoft', name: 'Microsoft 365', category: 'Productivity', description: 'Mail, calendar, contacts, To Do and OneDrive',
+    aliases: 'Outlook SharePoint Teams Graph', account: view?.account && accountLabel(view.account),
+    connected: state === 'connected', waiting: state === 'waiting', problem: state === 'expired' || view?.error, panel };
 }
 
 // One account GitHub CLI is signed in to, with what can be done about it.
@@ -147,7 +151,7 @@ function GitHubAccount({ account, onSwitch, onSignOut, disabled }) {
 
 // Settings, Accounts, GitHub: the accounts of the user's own GitHub CLI.
 // Signing in happens on GitHub's page in the browser; Orion never sees a token.
-function GitHubSettings({ onError }) {
+function useGitHubApp(onError) {
   const request = useLoader(() => api.connections.github.status());
   const { data: view, reload, setData } = request;
   const { run: act, saving } = useSubmission(async change => setData(await change()), error => {
@@ -158,7 +162,7 @@ function GitHubSettings({ onError }) {
   const state = githubState(view);
   const openPage = url => api.openExternal(url).catch(onError);
 
-  return <SettingsGroup id="settings-connection-github" title="GitHub"
+  const panel = <SettingsGroup id="account-github" title="GitHub"
     description={state === 'signed-in' ? 'Bots and your terminal share the active GitHub CLI account.' : 'Connect through GitHub CLI (gh). Your sign-in stays with gh.'}>
     <LoadError request={request} label="GitHub accounts" loading />
     {state === 'missing' && <div className="connection-block">
@@ -192,12 +196,16 @@ function GitHubSettings({ onError }) {
     </div>}
     {view && <FormError>{view.error}</FormError>}
   </SettingsGroup>;
+  const accounts = githubAccounts(view);
+  return { id: 'github', name: 'GitHub', category: 'Development', description: 'Repositories, issues and pull requests through GitHub CLI',
+    account: accounts.map(item => item.login + (item.active && accounts.length > 1 ? ' (active)' : '')).join(', '), aliases: 'gh',
+    connected: accounts.some(item => item.ok), waiting: state === 'waiting',
+    problem: state === 'signed-in' && !accounts.some(item => item.ok) || view?.error, panel };
 }
 
 // Settings, Accounts: the services bots act on for you.
 export function ConnectionsSettings({ onError }) {
-  return <>
-    <MicrosoftSettings onError={onError} />
-    <GitHubSettings onError={onError} />
-  </>;
+  const microsoft = useMicrosoftApp(onError);
+  const github = useGitHubApp(onError);
+  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} />;
 }

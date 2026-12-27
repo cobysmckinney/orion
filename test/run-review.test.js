@@ -3,17 +3,21 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 
 fixtureHome("run-review", { workspace: true });
 const { CONFIG_DIR } = await import("../src/constants.js");
 const { createBot, markRunsReported, unreportedRuns, runReportPost } = await import("../src/bots.js");
-const { addJob, removeJob, convertJobToBot } = await import("../src/schedule.js");
-const { writeRunRecord, readRun, runStem } = await import("../src/run-records.js");
-const { needsReview } = await import("../src/run-outcome.js");
-const { saveSession } = await import("../src/sessions.js");
+const { addJob, removeJob, convertJobToBot, updateJobs } = await import("../src/schedule.js");
+const { removeScheduledJob } = await import("../src/scheduler.js");
+const { writeRunRecord, readRun, runStem, listRunStems } = await import("../src/run-records.js");
+const { needsReview, reviewRunCount } = await import("../src/run-outcome.js");
+const { EXPIRED_ISSUES_PER_JOB, RUNS_KEPT_PER_JOB } = await import("../src/run-report-text.js");
+const { saveSession, pruneScheduledSessions, deleteSession } = await import("../src/sessions.js");
+const { scheduleView, scheduleViewAsync } = await import("../src/desktop/data.js");
+const { botsView, botsViewAsync, recentBotReports } = await import("../src/desktop/bots-data.js");
 const { createBotReports } = await import("../src/desktop/chats/bot-reports.js");
 const { reviewList, reviewDetail, setReviewed } = await import("../src/desktop/run-review.js");
 const { actionRows } = await import("../src/desktop/action-rows.js");
@@ -126,7 +130,6 @@ test("review restores a damaged acknowledgement store, preserves unknown fields 
 });
 
 test("an expanded task report without a saved chat can be read to the end, including across Unicode boundaries", async () => {
-  const { scheduleView } = await import("../src/desktop/data.js");
   const job = task("Inbox");
   const reply = "x".repeat(1998) + "🚀" + "a".repeat(9999) + "🚀" + "b".repeat(12000) + "Inbox offline.";
   record(job, 0, { reply });
@@ -152,8 +155,19 @@ test("detail checks the owning bot and job, excludes unrelated actions and survi
   const evidence = { version: 1, taskId: "run", actions: [action, { ...action, id: "run:2" }], excludedActionIds: ["run:2"], observations: [] };
   const session = (job, bot, chat) => saveSession({ botChat: chat?.id, taskEvidence: evidence, messages: [{ role: "user", content: "Private message" }] },
     { scheduledJob: job.id, scheduledBot: bot?.id }).id;
-  const ids = [session(one, inbox), session(one, research), session(two, inbox), "no-session", session(one), session(one, inbox, research)];
+  const ids = [session(one, inbox), session(one, research), session(two, inbox), "no-session", session(one), session(one, inbox, research),
+    saveSession({ messages: [] }, { scheduledJob: one.id, scheduledBot: null }).id];
   ids.forEach((sessionId, i) => record(one, i, { sessionId, reply: "x".repeat(13000) }));
+  updateJobs(jobs => jobs.map(job => ({ ...job, last_session: ids[1] })));
+  for (const view of [scheduleView(), await scheduleViewAsync(), botsView(), await botsViewAsync()]) {
+    const row = (view.jobs ?? view.bots).find(item => item.id === (view.jobs ? one.id : inbox.id));
+    assert.equal(row.lastSession, null);
+    assert.deepEqual(row.recentRuns.map(run => run.session).reverse(), [ids[0], null, null, null, ids[4], null, null]);
+    assert.doesNotMatch(JSON.stringify(row), /Private message|expectedRevision|target/);
+  }
+  assert.deepEqual(recentBotReports(inbox.id), (await botsViewAsync()).bots.find(bot => bot.id === inbox.id).recentRuns);
+  assert.deepEqual(recentBotReports(research.id), []);
+  assert.deepEqual(recentBotReports(one.id), [], "a task id cannot be used as a specialist id");
   const { items } = await reviewList();
   for (const [i] of ids.entries()) {
     const item = items.find(row => row.started === time(i));
@@ -177,6 +191,95 @@ test("detail checks the owning bot and job, excludes unrelated actions and survi
   assert.deepEqual((await reviewList()).items, []);
 });
 
+test("eight reports keep five openable details and a warm listing notices a session deletion", async () => {
+  const job = task("Inbox");
+  const ids = [];
+  for (let i = 0; i < 8; i++) {
+    const { id } = saveSession({ messages: [] }, { scheduledJob: job.id, scheduledBot: null });
+    ids.push(id);
+    record(job, i, { sessionId: id, reply: "Report " + i });
+  }
+  pruneScheduledSessions(job.id, 5, ids.at(-1));
+  updateJobs(jobs => jobs.map(item => ({ ...item, last_session: ids.at(-1) })));
+  const [row] = (await scheduleViewAsync()).jobs;
+  assert.equal(row.recentRuns.length, 8);
+  assert.equal(row.lastSession, ids.at(-1));
+  assert.equal(row.recentRuns.filter(run => run.session).length, 5);
+  for (const run of row.recentRuns) {
+    const detail = await reviewDetail("main/" + job.id + "/" + runStem(run.started));
+    assert.equal(run.session, detail.sessionId);
+    assert.equal(run.report, detail.report);
+  }
+  deleteSession(ids.at(-1));
+  const [changed] = (await scheduleViewAsync()).jobs;
+  assert.equal(changed.lastSession, null);
+  assert.equal(changed.recentRuns[0].session, null);
+  assert.equal(changed.recentRuns[0].report, "Report 7");
+});
+
+test("an issue survives report expiry, without its text, including reviews and Undo across the boundary", async () => {
+  const job = task("Private task");
+  const first = record(job, 0, { outcome: "Private status", errors: ["Private error"], reply: "Private report", sessionId: "private-session" });
+  record(job, 1, { outcome: "Finished", approval: { mode: "ask", refused: 2 }, coverage: { partial: true, gaps: 3 } });
+  const [second, original] = (await reviewList()).items;
+  await setReviewed(second.id, true);
+  for (let i = 2; i <= RUNS_KEPT_PER_JOB + 1; i++) record(job, i, { outcome: "Finished" });
+  assert.equal(listRunStems(job.id).length, RUNS_KEPT_PER_JOB);
+  assert.ok(!existsSync(first.json) && !existsSync(first.md));
+  const { items } = afterRestart();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, original.id);
+  assert.equal(items[0].expired, true);
+  assert.equal(items[0].outcome, "Unknown");
+  assert.equal(items[0].errorCount, 1);
+  assert.equal(items[0].summary, undefined);
+  await assert.rejects(reviewDetail(original.id), /no longer available/);
+  await setReviewed(original.id, true);
+  assert.deepEqual((await reviewList()).items, []);
+  await setReviewed(second.id, false);
+  const [reopened] = (await reviewList()).items;
+  assert.equal(reopened.id, second.id);
+  assert.equal(reopened.refused, 2);
+  assert.equal(reopened.gaps, 3);
+  assert.equal(reopened.partial, true);
+  await setReviewed(original.id, false);
+  assert.deepEqual(afterRestart().items, [reopened, items[0]]);
+  for (const file of [reviewedPath, reviewedPath + ".bak"]) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), /private|session|reply|workspace|errors/i);
+  }
+  convertJobToBot(job.id);
+  await assert.rejects(setReviewed(original.id, true), /no longer available/);
+  assert.ok((await reviewList()).items.every(item => item.owner === job.id));
+  removeScheduledJob(job.id);
+  assert.deepEqual((await reviewList()).items, []);
+  assert.equal(readFileSync(reviewedPath, "utf8").includes(job.id), false);
+});
+
+test("old issues have bounded metadata, accurate counts and group Undo cannot hide later failures", async () => {
+  const job = task("Digest");
+  const limit = RUNS_KEPT_PER_JOB + EXPIRED_ISSUES_PER_JOB;
+  record(job, 0);
+  await setReviewed((await reviewList()).items[0].id, true);
+  for (let i = 1; i < limit + 5; i++) record(job, i);
+  const { items } = await reviewList();
+  const group = items.at(-1);
+  assert.equal(items.length, limit + 1);
+  assert.equal(group.count, 4);
+  assert.equal(reviewRunCount(items), limit + 4);
+  assert.equal(JSON.parse(readFileSync(reviewedPath, "utf8")).expired[0].rows.length, EXPIRED_ISSUES_PER_JOB);
+  record(job, limit + 5);
+  await assert.rejects(setReviewed(group.id, true), /no longer available/);
+  const current = (await reviewList()).items.at(-1);
+  assert.equal(current.count, 5);
+  await setReviewed(current.id, true);
+  assert.equal(reviewRunCount(afterRestart().items), limit);
+  record(job, limit + 6);
+  assert.equal((await reviewList()).items.at(-1).count, 1);
+  await setReviewed(current.id, false);
+  assert.equal((await reviewList()).items.at(-1).count, 6);
+  await assert.rejects(setReviewed(current.id, false), /no longer available/);
+});
+
 test("promoting a task to a bot invalidates stale review identities, including reads and changes already in flight", async () => {
   const job = task("Papers");
   record(job, 0);
@@ -190,6 +293,19 @@ test("promoting a task to a bot invalidates stale review identities, including r
   const [converted] = (await reviewList()).items;
   assert.equal(converted.owner, job.id);
   assert.notEqual(converted.id, main.id);
+});
+
+test("archives left by older removals are reclaimed without losing a live task or future settings", async () => {
+  const taskA = task("First"), taskB = task("Second");
+  const expired = Array.from({ length: 99 }, (_, i) => ({ jobId: "removed" + i, rows: [] }));
+  expired.push({ jobId: taskA.id, rows: [{ stem: runStem(time(0)), done: false, outcome: "Blocked", gaps: 0, refused: 0 }] });
+  writeFileSync(reviewedPath, JSON.stringify({ ids: [], expired, future: true }));
+  record(taskB, 1);
+  for (let i = 2; i <= RUNS_KEPT_PER_JOB + 1; i++) record(taskB, i, { outcome: "Finished" });
+  const saved = JSON.parse(readFileSync(reviewedPath, "utf8"));
+  assert.equal(saved.future, true);
+  assert.deepEqual(saved.expired.map(history => history.jobId), [taskA.id, taskB.id]);
+  assert.deepEqual((await reviewList()).items.map(row => row.task), ["Second", "First"]);
 });
 
 test("review recovers refusals from Markdown, ignores simulated header lines in replies and counts unreadable records", async () => {

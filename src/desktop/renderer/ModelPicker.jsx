@@ -49,8 +49,11 @@ export function ModelPicker({ view, selection, routing, busy, unknownWindow = nu
   const current = useMemo(() => (selection ? { provider: selection.providerId, model: selection.model } : { provider: view?.active, model: view?.model }),
     [view, selection]);
   const active = view?.providers.find(provider => provider.id === current.provider);
-  const balanced = routing?.providers ?? view?.balance?.providers ?? [];
-  const activeDisabled = routing ? routing.activeDisabled : view?.activeDisabled;
+  const fallback = active?.quotaFallbackId && view.providers.find(provider => provider.id === active.quotaFallbackId);
+  const balancing = view?.balance?.enabled && (active?.kind ?? 'api') === 'api';
+  const matched = routing?.providerId === current.provider && routing?.model === current.model ? routing : null;
+  const balanced = matched?.providers ?? (current.provider === view?.active && current.model === view?.model ? view?.balance?.providers : null) ?? [];
+  const activeDisabled = matched ? matched.activeDisabled : providerOff(active);
   const windowNote = unknownWindow && unknownWindow.providerId === current.provider && unknownWindow.model === current.model && !savedWindow(view, unknownWindow)
     ? `${unknownWindow.model} does not report its context window, so Orion assumes ${(unknownWindow.assumedTokens ?? 32_000).toLocaleString('en-US')} tokens and shortens long conversations sooner.`
     : '';
@@ -91,7 +94,9 @@ export function ModelPicker({ view, selection, routing, busy, unknownWindow = nu
         <Button small onClick={act(onSetWindow ?? onManage)}>Set context window</Button>
       </div>}
       <p className="model-balance-note caption">This changes the current session and the default for new ones. Other open sessions keep their models.
-        {view.balance?.enabled ? ' Load balancing is on: the model is shared across compatible providers that list it.' : ''}</p>
+        {balancing ? ' Load balancing allows any compatible API provider that offers this model.'
+          : fallback ? ` At quota, ${fallback.name} may receive requests for models it serves.`
+            : active && ` Only ${active.name} receives these requests.`}</p>
       <div className="model-groups">
         {view.providers.map(provider => <ProviderModels key={provider.id} provider={provider} current={current} loaded={loaded[provider.id]}
           query={query} onChoose={choose} onLoad={load} />)}

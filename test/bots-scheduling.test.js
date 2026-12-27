@@ -229,7 +229,7 @@ test("a task's name, timing and instructions change in place, keeping its id, ru
   assert.deepEqual([job.name, job.prompt, job.runs], ["Briefing", "Summarize.", 4]);
   assert.equal(job.recentRuns.length, 1);
   assert.equal(job.recentRuns[0].outcome, "Finished");
-  assert.equal(job.recentRuns[0].session, "s-08");
+  assert.equal(job.recentRuns[0].session, null, "the legacy report names a session that is gone");
   await assert.rejects(() => data.jobActionFromDesktop(task.id, "edit", { name: "x", schedule: 5 }), /Invalid scheduled task/);
 });
 
@@ -456,7 +456,7 @@ test("the welcome brief counts bots in next up and lists the runs since the user
   assert.deepEqual(overview.next, { name: "Inbox bot", at: "2026-11-27T13:00:00.000Z", bot: true, id: bot.id });
   // Only what the welcome screen and the sidebar read is sent (#689).
   assert.deepEqual(Object.keys(data.overviewView()).sort(), ["memories", "personalSkills"]);
-  assert.deepEqual(overview.recentRuns, [{ jobId: bot.id, name: "Inbox bot", bot: true, outcome: "Needs attention", started: "2026-11-27T11:00:00.000Z", session: "s-11" }]);
+  assert.deepEqual(overview.recentRuns, [{ jobId: bot.id, name: "Inbox bot", bot: true, outcome: "Needs attention", started: "2026-11-27T11:00:00.000Z", session: null }]);
   assert.equal(JSON.stringify(overview).includes("A client wrote"), false, "no report text on the welcome screen");
   // No time given: the last day; an invalid one is ignored.
   assert.equal(welcomeSchedule(roster, null, now).recentRuns.length, 2);

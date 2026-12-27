@@ -7,6 +7,8 @@ import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
+import { BriefSources, SchedulePreview } from './SchedulePreview.jsx';
+import { briefFields, isDailyBrief } from '../../daily-brief.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
 import { DEFAULT_MISSION, briefingTask, editorForm, starterProfiles } from './bot-editor.js';
@@ -35,7 +37,7 @@ function Starters({ starters, form, onChoose }) {
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, duplicate, profiles, limits, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, duplicate, profiles, limits, host, onSave, onCancel, onDuplicate, onRemove }) {
   const { lookFor } = useBotProfiles();
   const [starters] = useState(() => starterProfiles(profiles, lookFor));
   const [initial] = useState(() => editorForm(entry, lookFor, duplicate, starters));
@@ -47,6 +49,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onSave, o
   const [expanded, setExpanded] = useState(false);
   const creating = !entry || duplicate;
   const firstTask = creating ? briefingTask(form) : null;
+  const createLabel = firstTask && form.time ? `Create bot and schedule · ${describeSchedule(firstTask.schedule)}` : 'Create bot';
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
@@ -64,7 +67,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onSave, o
   };
   return <>
     <EditorForm className="bot-editor" onSubmit={submit}
-      onCancel={cancel} submitLabel={creating ? 'Create bot' : 'Save changes'}
+      onCancel={cancel} submitLabel={creating ? createLabel : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
         <Button variant="text" icon="trash" className="delete-profile" onClick={onRemove}>Delete bot</Button>
@@ -82,21 +85,26 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onSave, o
               autoFocus autoComplete="off" placeholder="Project planner" />
           </Field>
           <Field label={creating ? 'Instructions (optional)' : 'What should this bot do?'}>
-            <textarea rows={6} {...input('instructions')}
+            <textarea rows={firstTask ? 3 : 6} {...input('instructions')}
               maxLength={limits?.mission ?? 8000} required={!creating} placeholder={DEFAULT_MISSION} />
           </Field>
+          {firstTask && <BriefSources source={form.briefSource} onChange={briefSource => change({ briefSource })} compact />}
           {form.label === 'Briefing' && <div className="brief-schedule">
             <Toggle id="schedule-brief" label="Daily brief" checked={Boolean(firstTask)} onChange={daily => change({ daily })}
-              description={firstTask ? 'Local time · Read and summarize' : 'Only when you ask'} />
+              description={firstTask ? 'Every day in your local time' : 'Only when you ask'} />
             {firstTask && <input aria-label="Daily brief time" type="time" required {...input('time')} />}
           </div>}
-          {creating && <details>
-            <summary>Local computer · {form.computer.ownFolder && form.computer.ownBrowser ? 'Separate folder and browser' : 'Customize'}</summary>
+          {firstTask && form.time && <SchedulePreview spec={firstTask.schedule} brief compact host={host} />}
+          <details className="bot-appearance">
+            <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
+            <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
+              onExpand={() => setExpanded(true)} />
+          </details>
+          {creating && <details className="bot-computer-options">
+            <summary>Advanced · Computer settings</summary>
             <ComputerOptions settings={form.computer} onChange={computer => change({ computer })} />
           </details>}
         </div>
-        <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-          onExpand={() => setExpanded(true)} />
       </div>
     </EditorForm>
     {expanded && <EditorDialog className="avatar-dialog" label="Bot appearance" onCancel={closePreview}>
@@ -187,17 +195,21 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
   const mission = entry?.type === 'bot';
   const item = entry?.item;
   const health = isHealthJob(item);
+  const brief = initial?.brief || isDailyBrief(item);
   const { values: form, input, change } = useFields(() => entry ? editorForm(entry, lookFor)
     : { ...DEFAULT_WHEN, kind: initial?.brief ? 'daily' : DEFAULT_WHEN.kind,
-        name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto' });
+        name: initial?.name ?? '', instructions: initial?.instructions ?? '', approvalMode: 'auto', briefSource: initial?.briefSource });
   const schedule = scheduleFrom(form);
   const convert = !mission && form.learns;
   const submit = () => {
     if (form.instructions.length > MAX_PROMPT_CHARS) throw new Error(`Shorten the instructions to ${MAX_PROMPT_CHARS} characters.`);
     return onSave({ name: form.name.trim(), prompt: form.instructions.trim(), schedule,
-      approvalMode: health ? undefined : form.approvalMode }, convert);
+      approvalMode: health ? undefined : form.approvalMode,
+      ...(brief && !mission && briefFields(form.briefSource)) }, convert);
   };
-  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitLabel={convert ? 'Save as a bot' : entry ? 'Save changes' : 'Schedule task'}>
+  const fixedTime = form.time && ['daily', 'weekdays', 'weekly'].includes(form.kind);
+  const scheduleLabel = brief ? `Schedule brief${fixedTime ? ' · ' + describeSchedule(schedule) : ''}` : 'Schedule task';
+  return <EditorForm className="bot-editor" onSubmit={submit} onCancel={onCancel} submitLabel={convert ? 'Save as a bot' : entry ? 'Save changes' : scheduleLabel}>
     <div className="bot-section-head profile-header">
       <h2><BotAvatar id={owner.id} size={34} />{owner.name}</h2>
       <span className="row-sub">{mission ? 'Run bot instructions' : entry ? 'Edit task' : 'New task'}</span>
@@ -218,8 +230,9 @@ export function TaskEditor({ owner, entry, initial, host = null, onSave, onCance
             maxLength={MAX_PROMPT_CHARS} required placeholder="What should the bot do each time? What should it report?" />
         </Field>}
       </>}
+      {brief && <BriefSources source={form.briefSource} onChange={mission ? null : value => change('briefSource', value)} />}
       <WhenFields form={form} input={input} allowManual={mission} schedule={schedule} item={item}
-        preview={{ owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial) }} />
+        preview={{ owner, approvalMode: form.approvalMode, direct: health, host, showAccount: Boolean(initial), brief }} />
       {!mission && canBecomeBot(item) && <Toggle id="bot-learns" label="Make this task a bot" checked={Boolean(convert)}
         onChange={learns => change('learns', learns)} description="Give this task its own profile and notebook. Past runs stay available. You can’t undo this." />}
     </div>

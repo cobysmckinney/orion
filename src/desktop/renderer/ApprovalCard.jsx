@@ -139,11 +139,10 @@ function ApprovalCard({ prompt, onAnswer }) {
     </header>
     {plain && <EffectLines lines={view.lines} undoable={view.effect.undoable} />}
     {view.targets && <TargetHosts targets={view.targets} />}
-    {view.risky && <ul className="risk-findings vstack" aria-label="Why this needs care">
+    {view.findings.length > 0 && <ul className="risk-findings vstack" aria-label="Why this needs care">
       {view.findings.map((finding, index) => <li key={index}>
         <strong>{finding.label || finding.categoryLabel}</strong>
-        {finding.categoryLabel && finding.label && <span className="risk-category">{finding.categoryLabel}</span>}
-        {finding.reason && <p>{finding.reason}</p>}
+        {finding.reason && finding.reason !== finding.label && <p>{finding.reason}</p>}
       </li>)}
     </ul>}
     {!plain && evidence}

@@ -6,7 +6,7 @@ all on GitHub Pages. Releases themselves are GitHub Releases.
 | URL | What | From |
 | --- | --- | --- |
 | `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js` |
-| `/demo/` | the live demo (the real renderer, replaying recorded runs) | `site/public/demo/` (built) |
+| `/demo/` | interactive replay in the real renderer with sample data | `site/public/demo/` (built) |
 | `/install.ps1`, `/install.sh` | the one-line installers | `site/public/` |
 | `/install.mjs` | the bootstrap that verifies a release and runs its own installer | `site/public/` |
 | `/releases/<channel>.json` | the signed release information copies from 27.1 read | the `release-state` branch |
@@ -27,18 +27,16 @@ to `/content/` while there is none (`src/update/release-envelope.js`;
 
 ## The page
 
-The site is static: no server code, no third-party requests. The page itself
-is about 10 KB compressed (HTML, CSS, script and the logo); the demo frame
-loads lazily and is about 170 KB compressed, most of it the app's own
-renderer. A changed `install.mjs` has its own rule for when it may go live:
-see [The installers](#the-installers).
+The site is static and makes no third-party requests. The demo frame loads
+lazily. Most of its download is Orion's own renderer. See
+[The installers](#the-installers) for when changes to `install.mjs` can go live.
 
 The page uses the Orion brand: solid white (black on a dark system), near-
 black (near-white) text, hairline rules and the system UI typeface, with no
 web fonts. The one colour is the soft gradient glow behind the demo frame and
 the install command; buttons are solid ink. The colours are the custom
 properties at the top of `styles.css`. The desktop and website use the artwork in
-`design/orion.png`. Run `node src/desktop/launch.js scripts/make-icon.js`
+`design/orion.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
 to produce the app icons, `favicon.png` and the 1200 × 630 link preview in
 `og.png`, then `npm run build`.
 
@@ -289,8 +287,10 @@ by default.
 `site/demo/backend.js` instead of the Electron preload. The backend replays
 `site/demo/recorded.json`: protocol events and page data recorded from the
 real desktop app by `site/demo/record.js`, which runs each scenario in
-`site/demo/scenarios.js` with a scripted local model and local search, against
-an isolated home folder. Tools really run there. Paths are rewritten to
+`site/demo/scenarios.js` with scripted model responses, simulated search results
+and sample files. Tools run in an isolated home folder during recording.
+The interactive replay cannot access a visitor's files or accounts.
+Paths are rewritten to
 `C:\Users\alex` and the recorder refuses to save anything that still contains
 details of the computer it ran on.
 
@@ -298,8 +298,11 @@ details of the computer it ran on.
 - A new bridge method (a table in `src/desktop/ipc/`) needs an answer in
   `site/demo/backend.js`, or its path in `DEMO_REFUSES` there;
   test/desktop-ipc-parity.test.js fails until it has one.
-- After changes to the protocol, tools or their output: `npm run site:record`,
-  then `npm run build:site`. Windows only (the scenarios use PowerShell).
+- After changes to the protocol, tools, their output or the scenarios, run
+  `npm run site:record` on Windows (the scenarios use PowerShell), then
+  `npm run build:site`. Use a writable temporary folder outside system
+  directories. The recorder checks the cleanup prompt before answering it.
+  It expects only the three sample builds and the recursive deletion warning.
   To exercise the recorder and its privacy checks without replacing the
   saved demo, run `npm run site:record -- --check` on Windows.
 - New scenario: add it to `site/demo/scenarios.js` and a task button (the

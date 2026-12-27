@@ -1445,6 +1445,9 @@ export function createChatManager(options) {
     get activeChatId() { return activeChatId; },
     get configured() { return configured; },
     get(chatId) { return get(chatId); },
+    // History needs only this owner's live work. A normal list also reads
+    // pin metadata for every chat waiting to restore, including other bots.
+    historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
     pickAttachments, submitDraft,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,

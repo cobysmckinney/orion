@@ -48,6 +48,9 @@ export function createChat(id) {
     conversation: 0,
     // One-off hints for the view: { nonce, ... } changes when they repeat.
     restoreInput: null, focusRequest: 0, followRequest: 0,
+    // Only the user can retry, restore or discard a rejected send. These
+    // payloads never become hints for a new draft.
+    failedSends: [],
     // Orion asks to bring an artifact into view: { id, nonce }.
     artifactRequest: null,
   };
@@ -350,6 +353,7 @@ function setTurnUsage(chat, text) {
 // follow-up and a side answer with it).
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
+    failedSends: chat.failedSends,
     groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
@@ -369,6 +373,11 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       return { ...chat, phase, busy: Boolean(event.busy), phaseSince: phase === chat.phase ? chat.phaseSince : now };
     }
     case 'run-start': return startTurn(chat, event, now, replay);
+    case 'processing-provider': {
+      const id = chat.currentTurn;
+      if (!id || typeof event.provider !== 'string') return chat;
+      return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], provider: event.provider.slice(0, 80) }) };
+    }
     // A paused task (usage limit) continues by itself and still reads a queued follow-up.
     case 'finished': return event.outcome === 'Paused' ? finishTurn(chat, event, now) : releaseFollowUp(finishTurn(chat, event, now), event.seq ?? now, replay);
     case 'follow-up': return applyFollowUp(chat, event, now, replay);
@@ -441,6 +450,7 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
   if (chat.restoreInput) next.restoreInput = next.restoreInput ? withStagedFiles(chat.restoreInput, next.restoreInput) : chat.restoreInput;
+  next.failedSends = chat.failedSends;
   return next;
 }
 
@@ -474,7 +484,7 @@ function updateChat(store, chatId, update) {
   const chat = store.chats[chatId] ?? createChat(chatId);
   const next = update(chat);
   if (next === chat) return store;
-  const draftRevision = store.draftRevision + Number(chat.restoreInput !== next.restoreInput);
+  const draftRevision = store.draftRevision + Number(chat.restoreInput !== next.restoreInput || chat.failedSends !== next.failedSends);
   return { ...store, draftRevision, chats: { ...store.chats, [chatId]: next } };
 }
 
@@ -564,23 +574,49 @@ export function pendingRestore(chat) {
 }
 
 // While the box is unmounted, files may finish staging before or after a
-// refused message or cancelled follow-up returns to the same draft.
+// cancelled follow-up returns to the same draft.
 function withStagedFiles(pending, draft, attachments = draft.attachments ?? []) {
   if (!pending?.attachments?.length && !attachments.length) return draft;
   const files = mergeAttachments(pending?.attachments ?? [], attachments);
   return { ...draft, attachments: files };
 }
 
-// A message the window could not send, handed back to its chat's message
-// box after that box went away (the user switched chats). Like a released
-// follow-up it only fills an empty box: what was typed there since stays.
+// Text handed back after an update, or files that finished staging after
+// switching chats. A rejected send always goes through failedSend instead.
 export function unsentInput(store, chatId, text, nonce, attachments = []) {
   if (!store.chats[chatId] || (!text && !attachments.length)) return store;
+  // A complete message from an older caller must never be split by the
+  // if-empty text check and a separate attachment merge.
+  if (text && attachments.length) return failedSend(store, chatId, {
+    kind: 'submit', text, attachments, conversation: store.chats[chatId].conversation,
+  });
   return updateChat(store, chatId, chat => {
     const pending = chat.restoreInput;
     const draft = { text: String(text || pending?.text || ''), nonce, ifEmpty: true };
     return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
   });
+}
+
+// One record per refusal, even when several promises reject in the same
+// millisecond. A chat owns its staged files until acceptance, explicit
+// removal or close. A late failure must never recreate a closed chat.
+export function failedSend(store, chatId, payload) {
+  const attachments = payload.attachments ?? [];
+  if (!store.chats[chatId] || (!payload.text && !attachments.length)) return store;
+  return updateChat(store, chatId, chat => ({
+    ...chat, failedSends: [...chat.failedSends, { ...payload, attachments, id: store.draftRevision + 1 }],
+  }));
+}
+
+// Retry and Discard can outlive the composer. Keep their pending state in
+// the chat too, so coming back to it cannot submit the same message twice.
+export function resolveFailedSend(store, chatId, id, state) {
+  const failed = store.chats[chatId]?.failedSends;
+  const index = failed?.findIndex(item => item.id === id) ?? -1;
+  if (index < 0) return store;
+  const failedSends = state === 'done' ? failed.filter(item => item.id !== id)
+    : replacing(failed, index, { ...failed[index], pending: state });
+  return updateChat(store, chatId, chat => ({ ...chat, failedSends }));
 }
 
 // The message box was offered this hint: it is not offered again.
@@ -779,6 +815,21 @@ function approvalDetails(label, { agent, risky, targets }) {
   return lines.slice(start).join('\n');
 }
 
+// Keep the classifier and the default decision independent of presentation.
+// Only a matching host-generated summary can take the place of a warning.
+// A pipeline, an uncertain target or another risk always keeps its own text.
+function approvalWarnings(findings, effect) {
+  const seen = new Set();
+  return findings.filter(({ category, label, reason }) => {
+    const key = JSON.stringify([category, label, reason]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return !(effect?.includesContents && effect.undoable === 'no' &&
+      category === 'destructive' && label === 'Deletes files recursively' &&
+      reason === 'a recursive delete can remove whole folder trees');
+  });
+}
+
 // What an approval card shows: the tool, a description, the details without
 // the leading warning lines (shown as findings instead), and the findings.
 export function approvalView(prompt) {
@@ -803,7 +854,8 @@ export function approvalView(prompt) {
   const effect = effectView(prompt?.effect);
   return {
     effect, lines: effect ? effectLines(effect, prompt?.reason) : [],
-    tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky, findings, elevated, targets,
+    tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky,
+    findings: approvalWarnings(findings, effect), elevated, targets,
     agent,
     allowAlways, defaultAction: careful || elevated ? 'deny' : 'approve',
     // What "Always allow" saves, or why it is not offered.

@@ -12,6 +12,7 @@ import { schedulerNotice, DAYS,
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
 import { refusedStepsLine } from '../../approval-wording.js';
+import { executionLine, executionPhase } from '../../run-outcome.js';
 
 const api = window.orion;
 
@@ -119,11 +120,13 @@ export function useRunTime(item, empty = '') {
 // machine policy. A paused item can still run once without being resumed.
 export function RunControls({ item, onAction, onEdit }) {
   const { id, enabled, runsDisabled } = item;
+  const phase = executionPhase(item);
+  const unavailable = item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
   return <>
     {(item.schedule || !enabled) && <Toggle hideLabel label={`Schedule for ${item.name}`} checked={enabled} disabled={runsDisabled && !enabled}
       title={enabled ? 'Pause schedule' : 'Resume schedule'} onChange={on => onAction(id, on ? 'resume' : 'pause')} />}
-    {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={item.lastStatus === 'running'}
-      title="Run once in the background" aria-label={`Run now · ${item.name}`}> Run now</Button>}
+    {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
+      title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}
   </>;
 }
@@ -170,13 +173,15 @@ export function RunItem({ run, bot = null, owner = bot?.id ?? MAIN_BOT, onOpenSe
   const errors = Array.isArray(run.errors) ? run.errors.filter(error => typeof error === 'string' && error) : [];
   // Steps refused for want of an approval, with the mode the run worked in.
   const refused = refusedStepsLine(run.approval);
+  const activity = executionLine(run);
   return <li className="bot-run">
-    <button type="button" className="bot-run-head hstack subtext" aria-expanded={open} onClick={() => setOpen(value => !value)} disabled={!run.report && !run.session && !changed && !errors.length && !refused}>
+    <button type="button" className="bot-run-head hstack subtext" aria-expanded={open} onClick={() => setOpen(value => !value)} disabled={!run.report && !run.session && !changed && !errors.length && !refused && !activity}>
       <span className={outcomeTagClass(run.outcome)}>{run.outcome}</span>
       <span>{run.taskName && `${run.taskName} · `}{latest && 'Last report · '}{run.started ? whenLabel(run.started) : 'Unknown time'}</span>
       {changed && <span className="tag tag-sage">Notebook changed</span>}
     </button>
     {open && <div className="bot-run-body">
+      {activity && <p className="caption">{activity}</p>}
       {run.report && <div className="report">{run.truncated
         ? <RunReport key={run.reportKey} id={`${owner ?? MAIN_BOT}/${run.reportKey}`} entry={run} owner={owner} />
         : <Briefing text={run.report} entry={run} owner={owner} />}</div>}
@@ -185,7 +190,9 @@ export function RunItem({ run, bot = null, owner = bot?.id ?? MAIN_BOT, onOpenSe
       {changed && (changes
         ? <RunNotebookChange bot={bot} version={run.notebookVersion} />
         : <Button small onClick={() => setChanges(true)}>View notebook changes</Button>)}
-      {run.session && <Button small onClick={() => onOpenSession(run.session)} title="Review each step and its result">Open report details</Button>}
+      {run.session && onOpenSession
+        ? <Button small onClick={() => onOpenSession(run.session)} title="Review each step and its result">Open report details</Button>
+        : run.report && <p className="caption">Report only. No saved conversation is available.</p>}
     </div>}
   </li>;
 }

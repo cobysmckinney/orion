@@ -117,6 +117,7 @@ export function tableMarkdown(id, methods = IPC_METHODS) {
 const PATTERN_NAMES = {
   CHAT_ID: 'a chat id', BOT_ID: 'a bot id', TAB_ID: 'a tab id',
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
+  HISTORY_FILE_ID: 'a saved document or attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
   PERMISSION_RULE_ID: 'a rule id',
 };
@@ -143,6 +144,7 @@ export function describeCheck([check, options = {}]) {
     }
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
+    case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';
     case 'plainObject': return 'an object';
     case 'bounds': return `${code('{ x, y, width, height }')} (whole numbers from 0 to ${MAX_BOUNDS}) or ${code('null')}`;
     case 'bookmarkFields': return `${code('{ title?, note?, folder? }')}: text of at most ${Object.values(BOOKMARK_FIELDS).join(', ')} characters`;

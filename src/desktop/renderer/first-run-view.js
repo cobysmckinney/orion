@@ -36,6 +36,14 @@ export function modelQueryReady(values) {
 // The form's starting values: the first preset, nothing typed.
 export const BLANK_CONNECTION = Object.freeze({ service: FIRST_RUN_SERVICES[0].id, apiUrl: '', resource: '', apiKey: '', model: '' });
 
+// Moving back is not a save. Keep only the fields needed to resume typing
+// and never carry a key or a URL with embedded credentials through Back.
+export function connectionDraft({ service, apiUrl, resource, model }) {
+  return { ...BLANK_CONNECTION, service, apiUrl: /@|[?#]/.test(apiUrl) ? '' : apiUrl, resource, model };
+}
+
+export const KEY_STORAGE_HINT = 'Orion uses the system key store when available. A plain-text copy stays in your Orion data folder for compatibility with older versions. Only this service receives the key.';
+
 // The address a connection reaches: a preset's (with its resource), what was
 // typed for another server, nothing for a local sign-in.
 export function connectionAddress(values) {
@@ -99,10 +107,18 @@ function providerName(service) {
   return isOtherService(service.id) || findPreset(service.id)?.customAddress ? '' : service.name;
 }
 
-// Whether a check result lets Continue go on: the address answered and the
-// key was not refused.
+// Discovery alone never qualifies a provider for Continue. A text reply
+// can pass independently of the native tool check (the bridge can be used).
 export function checkPassed(check) {
-  return Boolean(check && !check.running && !check.error && check.reachable !== false && check.auth !== 'rejected');
+  return Boolean(check && !check.running && !check.error && check.reachable === true && check.auth === 'ok' &&
+    check.generation === 'pass' && !check.kind);
+}
+
+export function checkFailed(check) {
+  if (!check || check.running) return false;
+  return Boolean(check.error || check.reachable === false || check.auth === 'rejected' || check.kind === 'model_not_found' ||
+    check.generation === 'fail' || (check.model && !checkPassed(check)) ||
+    (check.kind && !['not_found', 'permission_denied'].includes(check.kind) && !checkPassed(check)));
 }
 
 // "I don't have a key": what to ask whoever runs the model server for,
@@ -113,5 +129,6 @@ export const NO_KEY_REQUEST = [
   '• the service\'s address (an OpenAI- or Google-compatible endpoint)',
   '• a key for it',
   '• which model to use',
-  'Orion keeps the key on this computer and sends my requests only to that service.',
+  'Orion keeps the key on this computer and sends it only to that service.',
+  'By default, my requests use that provider alone. I can opt in to additional providers for quota fallback or load balancing.',
 ].join('\n');

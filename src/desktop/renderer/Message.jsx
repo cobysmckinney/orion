@@ -7,7 +7,7 @@ import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
 import { Button, CopyButton, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { Icon, IconButton } from './Icons.jsx';
 import { useChatActions } from './chat-actions.js';
-import { repeatDraft } from './bot-editor.js';
+import { repeatDraft, skillDraft } from './bot-editor.js';
 
 function ReplyMenu({ request }) {
   const actions = useChatActions();
@@ -18,6 +18,9 @@ function ReplyMenu({ request }) {
     {open && <div className="tool-menu reply-menu" role="menu" aria-label="Reply actions" onKeyDown={onMenuKeys}>
       <MenuItem autoFocus onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
         <Icon name="clock" size={16} />Repeat on a schedule
+      </MenuItem>
+      <MenuItem onClick={act(() => actions.draftSkill(bot, skillDraft(request)))}>
+        <Icon name="layers" size={16} />Draft a skill
       </MenuItem>
     </div>}
   </div>;

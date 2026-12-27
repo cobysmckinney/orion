@@ -110,6 +110,9 @@ function connectDiagnostics(ctx) {
 //   scheduledJob            the scheduled task or bot an unattended run is for:
 //                           its recovery checkpoints are marked with it, so
 //                           History treats them like the run's saved session
+//   readOnly                offer only built-in reads and read-only subagents,
+//                           checking the actual effect again at dispatch
+//   admitTool(tool)         optional host limit on calls in every frame
 //   processHooks: false     do not claim process-wide debug/incident hooks
 //   chatId                  the desktop chat this agent serves (its browser tabs)
 //   otherWorkActive()       true while another agent in this process is working;

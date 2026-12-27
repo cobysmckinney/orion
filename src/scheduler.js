@@ -19,12 +19,14 @@ import { slotAfterStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
+import { executionOutcome } from "./run-outcome.js";
+import { isDailyBrief } from "./daily-brief.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { reportIncident } from "./incidents.js";
-import { taskReceiptReport } from "./task-evidence.js";
+import { taskActionCounts, taskReceiptReport } from "./task-evidence.js";
 import { CLIPBOARD_TOOL_NAMES } from "./clipboard.js";
 import { processAlive } from "./process-owner.js";
 import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, acquireSchedulerLock, beatSchedulerLock,
@@ -597,9 +599,11 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   }
 
   async function tick() {
-    if (stopped || policy.disableScheduledRuns) return;
-    // Beat before the running check, so the lock stays fresh during a job.
+    if (policy.disableScheduledRuns || (stopped && !runInFlight)) return;
+    // Keep the lock fresh through the final run, including a long run
+    // finishing after the window closed and we stopped taking new work.
     beatSchedulerLock(LOCK_PATH, owner);
+    if (stopped) return;
     const time = now();
     if (lastTick !== null && time - lastTick > intervalMs * SLEEP_GAP_INTERVALS) resumed();
     lastTick = time;
@@ -632,7 +636,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
       }
     } finally {
       running = false;
-      if (stopped) await releaseLock();
+      if (stopped) { clearInterval(timer); await releaseLock(); }
       tellIdle();
     }
   }
@@ -661,12 +665,12 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     // its process tree is ended, and it is recorded as interrupted.
     stop({ endRun = false } = {}) {
       stopped = true;
-      clearInterval(timer);
+      if (!runInFlight) clearInterval(timer);
       clearTimeout(first);
       // A tick taking the lock right now gives it back itself.
       if (!running && !acquiring) { releaseLock(); return; }
       if (!running) return;
-      if (endRun && Number.isSafeInteger(runPid)) {
+      if (endRun && !runEnded && Number.isSafeInteger(runPid)) {
         const pid = runPid;
         runEnded = true;
         Promise.resolve(killRun(pid)).then((ended) => {
@@ -677,13 +681,14 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     },
     // Resolves true once no check is running or taking the lock (and, after
     // stop(), the lock file and its lease are released), or false after
-    // timeoutMs.
+    // timeoutMs. A windowless desktop finishing a run waits for the run's
+    // own time limit and final report (timeoutMs: null).
     idle({ timeoutMs = 10_000 } = {}) {
       if (!running && !acquiring) return Promise.resolve(released).then(() => true);
       return new Promise((resolve) => {
         const done = (value) => { clearTimeout(limit); idleWaiters.delete(done); resolve(value); };
-        const limit = setTimeout(() => done(false), timeoutMs);
-        limit.unref?.();
+        const limit = timeoutMs === null ? null : setTimeout(() => done(false), timeoutMs);
+        limit?.unref?.();
         idleWaiters.add(done);
       });
     },
@@ -892,12 +897,20 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const ui = createHeadlessUI();
+  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job) : null;
+  const ui = createHeadlessUI({ onToolFinished: brief?.observe });
   // Nobody is at the computer during a run: it never gets the clipboard.
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
-    scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES });
+    scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
+    ...(brief && { readOnly: true, admitTool: brief.admit }) });
   let sessionId = null;
   let evidence = 'unavailable';
+  let actionCounts;
+  function captureActions(task) {
+    if (!task) return;
+    evidence = taskReceiptReport(task);
+    actionCounts = taskActionCounts(task);
+  }
   let coverage = null;
   const errors = [];
   let submitted = false;
@@ -915,7 +928,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges);
+    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + (brief ? `\n\n${brief.instruction}` : "");
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
       stoppedAtLimit = true;
@@ -925,8 +938,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
     if (stoppedAtLimit) errors.push(stoppedAtLimitNote(limitMs));
     const snapshot = agent.sessionSnapshot();
-    const task = snapshot.taskEvidence;
-    if (task) evidence = taskReceiptReport(task);
+    captureActions(snapshot.taskEvidence);
     coverage = helperCoverage(snapshot.messages);
     try { sessionId = await saveRunSession(agent, job); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
@@ -937,7 +949,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       try {
         const snapshot = agent.sessionSnapshot();
         coverage ??= helperCoverage(snapshot.messages);
-        if (snapshot.taskEvidence) evidence = taskReceiptReport(snapshot.taskEvidence);
+        captureActions(snapshot.taskEvidence);
         sessionId = await saveRunSession(agent, job);
       } catch { errors.push('Interrupted session could not be saved.'); }
     }
@@ -961,14 +973,19 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.
-  const outcome = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
-  const reply = ui.finalReply ?? "";
+  const reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
+  const sources = brief?.report();
+  const answer = ui.finalReply ?? "";
+  const reply = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
   errors.push(...ui.errors);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, errors, sessionId,
-    workspace: job.workspace, evidence, coverage, approval });
-  const message = runNoticeMessage(outcome, reply || (errors[0] ?? ""), coverage);
+  const facts = { errors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
+  const outcome = executionOutcome({ ...facts, outcome: reported });
+  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, sessionId,
+    workspace: job.workspace, evidence, ...facts });
+  // Keep a complete brief's most important item in the notification.
+  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (errors[0] ?? ""), coverage);
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }

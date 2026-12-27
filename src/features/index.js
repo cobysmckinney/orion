@@ -41,6 +41,8 @@
 //                effect: (args) => "read-only" | "mutating" computes one call's effect
 //                from its arguments (a tool with looking and acting operations);
 //                such a tool is not listed in readOnly.
+//                readOnlyView(definition) narrows a mixed tool's schema
+//                and optionally its effect in a host-enforced read-only run.
 //                inspectionKey(args) → string: optional resource identity for
 //                retrying an interrupted write. A read must return the same
 //                key to count as an inspection. Only a digest survives.
@@ -227,6 +229,7 @@ import msgraph from "./msgraph.js";
 import skillEdit from "./skill-edit.js";
 import documents from "./documents.js";
 import artifacts from "./artifacts.js";
+import apps from "./apps.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -240,7 +243,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {

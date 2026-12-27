@@ -2,17 +2,20 @@
 // diagnostics), kept apart from Electron so it can be tested directly. Every
 // write validates its input here; the renderer is never trusted.
 import { isRecord as record } from '../is-record.js';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
-import { join } from 'node:path';
 import { listMemories, memoryRevision, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
+import { BRIEF_SCOPE, briefFields, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
 import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, isRunNow, oneOffRan } from '../schedule.js';
 import { listRunStems, runStartedOf } from '../run-records.js';
-import { readRunSummary, botFromScheduledTaskAsync } from '../bots.js';
+import { botFromScheduledTaskAsync } from '../bots.js';
+import { reportHistory, seenPath } from './run-summaries.js';
+import { reportView } from './run-summary-reader.js';
+export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
 import { readBuiltInSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
 import { skillDisplay } from '../skill-display.js';
@@ -129,22 +132,6 @@ export async function deleteMemoryFromDesktop(name, sessions, revision) {
 // at (expanding the task's row); later runs are new. A task never looked at
 // has its newest run new, as a bot's chat is owed its newest report.
 
-const STARTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const seenPath = id => join(SCHEDULE_RUNS_DIR, id, '.seen');
-
-function seenThrough(id) {
-  try { const value = readFileSync(seenPath(id), 'utf8').trim(); return STARTED.test(value) ? value : null; }
-  catch { return null; }
-}
-
-// How many runs of the task the user has not looked at yet.
-export function newResultCount(id, names = listRunStems(id)) {
-  const starts = names.map(runStartedOf).filter(Boolean);
-  const through = seenThrough(id);
-  if (!through) return starts.length ? 1 : 0;
-  return starts.filter(started => started > through).length;
-}
-
 // The user looked at the task's runs: every run so far is seen.
 function markResultsSeen(id) {
   const newest = listRunStems(id).map(runStartedOf).find(Boolean);
@@ -158,7 +145,8 @@ function markResultsSeen(id) {
 export function jobModeView(job) {
   if (job.kind && !isBotJob(job)) return {};
   const own = jobApprovalMode(job);
-  return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own) };
+  return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own),
+    ...(isDailyBrief(job) && { scope: BRIEF_SCOPE, briefSource: job.briefSource ?? 'microsoft' }) };
 }
 
 // The schedule remains editable. While a machine policy pauses all runs,
@@ -171,17 +159,14 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job) {
-  // One listing per task covers its latest report, history and unread count.
-  const names = listRunStems(job.id);
-  const runs = names.slice(0, 8).map(stem => readRunSummary(job.id, stem));
+function jobView(job, { names, recent, lastSession, newResults }) {
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
     ...(job.ownerBotId ? { botId: job.ownerBotId } : {}),
     ...jobTimingView(job),
-    lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession: job.last_session ?? null, runs: job.runs ?? 0,
-    lastReport: (runs[0]?.report ?? '').slice(0, 1_500), recentRuns: runs.filter(Boolean),
-    newResults: job.ownerBotId ? 0 : newResultCount(job.id, names), createdAt: job.created_at ?? null,
+    lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
+    lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
+    newResults, createdAt: job.created_at ?? null,
     ...jobModeView(job), ...(job.kind ? directJobView(job) : {}),
   };
 }
@@ -196,8 +181,12 @@ function directJobView(job) {
 
 // A corrupt or locked schedule file yields an empty job list plus an `error`
 // message for the renderer, rather than a rejected request.
-function readJobViews() {
-  try { return { jobs: readJobs().filter(job => !isBotJob(job)).map(jobView) }; }
+function readJobViews(prepared) {
+  try {
+    const jobs = readJobs().filter(job => !isBotJob(job));
+    const history = reportHistory(jobs, prepared);
+    return { jobs: jobs.map(job => jobView(job, history.get(job.id))) };
+  }
   catch (error) { return { jobs: [], error: error.message }; }
 }
 
@@ -225,17 +214,21 @@ export function schedulerView(policy = machinePolicy()) {
     ...(status.role ? { role: status.role } : {}) };
 }
 
-export function scheduleView() {
+export function scheduleView(prepared) {
   // The jobs first: reading them sets a damaged file aside, which the scheduler view then reports.
-  const jobs = readJobViews();
+  const jobs = readJobViews(prepared);
   return { scheduler: schedulerView(), ...jobs };
 }
+
+export const scheduleViewAsync = () => reportView(scheduleView);
 
 export function desktopTask(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.schedule, 200) || !shortText(fields.prompt, 8_000)) {
     throw new Error('Invalid scheduled task.');
   }
   const { name, schedule, prompt } = fields;
+  if (fields.scope === BRIEF_SCOPE) return { name, schedule, prompt, ...briefFields(fields.briefSource) };
+  if (fields.scope !== undefined || fields.briefSource !== undefined) throw new Error('Invalid scheduled task scope.');
   return { name, schedule, prompt, approvalMode: 'auto' };
 }
 
@@ -243,7 +236,7 @@ export async function createJobFromDesktop(fields, workspace) {
   const task = desktopTask(fields);
   if (fields.botId != null && !isBotId(fields.botId)) throw new Error('Invalid bot for this task.');
   await addJobAsync({ ...task, botId: fields.botId, workspace });
-  return scheduleView();
+  return scheduleViewAsync();
 }
 
 // action: pause | resume | remove | run | seen (the user looked at its runs) |
@@ -261,11 +254,12 @@ export async function jobActionFromDesktop(id, action, payload = null) {
       throw new Error('Invalid scheduled task.');
     }
     await updateJobAsync(id, direct ? { name: payload.name, schedule: payload.schedule }
-      : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt });
-    return scheduleView();
+      : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
+          ...(isDailyBrief(job) && payload.briefSource !== undefined && { briefSource: payload.briefSource }) });
+    return scheduleViewAsync();
   }
-  if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...scheduleView(), bot: id }; }
-  if (action === 'seen') { markResultsSeen(id); return scheduleView(); }
+  if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
+  if (action === 'seen') { markResultsSeen(id); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.
@@ -276,7 +270,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   // A paused task runs once and stays paused.
   else if (action === 'run') await queueJobRunAsync(id);
   else throw new Error('Unknown scheduled task action.');
-  return scheduleView();
+  return scheduleViewAsync();
 }
 
 // title and summary are for people (#753, src/skill-display.js); the model

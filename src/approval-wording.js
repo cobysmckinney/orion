@@ -100,6 +100,7 @@ export function effectView(value) {
     where: plainLine(value.where, EFFECT_LIMITS.where),
     undo: plainLine(value.undo, EFFECT_LIMITS.undo),
     undoable: UNDOABLE.has(value.undoable) ? value.undoable : "unknown",
+    ...(value.kind === "delete" && value.includesContents === true && !what.endsWith("…") && { includesContents: true }),
     ...(count !== null ? { count } : {}),
   };
 }

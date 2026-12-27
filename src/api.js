@@ -575,6 +575,15 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   const onUsage = typeof options.onUsage === "function" ? options.onUsage : () => {};
   const onRetry = typeof options.onRetry === "function" ? options.onRetry : () => {};
   const onNotice = typeof options.onNotice === "function" ? options.onNotice : () => {};
+  // A short label only. A hedge may start and then lose to the first
+  // provider, so name the winner again if it differs from the last attempt.
+  let processing = "";
+  function processingProvider(target) {
+    if (!options.onProvider) return;
+    const label = String(target?.name || options.providerName || providerLabel(target)).replace(/\s+/g, " ").trim().slice(0, 80);
+    if (label && label !== processing) options.onProvider(label);
+    processing = label;
+  }
   // { provider, seconds } after SILENCE_NOTICE_MS and every such span with
   // nothing from the provider; null once it is heard from again.
   const onSilence = typeof options.onSilence === "function" ? options.onSilence : null;
@@ -585,23 +594,6 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   const timeoutMs = options.timeoutMs ?? CHAT_TIMEOUT_MS;
   const kind = runtimeKind(endpoint?.kind ?? (process.env.MODEL_RUNTIME || 'api'));
   const routed = Boolean(options.balancer) && Array.isArray(options.routes) && options.routes.length > 0;
-  if (kind !== 'api' && !routed) {
-    const name = endpoint?.name || (kind === 'codex' ? 'Codex' : 'Claude Code');
-    const deadline = streamDeadline(signal, timeoutMs, undefined, { onSilence: silenceFor(name) });
-    try {
-      const result = await localReply(kind, messages, onText, deadline.signal,
-        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning, onActivity: deadline.touch });
-      const reply = finishReply({ role: 'assistant', content: result.text }, 'stop');
-      if (result.usage) onUsage(result.usage);
-      return { ...reply, usage: result.usage };
-    } catch (error) {
-      throw !deadline.signal.aborted && isUsageLimitError(error) ? usageLimitReached(error, endpoint, options) : error;
-    } finally { deadline.dispose(); }
-  }
-  const maxRetries = Number.isInteger(options.retries) && options.retries >= 0
-    ? options.retries
-    : DEFAULT_REQUEST_RETRIES;
-
   // Retries only happen before any text reaches the transcript, so a retried
   // request can never append a second copy of an answer that already streamed.
   let emitted = false;
@@ -614,9 +606,36 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     onReasoning(text);
   };
 
+  // A named quota backup stays out of ordering, rests, hedging and
+  // ordinary retries. It receives a request only after a quota failure.
+  const backup = !routed && options.quotaFallback;
+  let runtimeLimited = false;
+  if (kind !== 'api' && !routed) {
+    const name = endpoint?.name || options.providerName || (kind === 'codex' ? 'Codex' : 'Claude Code');
+    processingProvider({ name });
+    const deadline = streamDeadline(signal, timeoutMs, undefined, { onSilence: silenceFor(name) });
+    try {
+      const result = await localReply(kind, messages, textSink, deadline.signal,
+        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning: reasoningSink, onActivity: deadline.touch });
+      const reply = finishReply({ role: 'assistant', content: result.text }, 'stop');
+      if (result.usage) onUsage(result.usage);
+      return { ...reply, usage: result.usage };
+    } catch (error) {
+      if (deadline.signal.aborted || !isUsageLimitError(error)) throw error;
+      usageLimitReached(error, endpoint, options);
+      if (emitted || !backup) throw error;
+      runtimeLimited = true;
+      onNotice(`${name} reached its usage limit. Trying ${backup.name}.`);
+    } finally { deadline.dispose(); }
+  }
+  const maxRetries = Number.isInteger(options.retries) && options.retries >= 0
+    ? options.retries
+    : DEFAULT_REQUEST_RETRIES;
+
   // Balanced requests go to the provider expected to answer soonest and move
   // to another on a failure, within the same retry budget.
-  const targets = requestTargets(options);
+  const targets = runtimeLimited ? [backup] : requestTargets(options);
+  if (backup && !runtimeLimited) targets.push(backup);
   const dialect = apiDialect(targets[0].apiUrl, targets[0].dialect);
   if (targets.some((target) => apiDialect(target.apiUrl, target.dialect) !== dialect)) throw new Error("Cannot mix API dialects.");
   const envision = dialect === "envision";
@@ -625,7 +644,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // Keep target credentials off errors that may leave the model client.
   const failedTargets = new WeakMap();
   const balancer = routed ? options.balancer : null;
-  const balanced = targets.length > 1;
+  const balanced = routed && targets.length > 1;
   // A short Retry-After can run out before the next provider replies.
   // Remember every quota failure for this request, including a hedge's.
   const exhausted = new Set();
@@ -664,6 +683,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // A failure is recorded for the balancer here, so a hedged attempt that
   // fails counts too.
   function open(target) {
+    processingProvider(target);
     const silence = silenceFor(providerLabel(target));
     const limit = envision ? Math.min(timeoutMs, envisionTimeout(target.timeoutSeconds) * 1000) : timeoutMs;
     const deadline = streamDeadline(signal, limit, undefined, { gapMs: STREAM_GAP_TIMEOUT_MS, onSilence: silence });
@@ -730,6 +750,7 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     let handle;
     try {
       handle = await openHedged(target, tried);
+      processingProvider(handle.target);
       const { response, stream, deadline } = handle;
       const contentType = response.headers.get("content-type") || "";
       const format = detectResponseFormat(contentType);
@@ -750,8 +771,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       deadline.signal.throwIfAborted();
       if (handle.reply) textSink(reply.text);
       if (!reply) throw new Error(`Expected an SSE or JSON response, received ${contentType}.`);
-      if (!routed) return reply;
-      balancer.succeeded(handle.target, options.affinity);
+      if (!routed && handle.target !== backup) return reply;
+      balancer?.succeeded(handle.target, options.affinity);
       return { ...reply, provider: handle.target.name };
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -778,9 +799,9 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
         messages.some(message => message.role === "tool");
       const transientStatus = envision ? error.status === 429 || (error.status >= 500 && error.status <= 599) : isRetryableStatus(error.status);
       const retryable = !limited && (retryHistory || transientStatus || isRetryableNetworkError(error));
-      const choices = targets.filter((other) => !exhausted.has(other));
+      const choices = backup && !limited ? [failed] : targets.filter((other) => !exhausted.has(other));
       const untried = choices.filter((other) => !tried.has(other));
-      const movable = !envision && balanced && (limited || isProviderSpecificStatus(error.status)) && untried.length > 0;
+      const movable = untried.length > 0 && (backup ? limited : !envision && balanced && (limited || isProviderSpecificStatus(error.status)));
       if ((!retryable && !movable) || emitted || (attempt >= maxRetries && !(limited && movable))) {
         throw limited ? Object.assign(apiError(error, mode, failed, { usageLimit: true }), { usageLimit: true }) : apiError(error, mode, failed);
       }
@@ -795,7 +816,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       const delay = !retryHistory && next.target === failed
         ? retryDelay(attempt - 1, parseRetryAfter(error.headers?.get?.("retry-after")))
         : next.waitMs;
-      onRetry({ attempt: Math.max(attempt, 1), maxRetries, delay, reason });
+      if (limited && backup) onNotice(`${processing || providerLabel(failed)} reached its usage limit. Trying ${backup.name}.`);
+      else onRetry({ attempt: Math.max(attempt, 1), maxRetries, delay, reason });
       await abortableSleep(delay, signal);
       target = next.target;
       continue;

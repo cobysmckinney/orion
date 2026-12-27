@@ -1,1 +1,1 @@
-Look for Orion’s silver orbit. Your messages, settings and files carry over. Work with Orion or choose a specialist in the sidebar. Switch with Ctrl+1 through Ctrl+9 or find a bot with Ctrl+Shift+K (Command on Mac). Each bot keeps your draft, text selection and reading position.
+Look for Orion’s violet face and orbit. Your messages, settings and files carry over. Work with Orion or choose a specialist in the sidebar. Switch with Ctrl+1 through Ctrl+9 or find a bot with Ctrl+Shift+K (Command on Mac). Each bot keeps your draft, text selection and reading position.

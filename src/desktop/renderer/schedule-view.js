@@ -1,10 +1,10 @@
 // Pure view logic for scheduled tasks, which the Bots page lists with the
 // bots (#757), kept out of JSX so it can be tested in Node.
 import { INTERVAL, ONE_TIME } from '../../schedule-spec.js';
-import { previewSlot } from './schedule-preview-view.js';
+import { previewSlot, runTimeText } from './schedule-preview-view.js';
 import { isFailure } from '../../outcomes.js';
 import { toneTagClass } from './outcome-tags.js';
-import { formatDate, formatTime } from './date-format.js';
+import { formatDate } from './date-format.js';
 import { readStoredText, writeStoredText } from './stored-flag.js';
 
 // --- A schedule's text and the When fields (the Bots page's editor) -------------
@@ -19,11 +19,14 @@ export function describeSchedule(spec) {
     return Number(every) === 1 ? `Every ${label}` : `Every ${Number(every)} ${label}s`;
   }
   if (kind === 'cron' || kind === 'manual') return spec;
-  const date = new Date(at || '2000-01-01T' + time);
+  // These are the calendar fields as entered, independent of the time
+  // zone in which a cached formatter was created.
+  const date = new Date((at || '2000-01-01T' + time) + 'Z');
   if (!Number.isFinite(date.getTime())) return spec;
-  if (kind === 'once') return `Once, ${formatDate(date, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+  const clock = { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' };
+  if (kind === 'once') return `Once, ${formatDate(date, { month: 'short', day: 'numeric', ...clock })}`;
   const label = kind === 'daily' ? 'Every day' : kind === 'weekly' ? `${DAYS[Number(day)]}s` : 'Weekdays';
-  return `${label} at ${formatTime(date)}`;
+  return `${label} at ${formatDate(date, clock)}`;
 }
 
 // A name or instructions edit keeps the existing slot, even for an interval.
@@ -33,9 +36,7 @@ export function schedulePreview(spec, item, now = Date.now()) {
   try {
     const { first: at, paused } = previewSlot(spec, item, now);
     if (!Number.isFinite(at) || item?.runsDisabled || paused) return {};
-    return { at, text: formatDate(at, { weekday: 'short', month: 'short', day: 'numeric',
-      year: new Date(at).getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric',
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }) };
+    return { at, text: runTimeText(at, now) };
   } catch (error) { return { error: error.message }; }
 }
 

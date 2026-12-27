@@ -183,8 +183,20 @@ export function createProvidersController({ chats, store = providerStore, listMo
   // Turning it on refreshes each provider's model list.
   async function setBalancing(enabled) {
     if (typeof enabled !== "boolean") throw new Error("Invalid setting.");
+    if (enabled) assertIdle();
     await store.setBalancingAsync(enabled);
     return enabled ? refreshCatalogs() : { view: store.providersView(), failed: [] };
+  }
+  async function setQuotaFallback(id, backupId) {
+    checkProviderId(id);
+    if (backupId !== null) {
+      checkProviderId(backupId);
+      if (id === backupId) throw new Error("Choose a different provider as the backup.");
+      assertIdle();
+    }
+    await store.setQuotaFallbackAsync(id, backupId);
+    chats.afterSettingsChange();
+    return view();
   }
   async function refreshCatalogs() {
     const listed = store.readProviders().providers.filter((provider) => (provider.kind ?? "api") === "api" && provider.apiKey);
@@ -226,5 +238,5 @@ export function createProvidersController({ chats, store = providerStore, listMo
     return store.providersView();
   }
 
-  return { view, save, remove, enable, setWindow, models, check, setBalancing, refreshCatalogs, useModel };
+  return { view, save, remove, enable, setWindow, models, check, setBalancing, setQuotaFallback, refreshCatalogs, useModel };
 }

@@ -11,7 +11,7 @@ import { readSavedConfig, normalizeConfigValue, normalizeModelId, normalizeToolM
 import { isRecord } from "./is-record.js";
 import { keyStore } from "./key-store.js";
 import { apiDialect, checkEnvisionToken, envisionModel, envisionTimeout } from "./envision.js";
-import { DEFAULT_TOOL_MODE, palantirDialect, sameAddress, ENVISION_MODELS, ENVISION_ADDED_MODELS, isEnvisionModelName } from "./provider-presets.js";
+import { DEFAULT_TOOL_MODE, palantirDialect, sameAddress, compatibleBackup, ENVISION_MODELS, ENVISION_ADDED_MODELS, isEnvisionModelName } from "./provider-presets.js";
 
 import { runtimeKind } from "./model-runtimes/common.js";
 import { claudeCodeStatus, CLAUDE_CODE_SETUP_URL } from "./model-runtimes/claude-code.js";
@@ -143,12 +143,13 @@ function validProvider(entry) {
   if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !PROVIDER_ID.test(entry.id)) return null;
   try {
     const kind = runtimeKind(entry.kind ?? 'api');
-    if (kind !== 'api') return { id: entry.id, kind, name: cleanName(entry.name || (kind === 'codex' ? 'Codex' : 'Claude Code'), ''),
+    const fallback = typeof entry.quotaFallbackId === "string" && PROVIDER_ID.test(entry.quotaFallbackId) ? { quotaFallbackId: entry.quotaFallbackId } : {};
+    if (kind !== 'api') return { id: entry.id, kind, ...fallback, name: cleanName(entry.name || (kind === 'codex' ? 'Codex' : 'Claude Code'), ''),
       apiUrl: '', apiKey: '', toolMode: 'bridge', models: cleanModels(entry.models), catalog: [], windows: {}, ...disabledFields(entry) };
     const apiUrl = normalizeConfigValue("API_URL", String(entry.apiUrl ?? ""));
     if (!apiUrl) return null;
     return {
-      id: entry.id, kind, name: cleanName(entry.name, apiUrl), apiUrl,
+      id: entry.id, kind, ...fallback, name: cleanName(entry.name, apiUrl), apiUrl,
       apiKey: typeof entry.apiKey === "string" ? entry.apiKey : "",
       ...apiFields(entry, apiUrl, Array.isArray(entry.models) ? entry.models : [], entry.catalog), windows: cleanWindows(entry.windows), ...disabledFields(entry),
     };
@@ -312,11 +313,25 @@ async function changeProvidersAsync(path, change) {
 // The store change for a state change; saved.state gets the state saved.
 function fileChange(change, saved) {
   return (stored) => {
-    const next = change(providerState(stored, readSavedConfig()));
+    const before = providerState(stored, readSavedConfig());
+    const next = change(before);
     if (!next) return undefined;
-    saved.state = next;
-    return storedProviders(next, stored);
+    saved.state = clearChangedFallbacks(before, next);
+    return storedProviders(saved.state, stored);
   };
+}
+
+// Consent covers these two connections. Editing either address, deleting
+// the backup or changing to an incompatible request format revokes it.
+function clearChangedFallbacks(before, next) {
+  const unchanged = (provider) => before.providers.some((entry) => entry.id === provider.id &&
+    entry.kind === provider.kind && entry.apiUrl === provider.apiUrl && entry.dialect === provider.dialect);
+  return { ...next, providers: next.providers.map((provider) => {
+    if (!provider.quotaFallbackId) return provider;
+    const backup = next.providers.find((entry) => entry.id === provider.quotaFallbackId);
+    if (compatibleBackup(provider, backup) && unchanged(provider) && unchanged(backup)) return provider;
+    return withoutFallback(provider);
+  }) };
 }
 
 function replaceProvider(state, updated) {
@@ -344,19 +359,34 @@ export function matchModel(provider, model) {
   return key ? offered.find((id) => modelKey(id) === key) ?? null : null;
 }
 
-// Every saved API provider that can serve the selected model, the active one
-// first, skipping providers switched off by a usage limit. Other providers
-// qualify only with the active tool mode, since the conversation is
-// formatted for that mode. Routes carry keys: main process only.
-//   - Balancing on: the routes when at least two qualify, else none.
-//   - The active provider switched off: the other providers that serve the
-//     model (even one, balancing on or off), so work continues elsewhere.
-//   - Otherwise none: requests use the configured endpoint.
+// API routes carry keys and must stay in the main process.
+function apiRoute(provider, model) {
+  return { ...providerTransport(provider), id: provider.id, name: provider.name, apiUrl: provider.apiUrl, apiKey: provider.apiKey, model };
+}
+
+// A named backup can follow a quota refusal only. It stays out of the
+// balancer entirely. Balancing is a separate permission for API providers
+// and never authorizes sharing a local sign-in's requests.
+export function quotaFallbackRoute(state, active, { model, toolMode, kind = "api", now = Date.now() }) {
+  if (!active?.quotaFallbackId || !model || (active.kind ?? "api") !== (kind || "api")) return null;
+  if ((active.kind ?? "api") === "api" && state.balance?.enabled === true) return null;
+  const backup = state.providers.find((provider) => provider.id === active.quotaFallbackId);
+  if (!compatibleBackup(active, backup) || !backup.apiKey || backup.toolMode !== toolMode || isProviderDisabled(backup, now)) return null;
+  const id = matchModel(backup, model);
+  return id ? apiRoute(backup, id) : null;
+}
+
+// Where a request can start. An eligible backup replaces a provider
+// already off for its quota. While the primary is available, only load
+// balancing allows a request to start on another provider.
 export function balanceRoutes(state, { model, toolMode, kind = "api", now = Date.now() } = {}) {
   const active = state.providers.find((provider) => provider.id === state.active);
-  if (!active || !model) return [];
+  if (!active || !model || (active.kind ?? "api") !== (kind || "api")) return [];
   const activeOff = isProviderDisabled(active, now);
-  if (!activeOff && (!state.balance?.enabled || (kind || "api") !== "api" || (active.kind ?? "api") !== "api")) return [];
+  if (state.balance?.enabled !== true || (active.kind ?? "api") !== "api") {
+    const backup = activeOff && quotaFallbackRoute(state, active, { model, toolMode, kind, now });
+    return backup ? [backup] : [];
+  }
   const routes = [];
   for (const provider of [active, ...state.providers.filter((entry) => entry !== active)]) {
     if (isProviderDisabled(provider, now) || (provider.kind ?? "api") !== "api" || !provider.apiKey) continue;
@@ -364,10 +394,10 @@ export function balanceRoutes(state, { model, toolMode, kind = "api", now = Date
     if (provider.dialect === "envision" && !provider.catalog.includes(model)) continue;
     if (provider !== active && provider.toolMode !== toolMode) continue;
     const id = provider === active ? model : matchModel(provider, model);
-    if (id) routes.push({ ...providerTransport(provider), id: provider.id, name: provider.name, apiUrl: provider.apiUrl, apiKey: provider.apiKey, model: id });
+    if (id) routes.push(apiRoute(provider, id));
   }
   if (activeOff) return routes;
-  return routes.length > 1 ? routes : [];
+  return routes.length > 1 && routes[0].id === active.id ? routes : [];
 }
 
 // What a request to the provider needs besides its address, key and model:
@@ -384,11 +414,14 @@ export function providersView(state = readProviders(), currentModel = process.en
   const activeProvider = state.providers.find((provider) => provider.id === state.active);
   return {
     active: state.active, model: currentModel,
-    // The active provider is off for the day; requests go to these instead.
+    // A disabled primary can only be replaced by a permitted provider.
     activeDisabled: isProviderDisabled(activeProvider),
     balance: { enabled: state.balance?.enabled === true, providers: routes.map(({ id, name, model }) => ({ id, name, model })) },
     providers: state.providers.map(({ apiKey, catalog, ...provider }) => ({ ...provider, keyConfigured: Boolean(apiKey), catalogSize: catalog?.length ?? 0,
       modelCount: offeredModelCount(provider, catalog), modelProfile: profileView(provider),
+      ...(provider.id === state.active && provider.quotaFallbackId && currentModel && {
+        quotaFallbackReady: Boolean(quotaFallbackRoute(state, activeProvider, { model: currentModel, kind: provider.kind, toolMode: providerToolMode(provider) })),
+      }),
       ...(provider.dialect === "envision" ? { addedModels: addedEnvisionModels({ ...provider, catalog }) } : {}) })),
     claudeCode: claudeCodeView(),
   };
@@ -447,6 +480,7 @@ function editedProvider(fields, state) {
     id: existing?.id ?? `p-${randomUUID().slice(0, 8)}`, kind,
     name: cleanName(fields.name || (kind === 'codex' ? 'Codex' : kind === 'claude' ? 'Claude Code' : ''), apiUrl), apiUrl, apiKey,
     ...settings, windows: editedWindows(fields, existing, kind, apiUrl),
+    ...(existing?.quotaFallbackId ? { quotaFallbackId: existing.quotaFallbackId } : {}),
     // A usage limit belongs to the account: a new endpoint or key clears it.
     ...(existing?.kind === kind && existing.apiUrl === apiUrl && existing.apiKey === apiKey ? disabledFields(existing) : {}),
   };
@@ -739,6 +773,22 @@ export async function enableProviderAsync(id, path = PROVIDERS_PATH) {
   const edit = providerEdit(id, withoutDisabled);
   await changeProvidersAsync(path, edit.apply);
   return edit.updated;
+}
+
+const withoutFallback = ({ quotaFallbackId, ...provider }) => provider;
+
+// A separate, deliberate change from saving a connection or enabling
+// balancing. A null choice returns the provider to single-provider use.
+export async function setQuotaFallbackAsync(id, backupId, path = PROVIDERS_PATH) {
+  return changeProvidersAsync(path, (state) => {
+    const provider = findProvider(id, state);
+    if (backupId === null) return replaceProvider(state, withoutFallback(provider));
+    const backup = findProvider(backupId, state);
+    if (!compatibleBackup(provider, backup) || !backup.apiKey) {
+      throw new Error("Choose another API provider with a saved key, the same API format and the same tool mode.");
+    }
+    return replaceProvider(state, { ...provider, quotaFallbackId: backup.id });
+  });
 }
 
 export function setBalancing(enabled, path = PROVIDERS_PATH) {

@@ -322,11 +322,22 @@ test("a chat that chose its own provider is not sent to the default endpoint whe
 // provider, and a request built while Claude Code was on (a frame reads its
 // profile once) reaches the API without the runtime's turn-tail mark.
 const runtimeOff = () => ({ active: "cc", balance: { enabled: false }, providers: [
-  { id: "cc", kind: "claude", name: "Claude Code", apiUrl: "", apiKey: "", toolMode: "bridge", models: ["sonnet"], catalog: [],
+  { id: "cc", kind: "claude", name: "Claude Code", apiUrl: "", apiKey: "", toolMode: "bridge", models: ["sonnet"], catalog: [], quotaFallbackId: "or",
     disabledUntil: new Date(Date.now() + 3_600_000).toISOString(), disabledReason: "Usage limit reached" },
   provider("or", { name: "OpenRouter", apiUrl: "https://openrouter.ai/api/v1", toolMode: "bridge", catalog: ["anthropic/sonnet"] }),
 ] });
 const runtimeEnv = { MODEL_RUNTIME: "claude", MODEL: "sonnet", TOOL_MODE: "bridge" };
+
+test("a local sign-in cannot move to an API without an explicit quota choice", () => {
+  const state = runtimeOff();
+  delete state.providers[0].quotaFallbackId;
+  for (const enabled of [false, true]) {
+    state.balance.enabled = enabled;
+    const plan = requestPlan(runtimeEnv, () => state);
+    assert.equal(plan.blocked.id, "cc");
+    assert.deepEqual(plan.routes, []);
+  }
+});
 
 test("a runtime's fallback to an API provider is built with the API provider's profile (#991)", () => {
   const state = runtimeOff();

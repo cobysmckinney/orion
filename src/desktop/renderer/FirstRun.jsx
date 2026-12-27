@@ -7,7 +7,7 @@ import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, useModelQuer
 import { presetModel, findPreset, hasResource, isOtherService, otherService, serviceMenuValue, OTHER_PRESET, editConnection } from '../../provider-presets.js';
 import {
   FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, missingForCheck, checkFields, saveFields, checkPassed, connectionAddress, modelQueryReady,
-  NO_KEY_REQUEST,
+  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
 } from './first-run-view.js';
 
 const api = window.orion;
@@ -64,10 +64,9 @@ function FirstRunService({ service, hint, onChoose }) {
 // (tool mode, system messages; #791) and makes it the default. savedId: the
 // provider an earlier Continue saved (null: none yet), and onSaved(id) when
 // one is: Back and Continue again edit it instead of adding a second one.
-// FirstRun keeps it, because Back leaves this screen and forgets its own
-// state (#997).
-function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onBack, onSettings }) {
-  const [values, setValues] = useState(BLANK_CONNECTION);
+// FirstRun keeps it and the non-secret fields when leaving this screen.
+function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onLeave, onSettings }) {
+  const [values, setValues] = useState(initial);
   const { check, checking, models, resetCheck, testConnection } = useProviderCheck();
   const service = serviceOf(values.service);
   const preset = service.kind === 'api' ? findPreset(service.id) : null;
@@ -84,29 +83,33 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
   };
   // The models are listed as soon as the connection is complete.
   const cancelListing = useModelQuery(modelQueryReady(values), JSON.stringify([values.service, connectionAddress(values), values.apiKey]),
-    () => testConnection(checkFields(values, ''), 'Listing the models…'));
+    () => testConnection(() => checkFields(values, ''), 'Listing the models…'));
   const changeField = (key, value) => {
     resetCheck(key);
+    setError('');
     setValues(previous => editConnection(previous, key, value));
   };
   const connection = inputsFor(values, changeField);
   const changeModel = model => changeField('model', model);
 
-  // Google and services with a fixed list test the given model directly.
-  const runCheck = (model = preset?.models || preset?.dialect === 'google' ? values.model.trim() : '') => {
+  // Test the entered ID even when the service has no discovery endpoint.
+  const runCheck = (model = values.model.trim()) => {
     cancelListing();
-    return testConnection(checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
+    setError('');
+    return testConnection(() => checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
   };
   const pickModel = model => {
-    setValues(previous => ({ ...previous, model }));
-    if (service.kind === 'api' && model) runCheck(model);
+    changeModel(model);
+    if (model) runCheck(model);
   };
 
+  const rejected = Boolean(check?.model && check.model === values.model.trim() && checkFailed(check));
   const { submit, error, setError, saving } = useSubmission(async () => {
     const model = values.model.trim();
-    if (!model) throw new Error(foundry ? 'Enter the full Foundry model RID.' : 'Choose a model. Test lists the ones this service offers.');
+    if (checking || rejected) return;
+    if (!model) throw new Error(foundry ? 'Enter the full Foundry model RID.' : 'Choose a model or enter its ID.');
     let checked = check?.model === model && checkPassed(check) ? check : null;
-    if (!checked && service.kind === 'api') {
+    if (!checked) {
       checked = await runCheck(model);
       if (!checkPassed(checked)) return;
     }
@@ -130,13 +133,13 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
           <input id="first-run-resource" {...connection('resource')} placeholder="my-resource" autoComplete="off" spellCheck={false} />
         </Field>}
         {service.kind === 'api' && <ProviderAddress setup preset={preset} id="first-run-url" {...connection('apiUrl')} />}
-        {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint="Kept on this computer, readable only by you. Sent only to this service.">
+        {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint={KEY_STORAGE_HINT}>
           <input id="first-run-key" type="password" {...connection('apiKey')} autoComplete="off" placeholder={foundry ? 'Paste the token' : 'Paste the key'} />
         </Field>}
       </div>
       <div className="check-row wrap-row first-run-check">
-        <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : 'Test'}</Button>
-        <CheckResult check={check} />
+        <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : checkFailed(check) ? 'Test again' : 'Test'}</Button>
+        <CheckResult check={check} setup hasKey={service.kind === 'api' && !preset?.keyless} />
       </div>
       <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
         {preset?.models ? <>
@@ -147,15 +150,15 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
         </> : <>
         <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
           placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
-        <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.' : models?.length ? 'Choose a model; Orion then checks that it can use tools.'
-          : modelQueryReady(values) ? 'Orion lists the models when the service answers. If it lists none, enter a model ID.'
-          : 'Orion lists the models once the key is entered, or enter a model ID.'}</small></>}
+        <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.'
+          : service.kind !== 'api' ? 'Choose a model or enter its ID. Orion checks it with a short test message.'
+          : 'Choose a model or enter its ID. Orion checks its reply and tests tools with a simulated file listing.'}</small></>}
       </div>
       <FormError>{error}</FormError>
       <div className="first-run-actions">
-        <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking}>{saving ? 'Connecting…' : 'Continue'}</Button>
-        <Button onClick={onBack}>Back</Button>
-        {service.kind === 'api' && <Button id="first-run-no-key" variant="text" onClick={onNoKey}>I don't have a key</Button>}
+        <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking || rejected}>{saving ? 'Connecting…' : 'Continue'}</Button>
+        <Button onClick={() => onLeave('welcome', values)}>Back</Button>
+        {service.kind === 'api' && !preset?.keyless && <Button id="first-run-no-key" variant="text" onClick={() => onLeave('no-key', values)}>I don't have a key</Button>}
       </div>
       <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
     </fieldset>
@@ -202,13 +205,15 @@ export function FirstRun({ providers, onProvidersChanged, onFinish, onUseSetting
   const [screen, setScreen] = useState('welcome');
   const step = screen === 'welcome' ? 1 : screen === 'ready' ? 3 : 2;
   const [savedId, setSavedId] = useState(null);
+  const [draft, setDraft] = useState(BLANK_CONNECTION);
+  const leave = (next, values) => { setDraft(connectionDraft(values)); setScreen(next); };
   const connected = view => { onProvidersChanged(view); setScreen('ready'); };
   return <main className="first-run" aria-labelledby="first-run-title" data-screen={screen}>
     <div className="first-run-card">
       <div className="first-run-steps spread subtext"><LogoMark size={36} />Step {step} of 3</div>
       {screen === 'welcome' && <WelcomeScreen onNext={() => setScreen('connect')} onImport={() => onUseSettings('system')} />}
-      {screen === 'connect' && <ConnectScreen claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected} onNoKey={() => setScreen('no-key')}
-        onBack={() => setScreen('welcome')} onSettings={() => onUseSettings('models')} />}
+      {screen === 'connect' && <ConnectScreen initial={draft} claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected}
+        onLeave={leave} onSettings={() => onUseSettings('models')} />}
       {screen === 'no-key' && <NoKeyScreen onBack={() => setScreen('connect')} />}
       {screen === 'ready' && <ReadyScreen onFinish={onFinish} />}
     </div>

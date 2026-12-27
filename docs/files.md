@@ -40,6 +40,7 @@ For support, close Orion and run `orion data-folder --revert` to move the folder
 | `browser/` | Orion’s browser profile and separate bot profiles under `bots/`. Each keeps its own cookies, site data and cache. **Clear browsing data** in Browser clears the selected profile. The contents stay out of tool results and debug packs. |
 | `bookmarks.json` | The pages saved for later in Orion's browser, by you or by Orion: addresses, titles and notes. "Clear browsing data" leaves it. |
 | `attachments/` | Copies of attached files, by day (removed after 90 days). |
+| `apps/` | Connected app names, account labels, permissions, check times and secure storage references. On Windows this also holds encrypted sign-in data. Excluded from data transfers. |
 | `downloads/` | Documents `web_fetch` and Microsoft 365 saved for `extract_document`. |
 | `outputs/` | Full copies of results too large to show. |
 | `tool-results/<chat>/` | Tool results too long to send whole (over 12,000 characters), one folder per chat, which Orion reads back in parts. Deleted with the chat; a chat's folder keeps at most 32 MB and the whole at most 256 MB, oldest first. Never put in debug packs or sent out of the computer. |

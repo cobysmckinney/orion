@@ -69,7 +69,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, selected, onOpen, onMana
   }, [open]);
   const presence = botPresence(bot, chat, at => whenLabel(at, now), draft);
   const { tone, sub, state, draft: unsent } = presence;
-  const age = relativeTime(chat?.sessionId || chat?.customTitle ? chat.lastActivity : Date.parse(bot.lastRunAt), now);
+  const age = chat?.sessionId || chat?.customTitle ? relativeTime(chat.lastActivity, now) : '';
   const extra = otherWork?.length ?? 0;
   const label = botRowLabel(bot, chat, presence, age) + (extra ? ` · ${extra} more in Options` : '');
   return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}>
@@ -81,9 +81,8 @@ const BotRow = memo(function BotRow({ bot, chat, draft, selected, onOpen, onMana
       <span className="chat-text vstack">
         <span className="roster-name hstack"><span className="chat-title">{bot.name}</span>{' '}
           <BotBadge bot={bot} />{' '}
-          {extra > 0 && <span className="chat-badge" aria-label={`${extra} more in Options`}>+{extra}</span>}
-          {age && <span className="chat-time">{age}</span>}</span>{' '}
-        <span className="chat-sub">{unsent && <b>Draft · </b>}{sub}</span>
+          {extra > 0 && <span className="chat-badge" aria-label={`${extra} more in Options`}>+{extra}</span>}</span>{' '}
+        {sub && <span className="chat-sub">{unsent && <b>Draft · </b>}{sub}</span>}
         {tone === 'working' && sub !== 'Working' && sub !== 'Running' && <span className="sr-only"> Working</span>}
         {chat?.kept && <span className="sr-only"> Pinned</span>}
       </span>

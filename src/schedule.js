@@ -9,14 +9,17 @@ import { randomUUID } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { withComputer } from "./bot-computer.js";
 import { SCHEDULE_PATH } from "./constants.js";
+import { readTunables } from "./config.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
 import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
+import { BRIEF_SCOPE, briefFields, withBriefScope } from "./daily-brief.js";
 export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
 import { JOB_APPROVAL_MODES, UNATTENDED_MODE_NOTES, modeName } from "./approval-wording.js";
 import { toolDefinition, param } from "./features/tool-definition.js";
-import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot } from "./schedule-spec.js";
+import { MAX_PROMPT_CHARS, MAX_NAME_CHARS, parseSchedule, nextRunAfter, sameSchedule, scheduleSlot,
+  cronWallTime, localScheduleSlot } from "./schedule-spec.js";
 export { parseSchedule, nextRunAfter, sameSchedule };
 
 const MAX_JOBS = 100;
@@ -31,7 +34,9 @@ function parseScheduleFile(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.jobs)) throw new Error("Not a scheduled tasks file.");
   const { outlookWatches = [], ...rest } = data;
-  const jobs = scheduledEntries(data.jobs);
+  // Bind legacy starters before an edit can replace their old prompt. The
+  // next ordinary store update persists the scope without a migration write.
+  const jobs = scheduledEntries(data.jobs).map(withBriefScope);
   // Earlier readers ignore this sibling list. Never let them interpret a
   // watch as an instruction for an agent or reject a bot's nested tasks.
   if (!Array.isArray(outlookWatches)) throw new Error("Invalid Outlook watches.");
@@ -44,13 +49,48 @@ function parseScheduleFile(text) {
     if (watch.ownerBotId && !owner) continue;
     jobs.push(owner ? { ...watch, workspace: owner.workspace } : watch);
   }
-  return { ...rest, jobs };
+  return { ...rest, jobs: jobs.map(localJobTime) };
 }
 
 function formatSchedule(data) {
   const outlookWatches = data.jobs.filter(job => job.kind === "outlook");
-  return formatJson({ ...data, jobs: storedProfiles(data.jobs.filter(job => job.kind !== "outlook")),
+  return formatJson({ ...data, jobs: storedProfiles(data.jobs.filter(job => job.kind !== "outlook").map(storedJobTime)),
     ...(outlookWatches.length ? { outlookWatches } : {}) });
+}
+
+// An automatic cron slot follows the local calendar. A manual run, interval
+// or one-off keeps its instant. A bad schedule is dealt with when due, not
+// mistaken for a damaged file just because the clock changed.
+function calendarSchedule(job) {
+  if (!job?.enabled || typeof job.next_run_at !== "string" || !job.next_run_at || typeof job.schedule !== "string" || isRunNow(job)) return null;
+  try {
+    const schedule = parseSchedule(job.schedule);
+    return schedule.kind === "cron" ? schedule : null;
+  } catch { return null; }
+}
+
+// The UTC slot stays readable by earlier releases. Bind its optional local
+// minute to that exact slot in case an earlier writer only changes the UTC
+// time. The extra field belongs to the file, not the tools or job views.
+function storedJobTime(job) {
+  const schedule = calendarSchedule(job);
+  const wall = schedule && cronWallTime(schedule, Date.parse(job.next_run_at));
+  return wall === null ? job : { ...job, next_run_clock: { at: job.next_run_at, wall } };
+}
+
+function localJobTime(job) {
+  const schedule = calendarSchedule(job);
+  if (!schedule && !job?.next_run_clock) return job;
+  const { next_run_clock: clock, ...entry } = job;
+  if (!schedule) return entry;
+  const at = Date.parse(job.next_run_at);
+  const next = localScheduleSlot(schedule, at, { wall: clock?.at === job.next_run_at ? clock.wall : null,
+    lastRunAt: job.last_run_at, createdAt: job.created_at });
+  if (next === at || !Number.isFinite(next)) return entry;
+  // Neither an old network wait nor a stale manual mark names this slot.
+  delete entry.waiting_for_network;
+  delete entry.run_now_at;
+  return { ...entry, next_run_at: new Date(next).toISOString() };
 }
 
 const identifiedJob = (job) => job && typeof job.id === "string";
@@ -215,24 +255,28 @@ function createJob(fields, now = Date.now()) {
   const options = isDirectKind(kind) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
   if (isDirectKind(kind) && approvalMode !== undefined) throw new Error(`Jobs of kind ${kind} run without a model and have no approval mode.`);
+  const scoped = fields.scope !== undefined || fields.briefSource !== undefined;
+  if (scoped && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind))) throw new Error("Invalid scheduled task scope.");
+  const brief = scoped ? briefFields(fields.briefSource) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
   const next = parsed ? nextRunAfter(parsed, now) : null;
   if (parsed && !next) throw new Error("That schedule never runs in the future.");
-  return {
+  return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
+    ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
     schedule: parsed ? parsed.spec : null, prompt: instruction, workspace, ...(mode ? { approval_mode: mode } : {}),
     // Desktop control is gone (27.1); the field stays false so 6.4 reads the job as it wrote them.
     allow_computer: false, enabled: true, created_at: new Date(now).toISOString(),
     next_run_at: next ? new Date(kind === "outlook" ? Math.min(next, options.deadline) : next).toISOString() : null,
     last_run_at: null, last_status: null, runs: 0,
-  };
+  });
 }
 
 // A job kind: "bot", or the id of a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
-const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "workspace", "enabled", "runs"]);
+const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "scope", "workspace", "enabled", "runs"]);
 const isDirectKind = (kind) => kind !== undefined && kind !== "bot";
 
 // No schedule: a bot that runs only when asked.
@@ -253,7 +297,7 @@ function addJobPlan(fields) {
   // in one change so a failed schedule never leaves a half-created bot.
   const first = isBotJob(job) && fields.firstTask;
   const task = first ? createJob({ name: first.name, schedule: first.schedule, prompt: first.prompt,
-    approvalMode: first.approvalMode, workspace: job.workspace }) : null;
+    approvalMode: first.approvalMode, scope: first.scope, briefSource: first.briefSource, workspace: job.workspace }) : null;
   return {
     change: (jobs) => {
       if (jobs.length + (task ? 2 : 1) > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
@@ -353,6 +397,9 @@ function updateJobPlan(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
     if (changes.prompt !== undefined && !isDirectKind(job.kind)) next.prompt = checkJobPrompt(changes.prompt);
+    if (changes.briefSource !== undefined && job.scope === BRIEF_SCOPE) {
+      next.briefSource = briefFields(changes.briefSource).briefSource;
+    }
     if (changes.approvalMode !== undefined && !isDirectKind(job.kind)) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined) {
       const parsed = parseSchedule(changes.schedule);
@@ -372,8 +419,8 @@ function updateJobPlan(id, changes, now) {
         if (!isRunNow(job)) next.next_run_at = next.enabled ? new Date(slot).toISOString() : null;
       }
     }
-    found.job = next;
-    return next;
+    found.job = withBriefScope(next);
+    return found.job;
   });
   return { change, result: foundJob(found, id) };
 }
@@ -450,6 +497,13 @@ function enabledPlan(id, enabled, now) {
   return { change, result: foundJob(found, id) };
 }
 
+export const SCHEDULING_PAUSED = "Scheduled tasks are turned off. Enable “Run scheduled tasks” in Settings → Behavior, then choose Run now.";
+
+function checkRunNow() {
+  if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
+  if (!readTunables().tunables.schedulerEnabled) throw new Error(SCHEDULING_PAUSED);
+}
+
 // Run now: queues one run, which the scheduler starts on its next check. The
 // scheduler only starts enabled jobs, so a paused job is enabled for this one
 // run and marked to pause again as it starts (markStarted in scheduler.js);
@@ -466,12 +520,13 @@ export async function queueJobRunAsync(id, path = SCHEDULE_PATH, now = Date.now(
 }
 
 function queueRunPlan(id, now) {
-  if (machinePolicy().disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
+  checkRunNow();
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
-    // Check under the schedule lock. The task may have started since the
-    // desktop showed its Run now button, or in another process.
+    // Scheduling may have been turned off or the task started while we
+    // waited for the schedule lock. Neither should leave a run queued.
+    checkRunNow();
     if (job.last_status === "running") throw new Error(`${job.name} is already running.`);
     if (job.kind === "outlook") throw new Error("Outlook watches check automatically until their deadline.");
     const slot = new Date(now).toISOString();

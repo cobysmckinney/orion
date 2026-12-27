@@ -1,16 +1,22 @@
 import { safeLinkUrl } from '../markdown.js';
 import { REPORT_NOTICE, UNSAVED_REPORT_NOTICE } from '../../run-report-text.js';
 
-// This is an editable task prompt, never a standing instruction for chat.
-export const BRIEF_REQUEST = [
-  'Prepare a short daily brief using my connected sources. Read and summarize only. Do not send messages or make changes.',
-  'Check current calendar events and recent threads, including my sent replies. Use the latest time for rescheduled meetings, omit cancellations and resolved commitments, and flag overdue promises. Never infer silence from an unavailable source.',
-  'Use these Markdown headings in order: ## Decide today, ## Meeting prep, ## Waiting on others, ## Could not check.',
-  'Under each heading write one short bullet per item, or None. Include a source link and end each item with “· Checked YYYY-MM-DD HH:MM” using the actual local check date and time. Include meeting times and the relevant pre-read. List unavailable sources and uncertain results in the last section.',
-  'When a reply would help, add one indented line immediately below that bullet starting with “Draft:” and a short proposed reply in plain text for me to review. Do not create mailbox drafts.',
-].join(' ');
+export { BRIEF_REQUEST } from '../../daily-brief.js';
 
 export const BRIEF_SECTIONS = ['Decide today', 'Meeting prep', 'Waiting on others', 'Could not check'];
+
+// This only chooses follow-up buttons. It cannot grant access, create a
+// watch, or supply evidence that a scheduled brief checked the account.
+export function briefActions({ item, draft, section }) {
+  const meeting = section === 'Meeting prep';
+  const outlook = /https:\/\/outlook\.(?:office(?:365)?|live)\.com\/(?:mail\/|owa\/)/i.test(item);
+  const gmail = /https:\/\/mail\.google\.com\/mail\/|\bgmail\b/i.test(item);
+  const words = item.replace(/https?:\/\/[^\s)\]]+/gi, '');
+  const resolved = /\b(?:no[- ]reply|no (?:response|action) (?:is )?(?:needed|required)|already (?:replied|answered)|do not reply)\b/i.test(words);
+  const mail = !meeting && !resolved && (outlook || gmail || /\b(?:e-?mail|inbox|thread|sender|reply|replies|respond to)\b/i.test(words));
+  // Watching currently means monitoring an Outlook mail conversation.
+  return { reply: Boolean(draft || mail), watch: mail && !gmail };
+}
 
 // A meeting time or "not checked since ..." is not a check. Require the
 // affirmative field at the end of the item and a real calendar date.
@@ -40,7 +46,7 @@ export function briefParts(text) {
     } else if (section >= 0 && section < 3 && /^\s*[-*•]\s+\S/.test(line) && !/^\s*[-*•]\s+none\.?\s*$/i.test(line)) {
       const item = line.replace(/^\s*[-*•]\s+/, '');
       const source = (item.match(/https?:\/\/[^\s)\]]+/gi) ?? []).some(link => safeLinkUrl(link));
-      parts.push({ item, source, checked: hasCheckTime(item) });
+      parts.push({ item, source, checked: hasCheckTime(item), section: BRIEF_SECTIONS[section] });
     } else if (parts.at(-1)?.text !== undefined) parts.at(-1).text += '\n' + line;
     else parts.push({ text: line });
     if (parts.length > 100) return null;

@@ -227,15 +227,16 @@ function filesNamed(targets, verb, recursive) {
   if (targets.some(target => !target.path || (target.pattern && targets.length > 1))) {
     return { what: `${verb} files the command finds as it runs` };
   }
-  if (targets.length > 1) return { what: `${verb} ${plural(targets.length, "item")}${inside}`, count: targets.length };
+  const contents = recursive ? { includesContents: true } : {};
+  if (targets.length > 1) return { what: `${verb} ${plural(targets.length, "item")}${inside}`, count: targets.length, ...contents };
   const [target] = targets;
   const name = quoted(nameOf(target.path));
   if (target.pattern) {
     const found = wildcardMatches(target);
     return { what: `${verb} every item matching ${name}${inside}${found === null ? "" : ` (${found.toLocaleString("en-US")} found)`}`,
-      ...(found === null ? {} : { count: found }) };
+      ...contents, ...(found === null ? {} : { count: found }) };
   }
-  return { what: `${verb} ${name}${recursive ? " and everything in it" : ""}`, count: 1 };
+  return { what: `${verb} ${name}${recursive ? " and everything in it" : ""}`, count: 1, ...contents };
 }
 
 // A shell command's effect: its deletes, else its moves, else what its risk

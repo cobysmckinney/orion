@@ -20,7 +20,7 @@ Orion keeps plain local copies of previous file contents for up to seven days, w
 
 ## What you can undo
 
-- Choose **Undo** on the notice after marking work **Done**. To revisit an older task, ask the bot to recall it.
+- Choose **Undo** on the notice after selecting **Mark done**. To revisit an older task, open **History** in the bot’s header or press Ctrl+K.
 - For something Orion learned, choose **Undo** on the notice in chat. You can also right-click the bot and open **Memory**. To restore the previous version of a skill, type `/skills undo <name>` in that bot’s chat.
 - Right-click a specialist and open **Notebook**. Choose **Undo last change** or open **Versions** to restore any of its last 30 versions.
 - For a document, ask the bot to reverse its edits. To preserve a particular version, save a copy from the Files panel before asking for changes.

@@ -12,7 +12,7 @@
 //   toolMode:  the tool mode to start with until a connection check says
 //              otherwise (src/provider-check.js);
 //   keyless:   a local server that takes no key (Orion saves a placeholder);
-//              its tool mode is checked when it is added (needsToolCheck);
+//              its tool mode is checked when it is added;
 //   keyHint:   where to get a key, in one line.
 
 // The tool mode when nothing better is known (no preset, no check). The text
@@ -264,13 +264,20 @@ export function resourceOf(preset, apiUrl) {
   } catch { return ""; }
 }
 
-// ---------------------------------------------- starting tool mode --
-// A local server's preset starts in the text bridge; when it is added, the
-// connection check runs first and native mode is chosen if native tool calls
-// get through (#812). Not when the person chose a mode, or a check of this
-// model already set one.
-//   check: the last check result, with the model it ran with ({ model, toolMode }).
-export function needsToolCheck({ preset, provider, model, check, modeChosen }) {
-  const id = typeof model === "string" ? model.trim() : "";
-  return Boolean(preset?.keyless && !provider && id && !modeChosen && !(check?.model === id && check.toolMode));
+// Changing a model, destination or credentials requires a working model.
+// An offline rename or context-window edit need not send a test prompt.
+export function needsModelCheck(provider, { kind, service, apiUrl, apiKey, model }) {
+  const id = model.trim();
+  if (!id) return false;
+  if (!provider || kind !== (provider.kind ?? "api") || id !== provider.models[0]) return true;
+  return kind === "api" && Boolean(apiKey.trim() || !provider.keyConfigured || !sameAddress(provider.apiUrl, apiUrl) ||
+    service !== presetForProvider(provider));
+}
+
+// A backup must take the same request format. The requested model and
+// whether the backup is currently usable are checked again on every call.
+export function compatibleBackup(provider, backup) {
+  return Boolean(provider && backup && provider.id !== backup.id && (backup.kind ?? "api") === "api" &&
+    (provider.dialect ?? "openai") === (backup.dialect ?? "openai") &&
+    (provider.toolMode ?? "bridge") === (backup.toolMode ?? "bridge"));
 }

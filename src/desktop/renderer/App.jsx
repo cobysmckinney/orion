@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
-import { botForShortcut, botForSummary, orion } from './bots-view.js';
+import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage } from './SectionPage.jsx';
@@ -32,6 +32,7 @@ import { useWorkspaceLayout } from './workspace-layout.js';
 import { usePageRequests } from './page-requests.js';
 import { ChatActionsContext, useChatHandlers } from './chat-actions.js';
 import { waitingNow } from './waiting-now.js';
+import { reviewRunCount } from '../../run-outcome.js';
 import { uncleanExitDetail, uncleanExitHeadline } from './unclean-exit-view.js';
 
 // The window: the sidebar, the chat or a place in the main pane, the right
@@ -176,6 +177,7 @@ export function App() {
   const reviewKey = JSON.stringify([store.scheduleVersion, page === 'review',
     sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
   const review = useLoader(() => api.review.list(), reviewKey);
+  const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
   const { navigate } = requests;
 
@@ -186,12 +188,15 @@ export function App() {
   const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
   const [tabRequest, setTabRequest] = useState(null);
-  function openWaiting(row) {
+  const openWaiting = useStableCallback(row => {
     if (!row.browser) return handlers.openWork(row.chatId);
     layout.select(row.chatId);
     layout.followBrowser(true);
     if (row.tab) setTabRequest(row);
-  }
+  });
+  const atHome = page === 'chat' && !summary?.botId && chat?.entries.length === 0;
+  const unfinished = useMemo(() => atHome ? welcomeWork(list, directory.profiles, selectedId, waiting, handlers.savedDraft) : null,
+    [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
   useEffect(() => {
     if (!tabRequest) return;
     const { chatId, tab } = tabRequest;
@@ -284,6 +289,13 @@ export function App() {
       case 'stop': { const shown = storeRef.current.chats[storeRef.current.selectedChatId]; if (shown?.busy) handlers.chatActions.stop(shown.id); break; }
       case 'toggle-sidebar': layout.toggleSidebar(); break;
       case 'toggle-browser': layout.toggleBrowser(); break;
+      case 'find-history': {
+        if (selectedId && !store.setupRequired) {
+          if (page === 'bot-history') document.getElementById('history-search')?.select();
+          else navigate('bot-history');
+        }
+        break;
+      }
       case 'find-bot': layout.findBot(); break;
       case 'settings': navigate('settings', undefined, 'search'); break;
       case 'shortcuts': requests.showHelp('shortcuts'); break;
@@ -358,7 +370,7 @@ export function App() {
     <Announcer list={list} selectedChatId={selectedId} />
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
-    <Sidebar reviewCount={waiting.length + (review.data?.items.length ?? 0)} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+    <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
@@ -382,6 +394,7 @@ export function App() {
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {page === 'chat' && (chat
             ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
+              unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>

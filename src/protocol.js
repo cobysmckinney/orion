@@ -134,13 +134,13 @@ export function buildRuntimeContext(
     // A subagent's prose goes to the conversation's model, not to a screen.
     (subagent ? "" : "OUTPUT RENDERING\n" +
     "Orion renders basic Markdown in its desktop and terminal interfaces:\n" +
-    "- Prefer short paragraphs and lists. No Markdown tables, wide layouts, or emoji.\n" +
+    "- Prefer short paragraphs and lists. Use compact Markdown tables for comparisons. Avoid wide layouts and emoji.\n" +
     "- Simple headings, emphasis, links, inline code and fenced code are supported; " +
     "use them sparingly when they help readability.\n" +
     "- Use plain '-' bullets at one level of indentation; avoid deep nesting.\n" +
     "- Preserve exact code and commands inside code blocks.\n" +
     "- Keep lines under about 80 characters and let prose wrap naturally.\n" +
-    "- No wide ASCII diagrams or box-drawing tables; a short list beats a table.\n" +
+    "- Avoid ASCII diagrams and box-drawing tables.\n" +
     "- Be concise. Lead with the answer or outcome, then only the detail that is " +
     "needed. Do not restate the request, do not narrate routine steps, and do not add " +
     "a closing summary of what you just described.\n" +

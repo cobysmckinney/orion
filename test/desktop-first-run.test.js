@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   FIRST_RUN_SCREENS, FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed, modelQueryReady,
-  NO_KEY_REQUEST,
+  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
 } from "../src/desktop/renderer/first-run-view.js";
 import { PROVIDER_PRESETS, PLACEHOLDER_KEY, OFFERED_PRESETS } from "../src/provider-presets.js";
 
@@ -74,18 +74,39 @@ test("Connect lists the models on its own once the connection is complete, and O
   assert.equal(modelQueryReady(connection({ service: "google-other", apiUrl: "https://models.example/v1beta", apiKey: "k" })), true);
 });
 
-test("Continue goes on only after a check that reached the service with the key", () => {
+test("Continue needs an answer from this model, independently of discovery and native tools", () => {
   assert.equal(checkPassed(null), false);
   assert.equal(checkPassed({ running: "Checking…" }), false);
   assert.equal(checkPassed({ error: "Unreachable" }), false);
   assert.equal(checkPassed({ reachable: false }), false);
   assert.equal(checkPassed({ reachable: true, auth: "rejected" }), false);
-  assert.equal(checkPassed({ reachable: true, auth: "ok", models: [] }), true);
+  const listed = { reachable: true, auth: "ok", models: ["missing"] };
+  assert.equal(checkPassed(listed), false);
+  assert.equal(checkFailed(listed), false, "a listing is an intermediate state");
+  const missing = { ...listed, kind: "model_not_found", model: "missing" };
+  assert.equal(checkPassed(missing), false);
+  assert.equal(checkFailed(missing), true);
+  assert.equal(checkPassed({ ...listed, generation: "fail" }), false);
+  assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "fail", toolMode: "bridge", models: [] }), true);
+  assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "pass" }), true);
+  assert.equal(checkPassed({ ...listed, generation: "pass", auth: "rejected" }), false);
+});
+
+test("Back retains non-secret fields and never carries an API key or URL credentials", () => {
+  const values = connection({ service: "google-other", apiUrl: "https://models.example/v1beta", apiKey: "fixture-token", resource: "team", model: "manual" });
+  assert.deepEqual(connectionDraft(values), { ...values, apiKey: "" });
+  for (const apiUrl of ["https://key:token@models.example", "https://models.example/?token=x", "https://models.example/#secret"]) {
+    assert.equal(connectionDraft({ ...values, apiUrl }).apiUrl, "");
+  }
+  assert.match(KEY_STORAGE_HINT, /plain-text copy.*compatibility/);
+  assert.doesNotMatch(KEY_STORAGE_HINT, /readable only by you/);
 });
 
 test("\"I don't have a key\" says what to ask for, and nothing about an employer", () => {
   for (const words of ["address", "key", "which model", "keeps the key on this computer"]) assert.match(NO_KEY_REQUEST, new RegExp(words));
   assert.doesNotMatch(NO_KEY_REQUEST, /help desk|employer|government|organization/i);
+  assert.match(NO_KEY_REQUEST, /opt in.*quota fallback.*load balancing/);
+  assert.doesNotMatch(NO_KEY_REQUEST, /sends my requests only to/);
 });
 
 test("setup describes autonomy without changing any settings", () => {

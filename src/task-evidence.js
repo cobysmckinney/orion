@@ -186,6 +186,25 @@ export function describeActions(actions, limit = 3) {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '';
 }
 
+// Count the rolling archive once. A denial is reported separately and is
+// never an attempted change. Receipts from helpers belong to this task too.
+export function taskActionCounts(task) {
+  let attempted = 0, verified = 0;
+  function visit(record) {
+    const archived = record.verifiedCount ?? record.archived?.length ?? 0;
+    verified += archived;
+    attempted += archived;
+    for (const action of record.actions) {
+      if (action.state === 'not_executed' || record.excludedActionIds?.includes(action.id)) continue;
+      attempted++;
+      if (action.state === 'verified') verified++;
+    }
+    for (const helper of record.subrecords ?? []) visit(helper);
+  }
+  visit(task);
+  return { attempted, verified };
+}
+
 // Report only host IDs/states. Targets, revisions and predicates remain in the
 // private session record, never in notifications or run-log summaries.
 export function taskReceiptReport(task) {

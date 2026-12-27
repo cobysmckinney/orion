@@ -169,14 +169,15 @@ const privateFiles = () => inEveryDataFolder([CONFIG_PATH, PROVIDERS_PATH, LEGAC
   join(CONFIG_DIR, "graph", "token.bin"), join(CONFIG_DIR, "graph", "account.json")]);
 
 // Folders private in full: saved sessions, the Microsoft 365 sign-in folder
-// (its temporaries and anything the store adds later), saved API keys
+// (its temporaries and anything the store adds later), connected app
+// metadata and sign-in keys, saved API keys
 // (src/key-store.js: keys/, encrypted keys and their index), remote hosts'
 // credentials (src/credentials.js: PSCredential exports; the model only ever
 // sees their name), the desktop's crash dumps (process memory), and the
 // embedded browser's profile (src/desktop/main.js), whose cookies, Local
 // Storage and saved form data are signed-in sessions on the user's sites.
 const privateRecords = [SESSION_DIR, MEMORY_DIR, FILE_UNDO_DIR, join(CONFIG_DIR, "learning"), join(CONFIG_DIR, "index")];
-const privateFolders = () => inEveryDataFolder([...privateRecords, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "keys"),
+const privateFolders = () => inEveryDataFolder([...privateRecords, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "apps"), join(CONFIG_DIR, "keys"),
   join(CONFIG_DIR, "credentials"), CRASH_DIR, BROWSER_PROFILE_DIR]);
 
 // Both sides are absolute canonical paths, with Windows case folded.

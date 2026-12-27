@@ -10,8 +10,30 @@
 import { arg, methodsFor, v } from './declare.js';
 
 const connections = methodsFor('connections');
+const appId = arg('app', v.string({ min: 1, max: 26, nonBlank: true }));
+const access = [arg('remember', v.boolean()), arg('scheduled', v.boolean())];
+const appView = '`connections.apps.status()` result';
 
 export default [
+  connections('apps.status', 'apps-status', {
+    returns: '`{ apps, storage, googleScopes, pending }`',
+    notes: 'Local app directory and account labels. Poll until pending is null. No tokens or client credentials.',
+  }),
+  connections('apps.connect', 'apps-connect', {
+    params: [appId, arg('token', v.string({ min: 6, max: 8192, nonBlank: true })), ...access],
+    invalid: 'Invalid app connection.', returns: appView,
+    notes: 'Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage.',
+  }),
+  connections('apps.google', 'apps-google', {
+    params: [arg('scopes', v.appScopes()), ...access], invalid: 'Invalid Google access request.', returns: appView,
+    notes: 'Starts the main-process client file chooser and Google consent for the selected app IDs.',
+  }),
+  connections('apps.cancel', 'apps-cancel', { returns: appView, notes: 'Cancels a sign-in or a connection check.' }),
+  connections('apps.refresh', 'apps-refresh', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Checks the saved sign-in.' }),
+  connections('apps.disconnect', 'apps-disconnect', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Removes access locally.' }),
+  connections('apps.scheduled', 'apps-scheduled', {
+    params: [appId, arg('allow', v.boolean())], invalid: 'Invalid app access.', returns: appView, notes: 'Allows or stops scheduled reads of a saved account.',
+  }),
   connections('status', 'connections', {
     returns: '`{ microsoft }`',
     notes: 'See the view below. Poll it (the page uses 700 ms) while `phase` is not `idle`.',

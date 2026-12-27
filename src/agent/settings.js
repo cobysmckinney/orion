@@ -32,7 +32,9 @@ export function installSettings(ctx) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
     const skills = [...readBuiltInSkills(), ...personal.skills];
-    const tools = managed.disableCustomTools ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
+    // An extension's effect is self-declared. A read-only run must not even
+    // execute the module to discover its tools.
+    const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
     if (current) checkCurrent(current);
     if (ctx.closed) return;
     ctx.userSkills = skills;
@@ -50,10 +52,15 @@ export function installSettings(ctx) {
     // is left out when Settings switches delegation (or every subagent) off.
     const delegate = delegateTaskDefinition(ctx.subagentProfiles);
     if (!ctx.subagentProfiles.length) excluded.add(delegate.function.name);
-    ctx.combinedToolDefinitions = [
+    const definitions = [
       ...TOOL_DEFINITIONS.map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
     ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
+    // Mixed tools can offer a narrower schema. Their effect is checked
+    // again at dispatch, before any saved approval rule can allow a change.
+    ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
+      .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
+      .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
     ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, headless: () => ctx.isHeadless(),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
@@ -65,6 +72,10 @@ export function installSettings(ctx) {
       if (!tool.error) {
         ctx.combinedToolRegistry[tool.name] = tool.execute;
       }
+    }
+    if (dependencies.readOnly) {
+      const offered = new Set(ctx.combinedToolDefinitions.map(tool => tool.function.name));
+      for (const name of Object.keys(ctx.combinedToolRegistry)) if (!offered.has(name)) delete ctx.combinedToolRegistry[name];
     }
   }
 
@@ -91,6 +102,7 @@ export function installSettings(ctx) {
     ctx.allSubagentProfiles = profiles;
     ctx.subagentSettings = settings;
     ctx.subagentProfiles = applySubagentSettings(profiles, settings);
+    if (dependencies.readOnly) ctx.subagentProfiles = ctx.subagentProfiles.filter(profile => profile.readOnly);
     reportOncePerChange("subagentWarnings", warnings);
   }
 

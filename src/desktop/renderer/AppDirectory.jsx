@@ -1,0 +1,152 @@
+import React, { useRef, useState } from 'react';
+import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, usePoll } from './ui.jsx';
+import { LoadError } from './LoadError.jsx';
+import { Icon } from './Icons.jsx';
+import { AppMark } from './AppMarks.jsx';
+import { useSubmission } from './EditorForm.jsx';
+import { matchingApps, sortedApps } from './app-directory.js';
+
+const api = window.orion;
+
+function GooglePermissions({ scopes, selected, onChange }) {
+  return <fieldset className="app-permissions">
+    <legend>What may Orion read?</legend>
+    {scopes.map(scope => <label key={scope.id}>
+      <input type="checkbox" checked={selected.includes(scope.id)} onChange={event =>
+        onChange(event.target.checked ? [...selected, scope.id] : selected.filter(id => id !== scope.id))} />
+      <span>{scope.name}<small>{scope.description}</small></span>
+    </label>)}
+  </fieldset>;
+}
+
+// The token only lives in the password input until submission. Never put
+// it in React state, preferences, error text, a task or the chat draft.
+function ConnectApp({ app, directory, run, busy, onError }) {
+  const token = useRef(null);
+  const [remember, setRemember] = useState(Boolean(directory.storage));
+  const [scheduled, setScheduled] = useState(false);
+  const [selected, setSelected] = useState([]);
+  const google = app.id === 'google';
+  function connect(event) {
+    event.preventDefault();
+    if (busy) return;
+    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled));
+    const value = token.current.value.trim();
+    token.current.value = '';
+    run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
+  }
+  return <form className="app-setup" onSubmit={connect} autoComplete="off">
+    <div>
+      <p>{app.setup}</p>
+      <Button small variant="text" icon="external" onClick={() => api.openExternal(app.help).catch(onError)}>
+        {google ? 'Set up a Google desktop client' : 'Get a token for ' + app.name}
+      </Button>
+    </div>
+    {google
+      ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={setSelected} />
+      : <label className="app-secret">Access token
+        <input ref={token} type="password" autoComplete="off" spellCheck={false} minLength={6} maxLength={8192} required />
+      </label>}
+    {directory.storage
+      ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
+          checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
+      : <p className="subtext">Secure storage is unavailable. This connection ends when you close Orion.</p>}
+    {remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+      checked={scheduled} onChange={setScheduled} />}
+    <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
+    <div>
+      <Button type="submit" variant="primary" disabled={busy || (google && !selected.length)}>
+        {google ? 'Choose client file and sign in' : 'Check and connect'}
+      </Button>
+    </div>
+  </form>;
+}
+
+function ManageApp({ app, directory, run, busy }) {
+  const { connection } = app;
+  const granted = directory.googleScopes.filter(scope => connection.granted.includes(scope.id)).map(scope => scope.name);
+  return <div className="app-setup">
+    {!connection.removing && <>
+      <p>{connection.session ? 'Connected until Orion closes.' : 'Saved on this computer.'}
+        {' '}Last checked {new Date(connection.checkedAt).toLocaleString()}.</p>
+      {granted.length > 0 && <p>Allowed apps · {granted.join(', ')}</p>}
+      {!connection.session && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+        disabled={busy} checked={connection.scheduled} onChange={value => run(() => api.connections.apps.scheduled(app.id, value))} />}
+    </>}
+    <div className="wrap-row">
+      {!connection.removing && <Button small disabled={busy} onClick={() => run(() => api.connections.apps.refresh(app.id))}>Check now</Button>}
+      <ConfirmButton className="text-button small-button" confirmLabel="Confirm disconnect" disabled={busy}
+        onConfirm={() => run(() => api.connections.apps.disconnect(app.id))}>{connection.removing ? 'Retry disconnect' : 'Disconnect'}</ConfirmButton>
+    </div>
+    <p className="subtext">Disconnecting removes Orion’s local sign-in. You can also revoke access in {app.name}.</p>
+  </div>;
+}
+
+function AppContents({ app, directory, run, busy, onError }) {
+  const pending = directory.pending?.app === app.id && directory.pending.phase;
+  return <>
+    {app.problem && <FormError>{app.problem}</FormError>}
+    {pending ? <div className="spread" role="status">
+      <span className="inline-row"><span className="spinner" />
+        {pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
+      </span>
+      {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
+    </div> : app.connection
+      ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
+      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
+    {!app.connection?.removing && <details className="connection-options">
+      <summary>What Orion can read</summary>
+      <ul>{app.actions.map((action, index) => <li key={index}>{action}</li>)}</ul>
+    </details>}
+  </>;
+}
+
+function AppRow({ app, expanded, onSelect, children }) {
+  const { id, name, connected, account, problem, waiting } = app;
+  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected' : 'Set up';
+  return <li id={'settings-connection-' + id}>
+    <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
+      <AppMark id={id} />
+      <span className="app-identity"><strong>{name}</strong><small>{account || app.description}</small></span>
+      <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>
+      <Icon name="chevron" size={15} />
+    </button>
+    {expanded && <div className="app-details">{children}</div>}
+  </li>;
+}
+
+export function AppDirectory({ nativeApps, onError }) {
+  const request = useLoader(() => api.connections.apps.status());
+  const { data, reload, setData } = request;
+  const { saving, run, error } = useSubmission(async action => setData(await action()));
+  usePoll(Boolean(data?.pending) && !saving, reload, 600);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('');
+  const [open, setOpen] = useState(null);
+  const thirdParty = (data?.apps ?? []).map(app => ({
+    ...app, account: app.connection?.account, connected: Boolean(app.connection && !app.connection.removing),
+    waiting: app.id === data.pending?.app, problem: app.problem || (app.connection?.removing && 'Unlock secure storage to finish disconnecting.'),
+  }));
+  const apps = sortedApps([...nativeApps, ...thirdParty]);
+  const categories = [...new Set(apps.map(app => app.category))].sort();
+  const visible = matchingApps(apps, filter, search);
+  return <div id="settings-apps" className="app-directory">
+    <div className="app-search wrap-row">
+      <SearchField value={search} onChange={value => { setSearch(value); setOpen(null); }} label="Find an app" placeholder="Find an app" />
+      <select aria-label="Filter apps" value={filter} onChange={event => { setFilter(event.target.value); setOpen(null); }}>
+        <option value="">All apps ({apps.length})</option>
+        <option value="connected">Connected ({apps.filter(app => app.connected).length})</option>
+        {categories.map(category => <option key={category}>{category}</option>)}
+      </select>
+    </div>
+    <LoadError request={request} label="apps" />
+    <FormError>{error}</FormError>
+    {data?.demo && <p className="settings-empty">Open Orion on your computer to connect Google Workspace, Slack, Notion and other apps.</p>}
+    {data && !visible.length && <p role="status" className="settings-empty">No matching apps.
+      <Button small variant="text" onClick={() => { setFilter(''); setSearch(''); }}>Show all</Button></p>}
+    <ul className="app-list">{visible.map(app =>
+      <AppRow key={app.id} app={app} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
+        {app.panel ?? <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />}
+      </AppRow>)}</ul>
+  </div>;
+}

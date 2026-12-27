@@ -47,6 +47,7 @@ export function installRootFrame(ctx) {
   function rootSink() {
     return {
       activity: (text, level) => ui.activity(text, level),
+      processingProvider: (label) => ui.processingProvider?.(label),
       setState: (text, busy) => ui.setState(text, busy),
       message: (role, text) => ui.message(role, text),
       toolStarted: (tool) => ui.toolStarted?.(tool),

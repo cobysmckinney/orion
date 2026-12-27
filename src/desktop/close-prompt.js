@@ -29,13 +29,14 @@ const named = (tasks) => {
 // ({ title, waiting }); only chat titles are shown, never conversation text.
 // trayPlace: where Orion waits when the window closes ("the notification
 // area", src/desktop/tray-host.js), or null where it has no tray.
-export function closePromptOptions(tasks, { trayPlace = null } = {}) {
-  const count = tasks.length;
+export function closePromptOptions(tasks, { trayPlace = null, runInFlight = false } = {}) {
+  const count = tasks.length + Number(runInFlight);
   const waiting = tasks.filter((task) => task.waiting);
   const detail = [trayPlace
     ? `Orion keeps working in ${trayPlace}. Reopen Orion to check progress.`
     : "Orion finishes running tasks in the background, then closes.",
   ];
+  if (runInFlight) detail.push("Stop work and quit also stops the scheduled task in progress. Orion won’t retry this run automatically.");
   if (waiting.length) {
     // A hidden window can keep a question waiting. A closed window cannot.
     const outcome = trayPlace

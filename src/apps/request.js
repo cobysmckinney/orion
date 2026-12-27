@@ -1,0 +1,98 @@
+// Only built-in adapters construct requests. Credentials are attached here,
+// after checking the exact destination. The model cannot supply URLs,
+// arbitrary request bodies, HTTP methods, credentials or headers.
+import { readLimited } from "../http-body.js";
+
+const MAX_RESPONSE = 4 * 1024 * 1024;
+const MAX_CALLS = 26;
+const SECRET_FIELD = /^(?:token|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
+const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "intercom-version", "api-version", "x-api-version"]);
+
+export class AppProblem extends Error {
+  constructor(message, reason = "unavailable") {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+// Never surface a request, provider response, storage exception or URL as
+// part of an error. It may include credentials or private account content.
+export function appProblem(error) {
+  return error instanceof AppProblem ? error : new AppProblem("The app did not complete the request. Check your connection and try again.");
+}
+
+export function appToken(value) {
+  if (typeof value !== "string" || !/^[\x21-\x7e]{6,8192}$/.test(value)) {
+    throw new AppProblem("Enter the app token without spaces or a header prefix.", "invalid");
+  }
+  return value;
+}
+
+function authorization(kind, value) {
+  const token = appToken(value);
+  switch (kind) {
+    case "bearer": return ["Authorization", "Bearer " + token];
+    case "raw": return ["Authorization", token];
+    case "private-token": return ["Private-Token", token];
+    case "token": return ["Authorization", "Token " + token];
+    case "figma": return ["X-Figma-Token", token];
+    case "basic-token": return ["Authorization", "Basic " + Buffer.from(token + ":api_token").toString("base64")];
+    default: throw new AppProblem("This app needs a supported sign-in method.", "invalid");
+  }
+}
+
+function responseProblem(status) {
+  if (status === 401) return new AppProblem("This sign-in has expired or the token is invalid. Reconnect the app.", "expired");
+  if (status === 403) return new AppProblem("This account cannot read that data. Check the app’s permissions.", "permissions");
+  if (status === 404) return new AppProblem("The item is missing or this account cannot open it.", "missing");
+  if (status === 429) return new AppProblem("The app is limiting requests. Try again later.", "rate_limited");
+  if (status === 400 || status === 422) return new AppProblem("The app rejected the input. Check the search or item ID.", "invalid");
+  return new AppProblem("The app could not answer. Try again later.");
+}
+
+export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout = 30_000 } = {}) {
+  const [key, value] = authorization(app.auth, credential.accessToken);
+  const deadline = AbortSignal.timeout(timeout);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let calls = 0;
+  return async function request({ url, method = "GET", headers = {}, body }) {
+    combined.throwIfAborted();
+    const address = new URL(url);
+    if (++calls > MAX_CALLS || !app.hosts.includes(address.hostname) || address.protocol !== "https:" ||
+        address.port || address.username || address.password || address.hash ||
+        !["GET", "POST"].includes(method) || (method === "GET" && body !== undefined) ||
+        Object.keys(headers).some(name => !SAFE_HEADERS.has(name.toLowerCase()))) {
+      throw new AppProblem("This request is outside the app’s permitted operations.", "invalid");
+    }
+    const outgoing = new Headers(headers);
+    outgoing.set(key, value);
+    if (!outgoing.has("Accept")) outgoing.set("Accept", "application/json");
+    if (body !== undefined) outgoing.set("Content-Type", "application/json");
+    let response;
+    try {
+      response = await fetchImpl(address.href, {
+        method, headers: outgoing, redirect: "error", credentials: "omit", signal: combined,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      if (!response.ok || response.redirected) {
+        await response.body?.cancel().catch(() => {});
+        throw responseProblem(response.status);
+      }
+      const { bytes, truncated } = await readLimited(response, MAX_RESPONSE);
+      if (truncated) throw new AppProblem("The app returned too much data. Narrow the request.", "too_large");
+      // Some account endpoints, including Todoist's user record, can
+      // include a token beside the display name. Drop secret fields
+      // entirely before admitting any response to an adapter.
+      const json = JSON.parse(bytes.toString("utf8"), (key, value) => SECRET_FIELD.test(key) ? undefined : value);
+      // A proxy or broken endpoint can echo request headers, including an
+      // encoded Basic token. Fail closed before projecting any response.
+      const text = JSON.stringify(json);
+      if (text.includes(credential.accessToken) || text.includes(value)) throw new AppProblem("The app returned an unusable response.");
+      return json;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (deadline.aborted) throw new AppProblem("The app took too long. Try again later.", "timeout");
+      throw appProblem(error);
+    }
+  };
+}

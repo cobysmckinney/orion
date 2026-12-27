@@ -6,7 +6,9 @@ Orion uses the official `openai` JavaScript SDK for OpenAI and compatible endpoi
 
 Open **Settings → AI model → Add a provider**. Each provider has its own name, credentials, tool mode and recent models. An existing connection in `~/.orion/config` appears as one provider until you add another.
 
-Enter the address and key when required. Orion asks the service for available models and shows them in a dropdown. Choose **Enter a model ID…** to use an unlisted model. If the service has no model list, type the ID directly. Orion checks whether the selected model supports tool calls.
+Enter the address and key when required. Orion asks the service for available models and shows them in a dropdown. Choose **Enter a model ID…** to use an unlisted model. If the service has no model list or restricts access to it, type the ID directly.
+
+Listing models checks discovery only. **Test** and **Continue** with a model selected check that it answers. A server can accept your key for discovery and still refuse a model. If that happens, check your access or change the model and test again. A model that answers in text but cannot complete the simulated native tool exchange can use the text bridge. The test sends a short prompt and simulated file data, never your own files. On the first-run screens, **Back** keeps the service, address and model and clears the key.
 
 Choose one of the following services. **Other** lets you choose the API format used by your server.
 
@@ -74,7 +76,7 @@ Each provider has a model profile, which decides how Orion lays out its requests
 
 Switching provider in a chat's model picker or in Settings writes its endpoint, key, model and tool mode to `~/.orion/config`, so the terminal and scheduled runs use the same choice. A gateway that needs the text bridge keeps it when you switch back to it.
 
-A saved key is only sent to the address it was saved for. Editing a provider with the key left blank keeps the key while the address (scheme, host, port and path) stays the same; any other address asks for its key again. `/settings` and first-run setup in the terminal follow the same rule.
+A saved key is only sent to the address it was saved for. Editing a provider with the key left blank keeps the key while the address (scheme, host, port and path) stays the same. Any other address asks for its key again. `/settings` and first-run setup in the terminal follow the same rule. Orion uses the system key store when available and keeps a plain-text copy in the data folder for compatibility with older releases. See [Saved API keys](configuration.md#saved-api-keys).
 
 Providers are kept in `~/.orion/providers.json`. If that file cannot be read (a hand edit that broke the JSON), Orion says so and leaves it alone until it is fixed or removed, and nothing can be saved meanwhile; it is never replaced with the provider from `~/.orion/config`. Entries Orion cannot read (a mistyped one, or one saved by a newer version) are not shown and stay in the file.
 
@@ -97,9 +99,17 @@ Orion keeps its own conversation, skills, approvals and tools with these runtime
 
 Protocol references: https://developers.openai.com/codex/app-server/ and https://code.claude.com/docs/en/agent-sdk/overview.
 
+## Quota fallback
+
+**Only use this provider** is the default. Even if another service offers the same model, exhausting a quota keeps the request on hold or reports the limit. The provider beside each reply shows which service handled it.
+
+In **Settings → AI model**, use **When quota runs out** on a provider to choose one backup. That provider can receive the conversation, tool results and attachments if the first service runs out of quota. Each service uses its own key. A backup must offer the selected model and use the same API format and tool mode. Use **Refresh model lists** to look for compatible models. A short rate limit, a slow reply, an invalid key or a missing model never triggers this option. Changing either address or removing the backup clears the choice.
+
+If the quota refusal comes before any output, Orion can try the named backup immediately. A backup cannot pass your request on to another backup. The choice applies wherever you use that provider, including scheduled runs. A Codex or Claude Code sign-in can also use a compatible API backup you select for it. Choose **Only use this provider** again to turn it off.
+
 ## Load balancing
 
-Load balancing (Settings, AI model) spreads the chosen model across saved API providers that list it and share the same API dialect and tool mode. Envision balances between Envision providers only. It waits for the blocking reply before trying another token, without sending a parallel copy. Each request goes to the provider expected to answer soonest: the fewest requests in flight (across all chats), weighted by how quickly it usually starts answering. A request's later tool rounds stay on the provider that answered.
+**Load balance across API providers** in **Settings → AI model** is a separate opt-in. It lets every compatible saved API provider that offers the model receive requests, even before a usage limit. Turning it off restores the individual quota choices. API providers must share the same API dialect and tool mode. Envision balances between Envision providers only. It waits for the blocking reply before trying another token, without sending a parallel copy. Each request goes to the provider expected to answer soonest based on its usual response time and the requests in flight across all chats. A request's later tool rounds stay on the provider that answered.
 
 Rate-limit headers (OpenAI, Anthropic, OpenRouter) rest a provider before it returns 429, until its window resets. A failure rests it briefly (a 429 about 20 s or its retry-after, a server error 30 s), and a rejected key or unknown model for 10 minutes. A request the provider rejects as malformed (HTTP 400, 422) does not rest it, and saving a provider with a new key or endpoint, or re-enabling it, ends its rest.
 
@@ -109,7 +119,7 @@ When an OpenAI-compatible provider has not started answering within about three 
 
 A provider's usage limit (a daily credit or token quota, out of credit, HTTP 402, or a 429 that says so; Codex and Claude Code report their plan limits) is told apart from a short rate limit. A short rate limit (a per-minute one, or a 429 that says no more than "limit reached") is only retried.
 
-A provider whose limit is used up is switched off until it resets: the time it gives ("Quota resets in 1h 38m", a reset time, a retry-after header). When it gives none, a daily, weekly or monthly cap keeps it off until the start of the next day, and anything else (out of credit, a quota that names no period) for an hour, after which Orion asks it again. Orion never retries on it before then. The request moves at once to another saved provider that serves the same model (balancing on or off), which does not use up `REQUEST_RETRIES`; if there is none, messages fail at once with the time it comes back. The picker and Settings show "off until"; Re-enable turns it back on early, and saving it with a new key or endpoint clears it.
+A provider whose limit is used up is switched off until the reset time it gives. When it gives none, a daily, weekly or monthly cap keeps it off until the start of the next day, and anything else (out of credit, a quota that names no period) for an hour. Orion can use another provider only with [quota fallback](#quota-fallback) or [load balancing](#load-balancing) enabled. A move after a quota refusal does not use up `REQUEST_RETRIES`. If no permitted provider is available, Orion shows when the service comes back. **Re-enable** in Settings turns it back on early. Saving it with a new key or endpoint also clears the limit.
 
 When every provider for the model is out and one resets within 12 hours, the task pauses instead of failing: the reply shows Paused and when Orion will continue, and a minute after the reset it continues the same task by itself (as `/continue`, so recorded actions and unknown outcomes carry over and nothing that ran is replayed). A message, a command (including `/stop` or `/new`) or a new run report saved in this chat cancels the automatic continuation. After a report, use **Resume previous task** or `/continue` to pick it up. Orion automatically continues at most three times per task. Unattended scheduled runs never pause.
 

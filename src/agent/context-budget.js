@@ -74,6 +74,9 @@ export function installContextBudget(ctx) {
     const kind = plan?.endpoint?.kind ?? (process.env.MODEL_RUNTIME || "api");
     const endpoints = plan?.routes?.length ? plan.routes : plan?.endpoint ? [plan.endpoint]
       : [{ dialect: process.env.API_DIALECT, apiUrl: process.env.API_URL, apiKey: process.env.API_KEY, model: plan?.model ?? process.env.MODEL }];
+    // Honor a smaller saved backup window without contacting a standby
+    // provider for discovery before the primary has refused a request.
+    if (plan?.backup && kind === "api" && configuredWindow(plan.state, [...endpoints, plan.backup])) endpoints.push(plan.backup);
     return { kind, endpoints, state: plan?.state ?? null };
   }
 

@@ -19,6 +19,10 @@ export default [
   method('providerModels', 'provider-models', { params: [arg('id')] }),
   method('checkProvider', 'provider-check', { params: [arg('fields')] }),
   method('setBalancing', 'provider-balance', { params: [arg('enabled')] }),
+  method('setQuotaFallback', 'provider-quota-fallback', {
+    params: [arg('id', v.string()), arg('backupId', v.nullOr(v.string()))],
+    invalid: 'Invalid quota fallback.',
+  }),
   method('refreshProviderCatalogs', 'provider-refresh-catalogs'),
   // With a chat id: that chat's model (and the default for new chats).
   method('useModel', 'use-model', { params: [arg('providerId'), arg('model'), chat({ optional: true })] }),

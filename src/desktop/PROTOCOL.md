@@ -173,6 +173,9 @@ Conversation storage and window preferences (`window.orion`)
 <!-- BEGIN GENERATED ipc history: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
+| `searchHistory(chatId, query, filter, offset = 0)` | `{ items, next, incomplete }` | One batch of local matches for the current bot. An empty query shows recent work. Use next as the offset for older items. |
+| `historyDetail(chatId, sessionId, page = 0)` | `{ report, pageCount, truncated, entries? }` | A page of an earlier conversation with this bot. Reading it leaves the live chat and draft alone. |
+| `revealHistoryFile(chatId, sessionId, id)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
 | `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
 | `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. |
@@ -662,6 +665,13 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- BEGIN GENERATED ipc connections: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Resolves to | Notes |
 | --- | --- | --- |
+| `apps.status()` | `{ apps, storage, googleScopes, pending }` | Local app directory and account labels. Poll until pending is null. No tokens or client credentials. |
+| `apps.connect(app, token, remember, scheduled)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
+| `apps.google(scopes, remember, scheduled)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
+| `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
+| `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
+| `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
+| `apps.scheduled(app, allow)` | `connections.apps.status()` result | Allows or stops scheduled reads of a saved account. |
 | `status()` | `{ microsoft }` | See the view below. Poll it (the page uses 700 ms) while `phase` is not `idle`. |
 | `signIn(options)` | `status()` result | `{ cloud: 'Global'\|'USGov'\|'USGovDedicated', tenant?, method?: 'browser'\|'device_code', grantedOnly? }`; the previous identifier for the dedicated cloud is also accepted. Starts the sign-in and resolves at once with `phase: 'signing-in'`. The client id and permissions are never taken from the renderer. |
 | `cancelSignIn()` | `status()` result | Ends a sign-in started here. One started by `graph_sign_in` in a chat belongs to that chat. |
@@ -1018,6 +1028,9 @@ in main.
 | `chats.onEvent(cb)` | `event` (subscription) | none | |
 | `chats.routing(chatId)` | `chats:routing` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.context(chatId)` | `chats:context` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `searchHistory(chatId, query, filter, offset = 0)` | `history:search` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `query`: text of at most 200 characters; `filter`: `'all'`, `'chats'`, `'pinned'`, `'reports'`, `'tasks'` or `'files'`; `offset`: a safe integer, at least 0 (default `0`) | Invalid history search. |
+| `historyDetail(chatId, sessionId, page = 0)` | `history:detail` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid conversation. |
+| `revealHistoryFile(chatId, sessionId, id)` | `history:reveal` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved document or attachment id (`/^(?:a[1-9][0-9]{0,5}\|h[0-9a-f]{64})$/`) | Invalid file. |
 | `historyStorage()` | `sessions:storage` | none | |
 | `preferences()` | `preferences:get` | none | |
 | `setPreferences(changes)` | `preferences:set` | `changes`: an object | Invalid preferences. |
@@ -1072,6 +1085,7 @@ in main.
 | `providerModels(id)` | `provider-models` | none | |
 | `checkProvider(fields)` | `provider-check` | none | |
 | `setBalancing(enabled)` | `provider-balance` | none | |
+| `setQuotaFallback(id, backupId)` | `provider-quota-fallback` | `id`: text; `backupId`: `null` or text | Invalid quota fallback. |
 | `refreshProviderCatalogs()` | `provider-refresh-catalogs` | none | |
 | `useModel(providerId, model, chatId?)` | `use-model` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | |
 | `permissions()` | `permissions` | none | |
@@ -1145,6 +1159,13 @@ in main.
 | `updates.restart(restore?)` | `update-restart` | `restore`: `{ chatId, text }`: a chat id (`/^chat-[0-9a-f]{12}$/`) and text of at most 100000 characters, or `null` (default `null`) | Invalid restart request. |
 | `updates.retry(restore?)` | `update-retry` | `restore`: `{ chatId, text }`: a chat id (`/^chat-[0-9a-f]{12}$/`) and text of at most 100000 characters, or `null` (default `null`) | Invalid restart request. |
 | `updates.dismissFallback()` | `update-dismiss-fallback` | none | |
+| `connections.apps.status()` | `apps-status` | none | |
+| `connections.apps.connect(app, token, remember, scheduled)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid app connection. |
+| `connections.apps.google(scopes, remember, scheduled)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean | Invalid Google access request. |
+| `connections.apps.cancel()` | `apps-cancel` | none | |
+| `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
+| `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
+| `connections.apps.scheduled(app, allow)` | `apps-scheduled` | `app`: text of 1 to 26 characters, not blank; `allow`: a boolean | Invalid app access. |
 | `connections.status()` | `connections` | none | |
 | `connections.signIn(options)` | `connection-sign-in` | `options`: `{ cloud, tenant?, method?, grantedOnly? }`: cloud `Global`, `USGov`, `USGovDedicated` or `USGovDoD`; tenant text of at most 253 characters; method `browser` or `device_code`; grantedOnly a boolean (default `{}`) | Invalid sign-in request. |
 | `connections.cancelSignIn()` | `connection-cancel` | none | |

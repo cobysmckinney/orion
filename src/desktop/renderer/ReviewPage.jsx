@@ -7,6 +7,9 @@ import { LoadError } from './LoadError.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { formatDate } from './date-format.js';
 import { MAIN_BOT } from './bot-appearance.js';
+import { EXPIRED_ISSUES_PER_JOB, RUNS_KEPT_PER_JOB } from '../../run-report-text.js';
+import { reviewRunCount } from '../../run-outcome.js';
+import { isSuccess } from '../../outcomes.js';
 
 const api = window.orion;
 const states = {
@@ -57,21 +60,29 @@ function RunDetail({ id, onOpenSession }) {
 function ReviewRow({ item, handlers, onMark, saving }) {
   const [open, setOpen] = useState(false);
   const followUp = useSubmission(() => handlers.reviewRun(item, when(item.started)));
-  const issues = [item.refused > 0 && `${item.refused} skipped for approval`,
-    item.gaps > 0 && `${item.gaps} ${item.gaps === 1 ? 'gap' : 'gaps'}`].filter(Boolean);
+  const issues = [!isSuccess(item.outcome) && item.outcome,
+    item.refused > 0 && `${item.refused} skipped for approval`,
+    item.gaps > 0 && `${item.gaps} ${item.gaps === 1 ? 'gap' : 'gaps'}`,
+    !item.gaps && item.partial && 'Incomplete coverage',
+    item.errorCount > 0 && `${item.errorCount} ${item.errorCount === 1 ? 'error' : 'errors'}`].filter(Boolean);
   return <li className="review-row">
     <div className="review-meta">
-      {item.bot !== item.task && <strong>{item.bot}</strong>}<span className="caption">{when(item.started)}</span>
-      <span className="review-status">{issues.join(' · ') || item.outcome}</span>
+      {item.bot !== item.task && <strong>{item.bot}</strong>}<span className="caption">{item.count && 'Through '}{when(item.started)}</span>
+      <span className="review-status">{item.count ? `${item.count} earlier ${item.count === 1 ? 'issue' : 'issues'}` : issues.join(' · ') || item.outcome}</span>
     </div>
     <h2>{item.task}{item.watch?.subject && ` · ${item.watch.subject}`}</h2>
-    {open ? <RunDetail id={item.id} onOpenSession={item.owner === MAIN_BOT ? handlers.openSession : null} /> : <p className="subtext">{item.summary || 'No written report.'}</p>}
+    {item.expired ? <p className="subtext">{item.count > 1 ? 'These reports have expired.' : 'This report has expired.'}</p>
+      : open ? <RunDetail id={item.id} onOpenSession={item.owner === MAIN_BOT ? handlers.openSession : null} /> : <p className="subtext">{item.summary || 'No written report.'}</p>}
     {followUp.error && <p role="alert">{followUp.error}</p>}
     <div className="page-actions">
       {item.watch && <Button small variant="primary" icon="clock" onClick={() => handlers.openRun({ jobId: item.watch.id })}>Open watch</Button>}
-      <Button small variant={item.watch ? 'outline' : 'primary'} icon="chat" disabled={saving || followUp.saving} onClick={() => followUp.run()}>Review in chat</Button>
-      <Button small aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide report' : 'View report'}</Button>
-      <Button small icon="check" disabled={saving || followUp.saving} onClick={() => onMark(item, true)}>Mark reviewed</Button>
+      {!item.expired && <>
+        <Button small variant={item.watch ? 'outline' : 'primary'} icon="chat" disabled={saving || followUp.saving} onClick={() => followUp.run()}>Review in chat</Button>
+        <Button small aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide report' : 'View report'}</Button>
+      </>}
+      <Button small icon="check" disabled={saving || followUp.saving} onClick={() => onMark(item, true)}>
+        {item.count > 1 ? `Mark ${item.count} reviewed` : 'Mark reviewed'}
+      </Button>
     </div>
   </li>;
 }
@@ -85,6 +96,8 @@ export function ReviewPage({ review, handlers }) {
   const owners = new Map(items.map(item => [item.owner, item.bot]));
   const [owner, setOwner] = useOfferedFilter([...owners.keys()]);
   const filtered = owner ? items.filter(item => item.owner === owner) : items;
+  const visible = filtered.slice(0, limit);
+  const count = reviewRunCount(filtered);
   const { run, saving, error } = useSubmission(async (item, done) => {
     await api.review.mark(item.id, done);
     setLast(done ? item : null);
@@ -104,25 +117,29 @@ export function ReviewPage({ review, handlers }) {
       })}</ul>
     </section>}
     <div className="page-toolbar">
-      <h2>{waiting.length ? 'Scheduled issues' : review.data ? `${filtered.length} ${filtered.length === 1 ? 'run' : 'runs'}` : 'Scheduled runs'}</h2>
+      {count > 0 && <h2>{waiting.length ? 'Scheduled issues' : `${count} ${count === 1 ? 'run' : 'runs'}`}</h2>}
       {owners.size > 1 && <select aria-label="Filter by bot" value={owner} onChange={event => setOwner(event.target.value)}>
         <option value="">All bots</option>
         {[...owners].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>}
       <Button small icon="reload" onClick={review.reload}>Refresh</Button>
     </div>
-    <p className="subtext">Review in chat drafts a follow-up for you. Mark reviewed removes the run from this list.</p>
+    {visible.length > 0 && <p className="subtext">
+      {visible.some(item => !item.expired) && 'Review in chat drafts a follow-up for you. '}
+      Mark reviewed clears the issue from this list.
+    </p>}
     <LoadError request={review} label="scheduled runs" loading />
     {error && <p role="alert">{error}</p>}
     {last && <div className="review-notice" role="status">Reviewed {last.task}
       <Button small icon="undo" disabled={saving} onClick={() => run(last, false)}>Undo</Button></div>}
     {review.data?.unreadable > 0 && <p role="alert">{review.data.unreadable} run records could not be read.</p>}
-    {review.data && !items.length && !review.error && !review.data.unreadable &&
-      <Empty title={waiting.length ? 'No scheduled issues.' : 'You’re caught up.'}>Scheduled runs that fail, skip steps or need a check will appear here.</Empty>}
-    <ul className="review-list">{filtered.slice(0, limit).map(item =>
-      <ReviewRow key={item.id} item={item} handlers={handlers} saving={saving} onMark={run} />)}</ul>
+    {review.data && !items.length && !waiting.length && !review.error && !review.data.unreadable &&
+      <Empty title="You’re caught up." />}
+    {visible.length > 0 && <ul className="review-list">{visible.map(item =>
+      <ReviewRow key={item.id} item={item} handlers={handlers} saving={saving} onMark={run} />)}</ul>}
     {filtered.length > limit && <Button small onClick={() => setLimit(limit + 25)}>Show more runs</Button>}
-    <p className="page-note">Includes the latest 50 saved runs per task.</p>
+    {visible.some(item => item.expired) && <p className="page-note">Orion keeps the latest {RUNS_KEPT_PER_JOB} reports per task.
+      After reports expire, the latest {EXPIRED_ISSUES_PER_JOB} issues stay listed individually. Earlier issues are grouped by task.</p>}
   </main>;
 }
 

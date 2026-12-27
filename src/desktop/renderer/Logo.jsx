@@ -1,6 +1,6 @@
 import React from 'react';
 
-// The same orbit as the app icon, without taskbar padding.
+// The same face as the app icon, without taskbar padding.
 const mark = new URL('../icons/orion-mark.png', import.meta.url).href;
 
 export function LogoMark({ size = 24 }) {

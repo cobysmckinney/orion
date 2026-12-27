@@ -69,13 +69,17 @@ async function askResourceAddress(ui, preset) {
 async function chooseToolMode(ui, config, configured, check) {
   if (configured) return config.API_DIALECT === "envision" ? "bridge" : normalizeToolMode(configured);
   ui.setState(config.API_DIALECT === "envision" ? "Checking the Envision connection" : "Checking the connection and tool calls", true);
+  let result;
   try {
-    const result = await check({ kind: "api", dialect: config.API_DIALECT, apiUrl: config.API_URL, apiKey: config.API_KEY, model: config.MODEL });
-    ui.message("SETUP", result.message);
-    if (result.toolMode) return result.toolMode;
+    result = await check({ kind: "api", dialect: config.API_DIALECT, apiUrl: config.API_URL, apiKey: config.API_KEY, model: config.MODEL });
   } catch (error) {
     ui.activity(`Connection check: ${error.message}`, "warning");
   }
+  if (result?.generation === "fail" || result?.kind === "model_not_found" || result?.auth === "rejected") {
+    throw new Error(result.error || result.message || "The selected model could not answer. Check the provider and model.");
+  }
+  if (result?.message) ui.message("SETUP", result.message);
+  if (result?.toolMode) return result.toolMode;
   return findPreset(presetForProvider({ dialect: config.API_DIALECT, apiUrl: config.API_URL }))?.toolMode ?? DEFAULT_TOOL_MODE;
 }
 

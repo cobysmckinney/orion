@@ -24,9 +24,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
   const scrolls = useRef(new Map());
+  const recovering = useRef(new Set());
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
-    return draft?.text || draft?.attachments?.length ? draft : storeRef.current.chats[chatId]?.restoreInput ?? draft;
+    const chat = storeRef.current.chats[chatId];
+    const current = draft?.text || draft?.attachments?.length ? draft : chat?.restoreInput ?? draft;
+    // The roster can surface an unsent message without ever handing its
+    // contents to another composer or the restart draft.
+    return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
   }, [store.draftRevision]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
@@ -36,8 +41,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // The composer went away before a send failed or files finished staging.
-  // Deliver them to the right chat, including one already shown again.
+  // Deliver a draft after restart or files staged while away to the right chat.
   const restoreUnsent = useCallback((chatId, text, attachments = []) => {
     dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
   }, []);
@@ -193,11 +197,29 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
+    async resolveSend(chatId, id, action, perform) {
+      const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);
+      if (!item || item.pending || recovering.current.has(id)) return;
+      const update = state => dispatch({ type: 'resolve-send', chatId, id, state });
+      recovering.current.add(id);
+      try {
+        if (action === 'restore') perform();
+        else {
+          update(action);
+          await perform();
+        }
+        update('done');
+      } catch (error) {
+        update(null);
+        report(error, chatId);
+      } finally { recovering.current.delete(id); }
+    },
     showHelp: topic => pages.showHelp(topic),
     updateTask: async (chatId, text) => {
       const state = await api.chats.taskState(chatId);
       if (!state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
-        throw new Error('Your follow-up did not reach the task (it may have just finished). It is back in the message box.');
+        throw new Error('Your follow-up did not reach the task. It may have just finished.');
       }
     },
     // A side question (/btw): its answer arrives as 'side' events. Closing
@@ -225,6 +247,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot,
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
+    draftSkill: (botId, text) => {
+      const { selectedChatId: chatId, chats, list } = storeRef.current;
+      const current = list.find(item => item.id === chatId);
+      if (!current || !chats[chatId] || (current.botId ?? MAIN_BOT) !== (botId ?? MAIN_BOT)) return;
+      const problem = reviewDraftProblem(chats[chatId], current, savedDraft(chatId), 'drafting a skill');
+      if (problem) setToast(problem);
+      else compose(text, { chatId });
+    },
     briefDraft: (botId, text) => {
       const owner = botId ?? MAIN_BOT;
       const { selectedChatId, list } = storeRef.current;

@@ -2,7 +2,7 @@
 
 Orion runs tools on this computer with your account’s privileges. The shell and custom tools can access files and programs available to your account. Review custom code before installing it. See [Approvals](approvals.md) for when Orion asks before acting.
 
-Some tool groups load only when a task needs them: "browser", "bots", "graph" and the Windows admin groups.
+Orion loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them.
 
 ## Files
 
@@ -123,6 +123,8 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 - `ask_user` asks you one question within the task; see [Desktop app](desktop.md#while-orion-works).
 - `bot_create`, `bot_list`, `bot_get`, `bot_update`, `bot_run`, `bot_notebook`, `bot_delete`, `schedule_task`, `list_scheduled_tasks`, `update_scheduled_task`, `cancel_scheduled_task` belong to the bots tool group. Unattended tasks cannot change schedules. A specialist running its own instructions can update its notebook. The usual approval rules apply to edits in chat. See [Bots and scheduled tasks](bots-and-schedules.md).
 - `graph_status`, `graph_sign_in`, `graph_sign_out`, `graph_request` (tool group "graph"): see [Microsoft 365](microsoft-365.md).
+- `apps_list(app?)` lists [connected apps](connected-apps.md) and their read operations. Give an app ID to see each operation’s accepted inputs. Scheduled runs only see apps you have allowed for scheduled reads.
+- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign-in and account changes happen in **Settings → Accounts**.
 
 ## Windows admin pack
 
