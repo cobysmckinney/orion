@@ -90,7 +90,7 @@ export function memoriesView(sessions) {
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }
 
-// Undo on a "Orion saved a memory" notice: version is the notice's.
+// Undo on a "Gizmo saved a memory" notice: version is the notice's.
 export async function undoLearnedMemoryFromDesktop(name, version) {
   if (!shortText(name, 64) || !Number.isSafeInteger(version)) throw new Error('Invalid memory.');
   const result = await undoLearnedMemoryAsync(name, version);
@@ -371,7 +371,7 @@ export function diagnosticsView() {
   return { packs: listDebugPacks().slice(0, 12), logs: eventLogSummary(), folders: { debug: DEBUG_DIR, logs: LOG_DIR }, dataFolder: DATA_DIR_LABEL };
 }
 
-// The renderer already has the schedule and reports. Only fetch Orion’s
+// The renderer already has the schedule and reports. Only fetch Gizmo’s
 // library counts and policy here so each job is read once per refresh.
 export function overviewView(policy = machinePolicy()) {
   return {

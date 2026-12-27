@@ -91,7 +91,7 @@ test("letting go through the current chat clears every record and leaves other o
   assert.deepEqual([legacy, later].map((id) => sessions.loadSession(id).kept), [false, false]);
   sessions.updateSavedConversation(row().ids, { kept: true });
   assert.equal(row().kept, true);
-  // A conversation another Orion process is working in.
+  // A conversation another Gizmo process is working in.
   sessions.saveRecovery(conversation("Held"), "recovery-held-elsewhere", "another-process");
   assert.ok(sessions.updateSavedConversation(["recovery-held-elsewhere"], { title: "Mine" }).held);
 });

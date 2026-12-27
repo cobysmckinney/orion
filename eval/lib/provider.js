@@ -1,9 +1,9 @@
 // Which model an eval run talks to, and the environment that tells the run's
 // process. A real run uses one of the user's saved providers, read where
-// Orion keeps them (providers.json and the config file in the data
+// Gizmo keeps them (providers.json and the config file in the data
 // folder); nothing is copied to disk. Its key reaches the run's process only
-// in that process's environment, as Orion itself keeps it (src/config.js),
-// and Orion removes it from every shell it starts
+// in that process's environment, as Gizmo itself keeps it (src/config.js),
+// and Gizmo removes it from every shell it starts
 // (src/shell-environment.js). Claude Code and Codex keep their own sign-in:
 // the run's process is pointed at their folders in the real home.
 //
@@ -11,13 +11,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { SCRIPTED_MODEL } from "./scripted-model.js";
-import { envNames } from "../../src/env-names.js";
+import { envNames, isProductEnvName } from "../../src/env-names.js";
 
 // Environment names a run must not inherit from the shell `npm run eval`
 // was started in: they would choose another provider, key or data folder.
 // The settings registry names the rest (src/settings-registry.js `env`).
-const ALWAYS_CLEARED = /^(?:EDITH_|WINGMAN_|ORION_)/i;
-// Where Claude Code is (ORION_CLAUDE_PATH or EDITH_CLAUDE_PATH, src/env-names.js).
+// Keep the path to Claude Code under any supported name.
 const KEPT = new Set(envNames("CLAUDE_PATH"));
 // Set for the run itself; NODE_TEST_CONTEXT (a test runner's) would turn
 // the run's event log off.
@@ -73,16 +72,16 @@ export function runEnvironment(fixture, provider, { base = process.env, settingN
   const env = {};
   for (const [name, value] of Object.entries(base)) {
     const upper = name.toUpperCase();
-    if (KEPT.has(upper) || (!ALWAYS_CLEARED.test(name) && !cleared.has(upper) && !RUN_OWN.has(upper))) env[name] = value;
+    if (KEPT.has(upper) || (!isProductEnvName(name) && !cleared.has(upper) && !RUN_OWN.has(upper))) env[name] = value;
   }
   return {
     ...env,
     HOME: fixture.home,
     USERPROFILE: fixture.home,
-    ORION_HOME: fixture.dataDir,
-    ORION_EVAL_ROOT: fixture.root,
+    GIZMO_HOME: fixture.dataDir,
+    GIZMO_EVAL_ROOT: fixture.root,
     // The run's counts are read from its own event log, in the fixture.
-    ORION_LOG: "1",
+    GIZMO_LOG: "1",
     ...provider.env,
   };
 }

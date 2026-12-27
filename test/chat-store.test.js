@@ -419,7 +419,8 @@ test("sidebar status, titles and relative times", () => {
   assert.equal(chatStatusView({ status: "error" }).tone, "error");
   assert.equal(chatStatusView({ status: "done" }).label, "Finished", "not Done: that is what the user marks a chat (#748)");
   assert.equal(chatStatusView({ status: "bogus" }).status, "idle");
-  assert.equal(chatTitle({ title: "  " }), "Orion");
+  assert.equal(chatTitle({ title: "  " }), "Gizmo");
+  assert.equal(chatTitle({ title: "Orion" }), "Orion", "keep an explicit title");
   assert.equal(chatTitle({ title: "x".repeat(200) }).length, 80);
   const now = new Date(2026, 10, 23, 15, 0).getTime();
   assert.equal(relativeTime(now - 10_000, now), "now");
@@ -480,6 +481,15 @@ function drawnSteps(chat) {
   return drawn;
 }
 const parts = (chat) => chat.groups.map((group) => (group.turnId ? "reply" : group.entry.role));
+
+test("a learning notice supplies the app name only when its original text is missing", () => {
+  const store = receiveEvents(twoChats(), [
+    ev(A, "learned", { notice: { id: 1 } }),
+    ev(A, "learned", { notice: { id: 2, text: "Orion learned a new skill: price-check" } }),
+  ]);
+  assert.deepEqual(store.chats[A].entries.map(entry => entry.text),
+    ["Gizmo learned something from this task.", "Orion learned a new skill: price-check"]);
+});
 
 test("a notice that arrives while a step is running follows it: the reply stays whole and a subagent's later steps are shown (#662)", () => {
   const rule = { entry: { id: 10, role: "SYSTEM", text: "Saved an approval rule: this prompt is skipped from now on for curl." } };

@@ -321,7 +321,7 @@ test("desktop setup, saved keys, restarts, selection, windows and compatible rou
   Object.assign(process.env, config);
 });
 
-test("Orion's bridge accepts a complete call and sends the tool result as text", async () => {
+test("Gizmo's bridge accepts a complete call and sends the tool result as text", async () => {
   const profile = planProfile({ endpoint });
   let count = 0;
   globalThis.fetch = async (_, { body }) => {
@@ -423,5 +423,5 @@ test("a request that still exceeds the limit after the budget is fitted and the 
   assert.equal(result.text, "OK");
   await executeLlmCall(history, undefined, null, { endpoint, retries: 0, onNotice: (text) => notices.push(text) });
   assert.ok(size <= KIB_256);
-  assert.deepEqual(notices, ["To stay within Envision's 256 KiB request limit, Orion left out 2 earlier messages in this request. The saved conversation is unchanged."]);
+  assert.deepEqual(notices, ["To stay within Envision's 256 KiB request limit, Gizmo left out 2 earlier messages in this request. The saved conversation is unchanged."]);
 });

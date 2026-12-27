@@ -77,7 +77,7 @@ async function read(copy) {
 
 async function elevated(copy, program, updateUrl, args) {
   const { runElevated } = await load(copy, "src/update/elevate.js");
-  const env = { ELECTRON_RUN_AS_NODE: "1", ...(updateUrl ? { EDITH_UPDATE_URL: updateUrl, WINGMAN_UPDATE_URL: updateUrl, ORION_UPDATE_URL: updateUrl } : {}) };
+  const env = { ELECTRON_RUN_AS_NODE: "1", ...(updateUrl ? { GIZMO_UPDATE_URL: updateUrl, ORION_UPDATE_URL: updateUrl, WINGMAN_UPDATE_URL: updateUrl, EDITH_UPDATE_URL: updateUrl } : {}) };
   return runElevated({ program, args, env });
 }
 

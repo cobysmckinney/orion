@@ -8,8 +8,9 @@
 // Electron's main process (process.versions.electron and process.type) the
 // same way, and the terminal is never it, even when this runs on Electron as
 // Node (CI on Windows). Both must be set before
-// Orion's modules load, so everything below imports them dynamically.
+// Gizmo's modules load, so everything below imports them dynamically.
 import "../helpers/machine-guard.js";
+import { isProductEnvName } from "../../src/env-names.js";
 import { useFixtureHome } from "../../scripts/fixture-environment.js";
 import { mkdtempSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../../src/core/remove-tree.js";
@@ -57,7 +58,7 @@ Object.assign(process.env, {
 const { SETTINGS } = await import("../../src/settings-registry.js");
 const settingNames = new Set(SETTINGS.flatMap((entry) => [entry.key, ...[].concat(entry.env ?? [])].filter(Boolean)));
 for (const key of Object.keys(process.env)) {
-  if (settingNames.has(key) || /^(?:EDITH_|WINGMAN_|ORION_|OPENAI_|ANTHROPIC_|CLAUDE|CODEX_|BRAVE_|TAVILY_|SEARXNG_)/i.test(key)) delete process.env[key];
+  if (settingNames.has(key) || isProductEnvName(key) || /^(?:OPENAI_|ANTHROPIC_|CLAUDE|CODEX_|BRAVE_|TAVILY_|SEARXNG_)/i.test(key)) delete process.env[key];
 }
 Object.assign(process.env, { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", EDITH_LOG: "0" });
 process.chdir(workspace);
@@ -89,7 +90,7 @@ function mockUi() {
 const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
 // One reply with several calls ([id, name, args] each), run as one batch.
 function calls(mode, entries) {
-  if (mode === "bridge") return final(entries.map(([, name, args]) => `orion: ${name}(${JSON.stringify(args)})`).join("\n"));
+  if (mode === "bridge") return final(entries.map(([, name, args]) => `gizmo: ${name}(${JSON.stringify(args)})`).join("\n"));
   return finishReply({ role: "assistant", content: null, tool_calls: entries.map(([id, name, args]) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, "tool_calls");
 }
 const call = (mode, id, name, args) => calls(mode, [[id, name, args]]);
@@ -112,7 +113,7 @@ async function converse(mode, runtime, replies, prompts, names) {
   const executeLlmCall = async (messages, _onText, _signal, options = {}) => {
     // A task of five tool calls or more is reviewed for what to learn from it
     // afterwards (src/learning/): a request of its own, not the task's.
-    if (contentText(messages.at(-1) ?? {}).startsWith("ORION LEARNING REVIEW")) return final("{\"action\":\"none\"}");
+    if (contentText(messages.at(-1) ?? {}).startsWith("GIZMO LEARNING REVIEW")) return final("{\"action\":\"none\"}");
     sent.push(normalized({ messages, tools: options.tools ?? null }));
     return replies[Math.min(sent.length - 1, replies.length - 1)];
   };
@@ -160,7 +161,7 @@ async function runResearch(mode, runtime = "api") {
 // A browser task (#795, desktop only: the browser is the desktop's): ten
 // rounds on a form in tab t1, with a help page read in tab t2. Each look at
 // t1 (a snapshot, or an action with snapshot: true) supersedes the one
-// before. A stand-in host answers like Orion's browser, with outlines of
+// before. A stand-in host answers like Gizmo's browser, with outlines of
 // 150 controls.
 const BROWSER_REQUESTS = Array.from({ length: 11 }, (_, index) => `browser_round${index + 1}`);
 const FORM = "https://www.riverside-council.example/volunteer";
@@ -262,7 +263,7 @@ const contentText = (message) => typeof message.content === "string" ? message.c
 // header to the end of its block.
 function tailChars(messages) {
   const text = contentText(messages.at(-1));
-  const start = text.lastIndexOf("ORION TURN CONTEXT");
+  const start = text.lastIndexOf("GIZMO TURN CONTEXT");
   if (start < 0) return 0;
   const end = text.indexOf("\n\nCURRENT USER REQUEST", start);
   return (end < 0 ? text.length : end) - start;
@@ -273,11 +274,11 @@ function tailChars(messages) {
 function contextChars(messages) {
   for (const message of messages) {
     const text = contentText(message);
-    const start = text.indexOf("ORION LOCAL CLIENT CONTEXT");
+    const start = text.indexOf("GIZMO LOCAL CLIENT CONTEXT");
     if (start < 0) continue;
     const end = text.indexOf("[User message", start);
     // The header itself, not the client context's mention of it.
-    const turn = text.indexOf("ORION TURN CONTEXT (", start);
+    const turn = text.indexOf("GIZMO TURN CONTEXT (", start);
     const stops = [end, turn].filter((index) => index > start);
     return (stops.length ? Math.min(...stops) : text.length) - start;
   }

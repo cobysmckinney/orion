@@ -1,4 +1,4 @@
-// Bookmarks of Orion's browser: the saved-pages file (src/browser/bookmarks.js),
+// Bookmarks of Gizmo's browser: the saved-pages file (src/browser/bookmarks.js),
 // the browser tool's bookmark operations, the Browser panel's side and what
 // the panel shows. The browser manager runs here on a stand-in for Electron,
 // just enough for its tabs to exist; the real app is exercised by
@@ -89,7 +89,7 @@ test("the list has a limit, and a file that is not the list is kept aside", () =
   writeFileSync(path, JSON.stringify({ version: 1, nextId: MAX_BOOKMARKS + 1, bookmarks: full }));
   const store = createBookmarkStore({ path });
   assert.equal(store.list().length, MAX_BOOKMARKS);
-  assert.throws(() => store.save({ url: "https://one-more.example/" }), /500 bookmarks, the most Orion keeps/);
+  assert.throws(() => store.save({ url: "https://one-more.example/" }), /500 bookmarks, the most Gizmo keeps/);
   assert.equal(store.save({ url: "https://site.example/7", title: "Seven" }).updated, true, "a saved page can still be renamed");
   store.remove("b1");
   assert.equal(store.save({ url: "https://one-more.example/" }).bookmark.id, `b${MAX_BOOKMARKS + 1}`);
@@ -122,7 +122,7 @@ test("the list has a limit, and a file that is not the list is kept aside", () =
   assert.deepEqual(JSON.parse(readFileSync(mixed, "utf8")).folders, ["work"]);
 });
 
-test("two Orion processes add to the same list", () => {
+test("two Gizmo processes add to the same list", () => {
   const path = join(fixture, "shared.json");
   const window = createBookmarkStore({ path }), background = createBookmarkStore({ path });
   assert.deepEqual(background.list(), []);
@@ -226,7 +226,7 @@ function bookmarkBrowser(name) {
   return { browser, store, lists, tabOf };
 }
 
-test("one malformed saved date cannot prevent Orion listing the other bookmarks", { skip }, async () => {
+test("one malformed saved date cannot prevent Gizmo listing the other bookmarks", { skip }, async () => {
   writeFileSync(join(fixture, "saved-dates.json"), JSON.stringify({ bookmarks: [
     { id: "b1", url: "https://first.example/", savedAt: 2026 },
     { id: "b2", url: "https://second.example/", savedAt: "2026-12-01T00:00:00.000Z" },
@@ -239,7 +239,7 @@ test("one malformed saved date cannot prevent Orion listing the other bookmarks"
   } finally { browser.dispose(); }
 });
 
-test("the user and Orion save pages to one list", { skip }, async () => {
+test("the user and Gizmo save pages to one list", { skip }, async () => {
   const { browser, store, lists, tabOf } = bookmarkBrowser("one-list");
   try {
     const orders = browser.user.open("https://shop.example/orders");
@@ -252,14 +252,14 @@ test("the user and Orion save pages to one list", { skip }, async () => {
     assert.equal(tabOf(orders).bookmark, "b1", "the tab says its page is saved");
     assert.deepEqual(lists(), [["b1"]], "the panel is given the new list");
 
-    // Orion: an address with a note; a name and password in it are not kept.
+    // Gizmo: an address with a note; a name and password in it are not kept.
     const saved = await browser.run("bookmark", { url: "https://ada:pw@docs.example/guide", title: "Style guide", note: "Read before the review" }, {});
-    assert.deepEqual(saved.bookmark, { id: "b2", title: "Style guide", url: "https://docs.example/guide", note: "Read before the review", saved_by: "Orion", saved: new Date().toISOString().slice(0, 10) });
+    assert.deepEqual(saved.bookmark, { id: "b2", title: "Style guide", url: "https://docs.example/guide", note: "Read before the review", saved_by: "Gizmo", saved: new Date().toISOString().slice(0, 10) });
     assert.match(saved.note, /Bookmarks in the Browser panel/);
     assert.deepEqual(lists().at(-1), ["b2", "b1"]);
     assert.deepEqual(browser.user.bookmarks()[0], { id: "b2", url: "https://docs.example/guide", title: "Style guide", note: "Read before the review", folder: "", by: "agent" });
 
-    // Orion: the page of a tab. One already saved keeps its bookmark.
+    // Gizmo: the page of a tab. One already saved keeps its bookmark.
     const again = await browser.run("bookmark", { tab: orders, note: "Check refunds" }, {});
     assert.deepEqual([again.ok, again.already_saved, again.bookmark.id, again.bookmark.note, again.bookmark.saved_by], [true, true, "b1", "Check refunds", "the user"]);
 

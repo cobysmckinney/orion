@@ -149,7 +149,7 @@ test("channel manifests list every file safely and expire", () => {
   const duplicate = channelRelease({ "src/main.js": "a" }, { files: [["src/main.js", sha(Buffer.from("a")), 1], ["SRC/Main.js", sha(Buffer.from("a")), 1]] });
   assert.throws(() => parseChannelManifest(duplicate.bytes, "stable"), /twice/);
   const noMain = channelRelease({ "README": "docs" });
-  assert.throws(() => parseChannelManifest(noMain.bytes, "stable"), /does not contain Orion/);
+  assert.throws(() => parseChannelManifest(noMain.bytes, "stable"), /does not contain Gizmo/);
   const badModules = channelRelease({ "src/main.js": "a" }, { modules: { fingerprint: "a".repeat(64), builds: { "win32-x64": { file: "../x.zip", size: 1, sha256: "b".repeat(64) } } } });
   assert.throws(() => parseChannelManifest(badModules.bytes, "stable"), /invalid values/);
   // The source archive is optional, and named by its own SHA-256.
@@ -222,13 +222,13 @@ test("checking a channel verifies its manifest and picks the newer of beta and s
   server.files["channels/beta.json"] = channelRelease({ "src/main.js": "// old beta" }, { channel: "beta", commit: "beefbeef1234", releasedAt: "2026-11-20T10:00:00Z" }).bytes;
   server.files["channels/beta.json.sig"] = Buffer.from(signRelease(server.files["channels/beta.json"], keys.privateKey));
   assert.equal((await checkChannel(root, "beta", options)).latest.commit, "abcdef123456", "a newer stable reaches beta users too");
-  await assert.rejects(checkChannel(root, "stable", { ...options, publicKeys: RELEASE_PUBLIC_KEYS, signatureRetryMs: 0 }), /not signed by the Orion release key/);
+  await assert.rejects(checkChannel(root, "stable", { ...options, publicKeys: RELEASE_PUBLIC_KEYS, signatureRetryMs: 0 }), /not signed by the Gizmo release key/);
   await assert.rejects(channelManifest("stable", { ...options, now: Date.parse("2027-06-01T00:00:00Z") }), /expired on 2027-05-01/);
   // A server with no channel manifest has no release.
   const empty = await releaseServer(t, {});
   assert.equal(await channelManifest("stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
   assert.equal(await channelManifest("beta", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
-  await assert.rejects(checkChannel(root, "stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), /No Orion release has been published/);
+  await assert.rejects(checkChannel(root, "stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), /No Gizmo release has been published/);
   mkdirSync(join(root, "versions"), { recursive: true });
   writeFileSync(join(root, "versions", "active.json"), "{");
   await assert.rejects(checkChannel(root, "stable", options), /active\.json/, "do not compare with a different installed release");
@@ -334,7 +334,7 @@ test("staging downloads only changed files, reuses dependencies and prepares the
 test("when tar.exe fails, the fallback unpack keeps what the folder already held", (t) => {
   const staging = temporaryFolder("orion-update-unpack-", t);
   mkdirSync(join(staging, "src"));
-  writeFileSync(join(staging, "src", "main.js"), "// Orion");
+  writeFileSync(join(staging, "src", "main.js"), "// Gizmo");
   const windows = { env: { SystemRoot: String.raw`C:\Windows` }, platform: "win32", exists: () => true };
   const failingTar = (leaves) => (command, args) => {
     if (!command.endsWith("tar.exe")) return { status: 0 };
@@ -342,7 +342,7 @@ test("when tar.exe fails, the fallback unpack keeps what the folder already held
     return { status: 1, stderr: "tar.exe: Can't unlink already-existing object" };
   };
   assert.equal(extractZip("modules.zip", staging, { ...windows, run: failingTar("half-unpacked") }), "Expand-Archive");
-  assert.equal(readFileSync(join(staging, "src", "main.js"), "utf8"), "// Orion");
+  assert.equal(readFileSync(join(staging, "src", "main.js"), "utf8"), "// Gizmo");
 
   // A folder that was empty is still cleared of what tar.exe left.
   const empty = join(staging, "empty");
@@ -992,7 +992,7 @@ test("the launcher starts the active release, and the install folder's copy when
   writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "abcdef123456", beta: null, previous: { stable: "0123456789ab" } }));
   const fellBack = run();
   assert.equal(fellBack.stdout.trim(), "previous desktop");
-  assert.match(fellBack.stderr, /could not load .*; starting Orion 5\.1\.0\./);
+  assert.match(fellBack.stderr, /could not load .*; starting Gizmo 5\.1\.0\./);
   const update = spawnSync(process.execPath, [join(root, "src", "main.js"), "update", "--channel", "stable", "--future-flag", "1"], { encoding: "utf8" });
   assert.equal(update.stdout.trim(), "previous update --channel stable", "an older release gets only the update options it knows");
 });
@@ -1276,7 +1276,7 @@ test("an update that needs an administrator waits for Install update and runs up
   assert.equal(elevations.length, 1);
   assert.deepEqual(elevations[0].args, [join(root, "src", "main.js"), "update", "--channel", "stable", "--runtime-dir", "C:\\Program Files\\Wingman\\electron"]);
   // Under both names: the elevated launcher may start a release before 27.1.
-  assert.deepEqual(elevations[0].env, { ELECTRON_RUN_AS_NODE: "1", ORION_UPDATE_URL: "https://example.test/content/", WINGMAN_UPDATE_URL: "https://example.test/content/", EDITH_UPDATE_URL: "https://example.test/content/" });
+  assert.deepEqual(elevations[0].env, { ELECTRON_RUN_AS_NODE: "1", GIZMO_UPDATE_URL: "https://example.test/content/", ORION_UPDATE_URL: "https://example.test/content/", WINGMAN_UPDATE_URL: "https://example.test/content/", EDITH_UPDATE_URL: "https://example.test/content/" });
   assert.equal(controller.view().phase, "idle");
   assert.equal(controller.view().available, false);
   assert.throws(() => controller.install(), /No update is waiting/);
@@ -1363,7 +1363,7 @@ test("an http:// EDITH_UPDATE_URL is refused for the elevated update", async (t)
   controller.dispose();
 });
 
-// The Orion Update task (#729, #739) as the desktop drives it: a stand-in
+// The Gizmo Update task (#729, #739) as the desktop drives it: a stand-in
 // for Task Scheduler and the inbox. start() makes the next status reads say
 // what runs(started) returns for each read.
 function taskStandIn({ query = { exists: true, enabled: true }, runs = null, startError = null } = {}) {
@@ -1469,7 +1469,7 @@ test("when Windows does not start the task, or its run fails, Install update is 
   await taskSettled(controller);
   let view = controller.view();
   assert.deepEqual([view.phase, view.available, view.needsAdmin], ["error", true, "install-folder"]);
-  assert.equal(view.error, "Windows did not start the Orion Update task: ERROR: Access is denied.");
+  assert.equal(view.error, "Windows did not start the Gizmo Update task: ERROR: Access is denied.");
   controller.dispose();
 
   const failing = taskStandIn({ runs: ({ startedAt }) => [{ state: "failed", startedAt, message: "The release is not signed" }] });
@@ -1478,7 +1478,7 @@ test("when Windows does not start the task, or its run fails, Install update is 
   await taskSettled(second.controller);
   view = second.controller.view();
   assert.deepEqual([view.phase, view.needsAdmin], ["error", "install-folder"]);
-  assert.equal(view.error, "The Orion Update task did not install it: The release is not signed");
+  assert.equal(view.error, "The Gizmo Update task did not install it: The release is not signed");
   second.controller.dispose();
 });
 
@@ -1547,7 +1547,7 @@ test("until the task is on, Install update; Turn on automatic updates runs updat
   await taskSettled(second.controller);
   assert.deepEqual([second.controller.view().automatic, second.controller.view().needsAdmin, off.calls.start], ["off", "install-folder", 0]);
   second.controller.dispose();
-  // Where Orion updates itself there is nothing to turn on.
+  // Where Gizmo updates itself there is nothing to turn on.
   const own = controllerFor(t, { updateTask: off.task });
   assert.equal(own.controller.view().automatic, null);
   await assert.rejects(own.controller.turnOnAutomatic(), /automatic updates are for a copy under Program Files/);
@@ -1639,7 +1639,7 @@ test("a manifest whose signature does not match is read once more before it is r
   assert.deepEqual(once.reads, ["stable.json", "stable.json.sig", "stable.json", "stable.json.sig"]);
   const twice = serving([[good.bytes, stale.signature]]);
   await assert.rejects(channelManifest("stable", { ...options, download: twice.download }),
-    /^Error: The release on the update server is not signed by the Orion release key, so it was not used\./);
+    /^Error: The release on the update server is not signed by the Gizmo release key, so it was not used\./);
   assert.equal(twice.reads.length, 4, "one retry, not a new retry budget");
   // A cancelled check does not wait for the retry.
   const stop = new AbortController();

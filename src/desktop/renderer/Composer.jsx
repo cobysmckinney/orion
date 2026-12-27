@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
-import { MAX_INVITES, ORION_BOT, botMentions, insertMention, matchingBots, removeMention } from '../../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -97,7 +97,7 @@ function Suggestions({ items, highlighted, choose }) {
         <BotAvatar id={item.id} size={28} />
         <strong className="truncate">{item.name}</strong>
         {item.qualifiedName ? <BotBadge bot={item} /> : <span className="truncate">
-          {item.name !== item.handle ? '@' + item.handle : item.id === ORION_BOT.id ? 'Main bot' : item.mission?.slice(0, 100)}
+          {item.name !== item.handle ? '@' + item.handle : item.id === MAIN_BOT_IDENTITY.id ? 'Main bot' : item.mission?.slice(0, 100)}
         </span>}
       </> : <>
         <strong>{item.command}</strong>{item.usage && <code className="suggestion-usage">{item.usage}</code>}<span>{item.description}</span>
@@ -122,7 +122,7 @@ function folderName(path) {
   return parts.at(-1) ?? String(path ?? '');
 }
 
-// The paperclip's menu: attach files, or choose the folder Orion works in
+// The paperclip's menu: attach files, or choose the folder Gizmo works in
 // (without one it works in its default workspace), or open that folder.
 // The main process shows the dialogs; this only asks for them.
 // folder: { directory, ready, onPick, onClear, onOpen }. locked: a task runs
@@ -137,9 +137,9 @@ function AttachMenu({ folder, locked, onAttach }) {
       <MenuItem id="attach-files" autoFocus disabled={locked} onClick={act(onAttach)}>
         <Icon name="clip" size={16} /><span>Attach files…<small>{lockedNote || 'Or drop or paste them on the message box'}</small></span></MenuItem>
       {folder?.ready && <MenuItem id="folder-pick" disabled={locked} onClick={act(folder.onPick)}>
-        <Icon name="folder" size={16} /><span>{folder.directory ? 'Work in a different folder…' : 'Work in a folder…'}<small>{lockedNote || 'Orion reads and saves files there'}</small></span></MenuItem>}
+        <Icon name="folder" size={16} /><span>{folder.directory ? 'Work in a different folder…' : 'Work in a folder…'}<small>{lockedNote || 'Gizmo reads and saves files there'}</small></span></MenuItem>}
       {folder?.ready && folder.onOpen && <MenuItem id="folder-open" autoFocus={locked} onClick={act(folder.onOpen)}>
-        <Icon name="external" size={16} /><span>{folder.directory ? `Open ${folderName(folder.directory)}` : "Open Orion's workspace"}</span></MenuItem>}
+        <Icon name="external" size={16} /><span>{folder.directory ? `Open ${folderName(folder.directory)}` : "Open Gizmo's workspace"}</span></MenuItem>}
     </div>}
   </div>;
 }
@@ -148,7 +148,7 @@ function AttachMenu({ folder, locked, onAttach }) {
 // the default workspace.
 function FolderChip({ folder, locked }) {
   if (!folder?.ready || !folder.directory || folder.isDefault) return null;
-  return <span className="folder-chip" title={`Orion works in ${folder.directory}`}>
+  return <span className="folder-chip" title={`Gizmo works in ${folder.directory}`}>
     <Icon name="folder" size={14} /><span className="folder-name">{folderName(folder.directory)}</span>
     <CloseButton id="folder-clear" label={`Stop working in ${folder.directory}`}
       title={locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
@@ -262,7 +262,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
     marker.current = null;
     setCursor(-1);
   };
-  const peers = useMemo(() => (profiles ?? []).filter(member => member.id !== (botId ?? ORION_BOT.id)), [profiles, botId]);
+  const peers = useMemo(() => (profiles ?? []).filter(member => member.id !== (botId ?? MAIN_BOT_IDENTITY.id)), [profiles, botId]);
   const canInvite = peers.length > 0 && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, active } = mentions;
@@ -470,7 +470,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       {canInvite && <IconButton id="invite-bot" label="Invite a bot" title="Invite a bot to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={invited.length >= Math.min(MAX_INVITES, peers.length)}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
-      <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Orion can take and when it asks" onClick={onRules}><Icon name="shield" size={16} />Review rules</button>
+      <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={16} />Review rules</button>
       <FolderChip folder={folder} locked={waiting || busy} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}

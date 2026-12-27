@@ -286,7 +286,7 @@ function markStarted(job, now) {
     // end with it.
     const { last_error: _earlierError, pause_after_run: pauseAfterRun, run_now_at: _runNow,
       waiting_for_network: _waited, disabled_reason: stoppedFor, ...rest } = entry;
-    // Next run counts from now, so a job missed while Orion was closed runs
+    // Next run counts from now, so a job missed while Gizmo was closed runs
     // once on catch-up rather than once per missed slot.
     let next;
     try { next = entry.schedule && !pauseAfterRun ? nextSlotTime(entry, now) : null; }
@@ -348,7 +348,7 @@ async function keptFields(job, result) {
 // Used when the scheduler itself failed around a job it had claimed.
 function markFailed(job) {
   updateJobs((jobs) => jobs.map((entry) => entry.id === job.id && entry.last_status === "running"
-    ? { ...withoutChild(entry), last_status: "Failed", last_error: "Orion's scheduler hit an internal error while running this task." } : entry));
+    ? { ...withoutChild(entry), last_status: "Failed", last_error: "Gizmo's scheduler hit an internal error while running this task." } : entry));
 }
 
 function dueJobs(jobs, now = Date.now()) {
@@ -368,7 +368,7 @@ function dueJobs(jobs, now = Date.now()) {
 function silentRunNote(outcome, error, timeoutMs = scheduledRunTimeoutMs()) {
   const check = "Check what it changed before running it again.";
   if (outcome === "Timed out") {
-    return `Orion stopped this run after ${Math.round(timeoutMs / 60_000)} minutes, the limit for an unattended run, before it reported. ${check}`;
+    return `Gizmo stopped this run after ${Math.round(timeoutMs / 60_000)} minutes, the limit for an unattended run, before it reported. ${check}`;
   }
   if (outcome === "Crashed") return `The run's process ended unexpectedly before it reported. ${check}`;
   if (outcome === "Failed to start") return `The run could not be started${error ? `: ${error}` : "."}`;
@@ -392,14 +392,14 @@ async function reportSilentRun(job, run, notify) {
   return path;
 }
 
-// What a run's notification says. A notification is seen outside Orion (on
+// What a run's notification says. A notification is seen outside Gizmo (on
 // the lock screen, in the notification centre), so it carries the outcome
 // and only the opening of the report: its first sentences, at most
 // NOTICE_REPORT_CHARS, without Markdown. The report asks runs to lead with
 // what needs the user's attention, so that is what a failure shows. Subagent
 // coverage, when a run used helpers, follows it.
 const NOTICE_REPORT_CHARS = 200;
-const noticeTitle = (job) => `Orion · ${job.name}`.slice(0, 200);
+const noticeTitle = (job) => `Gizmo · ${job.name}`.slice(0, 200);
 const noticeJob = (job) => ({ id: job.id, name: job.name, kind: job.kind ?? null,
   ...(job.ownerBotId ? { ownerBotId: job.ownerBotId } : {}) });
 
@@ -702,12 +702,12 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
 // ---------------------------------------------------------------------------
 
 // A task or bot saved by 6.4 or earlier may have been allowed to control
-// desktop apps (allow_computer). Orion no longer can; its run is told so,
+// desktop apps (allow_computer). Gizmo no longer can; its run is told so,
 // so that a step needing a desktop app is reported plainly, not worked around.
 function desktopControlNote(job) {
   return job.allow_computer === true
-    ? "Note: this task was set up when Orion could control desktop apps. It no longer can (websites still work in its browser). " +
-      "If a step needs a desktop app, do not try another way: say plainly in your report that Orion no longer controls desktop apps, and which steps that leaves undone.\n\n"
+    ? "Note: this task was set up when Gizmo could control desktop apps. It no longer can (websites still work in its browser). " +
+      "If a step needs a desktop app, do not try another way: say plainly in your report that Gizmo no longer controls desktop apps, and which steps that leaves undone.\n\n"
     : "";
 }
 
@@ -717,7 +717,7 @@ function runPrompt(job, bots, exchanges) {
     if (!bot) throw new Error("The bot for this task no longer exists.");
     return bots.botRunPrompt(bot, new Date(), job, exchanges);
   }
-  return `SCHEDULED TASK "${job.name}" (id ${job.id}), started by Orion's scheduler at ${new Date().toLocaleString()}.\n` +
+  return `SCHEDULED TASK "${job.name}" (id ${job.id}), started by Gizmo's scheduler at ${new Date().toLocaleString()}.\n` +
     "Nobody is watching this run. Do not ask questions or wait for replies; operations that need approval are denied. " +
     "Do the task, then finish with a short report of what you found or did, leading with anything that needs the user's attention.\n\n" +
     job.prompt;

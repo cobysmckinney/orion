@@ -85,7 +85,7 @@ function SubagentCreator({ onCreated, onCancel }) {
           <option value="act">Can make changes, with your approvals</option>
         </select>
       </Field>
-      <div className="wide"><Field label="Description" hint="Orion reads this to decide when to delegate to it.">
+      <div className="wide"><Field label="Description" hint="Gizmo reads this to decide when to delegate to it.">
         <input {...input('description')} placeholder="Drafts replies to customer emails" required maxLength={300} />
       </Field></div>
       <Field label="Tools">
@@ -105,7 +105,7 @@ function SubagentCreator({ onCreated, onCancel }) {
   </EditorForm>;
 }
 
-// Settings, Subagents: delegation on or off, and per subagent whether Orion
+// Settings, Subagents: delegation on or off, and per subagent whether Gizmo
 // may use it, its model and its budget. Personal ones can be added here or as
 // Markdown files in the subagents folder.
 export function SubagentsSettings({ providers, onError }) {
@@ -120,7 +120,7 @@ export function SubagentsSettings({ providers, onError }) {
   const newButton = !creating && <Button small icon="plus" onClick={() => { setCreating(true); setExpanded(null); }}>New subagent</Button>;
   return <>
     <SettingsGroup title="Delegation">
-      <Toggle label="Let Orion use subagents" checked={data.enabled}
+      <Toggle label="Let Gizmo use subagents" checked={data.enabled}
         description="Your bot can assign a specific job to a helper and use its report. You can also invite your own bots by typing @ in a message."
         onChange={enabled => report(save({ ...settingsFrom(data), enabled }))} />
     </SettingsGroup>

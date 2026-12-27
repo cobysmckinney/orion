@@ -167,7 +167,7 @@ export function readFileTool(args = {}) {
 
   try {
     if (isPrivateConfigFile(fullPath)) {
-      return { path: fullPath, error: "Orion private configuration is not exposed to the model." };
+      return { path: fullPath, error: "Gizmo private configuration is not exposed to the model." };
     }
 
     const stats = statSync(fullPath);
@@ -340,7 +340,7 @@ function prepareEdit(args, plan) {
     if (stats.size > MAX_TEXT_FILE_BYTES) return tooLarge();
     const originalBytes = readTextBytes(writePath, stats);
     if (!originalBytes) {
-      return editResult(fullPath, { error: "File looks like binary data, so Orion refused to rewrite it as UTF-8 text." });
+      return editResult(fullPath, { error: "File looks like binary data, so Gizmo refused to rewrite it as UTF-8 text." });
     }
     const decoded = decodeText(originalBytes);
     if (decoded.encoding !== "utf-8" && !decoded.encoding.startsWith("utf-16")) {
@@ -472,7 +472,7 @@ export function saveSkillTool(args = {}, context = {}) {
 
 // save_skill during /author-skill: a new skill only. It passes the checks
 // every learned skill passes (no credentials, no instructions to skip
-// approvals, nothing that changes Orion's settings, the size limit) and is
+// approvals, nothing that changes Gizmo's settings, the size limit) and is
 // written through the versioned skill store, so History and /skills undo work.
 function saveAuthoredSkill(name, content, conversationId = "") {
   if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === name.toLowerCase())) {

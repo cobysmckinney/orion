@@ -113,7 +113,7 @@ export function suggestionFromDesktop(id, decision, text = null, revision) {
   recordDiagnostic('learning_suggestion', { decision: text === null ? decision : 'approve_edited', outcome: result.status });
   // Not applied: the suggestion is kept, so say what stands in the way.
   if (result.status !== 'applied') {
-    throw new Error(`Orion could not apply it (${(result.reasons ?? []).join(', ')}). The suggestion is still listed.${result.error ? ` ${result.error}` : ''}`);
+    throw new Error(`Gizmo could not apply it (${(result.reasons ?? []).join(', ')}). The suggestion is still listed.${result.error ? ` ${result.error}` : ''}`);
   }
   return result.warning ? { ...learningView(), warning: result.warning } : learningView();
 }

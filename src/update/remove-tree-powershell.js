@@ -1,6 +1,6 @@
 // Remove-TreeNoFollow: the PowerShell that removes a folder (or file) and
 // everything in it without ever going through a link or junction, for the
-// steps Orion runs as an administrator or SYSTEM (#974). It is what
+// steps Gizmo runs as an administrator or SYSTEM (#974). It is what
 // src/core/remove-tree.js does for Node: a link's own entry is removed (the
 // folder or file it points to is left alone), a real folder is emptied one
 // entry at a time and then removed by itself. Windows PowerShell 5.1's

@@ -5,7 +5,7 @@
 // provider, gives it a long task, and kills the whole Electron process tree
 // while the task's shell command runs, as a crash or a power cut would.
 // Then it starts the app again twice:
-//   check  exactly one "Orion closed unexpectedly" notice and one
+//   check  exactly one "Gizmo closed unexpectedly" notice and one
 //          previous_run_unclean pack; the command pending at the kill shows
 //          its outcome as unknown; Details opens the pack; a renderer
 //          process.crash() leaves a dump in <data>/crashes; a clean quit.

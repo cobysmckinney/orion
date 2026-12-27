@@ -9,7 +9,7 @@ export function placeToShow(target) {
   return isPlace(target) ? target : null;
 }
 
-// Resuming a conversation can reuse a blank Orion session. A draft, including
+// Resuming a conversation can reuse a blank Gizmo session. A draft, including
 // a staged file, stays attached to its original session.
 export function reusableChat({ chats, list, selectedChatId }, draft) {
   const current = chats[selectedChatId];

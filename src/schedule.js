@@ -444,7 +444,7 @@ function convertJobPlan(id, maxBots) {
       if (job.id !== id) return job;
       if (isBotJob(job)) throw new Error(`${job.name} is already a bot.`);
       if (job.ownerBotId) throw new Error("This task already belongs to a bot.");
-      if (job.kind !== undefined) throw new Error("Only a task Orion carries out with a model can become a bot; this one runs checks directly.");
+      if (job.kind !== undefined) throw new Error("Only a task Gizmo carries out with a model can become a bot; this one runs checks directly.");
       if (job.last_status === "running") throw new Error(`${job.name} is running; make it a bot once the run has finished.`);
       found.job = { ...job, kind: "bot" };
       return found.job;
@@ -564,7 +564,7 @@ export function scheduleTaskTool(args = {}, context = {}) {
       approvalMode: jobModeFromChat(context.approvalMode?.()) });
     return { action: "task_scheduled", id: job.id, name: job.name, schedule: job.schedule, next_run_at: job.next_run_at,
       ...(job.ownerBotId ? { bot_id: job.ownerBotId } : {}),
-      note: "Orion runs scheduled tasks while open. Check Settings, General for background startup options. Each run saves a report and sends a notification." };
+      note: "Gizmo runs scheduled tasks while open. Check Settings, General for background startup options. Each run saves a report and sends a notification." };
   } catch (error) { return { error: error.message }; }
 }
 
@@ -639,7 +639,7 @@ export const SCHEDULE_TOOL_DEFINITIONS = [
       prompt: param.string("Replaces the whole instruction."),
     }, ["id"]),
   toolDefinition("list_scheduled_tasks",
-    "List this bot’s scheduled tasks with their schedules, next and last runs. Orion can see all tasks.",
+    "List this bot’s scheduled tasks with their schedules, next and last runs. Gizmo can see all tasks.",
     {}, null),
   toolDefinition("cancel_scheduled_task",
     "Delete a scheduled task by id (from list_scheduled_tasks).",

@@ -23,7 +23,7 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished } = {})
     processingProvider(label) { provider = plainLine(label, 80); },
     get prompting() { return false; },
     get refusedSteps() { return refusedSteps; },
-    // The last reply from Orion in the most recent run.
+    // The last reply from Gizmo in the most recent run.
     get finalReply() {
       const last = transcript.findLast((entry) => isReplyRole(entry.role) && entry.text.trim());
       return last?.text.trim() ?? "";

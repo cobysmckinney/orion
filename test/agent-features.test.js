@@ -449,7 +449,7 @@ test("a content field over 60,000 characters is saved whole, not as the bounded 
   agent.quit();
 });
 
-test("Orion's own output bound is sent to API endpoints only, never to a local sign-in runtime", async () => {
+test("Gizmo's own output bound is sent to API endpoints only, never to a local sign-in runtime", async () => {
   const { cappedTuning, acceptsMaxTokens } = await import("../src/agent/output-cap.js");
   const read = () => ({ active: "a", balance: { enabled: false }, providers: [
     { id: "a", kind: "api", name: "A", apiUrl: "https://a.invalid/v1", apiKey: "a-key", toolMode: "bridge", models: ["m1"], catalog: [] },
@@ -570,7 +570,7 @@ test("/attach stages a file for the next message in the terminal", async () => {
 test("delegate_task runs a researcher subagent in its own context and returns only its checked report", async () => {
   writeFileSync(join(workspace, "source.md"), "The launch date is March 4.");
   const seen = [];
-  const isChild = (messages) => JSON.stringify(messages).includes("ORION SUBAGENT: researcher");
+  const isChild = (messages) => JSON.stringify(messages).includes("GIZMO SUBAGENT: researcher");
   const api = async (messages, _onText, _signal, options) => {
     seen.push({ messages, options });
     if (isChild(messages)) {
@@ -602,7 +602,7 @@ test("delegate_task runs a researcher subagent in its own context and returns on
 });
 
 test("a subagent cannot call tools outside its toolset", async () => {
-  const isChild = (messages) => JSON.stringify(messages).includes("ORION SUBAGENT: researcher");
+  const isChild = (messages) => JSON.stringify(messages).includes("GIZMO SUBAGENT: researcher");
   let childReplies = 0;
   const api = async (messages) => {
     if (isChild(messages)) {
@@ -679,19 +679,19 @@ test("the scheduler runs due jobs once, advances their next run, and disables on
 });
 
 // #828: a task 6.4 saved with desktop control allowed still runs, and is told
-// to report plainly that Orion no longer controls desktop apps.
+// to report plainly that Gizmo no longer controls desktop apps.
 test("a 6.4 task that was allowed desktop control runs with a note to report what that leaves undone", async () => {
   const { addJob, updateJobs } = await import("../src/schedule.js");
   const { runJobHere } = await import("../src/scheduler.js");
   const job = addJob({ name: "Desk report", schedule: "every 6h", prompt: "Copy the totals from the ledger app." });
   updateJobs((jobs) => jobs.map((entry) => entry.id === job.id ? { ...entry, allow_computer: true } : entry));
   let sent = "";
-  const api = async (messages) => { sent ||= JSON.stringify(messages); return final("Orion no longer controls desktop apps, so the totals were not copied."); };
+  const api = async (messages) => { sent ||= JSON.stringify(messages); return final("Gizmo no longer controls desktop apps, so the totals were not copied."); };
   const result = await runJobHere(job.id, {
     createAgent: (ui, deps) => createAgent(ui, { ...deps, executeLlmCall: api, loadCustomTools: async () => [] }),
     notify: async () => ({ ok: true }),
   });
-  assert.match(sent, /set up when Orion could control desktop apps[\s\S]*Copy the totals from the ledger app\./);
+  assert.match(sent, /set up when Gizmo could control desktop apps[\s\S]*Copy the totals from the ledger app\./);
   assert.match(readFileSync(result.runRecord, "utf8"), /no longer controls desktop apps/);
 });
 
@@ -726,7 +726,7 @@ test("a scheduled run uses a headless agent without the clipboard tools and save
   assert.match(readFileSync(result.runRecord, "utf8"), /## Report\n\nWidgets cost \$4/);
   assert.match(readFileSync(result.runRecord, "utf8"), /- Evidence: task .*; verified 0; unresolved none/);
   assert.match(readFileSync(result.runRecord, "utf8"), /- Session: [a-zA-Z0-9-]+/);
-  assert.deepEqual(notifications, [{ title: "Orion · Price check", message: "Widgets cost $4, down from $5." }]);
+  assert.deepEqual(notifications, [{ title: "Gizmo · Price check", message: "Widgets cost $4, down from $5." }]);
 });
 
 // A change nothing can verify (a custom tool's) is done, not "Partial": the
@@ -749,7 +749,7 @@ test('a scheduled run whose only change cannot be verified finishes and notifies
   assert.equal(writes, 1);
   assert.equal(result.outcome, 'Finished');
   assert.match(readFileSync(result.runRecord, 'utf8'), /- Outcome: Finished[\s\S]*- Evidence: task [^;]+; verified 0; unresolved [^ ]+ \(submitted\)/);
-  assert.deepEqual(notifications, [{ title: 'Orion · Receipt fixture', message: 'All done.' }]);
+  assert.deepEqual(notifications, [{ title: 'Gizmo · Receipt fixture', message: 'All done.' }]);
 });
 
 test('a scheduled run with a failed change is Blocked and its notification leads with that', async () => {
@@ -767,7 +767,7 @@ test('a scheduled run with a failed change is Blocked and its notification leads
     notify: async (note) => { notifications.push(note); },
   });
   assert.equal(result.outcome, 'Blocked');
-  assert.deepEqual(notifications, [{ title: 'Orion · Failing fixture', message: 'Blocked: All done.' }]);
+  assert.deepEqual(notifications, [{ title: 'Gizmo · Failing fixture', message: 'Blocked: All done.' }]);
 });
 
 test('stopping an active scheduler retains ownership until the partial job settles', async () => {
@@ -906,7 +906,7 @@ test("usage ledger replies are written together, on top of what the file holds b
   recordLedger(usage(100, 10), null, { model: "a", path, date: now });
   recordLedger(usage(200, 20), null, { model: "a", path, date: now });
   assert.equal(existsSync(path), false, "the file is not rewritten for every reply");
-  // Another Orion process records a reply of its own meanwhile.
+  // Another Gizmo process records a reply of its own meanwhile.
   writeFileSync(path, JSON.stringify({ days: { "2026-11-24": { requests: 1, input: 1000, cached: 0, output: 0, reasoning: 0, cost: 0, priced: true, models: { b: 1000 } } }, hours: {} }));
   flushLedger(path);
   const day = JSON.parse(readFileSync(path, "utf8")).days["2026-11-24"];

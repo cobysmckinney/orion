@@ -88,7 +88,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   onChatEnd(chatId, { closed })  a chat was made Done (settled) or closed: what it
 //                                  kept open for itself (its browser tabs) closes
 //   resetBrowser(chatId)           a bot changed browser settings or its download folder
-//   modelDone()                    whether Orion may mark finished chats Done
+//   modelDone()                    whether Gizmo may mark finished chats Done
 //                                  (Settings, Behavior; ./chats/model-done.js)
 //   onScreen()                     whether the window is in front of the user
 //   browserWaiting()               ids of the chats whose browser waits on the user
@@ -113,7 +113,7 @@ export function createChatManager(options) {
   const chats = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
   // The chat the window showed at the last status: when another is shown,
-  // the user has left it (Done by Orion, ./chats/model-done.js).
+  // the user has left it (Done by Gizmo, ./chats/model-done.js).
   let shownChatId = null;
   // Restoring a saved session takes time. A later selection, even of the
   // current bot, should win while that work finishes in the background.
@@ -148,7 +148,7 @@ export function createChatManager(options) {
   // Opening a chat or waiting for its agent can outlive the window that
   // asked. Do not accept new work once the open-chat list has been saved.
   function getForInput(chatId) {
-    if (quitting) throw new Error("Orion is closing.");
+    if (quitting) throw new Error("Gizmo is closing.");
     return get(chatId);
   }
 
@@ -186,7 +186,7 @@ export function createChatManager(options) {
       kept: chat.agent?.conversation.length ? Boolean(chat.agent.kept)
         : Boolean(chat.restoreSessionId && savedSessionInfo(chat.restoreSessionId)?.kept === true),
       // settled is Done; settledAuto: it became Done by itself (autoDone);
-      // settledByModel: Orion marked it Done (./chats/model-done.js).
+      // settledByModel: Gizmo marked it Done (./chats/model-done.js).
       admin: chat.admin === true, settled: chat.settled, settledAt: chat.settledAt, settledAuto: chat.settledAuto === true,
       settledByModel: chat.settledByModel === true,
       selection: chat.agent?.selection ?? chat.pendingSelection ?? null,
@@ -275,13 +275,13 @@ export function createChatManager(options) {
       case "admin-session": chat.admin = event.active === true; break;
       // A new or resumed conversation: the view drops a queued note, so it is not sent either.
       case "reset": chat.heldNotes = []; return;
-      // Saved now, so a chat whose first task is cut short (Orion killed,
+      // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
       case "run-start": chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
       case "finished":
         chat.lastOutcome = event.outcome;
         chat.unseen = chat.id !== activeChatId;
-        // A chat finishing without a window cannot be seen: no Done by Orion.
+        // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
         chat.lastActivity = now();
         persistList();
@@ -328,7 +328,7 @@ export function createChatManager(options) {
     const open = [...chats.values()].filter(chat => !chat.closing);
     if (open.length < MAX_SAVED_CHATS && (restoring || botId || open.filter(chat => !chat.botId).length < MAX_OPEN_CHATS)) return;
     const oldest = [...chats.values()].filter(closable).sort((a, b) => (a.settledAt ?? 0) - (b.settledAt ?? 0))[0];
-    if (!oldest) throw new Error(`Orion has reached its limit of ${MAX_OPEN_CHATS} open items. Mark one Done first. You can ask Orion to recall it later.`);
+    if (!oldest) throw new Error(`Gizmo has reached its limit of ${MAX_OPEN_CHATS} open items. Mark one Done first. You can ask Gizmo to recall it later.`);
     close(oldest.id).catch(() => { /* its conversation is in History already */ });
   }
 
@@ -383,7 +383,7 @@ export function createChatManager(options) {
     let found = Boolean(id);
     if (id) {
       try { loadSession(id); }
-      catch { found = false; chat.ui.message("SYSTEM", "Orion couldn’t restore the previous messages. You can still send this bot a message."); }
+      catch { found = false; chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
     }
     if (found) {
       await chat.agent.submit(`/resume ${id}`);
@@ -407,7 +407,7 @@ export function createChatManager(options) {
       // leave tools working there after announcing the fallback.
       chat.agent.setDirectory?.(chat.botFolder ?? null);
       const fallback = chat.botFolder ? "the bot’s working folder" : "the default workspace";
-      chat.ui.message("SYSTEM", `The working folder is unavailable (${error.message}). Orion is using ${fallback}.`);
+      chat.ui.message("SYSTEM", `The working folder is unavailable (${error.message}). Gizmo is using ${fallback}.`);
     }
   }
 
@@ -480,7 +480,7 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
-  // A chat that has not started (or failed to) starts now, once Orion is
+  // A chat that has not started (or failed to) starts now, once Gizmo is
   // configured: the first chat's start runs first-time setup.
   function startWhenNeeded(chat) {
     if (chat.startPromise) return chat.startPromise.catch(() => {});
@@ -524,7 +524,7 @@ export function createChatManager(options) {
       } catch { /* Skip an entry that cannot be restored. */ }
     }
     activeChatId = chats.has(saved?.activeChatId) ? saved.activeChatId : chats.keys().next().value ?? null;
-    // A missing bot folder is local to that bot. Start Orion normally
+    // A missing bot folder is local to that bot. Start Gizmo normally
     // without mistaking it for a failed provider setup or changing the bot.
     const active = chats.get(activeChatId);
     if (active?.botId) {
@@ -612,7 +612,7 @@ export function createChatManager(options) {
     if (!configured || !chat.agent.ready) throw new Error(chat.startError && configured ? `The bot could not start. ${chat.startError}` : "Finish setup before sending a message.");
     if (chat.starting || chat.opening) throw new Error("The bot is still opening this conversation.");
     if (chat.botId && bots?.defaultFolder && bots.defaultFolder(chat.botId) !== (chat.botFolder ?? null)) {
-      throw new Error("This bot’s computer changed. Restart Orion before sending a message.");
+      throw new Error("This bot’s computer changed. Restart Gizmo before sending a message.");
     }
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     const limit = readMaxWorking();
@@ -694,7 +694,7 @@ export function createChatManager(options) {
       onAttachmentsTaken?.();
     };
     // Writing in a settled chat picks its work back up; a new message
-    // cancels a Done Orion marked and that is still to happen.
+    // cancels a Done Gizmo marked and that is still to happen.
     if (chat.settled) { chat.settled = false; chat.settledAt = null; chat.settledAuto = false; chat.settledByModel = false; }
     modelDoneRule.cancel(chat);
     return { done: run(chat, () => chat.agent.submit(message, { attachments, onMessageAccepted, plainText: Boolean(notes), ...(board && { board }) })) };
@@ -702,7 +702,7 @@ export function createChatManager(options) {
 
   // --- Hand-back notes (#848) ------------------------------------------------
   // A note the user handed back with one of this chat's browser tabs while
-  // no operation of Orion's waited there for it (src/desktop/browser-view.js
+  // no operation of Gizmo's waited there for it (src/desktop/browser-view.js
   // onHandBackNote) is the user's own message in this chat. A running task
   // reads it before its next step, as a follow-up. An idle chat shows it
   // queued and sends it with the user's next message: it does not start a
@@ -718,7 +718,7 @@ export function createChatManager(options) {
         { code: "NOTE_QUEUE_FULL" });
     }
     // The note is the user's message: like a new one, it cancels a Done
-    // Orion marked and that is still to happen.
+    // Gizmo marked and that is still to happen.
     modelDoneRule.cancel(chat);
     chat.lastActivity = now();
     persistList();
@@ -798,10 +798,10 @@ export function createChatManager(options) {
 
   // Done (settle) marks a chat's work complete: its conversation is saved
   // to History, the chat leaves Chats for History, and when it was the
-  // shown chat Orion shows a new chat. Undoing it (settled false) or
+  // shown chat Gizmo shows a new chat. Undoing it (settled false) or
   // sending a message in it brings it back to Chats.
   // automatic: made Done by autoDone, which History says. byModel: made
-  // Done by Orion (./chats/model-done.js), which History says too.
+  // Done by Gizmo (./chats/model-done.js), which History says too.
   function settle(chatId, settled = true, { automatic = false, byModel = false } = {}) {
     if (typeof settled !== "boolean") throw new Error("Invalid settle request.");
     const chat = get(chatId);
@@ -845,7 +845,7 @@ export function createChatManager(options) {
     return savedSessionInfo(chat.restoreSessionId)?.kept !== true;
   }
 
-  // Done by Orion (./chats/model-done.js): what keeps a chat whose work
+  // Done by Gizmo (./chats/model-done.js): what keeps a chat whose work
   // the model marked finished in Chats when the user leaves it.
   const modelDoneOn = () => { try { return modelDone() === true; } catch { return false; } };
   function modelDoneBlocked(chat) {
@@ -905,7 +905,7 @@ export function createChatManager(options) {
   }
 
   // Makes chats left idle `days` days Done (Settings, Behavior; 0: never).
-  // Uses the same browser waits as Done by Orion, including tabs the user
+  // Uses the same browser waits as Done by Gizmo, including tabs the user
   // has taken over. A caller can supply the waiting ids directly.
   // Returns the ids of the chats it made Done.
   function autoDone(days, { browserWaiting: waiting } = {}) {
@@ -1143,7 +1143,7 @@ export function createChatManager(options) {
   // already has it open.
   async function openSession(sessionId, { here = false } = {}) {
     checkSessionRequest(sessionId, here);
-    if (quitting) throw new Error("Orion is closing.");
+    if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
     const saved = loadSession(sessionId);
     const route = resumeRoute(sessionId, saved, { here });
@@ -1246,7 +1246,7 @@ export function createChatManager(options) {
     // An unsaved conversation has no session deletion to drop its backups.
     if (!listed && conversationId) await clearFileChanges({ botId: null, conversationId });
     recordChat("delete");
-    if (failed.length) throw new Error("The conversation closed but could not be deleted. Try again after any other Orion windows using it have closed.");
+    if (failed.length) throw new Error("The conversation closed but could not be deleted. Try again after any other Gizmo windows using it have closed.");
     return { deleted: true, activeChatId: closed.activeChatId };
   }
 

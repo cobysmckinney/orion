@@ -1,4 +1,4 @@
-A failed refresh keeps the last bot list and your draft. Orion checks
+A failed refresh keeps the last bot list and your draft. Gizmo checks
 for new notebook changes before overwriting notes. Older script versions
 offer Restore and a way back to the current copy. Repeated clicks during
 a save or update submit once. Stopping a previous task leaves the next

@@ -54,10 +54,10 @@ test("the probe writes only in the home the upgrade test gave it, and asks for a
   assert.equal(probeRefusal("elevated", { UPGRADE_E2E_HOME: home, ORION_E2E_MACHINE: "1", GITHUB_ACTIONS: "true" }, home), null);
 });
 
-test("every Orion process of the test gets its own home and AppData, and no inherited Orion settings from the job", () => {
+test("every Gizmo process of the test gets its own home and AppData, and no inherited Gizmo settings from the job", () => {
   const folders = testFolders("D:\\a\\_temp\\upgrade-per-user");
   const env = testEnvironment({ PATH: "C:\\Windows", USERPROFILE: "C:\\Users\\runneradmin", ORION_E2E_MACHINE: "1", EDITH_CHANNEL: "beta",
-    ORION_HOME: "inherited", WINGMAN_HOME: "inherited", Orion_update_url: "inherited",
+    GIZMO_HOME: "inherited", Gizmo_update_url: "inherited", ORION_HOME: "inherited", WINGMAN_HOME: "inherited", Orion_update_url: "inherited",
     ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "--inspect", NODE_TEST_CONTEXT: "child", OneDrive: "C:\\Users\\runneradmin\\OneDrive" }, folders, "http://127.0.0.1:5000/");
   assert.equal(env.USERPROFILE, folders.home);
   assert.equal(env.HOME, folders.home);
@@ -66,10 +66,11 @@ test("every Orion process of the test gets its own home and AppData, and no inhe
   assert.equal(env.APPDATA, folders.appData);
   assert.ok(!insideFolder(env.LOCALAPPDATA, folders.home), "AppData is not in the home: an administrator's uninstall keeps what is");
   assert.equal(env.EDITH_UPDATE_URL, "http://127.0.0.1:5000/");
+  assert.equal(env.GIZMO_UPDATE_URL, "http://127.0.0.1:5000/");
   assert.equal(env.ORION_UPDATE_URL, "http://127.0.0.1:5000/");
   assert.equal(env.WINGMAN_UPDATE_URL, "http://127.0.0.1:5000/");
   assert.equal(env.PATH, "C:\\Windows");
-  for (const name of ["ORION_E2E_MACHINE", "ORION_HOME", "WINGMAN_HOME", "Orion_update_url", "EDITH_CHANNEL", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "OneDrive"]) assert.equal(env[name], undefined, name);
+  for (const name of ["ORION_E2E_MACHINE", "GIZMO_HOME", "Gizmo_update_url", "ORION_HOME", "WINGMAN_HOME", "Orion_update_url", "EDITH_CHANNEL", "ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "OneDrive"]) assert.equal(env[name], undefined, name);
   assert.equal(folders.home, "D:\\a\\_temp\\upgrade-per-user\\home");
   assert.equal(folders.legacy, win32.join(folders.home, ".edith"));
   assert.equal(folders.moved, win32.join(folders.home, ".orion"));

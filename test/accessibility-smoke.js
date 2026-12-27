@@ -220,7 +220,7 @@ async function checkBotMenuKeys() {
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Orion menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
@@ -282,10 +282,10 @@ async function checkNewChat() {
     await press('Tab');
     await until("document.activeElement.id === 'new-bot'", 'New bot follows search');
     await press('Tab');
-    await until("document.activeElement.matches('[data-bot-id=main] .chat-open')", 'Orion is first in the roster');
+    await until("document.activeElement.matches('[data-bot-id=main] .chat-open')", 'Gizmo is first in the roster');
     await checkBotMenuKeys();
     await press('Tab');
-    await until("document.activeElement.getAttribute('aria-label') === 'Options for Orion'", 'Orion options follow the bot');
+    await until("document.activeElement.getAttribute('aria-label') === 'Options for Gizmo'", 'Gizmo options follow the bot');
     await press(' ', 32);
     await until("document.activeElement.matches('#bots-list [role=menuitem]')", 'Space opens bot options from the visible button');
     await press('Escape', 27);
@@ -450,9 +450,9 @@ const idle = "document.getElementById('stop')?.hidden === true && !document.getE
 async function selectWork(id) {
   await openBotMenu('main');
   const drafts = `document.querySelectorAll('${botMenu('main')} [role=menuitem] small')`;
-  await until(`${drafts}.length === 1`, 'Orion offers the other unfinished conversation');
+  await until(`${drafts}.length === 1`, 'Gizmo offers the other unfinished conversation');
   await js(`${drafts}[0].closest('[role=menuitem]').click()`);
-  await until(`!!document.querySelector('[data-chat-id="${id}"].selected') && !!document.getElementById('input')`, 'the selection opens in Orion');
+  await until(`!!document.querySelector('[data-chat-id="${id}"].selected') && !!document.getElementById('input')`, 'the selection opens in Gizmo');
 }
 
 async function checkDictation() {
@@ -572,7 +572,7 @@ async function checkAttachments() {
   await js("window.a11yDemo.releaseOpen()");
   await settle();
   if (!await js(`document.querySelector('.bot-item.selected')?.dataset.botId === '${original}' && ${chips} === 1`)) {
-    failures.push('the late reply to opening a specialist stole focus from Orion');
+    failures.push('the late reply to opening a specialist stole focus from Gizmo');
   }
   // A preference belongs with the specialist's draft. Nothing is sent.
   await select(other);
@@ -580,7 +580,7 @@ async function checkAttachments() {
   await js("[...document.querySelectorAll('#welcome .starter')].find(b => b.textContent.includes('Set a preference')).click()");
   await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${other}' &&
     document.querySelector('#input')?.value.startsWith('Unfinished note\\n\\nFrom now on,') && ${chips} === 0`, 'a preference preserves its bot’s draft');
-  // A failed schedule read must not relabel a specialist as Orion.
+  // A failed schedule read must not relabel a specialist as Gizmo.
   const recipient = await js(`(() => {
     const saved = orion.bots.view;
     orion.bots.view = async () => {
@@ -1019,7 +1019,7 @@ async function checkLibraryTabs(id) {
     await until(`document.querySelector('${panel}')?.offsetWidth && ${owners}.${method} === ${owner} && ${owners}.learning === ${owner}`,
       `${label} and suggestions belong to the selected bot`);
     assert.equal(await js("document.querySelectorAll('.place main').length"), 1);
-    await check(`${main ? 'Orion' : 'specialist'} settings · ${label}`, { from: 'place-back', required: [panel + ' .page-header .primary-button'] });
+    await check(`${main ? 'Gizmo' : 'specialist'} settings · ${label}`, { from: 'place-back', required: [panel + ' .page-header .primary-button'] });
   }
   if (main) return;
   await click('.bots-page section[aria-label="Memory"] .page-header .primary-button');
@@ -1058,14 +1058,14 @@ async function checkBotLibraries(id, name) {
         // Changing the menu owner on the same page must drop this unsaved draft.
         await botAction('main', 'Memory');
         await until(`${owners}.memories === null && ${owners}.learning === null
-          && !document.querySelector('form[aria-label="Add a memory"]')`, 'Orion’s memory opens without the specialist’s draft');
-        await check('Orion memory', { from: 'place-back' });
+          && !document.querySelector('form[aria-label="Add a memory"]')`, 'Gizmo’s memory opens without the specialist’s draft');
+        await check('Gizmo memory', { from: 'place-back' });
       }
     }
     await js(`delete ${owners}.learning`);
     await botAction('main', 'Skills');
-    await until(`${owners}.skills === null && ${owners}.learning === null`, 'Orion’s skills load separately');
-    await check('Orion skills', { from: 'place-back' });
+    await until(`${owners}.skills === null && ${owners}.learning === null`, 'Gizmo’s skills load separately');
+    await check('Gizmo skills', { from: 'place-back' });
   } finally { await js(`${owners}.restore()`); }
 }
 
@@ -1135,7 +1135,7 @@ async function checkBotProfiles() {
   }
   await checkBotLibraries(id, name);
   await click('#place-back');
-  // Leave a creation pending, then save Orion’s own look first. Both
+  // Leave a creation pending, then save Gizmo’s own look first. Both
   // choices must survive, even when the two completions arrive out of order.
   await click('#new-bot');
   const saves = 'window.a11yDemo.calls';
@@ -1148,8 +1148,8 @@ async function checkBotProfiles() {
     await until(`${saves}.length === 1`, 'pending bot creation');
     await click('#place-back');
     await botAction('main', 'Bot settings');
-    await until("!!document.querySelector('.avatar-editor')", 'Orion’s profile');
-    await check('Orion appearance', { from: 'place-back', required: ['.avatar-expressions button', '.avatar-editor .primary-button'] });
+    await until("!!document.querySelector('.avatar-editor')", 'Gizmo’s profile');
+    await check('Gizmo appearance', { from: 'place-back', required: ['.avatar-expressions button', '.avatar-editor .primary-button'] });
     await click('.avatar-editor [aria-label=Lime]');
     await click('.avatar-editor .primary-button');
     await until(`${looks}?.main?.color > 0`, 'the main appearance is saved');
@@ -1161,9 +1161,9 @@ async function checkBotProfiles() {
       'both appearances are saved in transferable preferences');
   } finally { await js(`${saves}.restore()`); }
   await botAction('main', 'Scheduled tasks');
-  await until("!!document.getElementById('new-task')", 'Orion’s scheduled tasks');
-  await check('Orion tasks', { from: 'place-back', required: ['#new-task'] });
-  await checkTaskEditor('main', 'Orion');
+  await until("!!document.getElementById('new-task')", 'Gizmo’s scheduled tasks');
+  await check('Gizmo tasks', { from: 'place-back', required: ['#new-task'] });
+  await checkTaskEditor('main', 'Gizmo');
   await js("document.querySelector('.task-shortcuts button').focus()");
   await press(' ', 32);
   await until("!!document.querySelector('.watch-fields select')", 'Outlook conversation picker');
@@ -1311,9 +1311,9 @@ async function checkTransfer() {
   const keys = "document.getElementById('export-keys')";
   const result = "document.querySelector('#settings-transfer .transfer-result')";
   const sample = {
-    folder: 'Copies/Orion setup for another computer', dataFolder: 'Local data', keysIncluded: false,
+    folder: 'Copies/Gizmo setup for another computer', dataFolder: 'Local data', keysIncluded: false,
     categories: [{ label: 'Bots', files: 2 }, { label: 'Desktop preferences', files: 1, conflict: true }],
-    notMoved: ['Account sign-ins'], command: 'orion import "Copies/Orion setup for another computer"',
+    notMoved: ['Account sign-ins'], command: 'gizmo import "Copies/Gizmo setup for another computer"',
   };
   if (await js(`${keys}.checked`)) failures.push('transfer: API keys are enabled by default');
   for (const [kind, selector] of [['export', '.folder-list button:first-child'], ['preview', '.folder-list button:last-child'], ['import', '.transfer-result .primary-button']]) {
@@ -1439,9 +1439,9 @@ async function run() {
   await checkDictation();
   await checkAttachments();
 
-  // Finish this work before asking Orion for something else.
+  // Finish this work before asking Gizmo for something else.
   await js("document.getElementById('settle-chat').click()");
-  await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Orion is ready again');
+  await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Gizmo is ready again');
   await until("!!document.getElementById('done-undo')", 'Undo appears');
   await check('finished work', { from: 'settings', required: ['#done-undo', '.done-toast [aria-label=Dismiss]'] });
   await js("document.querySelector('.done-toast [aria-label=Dismiss]').click()");

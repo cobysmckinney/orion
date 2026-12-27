@@ -1,5 +1,5 @@
 // A local checkout only. No user data, shared caches, adjacent worktrees or
-// installed Orion versions are scanned. Nothing runs on npm install.
+// installed Gizmo versions are scanned. Nothing runs on npm install.
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,7 +45,7 @@ function readManifest(path) {
 // actually installed for this checkout's lockfile. Keep local replacements.
 function unusedPackages(root, modules) {
   const lock = readManifest(join(root, "package-lock.json"));
-  if (lock?.name !== "orion" || !lock.packages || !modules) return [];
+  if (!["gizmo", "orion"].includes(lock?.name) || !lock.packages || !modules) return [];
   const candidates = [];
   for (const name of unusedModuleNames(modules)) {
     const record = lock.packages["node_modules/" + name];
@@ -66,7 +66,7 @@ export function workspaceDisk(root, args = []) {
   }
   root = realpathSync.native(root);
   const git = stat(join(root, ".git"));
-  if (!git?.isFile() && !git?.isDirectory()) throw new Error("Run this command from an Orion source checkout.");
+  if (!git?.isFile() && !git?.isDirectory()) throw new Error("Run this command from a Gizmo source checkout.");
   const folders = [];
   for (const name of OUTPUTS) {
     const folder = localFolder(root, name);

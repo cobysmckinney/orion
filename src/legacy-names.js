@@ -1,8 +1,8 @@
 // Names that saved data, pins, scripts or installed releases depend on.
-// EDITH preceded Wingman, which preceded Orion. The UI and new requests
-// use Orion. test/legacy-names.test.js bounds the remaining uses.
+// EDITH preceded Wingman, which preceded Orion and then Gizmo. The UI and
+// new requests use Gizmo. test/legacy-names.test.js bounds legacy names.
 //
-// KEPT never changes. DUAL_READ and BEFORE_ORION let Orion read old data.
+// KEPT never changes. The other lists let Gizmo read older data.
 // WRITTEN_FOR_64 also stays on disk until 6.4 is no longer a rollback
 // target (#826). Keep this module pure for the renderer.
 
@@ -24,7 +24,7 @@ export const KEPT = /* @__PURE__ */ Object.freeze({
   installerMark: "// EDITH installer",
   // The Linux applications-menu entry: its id is what docks pin.
   linuxMenuEntry: "edith.desktop",
-  // The terminal command people and their scripts type, beside `orion`.
+  // The terminal command people and their scripts type, beside `gizmo`.
   terminalCommand: "edith",
   // The line that marks the command script as our own, so an installer
   // replaces it and never a script of the same name it did not write;
@@ -49,7 +49,7 @@ export const PRE_5_5_MARKERS = /* @__PURE__ */ Object.freeze(["MESSAGE PLACED BY
 
 // Pre-5.5 spellings also accepted when reading.
 export const DUAL_READ = Object.freeze({
-  // The bridge prefix a model writes requests with: `orion: NAME({JSON})`
+  // The bridge prefix a model writes requests with: `gizmo: NAME({JSON})`
   // is taught; `edith:` (and `tool:`) stay readable for saved conversations
   // and models that copy them (src/protocol.js).
   bridgePrefix: "edith",
@@ -59,10 +59,10 @@ export const DUAL_READ = Object.freeze({
   debugPackHeader: "EDITH DEBUG PACK",
   debugPackSchema: "edith-debug-v",
   debugPackDataField: "edith_dir",
-  // The UI role for Orion's replies (src/ui-roles.js).
+  // The UI role for Gizmo's replies (src/ui-roles.js).
   replyRole: "EDITH",
   // Window preferences in the desktop's localStorage: edith.* in the shared
-  // Electron profile before 27.1, copied once into Orion's own profile
+  // Electron profile before 27.1, copied once into Gizmo's own profile
   // (src/desktop/profile.js), read when no newer value is saved.
   storageKeyPrefix: "edith.",
   // Model-facing result keys a saved conversation may hold; nothing reads
@@ -111,6 +111,32 @@ export const PREVIOUS_INSTALL = /* @__PURE__ */ Object.freeze({
   launcherQuit: "wingman:quit",
 });
 
+// Preserve existing profiles, app data, launcher ownership and clients
+// across the display-name change. The private desktop IPC, browser and
+// artifact schemes, package paths, update infrastructure and release asset
+// names are technical identifiers. They are independent of the UI title.
+export const BEFORE_GIZMO = Object.freeze({
+  productName: "Orion",
+  schedulerEntry: "Orion scheduler",
+  // Saved bot computer roots must still resolve on older releases.
+  managedBotRoot: "Orion",
+  terminalCommand: "orion",
+  installer: "install-orion",
+  storageKeyPrefix: "orion.",
+  dataFolder: ".orion",
+  folderMarker: ".orion-data",
+  environmentPrefix: "ORION_",
+  replyRole: "ORION",
+  bridgePrefix: "orion",
+  launcherQuit: "orion:quit",
+  debugPackHeader: "ORION DEBUG PACK",
+  debugPackPrefix: "orion-debug-",
+  debugPackSchema: "orion-debug-v",
+  // These keys and markers distinguish saved reports from user-written
+  // messages. Older readers must continue to recognize them on rollback.
+  reportMarker: "MESSAGE PLACED BY ORION, SHOWN AS: ",
+});
+
 export const BEFORE_ORION = Object.freeze({
   storageKeyPrefix: "wingman.",
   replyRole: "WINGMAN",
@@ -121,7 +147,8 @@ export const BEFORE_ORION = Object.freeze({
 // choice, so the caller must only try this key when the newer one is absent.
 export function legacyStorageKey(key) {
   if (typeof key !== "string") return null;
-  if (key.startsWith("orion.")) return BEFORE_ORION.storageKeyPrefix + key.slice("orion.".length);
+  if (key.startsWith("gizmo.")) return BEFORE_GIZMO.storageKeyPrefix + key.slice("gizmo.".length);
+  if (key.startsWith(BEFORE_GIZMO.storageKeyPrefix)) return BEFORE_ORION.storageKeyPrefix + key.slice(BEFORE_GIZMO.storageKeyPrefix.length);
   if (key.startsWith(BEFORE_ORION.storageKeyPrefix)) return DUAL_READ.storageKeyPrefix + key.slice(BEFORE_ORION.storageKeyPrefix.length);
   return null;
 }

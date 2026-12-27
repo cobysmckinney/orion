@@ -6,7 +6,7 @@
 // Everything here works on a frame (the `turn` object built by turn-loop.js):
 // the conversation's own turn, or a subagent's run inside it. A frame brings
 // its history, toolset, signal, UI sink and policy, so a subagent's calls go
-// through exactly the same approval, evidence and recovery rules as Orion's.
+// through exactly the same approval, evidence and recovery rules as Gizmo's.
 import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
@@ -89,7 +89,7 @@ function headlessRiskDenial(risk) {
   return {
     error: `Not executed: this shell command was flagged as risky (${risk.findings.map((finding) => finding.label).join("; ")}) `
       + "and this unattended run has no one to approve it. Do not retry or work around it. Tell the user so they can run it "
-      + "in an interactive Orion session and choose Always allow there, which saves a rule for this exact command in this folder "
+      + "in an interactive Gizmo session and choose Always allow there, which saves a rule for this exact command in this folder "
       + `to ${APPROVALS_PATH}.`,
     denied: true, risk,
   };
@@ -138,7 +138,7 @@ function headlessAlwaysConfirmDenial(tool, elevated) {
   return {
     error: `Not executed: ${tool.name} needs the user's approval for every call${elevated ? " (it runs as Administrator)" : ""}, `
       + "and this unattended run has no one to approve it. Do not retry or work around it. Tell the user so they can run it "
-      + "directly with a bot in Orion.",
+      + "directly with a bot in Gizmo.",
     denied: true, not_executed: true,
   };
 }
@@ -160,7 +160,7 @@ function headlessApprovalDenial(tool, source) {
     : source === "rule" ? `an approval rule in ${APPROVALS_PATH} says to ask first` : "it asks before every call";
   return {
     error: `Not executed: ${tool.name} needs the user's approval (${why}), and this unattended run has no one to approve it. ` +
-      "Nobody was asked. Do not retry or work around it. Tell the user so they can run it directly with a bot in Orion.",
+      "Nobody was asked. Do not retry or work around it. Tell the user so they can run it directly with a bot in Gizmo.",
     denied: true, not_executed: true,
   };
 }
@@ -271,7 +271,7 @@ export function installToolDispatch(ctx) {
       // then takes the skills the model names.
       learningSource: ctx.learningSource() ?? "",
       // Where relative paths start: the chat's folder, else the directory
-      // Orion was started from. Custom tools read it instead of process.cwd().
+      // Gizmo was started from. Custom tools read it instead of process.cwd().
       workspace: workspaceDirectory(),
       // Live output of a long-running tool, for the user's view only: it
       // never reaches the result, history or diagnostics.
@@ -363,7 +363,7 @@ export function installToolDispatch(ctx) {
       const withdrawn = proposalRefusal();
       if (withdrawn) return withdrawn;
       if (reviewRequired && unavailable) {
-        return { error: "Orion could not prepare the required approval details. Nothing ran.", not_executed: true };
+        return { error: "Gizmo could not prepare the required approval details. Nothing ran.", not_executed: true };
       }
       const request = { ...base, ...plainWords(tool, base, detail, { turn, location }), ...(preflight?.details ? { details: preflight.details } : {}),
         ...(reviewRequired ? { reviewRequired: true } : {}),
@@ -404,10 +404,10 @@ export function installToolDispatch(ctx) {
         catch {
           const refusal = proposalRefusal();
           if (refusal) return refusal;
-          reason = "Orion couldn't check the approval rules.";
+          reason = "Gizmo couldn't check the approval rules.";
           return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
         }
-        reason = "Orion couldn't confirm that the action succeeded.";
+        reason = "Gizmo couldn't confirm that the action succeeded.";
         const result = await runAction();
         if (result?.not_executed || result?.denied) {
           reason = "The action didn't run.";
@@ -419,7 +419,7 @@ export function installToolDispatch(ctx) {
           saved = await addApprovalRuleAsync(offer.rule, APPROVALS_PATH, () =>
             active() && !current.pendingUpdate && current.steeringRevision === proposalRevision && approvalRulesUnchanged(approvalRules));
         } catch (error) {
-          reason = `Orion couldn't update the approval rules. ${error.message}`;
+          reason = `Gizmo couldn't update the approval rules. ${error.message}`;
         }
         if (saved && active()) {
           sink.activity(`Approval rule added to ${APPROVALS_PATH}: ${describeRule(saved)}`);
@@ -428,7 +428,7 @@ export function installToolDispatch(ctx) {
         }
         return result;
       } finally {
-        if (!saved && active()) ctx.ui.message("SYSTEM", `Orion didn't save your “Always allow” choice. ${reason}`);
+        if (!saved && active()) ctx.ui.message("SYSTEM", `Gizmo didn't save your “Always allow” choice. ${reason}`);
       }
     }
 
@@ -694,7 +694,7 @@ export function installToolDispatch(ctx) {
   function withRepeatNote(turn, tool, result) {
     if (isToolFailure(result) || !readOnly(turn, tool)) return result;
     if (turn.repeat?.key !== toolOperationKey(tool) || turn.repeat.sameResults < 2) return result;
-    return { ...result, orion_note: "This exact call already returned this same result earlier in this request, and nothing has changed. " +
+    return { ...result, gizmo_note: "This exact call already returned this same result earlier in this request, and nothing has changed. " +
       "Use the earlier result instead of repeating the call; a third identical call stops the request." };
   }
 

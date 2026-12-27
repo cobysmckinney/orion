@@ -4,7 +4,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { isAbsolute, relative } from 'node:path';
 import { isBotJob, ownerOf } from '../bot-tasks.js';
-import { ORION_BOT } from '../bot-mentions.js';
+import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { ATTACHMENTS_DIR } from '../constants.js';
 import { canonicalPath } from '../paths.js';
 import { fileRevision } from '../file-writes.js';
@@ -170,7 +170,7 @@ function chatCandidates(owner, jobs, live, filter) {
 function chatMatches({ saved, chat, at }, owner, jobs, filter, words) {
   const session = saved && savedSession(saved.id, owner, jobs);
   const source = chat?.messages.length ? chat : session;
-  const name = jobs.get(owner)?.name || ORION_BOT.name;
+  const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
   const label = plain(chat?.title || session?.title || sessionTitle(source.messages));
   const title = label && label !== '(no user message yet)' ? label.slice(0, 100) : 'Conversation with ' + name;
   const ref = { ...(session && { sessionId: session.id }), ...(chat && { chatId: chat.chatId }), conversationId: session?.conversationId || chat?.conversationId };
@@ -214,7 +214,7 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   }
   const run = await readRunAsync(job.id, stem);
   if (!run) throw new Error('Report unavailable.');
-  const reportId = [owner ?? ORION_BOT.id, job.id, stem].join('/');
+  const reportId = [owner ?? MAIN_BOT_IDENTITY.id, job.id, stem].join('/');
   const body = [run.report, ...run.errors].filter(Boolean).join('\n');
   const found = match({ ...row, reportId, status: run.outcome }, words, body);
   // Errors are shown above the report on every page, outside its text.
@@ -259,7 +259,7 @@ async function history(request) {
   if (request.kind === 'search') return search(request, jobs);
   const session = savedSession(sessionId, owner, jobs);
   if (request.kind === 'detail') {
-    const name = jobs.get(owner)?.name || ORION_BOT.name;
+    const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
     const entries = conversationEntries(session, name);
     const detail = reportPage(transcript(entries), page);
     if (!detail.truncated && entries.length <= MAX_RECORDS) detail.entries = entries;

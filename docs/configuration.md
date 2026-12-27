@@ -2,11 +2,11 @@
 
 <!-- help: administrators -->
 
-Use the desktop app’s **Settings** to change how Orion works. Your choices are saved in `~/.orion/config` on every platform. The file has one `KEY=value` per line. Lines starting with `#` are comments. You can also edit it directly. Orion checks request limits and other tuning settings before each request.
+Use the desktop app’s **Settings** to change how Gizmo works. Your choices are saved in `~/.orion/config` on every platform. The file has one `KEY=value` per line. Lines starting with `#` are comments. You can also edit it directly. Gizmo checks request limits and other tuning settings before each request.
 
-Orion works on its own, saves progress automatically and prevents idle sleep while the desktop app is working. Your display can still turn off or lock. Installed copies start at sign-in. Use **Settings → Behavior** to change the default limit of eight concurrent tasks or pause scheduled tasks. Expand **Advanced** if Behavior is hidden. For actions that require your review, see [Approvals](approvals.md).
+Gizmo works on its own, saves progress automatically and prevents idle sleep while the desktop app is working. Your display can still turn off or lock. Installed copies start at sign-in. Use **Settings → Behavior** to change the default limit of eight concurrent tasks or pause scheduled tasks. Expand **Advanced** if Behavior is hidden. For actions that require your review, see [Approvals](approvals.md).
 
-Every key is defined once in `src/settings-registry.js` (its type, default and range). `/config` lists the settings that are set and where each comes from (the file or the environment), `/config all` lists every one, `/config <KEY>` explains one and `/config <KEY> <value>` checks and saves it (`/config <KEY> default` removes it). Secrets are never shown there and are set in Settings; the model connection is set with `/model` and Settings, AI model. A key Orion does not know (a typo such as `MAX_TOOL_ROUND`) and a value it cannot use are listed in Settings in the desktop app (above every tab, with a dot on the Settings button) and reported once in a terminal chat, naming the likely intended key; the default is used instead.
+Every key is defined once in `src/settings-registry.js` (its type, default and range). `/config` lists the settings that are set and where each comes from (the file or the environment), `/config all` lists every one, `/config <KEY>` explains one and `/config <KEY> <value>` checks and saves it (`/config <KEY> default` removes it). Secrets are never shown there and are set in Settings; the model connection is set with `/model` and Settings, AI model. A key Gizmo does not know (a typo such as `MAX_TOOL_ROUND`) and a value it cannot use are listed in Settings in the desktop app (above every tab, with a dot on the Settings button) and reported once in a terminal chat, naming the likely intended key; the default is used instead.
 
 A key can also come from the environment (`API_URL`, `API_KEY`, `MODEL` and the others). A value from the environment is used for that process only: an `API_KEY` given that way is never saved. Saved providers are in `~/.orion/providers.json` (see [Providers and models](providers.md)).
 
@@ -15,12 +15,12 @@ A key can also come from the environment (`API_URL`, `API_KEY`, `MODEL` and the 
 API keys typed at a prompt or in Settings (`API_KEY`, `SEARCH_API_KEY` and each saved provider's key) are kept in the system's protected store:
 
 - Windows: `~/.orion/keys`, one file per key encrypted with DPAPI for your Windows account (only that account on that computer can read it), in a folder only you can open.
-- macOS: the login Keychain, as `Orion` items.
-- Linux: the desktop's keyring through the Secret Service (`secret-tool`, from libsecret), as `Orion` items.
+- macOS: the login Keychain, under the `Wingman` service name.
+- Linux: the desktop's keyring through the Secret Service (`secret-tool`, from libsecret), under the `Wingman` service name.
 
-Where there is no such store (Linux without `secret-tool`, for example), or it fails, keys stay in `~/.orion/config` and `providers.json` in plain text, as before. A key you type into one of those files by hand is moved into the store the next time Orion reads it. `~/.orion/keys/index.json` says which keys are stored, for which address, without the keys themselves. Keys are read only in Orion's own processes: never sent to the window, a tool result or a debug pack, and a saved key is still only sent to the address it was saved for.
+Where there is no such store (Linux without `secret-tool`, for example), or it fails, keys stay in `~/.orion/config` and `providers.json` in plain text, as before. A key you type into one of those files by hand is moved into the store the next time Gizmo reads it. `~/.orion/keys/index.json` says which keys are stored, for which address, without the keys themselves. Keys are read only in Gizmo's own processes: never sent to the window, a tool result or a debug pack, and a saved key is still only sent to the address it was saved for.
 
-For now a plain-text copy of each key also stays in `config` and `providers.json`, so that an older Orion (6.4), which an update can fall back to, still finds a working key. A later release removes those copies; an older Orion started after that asks for the key again. `orion export --with-keys` writes keys in plain text, labelled as such.
+For now a plain-text copy of each key also stays in `config` and `providers.json`, so that version 6.4 can still find a working key after a rollback. A later release removes those copies; an older version started after that asks for the key again. `gizmo export --with-keys` writes keys in plain text, labelled as such.
 
 ## Environment variables
 
@@ -28,21 +28,23 @@ These are read from the environment only:
 
 | Variable | What it does |
 | --- | --- |
-| `ORION_ELECTRON_PATH` | Use this Electron executable for the desktop app instead of the downloaded runtime (needed outside Windows). |
-| `ORION_CODEX_PATH`, `ORION_CLAUDE_PATH` | Where the Codex CLI or Claude Code is, when Orion cannot find it. A full path, not a shell command. Orion does not include Claude Code; see [Providers and models](providers.md). |
-| `ORION_NODE` | macOS, Linux and Git Bash: the node executable the shortcut scripts use, when node is not on PATH. (Windows runs on the desktop runtime's own Node.js; the desktop sets this for itself.) |
-| `ORION_LOG` | `0` turns the event log off; `1` turns it on in test runs. |
-| `ORION_UPDATE_URL` | Another update server (https:// or http://). |
-| `ORION_CLASSIC_CLI` | `1` keeps the plain line-by-line [terminal](terminal.md) instead of the full-screen one. |
-| `ORION_CHANNEL` | The channel (stable or beta) the website installer installs or updates. |
-| `ORION_INSTALL_DIR`, `ORION_BIN_DIR` | Where the website installer puts Orion, and the `orion` and `edith` commands (Windows: `%LOCALAPPDATA%\Microsoft\WindowsApps` by default). |
-| `ORION_PER_USER` | Windows: `1` has the website installer put Orion and its desktop runtime in your own folder (`%LOCALAPPDATA%\Programs\Orion`, `%LOCALAPPDATA%\edith-electron`) instead of under Program Files, so it needs no administrator. |
-| `ORION_SHORTCUT_DIRS` | Folders for the shortcuts `scripts/install-orion.sh` makes, separated by `;`. |
-| `ORION_HOME` | Another folder for Orion's data, instead of `~/.orion` (an absolute path). |
+| `GIZMO_ELECTRON_PATH` | Use this Electron executable for the desktop app instead of the downloaded runtime (needed outside Windows). |
+| `GIZMO_CODEX_PATH`, `GIZMO_CLAUDE_PATH` | Where the Codex CLI or Claude Code is, when Gizmo cannot find it. A full path, not a shell command. Gizmo does not include Claude Code; see [Providers and models](providers.md). |
+| `GIZMO_NODE` | macOS, Linux and Git Bash: the node executable the shortcut scripts use, when node is not on PATH. (Windows runs on the desktop runtime's own Node.js; the desktop sets this for itself.) |
+| `GIZMO_LOG` | `0` turns the event log off; `1` turns it on in test runs. |
+| `GIZMO_UPDATE_URL` | Another update server (https:// or http://). |
+| `GIZMO_CLASSIC_CLI` | `1` keeps the plain line-by-line [terminal](terminal.md) instead of the full-screen one. |
+| `GIZMO_CHANNEL` | The channel (stable or beta) the website installer installs or updates. |
+| `GIZMO_INSTALL_DIR`, `GIZMO_BIN_DIR` | Where the website installer puts the app and its terminal commands. On Windows the commands default to `%LOCALAPPDATA%\Microsoft\WindowsApps`. |
+| `GIZMO_PER_USER` | Windows: `1` has the website installer put Gizmo and its desktop runtime in your own folder (`%LOCALAPPDATA%\Programs\Orion`, `%LOCALAPPDATA%\edith-electron`) instead of under Program Files, so it needs no administrator. |
+| `GIZMO_SHORTCUT_DIRS` | Folders for the shortcuts `scripts/install-orion.sh` makes, separated by `;`. |
+| `GIZMO_HOME` | Another folder for Gizmo's data, instead of `~/.orion` (an absolute path). |
 | `NO_COLOR` | No colors in the terminal and the installers. |
 | `TERM=dumb` | No interactive rendering in the terminal. |
 
-Use the `ORION_` spelling for new settings. When more than one value is set, Orion looks for `ORION_`, then `WINGMAN_`, then `EDITH_`. Home overrides only accept absolute paths in `ORION_HOME` or `WINGMAN_HOME`. Version 6.4 always looks in `~/.edith` and cannot find a custom home after a rollback.
+Use `GIZMO_` for new settings. Gizmo checks each setting in this order and uses the first nonempty value from `GIZMO_`, `ORION_`, `WINGMAN_` or `EDITH_`.
+
+For the data folder, Gizmo accepts only absolute paths in `GIZMO_HOME`, `ORION_HOME` or `WINGMAN_HOME`, in that order. Version 6.4 always looks in `~/.edith` and cannot find a custom home after a rollback.
 
 <!-- BEGIN GENERATED from src/settings-registry.js by npm run docs:build; edit that file, not this part -->
 
@@ -116,9 +118,9 @@ Base URL of the OpenAI-compatible endpoint, without the /chat/completions suffix
 
 ### API_KEY
 
-Orion saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.
+Gizmo saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.
 
-A saved key is only sent to the address it was saved for. If API_URL changes, Orion asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.
+A saved key is only sent to the address it was saved for. If API_URL changes, Gizmo asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.
 
 *Default: none · Values: text · Overridden by the environment variable API_KEY · Changed in: Settings, AI model*
 
@@ -174,13 +176,13 @@ Sent only when set, and forwarded to Codex and Claude Code where they support it
 
 ### ADMIN_IDLE_MINUTES
 
-Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Orion closes it.
+Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Gizmo closes it.
 
 *Default: 15 · Values: a whole number of at least 1 (above 1440 counts as 1440)*
 
 ### SHELL_IDLE_MINUTES
 
-On Windows, how many minutes a persistent PowerShell session (run_shell) may sit unused before Orion ends it to free memory. 0 keeps it until the bot's session ends. The next command starts a new session and its result says the earlier state is gone.
+On Windows, how many minutes a persistent PowerShell session (run_shell) may sit unused before Gizmo ends it to free memory. 0 keeps it until the bot's session ends. The next command starts a new session and its result says the earlier state is gone.
 
 *Default: 20 · Values: a whole number of at least 0 (above 1440 counts as 1440)*
 
@@ -194,7 +196,7 @@ Tool rounds one request may take. Raise it for long tasks that need many steps i
 
 ### REQUEST_DEADLINE_MS
 
-Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval or a question) does not count. When it is used up Orion finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped.
+Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval or a question) does not count. When it is used up Gizmo finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped.
 
 *Default: 1800000 · Values: a whole number from 60000 to 86400000*
 
@@ -240,7 +242,7 @@ How long one model call may wait for the first part of its reply, in millisecond
 
 ### REQUEST_RETRIES
 
-Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Orion never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
+Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
 
 *Default: 3 · Values: a whole number from 0 to 8*
 
@@ -254,13 +256,13 @@ How many requests your bots can work on at once in the desktop app. Changes appl
 
 ### NOTIFY_CHATS
 
-1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Orion is in the background. The notification includes a title and status. It omits message text. Select it to return to the request.
+1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. The notification includes a title and status. It omits message text. Select it to return to the request.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
 
 ### ON_CLOSE
 
-What closing the window does while tasks are running. Choose ask (the question has "Don't ask again", which saves the answer here), background (they finish without a window) or stop (they stop and Orion quits). Restart to update always keeps them working.
+What closing the window does while tasks are running. Choose ask (the question has "Don't ask again", which saves the answer here), background (they finish without a window) or stop (they stop and Gizmo quits). Restart to update always keeps them working.
 
 *Default: ask · Values: one of ask, background, stop · Changed in: Settings, General*
 
@@ -268,7 +270,7 @@ What closing the window does while tasks are running. Choose ask (the question h
 
 ### SCHEDULER_ENABLED
 
-0 pauses all schedules in every Orion process. You can still message your bots.
+0 pauses all schedules in every Gizmo process. You can still message your bots.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, Behavior (Run scheduled tasks)*
 
@@ -320,7 +322,7 @@ Where web_search gets results: duckduckgo needs no key, brave and tavily need SE
 
 ### SEARCH_API_KEY
 
-The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Orion's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER).
+The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Gizmo's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER).
 
 *Default: none · Values: text · Changed in: Settings, Web search*
 

@@ -1,4 +1,4 @@
-// Orion's entry point and launcher: node src/main.js [mode] (the modes are in
+// Gizmo's entry point and launcher: node src/main.js [mode] (the modes are in
 // src/cli.js; --help lists them).
 //
 // In an installed copy, updates live side by side under versions/ (see
@@ -96,7 +96,7 @@ async function launch(argv) {
     // release before it runs (or this copy), and Settings, Updates can
     // install a working release.
     const target = fallbackTarget(root, commit);
-    console.error(`Orion: the installed update could not load (${error.message}); starting ${target?.commit ? `Orion ${target.version ?? target.commit}` : "the original copy"}.`);
+    console.error(`Gizmo: the installed update could not load (${error.message}); starting ${target?.commit ? `Gizmo ${target.version ?? target.commit}` : "the original copy"}.`);
     if (!target?.commit) return run(argv);
     try { release = await import(pathToFileURL(target.entry).href); }
     catch { return run(argv); }
@@ -109,7 +109,7 @@ async function launch(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   const started = launch(process.argv).catch(async (error) => {
-    console.error(`Orion: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
     // Electron's main process does not end by itself.
     if (process.type === "browser") (await import("electron")).app.exit(1);

@@ -24,7 +24,7 @@ test('Waiting now tracks live prompt and tab identities independently of saved r
   assert.deepEqual(waitingTabs, [tab]);
   const live = waitingNow(chats, bots, waitingTabs);
   assert.deepEqual(live.map(row => [row.bot, row.reason, row.since]), [
-    ['Research', 'Needs your answer', 10], ['Orion', 'Needs you in its browser', 15], ['Orion', 'Needs approval', 20],
+    ['Research', 'Needs your answer', 10], ['Gizmo', 'Needs you in its browser', 15], ['Gizmo', 'Needs approval', 20],
   ]);
   assert.equal(live[1].chatId, c);
   assert.equal(live[1].tab, 't1');
@@ -47,7 +47,7 @@ test('repeat takes the original user request only, leaving prior messages, answe
     instructions: 'Summarize my inbox', name: 'Summarize my inbox', needsContext: false, attached: false,
   });
   assert.equal(repeatDraft({ text: 'Do the same as before with this file.' }).needsContext, true);
-  for (const text of ['Report\n\n📎 expense.csv', 'Report\r\n\r\nATTACHED FILES (copies saved by Orion)\r\nPrivate spreadsheet']) {
+  for (const text of ['Report\n\n📎 expense.csv', 'Report\r\n\r\nATTACHED FILES (copies saved by Gizmo)\r\nPrivate spreadsheet']) {
     const draft = repeatDraft({ text });
     assert.deepEqual(draft, { instructions: 'Report', name: 'Report', needsContext: true, attached: true });
   }
@@ -59,7 +59,7 @@ test('a skill starts with editable instructions, without attached contents or li
   assert.match(draft, /files to use each time/);
   assert.match(draft, /\n> Make a report\n> @Jo check/);
   assert.doesNotMatch(draft, /csv|Hidden/);
-  assert.match(skillDraft({ text: '添付\nATTACHED FILES (copies saved by Orion)\nsecret' }), /^\/author-skill my-workflow /);
+  assert.match(skillDraft({ text: '添付\nATTACHED FILES (copies saved by Gizmo)\nsecret' }), /^\/author-skill my-workflow /);
 });
 
 test('a restored multi-step answer can repeat the right request without crossing host notices', () => {

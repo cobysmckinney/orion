@@ -21,7 +21,7 @@ export function installLifecycle(ctx) {
     ctx.releaseCheckpoint();
     ctx.closed = true;
     discardStagedAttachments(ctx.stagedAttachments);
-    ctx.operation?.controller.abort(new DOMException("Orion is closing.", "AbortError"));
+    ctx.operation?.controller.abort(new DOMException("Gizmo is closing.", "AbortError"));
     runtimeSessions.close();
     quitPromise = Promise.allSettled([disposeFeatureStates(ctx.featureStates)]).then(() => undefined);
     ui.close();
@@ -110,7 +110,7 @@ export function installLifecycle(ctx) {
     ui.activity(`Workspace\n${process.cwd()}`, "detail");
     ui.activity(`Configuration\n${CONFIG_PATH}`, "detail");
     try { pruneRecoverySessions(); } catch (err) { ui.activity(`Recovery cleanup failed: ${err.message}`, "warning"); }
-    ui.activity("Sessions: /save, /sessions, /resume. Orion saves progress automatically.", "detail");
+    ui.activity("Sessions: /save, /sessions, /resume. Gizmo saves progress automatically.", "detail");
     ui.activity(`Skills\n${botKnowledge().skills} (${ctx.userSkills.length} active)`, "detail");
     ui.activity(`Tools\n${TOOLS_DIR} (${ctx.userTools.filter(t => !t.error).length} active)`, "detail");
     ui.activity(`Tool rounds\n${ctx.maxToolRounds} max per request`, "detail");

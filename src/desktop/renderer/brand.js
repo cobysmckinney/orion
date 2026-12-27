@@ -1,3 +1,3 @@
 // Shared product name for the desktop and demo.
-import { ORION_BOT } from '../../bot-mentions.js';
-export const BRAND = ORION_BOT.name;
+import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
+export const BRAND = MAIN_BOT_IDENTITY.name;

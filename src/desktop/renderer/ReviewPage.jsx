@@ -138,7 +138,7 @@ export function ReviewPage({ review, handlers }) {
     {visible.length > 0 && <ul className="review-list">{visible.map(item =>
       <ReviewRow key={item.id} item={item} handlers={handlers} saving={saving} onMark={run} />)}</ul>}
     {filtered.length > limit && <Button small onClick={() => setLimit(limit + 25)}>Show more runs</Button>}
-    {visible.some(item => item.expired) && <p className="page-note">Orion keeps the latest {RUNS_KEPT_PER_JOB} reports per task.
+    {visible.some(item => item.expired) && <p className="page-note">Gizmo keeps the latest {RUNS_KEPT_PER_JOB} reports per task.
       After reports expire, the latest {EXPIRED_ISSUES_PER_JOB} issues stay listed individually. Earlier issues are grouped by task.</p>}
   </main>;
 }
@@ -168,7 +168,7 @@ export function ChangesPage({ chatId, refresh }) {
         <h2>File changes in this chat</h2>
         {files.length > 0 && <Button small disabled={saving} onClick={() => setConfirm({ scope })}>Clear file history</Button>}
       </div>
-      <p className="subtext">Orion keeps plain local restore copies for eligible edits and records moves for up to seven days. These stay separate from chat saves and exports. Undo checks that the file is unchanged.</p>
+      <p className="subtext">Gizmo keeps plain local restore copies for eligible edits and records moves for up to seven days. These stay separate from chat saves and exports. Undo checks that the file is unchanged.</p>
       {!files.length && <Empty title="No restorable changes">New files, folders and files larger than 4 MiB are excluded.</Empty>}
       <ul className="review-list">{files.map(file => <li className="review-row" key={file.id}>
         <div className="review-meta"><strong>{file.kind === 'edit' ? 'Edited' : 'Moved'}</strong><span className="caption">{when(file.savedAt)}</span>

@@ -3,12 +3,12 @@ import { removeTreeSync } from "../core/remove-tree.js";
 import { join } from "node:path";
 import { isPlainDirectory } from "./versions.js";
 
-// Packages npm installs that Orion never runs, removed from node_modules
+// Packages npm installs that Gizmo never runs, removed from node_modules
 // after npm ci. The Claude Agent SDK's optional dependencies are Claude Code
-// itself, about 400 MB for each platform: Orion starts the user's own
+// itself, about 400 MB for each platform: Gizmo starts the user's own
 // Claude Code instead (#811, src/model-runtimes/claude-code.js).
 // @napi-rs/canvas is an optional dependency of pdfjs-dist for drawing pages:
-// Orion reads a PDF's text and never draws one (src/pdf-worker.js), and the
+// Gizmo reads a PDF's text and never draws one (src/pdf-worker.js), and the
 // package is 38 MB of native code on Windows.
 export const UNUSED_PACKAGES = Object.freeze([{ scope: "@anthropic-ai", prefix: "claude-agent-sdk-" }, { scope: "@napi-rs", prefix: "canvas" }]);
 

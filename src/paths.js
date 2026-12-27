@@ -78,7 +78,7 @@ function ancestors(path) {
 }
 
 // Identity of each anchor folder → its local path. Rebuilt when the folders
-// Orion protects change (a chat choosing another folder).
+// Gizmo protects change (a chat choosing another folder).
 let anchorCache = { key: "", map: new Map() };
 function localAnchors() {
   const roots = [CONFIG_DIR, homedir(), workspaceDirectory(), process.cwd()];
@@ -122,7 +122,7 @@ function localPathOfShare(path) {
   return local ?? path;
 }
 
-// Canonical forms of fixed locations (Orion's own directories, the home
+// Canonical forms of fixed locations (Gizmo's own directories, the home
 // directory, the workspace) computed once per input string. Only the path
 // being checked is resolved on every call.
 const rootCanonicals = new Map();
@@ -152,7 +152,7 @@ export function sameFile(pathA, pathB) {
   return a !== null && a === fileIdentity(statOrNull(pathB));
 }
 
-// Every folder that is, or on a later start could be, Orion's data folder
+// Every folder that is, or on a later start could be, Gizmo's data folder
 // (src/data-dir.js): the one in use and the others by name. Writing
 // ~/.orion's marker, config or tools/ while this copy runs on ~/.edith
 // changes what the next start reads, and an older data folder left behind
@@ -245,7 +245,7 @@ function copyOwners(path) {
 // A private file's final path, and the entry's own path with its folder
 // resolved: when the file is a link, its copies may be beside either (the
 // config store writes beside the file it points to, src/config.js). The
-// file itself is resolved on every check: a link made after Orion started
+// file itself is resolved on every check: a link made after Gizmo started
 // still leads to its target.
 function privateFileForms(file) {
   const name = basename(file);
@@ -328,7 +328,7 @@ export function isPrivateConfigFile(path) {
 // --- Guidance files -----------------------------------------------------------
 //
 // Older releases and other tools can still follow these files as instructions.
-// Keep them protected from edits, even though Orion no longer loads them.
+// Keep them protected from edits, even though Gizmo no longer loads them.
 
 // AGENTS.md of a folder and of every folder above it, outermost first.
 export function agentsPathChain(startDirectory = workspaceDirectory()) {
@@ -340,7 +340,7 @@ export function workspaceAgentsPath() {
   return join(workspaceDirectory(), AGENTS_FILENAME);
 }
 
-// Guidance of this chat's folder, and of the directory Orion was started from,
+// Guidance of this chat's folder, and of the directory Gizmo was started from,
 // the default workspace for other chats.
 function guidanceFiles() {
   const folders = new Set([workspaceDirectory(), process.cwd()]);
@@ -390,7 +390,7 @@ export function currentCanonicalPath(saved) {
   } catch { return saved; }
 }
 
-// Whether a folder is, or holds, Orion's own directory or another data
+// Whether a folder is, or holds, Gizmo's own directory or another data
 // folder that exists: a copy of it would take the private files along to a
 // place where they are no longer private.
 export function holdsConfigDirectory(path) {
@@ -402,7 +402,7 @@ export function holdsConfigDirectory(path) {
 // not the entry itself. A link inside a protected folder (a skill linked
 // from a dotfiles repository, or the whole skills folder linked) is that
 // folder's own entry wherever it points: deleting, moving or editing it
-// changes what Orion reads, so these forms are protected like the target.
+// changes what Gizmo reads, so these forms are protected like the target.
 function entryForms(absolute) {
   const fold = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
   const parent = dirname(absolute);
@@ -432,7 +432,7 @@ export function describeDestructivePath(path) {
   if (protection) return protection;
   const target = canonicalPath(resolveAbsPath(path));
   if (protectedRoots().some((root) => containsPath(target, canonicalRoot(root)))) {
-    return "Refusing to remove or move a directory containing Orion user-managed files.";
+    return "Refusing to remove or move a directory containing Gizmo user-managed files.";
   }
   return describeDeletionHazard(path);
 }
@@ -458,11 +458,11 @@ export function isOtherConversationResultPath(path) {
 export function describeProtection(path) {
   if (isPrivateConfigFile(path)) {
     return isOtherConversationResultPath(path) ? "Saved tool results are readable only from their own chat: this is another chat's, or the folder of every chat's."
-      : "Orion private configuration is not exposed to the model.";
+      : "Gizmo private configuration is not exposed to the model.";
   }
-  if (namesDataStream(path)) return "A \":\" after the drive names an alternate data stream of another file on Windows, not a file of its own. Orion's file tools do not write, move or delete streams.";
-  if (isSettingsFile(path)) return "Orion settings and AGENTS.md are user-managed.";
-  if (isProtectedPath(path)) return "Orion's own configuration, skills, tools, and session files are user-managed.";
+  if (namesDataStream(path)) return "A \":\" after the drive names an alternate data stream of another file on Windows, not a file of its own. Gizmo's file tools do not write, move or delete streams.";
+  if (isSettingsFile(path)) return "Gizmo settings and AGENTS.md are user-managed.";
+  if (isProtectedPath(path)) return "Gizmo's own configuration, skills, tools, and session files are user-managed.";
   return "";
 }
 
@@ -470,7 +470,7 @@ export function describeProtection(path) {
 // or a filesystem root: a mistaken recursive delete there would be unrecoverable.
 export function describeDeletionHazard(path) {
   const target = canonicalPath(resolveAbsPath(path));
-  // The chat's chosen folder and the directory Orion was started from.
+  // The chat's chosen folder and the directory Gizmo was started from.
   const forbidden = [[workspaceDirectory(), "current workspace"], [process.cwd(), "current workspace"], [homedir(), "home directory"]];
   for (const [candidate, label] of forbidden) {
     const canonical = canonicalRoot(candidate);

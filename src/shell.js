@@ -29,7 +29,7 @@ const BASH_EXECUTABLE = "bash";
 export { withoutPowerShell7ModulePaths };
 
 // The PSModulePath this process passes on to its PowerShell children: without
-// PowerShell 7's module folders when Orion runs Windows PowerShell 5.1, and
+// PowerShell 7's module folders when Gizmo runs Windows PowerShell 5.1, and
 // unchanged for PowerShell 7, which puts its own folders first.
 export function childModulePath(modulePath, host = POWERSHELL_HOST, platform = process.platform) {
   return platform === "win32" && host?.edition === "desktop" ? withoutPowerShell7ModulePaths(modulePath) : modulePath;
@@ -159,7 +159,7 @@ export const POWERSHELL_PREAMBLE = [
   "try { if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' } } catch { }",
 ];
 
-// Makes PowerShell and the native programs it starts write UTF-8, as Orion reads it.
+// Makes PowerShell and the native programs it starts write UTF-8, as Gizmo reads it.
 export const POWERSHELL_UTF8_OUTPUT = "try { $OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }";
 
 // Escalate cmdlet errors without treating native stderr as failure. Preserve
@@ -296,7 +296,7 @@ export function createShellCapture({ kind = "run_shell", spool = createOutputSpo
 // the command text itself.
 export function fullOutputHeader(result) {
   return [
-    `Orion run_shell full output, saved ${new Date().toISOString()}`,
+    `Gizmo run_shell full output, saved ${new Date().toISOString()}`,
     `shell: ${result.shell ?? ""}`,
     `cwd: ${result.cwd ?? ""}`,
     `exit_code: ${result.exit_code ?? "none"}`,

@@ -31,7 +31,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [], ...dependencies,
     executeLlmCall: async (messages, _stream, signal, options) => {
       const text = JSON.stringify(messages);
-      const bot = /ORION BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
+      const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
       const request = { bot, messages, text, signal, tools: options.tools?.map(tool => tool.function.name),
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
@@ -133,14 +133,14 @@ for (const mode of ["native", "bridge"]) {
   });
 }
 
-test("a bot can ask Orion while its private history, files and queued browser hand-back stay with it", async t => {
+test("a bot can ask Gizmo while its private history, files and queued browser hand-back stay with it", async t => {
   const writer = make("Writing");
   const { agent, requests } = await setup(t, request => answer(request.bot ? "Check the deadline." : "Got it."));
   agent.featureAction("bindBotChat", writer.id);
-  const text = "Get @Orion to review this";
+  const text = "Get @Gizmo to review this";
   await agent.submit("Private hand-back for Writing mentioning @Secret.\n" + text,
     { board: invitedBots(text, writer.id, ["main"]), plainText: true });
-  assert.deepEqual(requests.map(request => request.bot), ["Orion", null]);
+  assert.deepEqual(requests.map(request => request.bot), ["Gizmo", null]);
   assert.doesNotMatch(requests[0].text, /Private hand-back|@Secret/);
   assert.match(requests[1].text, /Private hand-back/);
   assert.equal(requests[1].cwd, process.cwd());

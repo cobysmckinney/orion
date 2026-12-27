@@ -15,7 +15,7 @@ import { runPowerShellScript } from "./powershell-run.js";
 import { refuseLiveRemoteUnderTests } from "./test-remote-guard.js";
 import { psQuote, psEmbeddedText } from "./powershell-quote.js";
 
-// ConvertFrom-EdithJson: reads JSON that Orion wrote, keeping every string
+// ConvertFrom-EdithJson: reads JSON that Gizmo wrote, keeping every string
 // a string on every PowerShell edition. ConvertFrom-Json in PowerShell 7
 // turns strings that look like ISO-8601 dates ("2024-05-01T10:00:00Z", a
 // registry value, a script parameter) into [datetime], which then prints as

@@ -13,7 +13,7 @@
 //   npm test -- --report results.json          also write what ran and failed (CI's nightly, #803)
 //   npm test -- --test-name-pattern=PDF        other options go to node --test
 //
-// On Windows, CI runs it on the desktop runtime's Node, as Orion runs
+// On Windows, CI runs it on the desktop runtime's Node, as Gizmo runs
 // (.github/workflows/ci.yml). Each lane runs on the same executable
 // (process.execPath), so it starts no other runtime.
 //
@@ -86,7 +86,7 @@ export function parseArguments(args) {
 // given choose their own, then the lane's options, the others and its files.
 export function laneArguments(lane, extra, reportFile) {
   const own = (option) => extra.some((arg) => arg === option || arg.startsWith(`${option}=`));
-  // Every test process is kept away from this computer's own Orion and
+  // Every test process is kept away from this computer's own Gizmo and
   // from asking for an administrator (test/helpers/machine-guard.js).
   return ["--test", `--import=${MACHINE_GUARD}`,
     ...(own("--test-timeout") ? [] : [`--test-timeout=${TEST_TIMEOUT_MS}`]),

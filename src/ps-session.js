@@ -64,7 +64,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $edithUtf8 = New-Object System.Text.UTF8Encoding $false
 try { [Console]::OutputEncoding = $edithUtf8 } catch { }
-# PowerShell 7.2+: plain text, no ANSI colour codes, in what Orion reads
+# PowerShell 7.2+: plain text, no ANSI colour codes, in what Gizmo reads
 # ($PSStyle is one per process, so this covers the session runspace too).
 try { if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' } } catch { }
 $edithStdout = [Console]::OpenStandardOutput()
@@ -85,7 +85,7 @@ try {
 } catch { }
 
 # Renders error records like the console host (message, position, category,
-# error id), but never shows Orion's wrapper script: a position inside the
+# error id), but never shows Gizmo's wrapper script: a position inside the
 # wrapper (Write-Error at the command's top level, a parse error) is left out,
 # and a command name prefix is shown only for real commands and functions.
 # Installed as the first ErrorRecord view of the session runspace, so errors
@@ -131,7 +131,7 @@ function Write-EdithBytes($Stream, [string]$Text) {
 
 # The end markers go out as UTF-8 bytes on the process's own stdout and
 # stderr, not through [Console]::Out: a command can change
-# [Console]::OutputEncoding, and a marker written as UTF-16 is one Orion never
+# [Console]::OutputEncoding, and a marker written as UTF-16 is one Gizmo never
 # finds (the call then waits for its timeout and the session is ended).
 function Send-EdithReply([string]$Id, $Payload) {
   $json = ConvertTo-Json -InputObject $Payload -Compress -Depth 5
@@ -305,10 +305,10 @@ while ($true) {
     if ($request.op -eq 'run') { $reply = Invoke-EdithRun $request }
     elseif ($request.op -eq 'status') { $reply = Get-EdithStatus }
     else { $reply = @{ error = 'Unknown session operation.' } }
-  } catch { $reply = @{ error = 'Orion session host error: ' + $_.Exception.Message } }
+  } catch { $reply = @{ error = 'Gizmo session host error: ' + $_.Exception.Message } }
   Send-EdithReply ([string]$request.id) $reply
 }
-# The pipe closed: Orion ended this session. Ending only this process (not
+# The pipe closed: Gizmo ended this session. Ending only this process (not
 # its tree) leaves programs that earlier commands started, as a one-off
 # PowerShell process would; a clean runspace shutdown here takes seconds.
 [System.Diagnostics.Process]::GetCurrentProcess().Kill()
@@ -465,7 +465,7 @@ export function listen(server, path) {
 
 export const PIPE_PREFIX = "\\\\.\\pipe\\";
 
-// Starts the host as a child of Orion with its stdout/stderr piped and its
+// Starts the host as a child of Gizmo with its stdout/stderr piped and its
 // settings in the environment. Host launchers (see PowerShellSession) resolve
 // with { pid, stdout, stderr, exited, kill(), handles?, onConnected?(socket),
 // verify?(info) }: `exited` settles when the host process is gone, `kill()`
@@ -495,9 +495,9 @@ export async function launchLocalHost({ config, cwd, spawn: spawnProcess = spawn
   };
 }
 
-// For the first result of a session that replaced one Orion did not end.
-const SESSION_REPLACED_NOTE = "The PowerShell session process had ended since the previous command (Orion did not end it), so this command ran in a new session started in the workspace: variables, functions, imported modules, PSSessions and the location from earlier commands are gone.";
-// Everything the session host starts shares its stdout and stderr, so Orion
+// For the first result of a session that replaced one Gizmo did not end.
+const SESSION_REPLACED_NOTE = "The PowerShell session process had ended since the previous command (Gizmo did not end it), so this command ran in a new session started in the workspace: variables, functions, imported modules, PSSessions and the location from earlier commands are gone.";
+// Everything the session host starts shares its stdout and stderr, so Gizmo
 // cannot tell a background program's lines from the running command's. Two
 // things it can see: the command that starts a program in the session's
 // console (Start-Process -NoNewWindow; aliases start and saps, and the
@@ -510,11 +510,11 @@ function backgroundOutputNote(chars) {
   return `A program that an earlier command left running in the background (for example with Start-Process -NoNewWindow) still writes to this session's output: ${chars.toLocaleString("en-US")} characters arrived between the previous command and this one and were not kept. Anything it wrote while this command ran is mixed into this command's stdout or stderr. To keep such output apart, start the program with -RedirectStandardOutput and -RedirectStandardError files.`;
 }
 
-// For the first result after Orion ended an idle session (SHELL_IDLE_MINUTES).
+// For the first result after Gizmo ended an idle session (SHELL_IDLE_MINUTES).
 function idleEndedNote(idleMs) {
   const minutes = Math.round(idleMs / 60_000);
   const idle = minutes ? `${minutes} minute${minutes === 1 ? "" : "s"}` : "less than a minute";
-  return `The PowerShell session had not been used for ${idle}, so Orion ended it to free memory, and this command ran in a new session started in the workspace: variables, functions, imported modules, PSSessions and the location from earlier commands are gone.`;
+  return `The PowerShell session had not been used for ${idle}, so Gizmo ended it to free memory, and this command ran in a new session started in the workspace: variables, functions, imported modules, PSSessions and the location from earlier commands are gone.`;
 }
 
 // Session host processes running now, of every kind (chat, elevated,
@@ -522,7 +522,7 @@ function idleEndedNote(idleMs) {
 const liveHosts = new Set();
 export function livePowerShellHosts() { return liveHosts.size; }
 
-// Minutes a chat's session may sit unused before Orion ends it; 0 never.
+// Minutes a chat's session may sit unused before Gizmo ends it; 0 never.
 function shellIdleTimeoutMs() {
   let minutes = DEFAULT_SHELL_IDLE_MINUTES;
   try { minutes = readSetting("SHELL_IDLE_MINUTES", readSavedConfig()); } catch { /* default */ }
@@ -563,10 +563,10 @@ export class PowerShellSession {
   // after a command that left no location report, or left the session in a
   // location that is not a folder (a registry key, for example).
   #cwdKnown = true;
-  // A session process ended without Orion ending it (killed from outside, a
+  // A session process ended without Gizmo ending it (killed from outside, a
   // crash) and no result has said so yet.
   #lostUnreported = false;
-  // Orion ended the session after idleTimeoutMs unused, and no result has said so yet.
+  // Gizmo ended the session after idleTimeoutMs unused, and no result has said so yet.
   #idleEndedUnreported = false;
   #idleTimer = null;
   #idleEndedAfterMs = 0;
@@ -618,7 +618,7 @@ export class PowerShellSession {
 
   // context: { signal, onOutput?, maxTimeoutMs? } where onOutput(text)
   // receives the command's output as it arrives (display only) and
-  // maxTimeoutMs raises the 300 s limit on args.timeout_ms for Orion's own
+  // maxTimeoutMs raises the 300 s limit on args.timeout_ms for Gizmo's own
   // long runs (internal callers only; tool arguments never set it).
   // Cancelling a call whose command has not been sent (it waits for another
   // command or for the session to start) settles it at once: its turn in the
@@ -741,8 +741,8 @@ export class PowerShellSession {
       // refuse it; the host is then ended like any failed start.
       if (launched.verify) await launched.verify(host.info);
       if (Number.isSafeInteger(launched.hostPid?.(host.info))) host.pid = launched.hostPid(host.info);
-      // Never keep Orion alive just for an idle session; the pipe closing
-      // when Orion exits makes the host exit too.
+      // Never keep Gizmo alive just for an idle session; the pipe closing
+      // when Gizmo exits makes the host exit too.
       for (const handle of [...(launched.handles ?? []), host.socket]) handle?.unref?.();
       this.#cwd = host.info.cwd || this.#options.cwd;
       this.#cwdKnown = true;
@@ -852,7 +852,7 @@ export class PowerShellSession {
       // This command runs in a session that replaced one which ended on its own.
       const replaced = this.#lostUnreported;
       this.#lostUnreported = false;
-      // ...or in one that replaced a session Orion ended for being idle.
+      // ...or in one that replaced a session Gizmo ended for being idle.
       const idleEnded = this.#idleEndedUnreported ? this.#idleEndedAfterMs : 0;
       this.#idleEndedUnreported = false;
       // Output that arrived since the previous command ended: a background
@@ -978,7 +978,7 @@ export class PowerShellSession {
     if (this.#disposed) return { ...base, running: false, note: "The session was closed." };
     if (!host?.alive) {
       const note = this.#lostUnreported
-        ? "The session process ended on its own (Orion did not end it), so its state was lost; the next run_shell call starts a new one in the workspace."
+        ? "The session process ended on its own (Gizmo did not end it), so its state was lost; the next run_shell call starts a new one in the workspace."
         : "No session process is running; the next run_shell call starts one in the workspace.";
       return { ...base, running: false, cwd: this.#options.cwd, note };
     }

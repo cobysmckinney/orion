@@ -7,7 +7,7 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Isolated home: debug packs and the event log are written below it.
 const { home } = fixtureHome("debug", { env: { ORION_LOG: "1" } });
-// The stack frame tests: Orion's own folder, and a folder outside it.
+// The stack frame tests: Gizmo's own folder, and a folder outside it.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { safeConfig, encodeDebugPack, decodeDebugPack, collectDebugPack, buildDebugPack, formatDebugPack, parseDebugPackFile,
   saveDebugPack, savedDebugPackText, listDebugPacks, safeStackFrames, setDebugStateProvider, runDebugCli } = await import("../src/debug.js");
@@ -55,7 +55,7 @@ test("debug packs round-trip and snapshots include source/runtime diagnostics", 
   const pack = await collectDebugPack();
   const decoded = decodeDebugPack(encodeDebugPack(pack));
   assert.deepEqual(decoded, JSON.parse(JSON.stringify(pack)));
-  assert.equal(decoded.schema, "orion-debug-v3");
+  assert.equal(decoded.schema, "gizmo-debug-v3");
   assert.ok(decoded.sources["src/agent.js"]);
   assert.equal(decoded.interface, "terminal");
   assert.ok(decoded.recent_log.length > 0);
@@ -63,7 +63,7 @@ test("debug packs round-trip and snapshots include source/runtime diagnostics", 
   assert.deepEqual(parseDebugPackFile(formatDebugPack(pack)), decoded);
 });
 
-test("stack frames keep Orion-relative locations and drop the error message and outside paths", () => {
+test("stack frames keep Gizmo-relative locations and drop the error message and outside paths", () => {
   const error = new Error("secret message");
   error.stack = "Error: secret message\n    at run (/home/someone/private/app.js:1:2)\n    at step (" + join(process.cwd(), "src", "agent.js") + ":10:4)";
   const frames = safeStackFrames(error);
@@ -124,8 +124,8 @@ test("a saved pack's text is read by its listed name, never by a path", () => {
   assert.throws(() => savedDebugPackText(name, "path"), /contents or its file/);
   // A file with a pack's name that holds no pack is refused, not shown.
   writeFileSync(join(home, ".edith", "debug", "edith-debug-2099-manual.txt"), "not a pack");
-  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "file"), /readable Orion debug pack/);
-  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "contents"), /readable Orion debug pack/);
+  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "file"), /readable Gizmo debug pack/);
+  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "contents"), /readable Gizmo debug pack/);
 });
 
 test("only diagnostic metadata from older logs enters a new pack", () => {
@@ -169,18 +169,18 @@ test("saved pack operations ignore links, mismatched files and incomplete blocks
   mkdirSync(directory, { recursive: true });
   const original = join(home, "other.txt");
   writeFileSync(original, formatDebugPack(pack));
-  const linked = "orion-debug-link-manual.txt";
+  const linked = "gizmo-debug-link-manual.txt";
   linkSync(original, join(directory, linked));
   assert.ok(!listDebugPacks().some(entry => entry.name === linked));
   assert.throws(() => savedDebugPackText(linked, "file"), /no longer saved/);
-  const incomplete = "orion-debug-incomplete-manual.txt";
-  writeFileSync(join(directory, incomplete), "-----BEGIN ORION DEBUG PACK-----\nprivate\n-----END ORION DEBUG PACK-----");
-  assert.throws(() => savedDebugPackText(incomplete, "file"), /readable Orion debug pack/);
-  const notes = join(directory, "orion-debug-notes.txt");
+  const incomplete = "gizmo-debug-incomplete-manual.txt";
+  writeFileSync(join(directory, incomplete), "-----BEGIN GIZMO DEBUG PACK-----\nprivate\n-----END GIZMO DEBUG PACK-----");
+  assert.throws(() => savedDebugPackText(incomplete, "file"), /readable Gizmo debug pack/);
+  const notes = join(directory, "gizmo-debug-notes.txt");
   writeFileSync(notes, "keep me");
   utimesSync(notes, 1, 1);
   for (let index = 0; index < 41; index++) {
-    writeFileSync(join(directory, `orion-debug-example-${index}-manual.txt`), formatDebugPack(pack));
+    writeFileSync(join(directory, `gizmo-debug-example-${index}-manual.txt`), formatDebugPack(pack));
   }
   saveDebugPack({ ...pack, created_at: "2030-01-15T12:34:56.000Z" });
   assert.equal(readFileSync(notes, "utf8"), "keep me");
@@ -188,13 +188,13 @@ test("saved pack operations ignore links, mismatched files and incomplete blocks
 
 test("the debug command checks even its latest file, event limits and pack size", async () => {
   mkdirSync(DEBUG_DIR, { recursive: true });
-  const invalid = join(DEBUG_DIR, "orion-debug-newest-manual.txt");
+  const invalid = join(DEBUG_DIR, "gizmo-debug-newest-manual.txt");
   writeFileSync(invalid, "private text");
   const later = new Date(Date.now() + 60_000);
   utimesSync(invalid, later, later);
   const written = [];
   const output = { write: text => written.push(text) };
-  await assert.rejects(runDebugCli(["--latest"], output), /readable Orion debug pack/);
+  await assert.rejects(runDebugCli(["--latest"], output), /readable Gizmo debug pack/);
   for (const args of [["--events"], ["--events", "401"]]) {
     await assert.rejects(runDebugCli(["--read", ...args], output), /needs a number/);
   }
@@ -224,7 +224,7 @@ test("debug packs keep only real stack frames and read config lines with spaces"
   assert.equal(safeConfig("API_KEY = abc\nAPI_URL = https://api.openai.com/v1\n").api_key_present, true);
 });
 
-test('file:// stack frames with percent-encoded spaces map to Orion-relative paths', () => {
+test('file:// stack frames with percent-encoded spaces map to Gizmo-relative paths', () => {
   const inside = pathToFileURL(join(root, 'src', 'dir with space', 'tool.js')).href;
   const outside = pathToFileURL(join(home, 'private dir', 'app.js')).href;
   assert.match(inside, /%20/);

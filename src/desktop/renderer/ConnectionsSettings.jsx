@@ -31,7 +31,7 @@ function SignInForm({ view, expired, options, onOptions, onSignIn }) {
       <SettingRow label="Organization (tenant)" setting="GRAPH_TENANT" description="Only for a guest account in another organization: its tenant ID or domain.">
         <input value={options.tenant} onChange={event => change('tenant', event.target.value)} maxLength={253} placeholder="contoso.onmicrosoft.com" aria-label="Organization (tenant)" autoComplete="off" />
       </SettingRow>
-      <Toggle label="Only permissions already approved" description="Asks only for permissions your organization has already approved, so no administrator approval is needed. Turn it off to ask for everything Orion can use."
+      <Toggle label="Only permissions already approved" description="Asks only for permissions your organization has already approved, so no administrator approval is needed. Turn it off to ask for everything Gizmo can use."
         checked={options.grantedOnly} onChange={value => change('grantedOnly', value)} />
     </details>
     <div className="connection-block">
@@ -59,7 +59,7 @@ function Waiting({ view, onCancel, onError }) {
 }
 
 // Signed in: who, where, and the two things to do about it. What the
-// sign-in lets Orion do is one click away.
+// sign-in lets Gizmo do is one click away.
 function Connected({ view, onRefresh, onSignOut }) {
   const { account } = view;
   const abilities = abilitiesNote(account);
@@ -80,7 +80,7 @@ function Connected({ view, onRefresh, onSignOut }) {
     <p className="settings-empty">{refreshNote(view)}</p>
     {view.refreshError && <p className="form-error" role="alert">The last check could not reach Microsoft: {view.refreshError}</p>}
     {abilities && <details className="connection-options">
-      <summary>What Orion can do with this sign-in</summary>
+      <summary>What Gizmo can do with this sign-in</summary>
       <p className="settings-empty">{abilities}</p>
     </details>}
   </div>;
@@ -150,7 +150,7 @@ function GitHubAccount({ account, onSwitch, onSignOut, disabled }) {
 }
 
 // Settings, Accounts, GitHub: the accounts of the user's own GitHub CLI.
-// Signing in happens on GitHub's page in the browser; Orion never sees a token.
+// Signing in happens on GitHub's page in the browser; Gizmo never sees a token.
 function useGitHubApp(onError) {
   const request = useLoader(() => api.connections.github.status());
   const { data: view, reload, setData } = request;

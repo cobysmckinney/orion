@@ -80,7 +80,7 @@ export function OutlookWatch({ owner, onSave, onCancel, context, scheduler }) {
             {scheduler?.enabled === false && <p className="page-warning">Scheduled tasks are off. <SettingsLink tab="behavior" anchor="scheduling" /></p>}
           </div>
         </>}
-        <p className="page-note">Orion checks headers until a reply or the deadline, without a model or mail changes. Checks need this computer awake. Orion reports gaps.</p>
+        <p className="page-note">Gizmo checks headers until a reply or the deadline, without a model or mail changes. Checks need this computer awake. Gizmo reports gaps.</p>
       </div>}
     </EditorForm>
   </EditorDialog>;

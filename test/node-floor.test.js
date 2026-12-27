@@ -41,7 +41,7 @@ test("the floor and the notice: Node.js 22 starts 27.1, and macOS and Linux belo
   assert.equal(MINIMUM_NODE_MAJOR, 22, "27.1 still starts on Node.js 22; the release after it raises the floor");
   assert.equal(NEXT_MINIMUM_NODE_MAJOR, 24);
   assert.deepEqual(["24.1.0", "v22.13.0", "22", "", undefined, "x"].map(nodeMajor), [24, 22, null, null, null, null]);
-  const notice = "The next Orion release needs Node.js 24. Install it from nodejs.org.";
+  const notice = "The next Gizmo release needs Node.js 24. Install it from nodejs.org.";
   for (const platform of ["linux", "darwin"]) {
     assert.equal(nextNodeNotice("22.13.0", { platform }), notice, platform);
     assert.equal(nextNodeNotice("23.11.1", { platform }), notice, platform);
@@ -51,7 +51,7 @@ test("the floor and the notice: Node.js 22 starts 27.1, and macOS and Linux belo
   assert.equal(nextNodeNotice("22.13.0", { platform: "win32" }), null, "Windows runs on the desktop runtime's Node.js");
 });
 
-test("the Node.js that starts Orion: the launcher's, never the desktop runtime's", () => {
+test("the Node.js that starts Gizmo: the launcher's, never the desktop runtime's", () => {
   const plain = { versions: { node: "22.14.0" } }, electron = { versions: { node: "24.21.0", electron: "44.4.5" } };
   assert.equal(launcherNodeVersion({ platform: "linux", env: {}, proc: plain }), "22.14.0");
   assert.equal(launcherNodeVersion({ platform: "linux", env: { ORION_LAUNCHER_NODE_VERSION: "22.13.0" }, proc: electron }), "22.13.0");
@@ -68,7 +68,7 @@ test("the Node.js that starts Orion: the launcher's, never the desktop runtime's
 
 test("a release that names a newer floor is held, with the reason; one that names none is not", () => {
   const next = { version: "27.2.0", minimumNode: 24 };
-  assert.match(releaseNodeHold(next, "22.13.0"), /^Orion 27\.2 needs Node\.js 24 or newer, and Orion runs on Node\.js 22\.13\.0 here, so the update waits\. Install the LTS release from https:\/\/nodejs\.org/);
+  assert.match(releaseNodeHold(next, "22.13.0"), /^Gizmo 27\.2 needs Node\.js 24 or newer, and Gizmo runs on Node\.js 22\.13\.0 here, so the update waits\. Install the LTS release from https:\/\/nodejs\.org/);
   assert.match(releaseNodeHold(next, "22.13.0", { installing: true }), /so it was not installed\. .*run the installer again\./);
   assert.equal(releaseNodeHold(next, "24.0.0"), null);
   assert.equal(releaseNodeHold(next, "25.1.0"), null);
@@ -83,7 +83,7 @@ test("the signed manifest's minimumNode is read by 27.1 and ignored by 6.4, so 6
   for (const bad of ["24", 0, 1.5, -1, 1000, null]) {
     assert.throws(() => checkedManifest(manifest({ minimumNode: bad }), "stable", 2), /missing fields or has invalid values/, String(bad));
   }
-  // Orion 6.4's parser takes a manifest that names a floor like any other.
+  // Gizmo 6.4's parser takes a manifest that names a floor like any other.
   const old = parseChannelManifest64(Buffer.from(JSON.stringify(manifest({ version: "27.1.0", minimumNode: 22 }))), "stable");
   assert.equal(old.version, "27.1.0");
   assert.equal(old.commit, "bbbbbbbbbbbb");
@@ -137,7 +137,7 @@ test("a copy on Node.js 22 finds the next release but does not stage it, and say
   const options = { baseUrl: server.base, publicKeys: [keys.publicKey] };
   const held = await checkChannel(root, "stable", { ...options, nodeVersion: "22.13.0" });
   assert.equal(held.available, false);
-  assert.match(held.held, /Orion 27\.2 needs Node\.js 24/);
+  assert.match(held.held, /Gizmo 27\.2 needs Node\.js 24/);
   assert.equal(held.latest.commit, "bbbbbbbbbbbb");
   const ok = await checkChannel(root, "stable", { ...options, nodeVersion: "24.1.0" });
   assert.deepEqual([ok.available, ok.held], [true, null]);
@@ -147,7 +147,7 @@ test("a copy on Node.js 22 finds the next release but does not stage it, and say
   // The installer and `src/main.js update`: refused before anything is downloaded.
   const before = server.asked.length;
   await assert.rejects(installRelease({ directory: root, installed: true, channel: "stable", base: server.base, publicKeys: [keys.publicKey],
-    prepareRuntime: null, pruneRuntimes: null, nodeVersion: "22.13.0" }), /Orion 27\.2 needs Node\.js 24 or newer[\s\S]*the update waits/);
+    prepareRuntime: null, pruneRuntimes: null, nodeVersion: "22.13.0" }), /Gizmo 27\.2 needs Node\.js 24 or newer[\s\S]*the update waits/);
   assert.ok(server.asked.slice(before).every((path) => path.startsWith("channels/") || path.startsWith("releases/")), server.asked.slice(before).join(", "));
   assert.equal(existsSync(versionPath(root, "bbbbbbbbbbbb")), false, "nothing was staged");
   const fresh = join(temporaryFolder("orion-node-floor-new-", t), "orion");
@@ -175,15 +175,15 @@ test("Settings, Updates shows the held release and why, downloads nothing, and c
   assert.deepEqual(staged, [], "nothing was downloaded");
   assert.equal(view.available, false);
   assert.match(view.held, /needs Node\.js 24/);
-  assert.equal(view.nodeNotice, "The next Orion release needs Node.js 24. Install it from nodejs.org.");
+  assert.equal(view.nodeNotice, "The next Gizmo release needs Node.js 24. Install it from nodejs.org.");
   const status = updateStatus(view);
-  assert.deepEqual([status.state, status.title], ["held", "Orion 27.2 is available"]);
+  assert.deepEqual([status.state, status.title], ["held", "Gizmo 27.2 is available"]);
   assert.equal(status.detail, view.held);
   assert.equal(status.notes.text, "Next release", "its notes show, as for any release on its way");
   // Up to date: the notice follows the status line.
   const current = updateStatus({ ...view, held: null, latest: { ...latest, version: "27.1.0" } });
   assert.equal(current.state, "current");
-  assert.match(current.detail, /newest stable release\. The next Orion release needs Node\.js 24\. Install it from nodejs\.org\.$/);
+  assert.match(current.detail, /newest stable release\. The next Gizmo release needs Node\.js 24\. Install it from nodejs\.org\.$/);
   // Windows never holds and never shows the notice.
   const windows = controller("win32", { ORION_LAUNCHER_NODE_VERSION: "22.13.0" });
   t.after(() => windows.dispose());

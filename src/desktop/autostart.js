@@ -14,16 +14,16 @@ import { backgroundWanted, enableBackground, runningDaemon } from "../scheduler-
 import { HIDDEN_FLAG, HIDDEN_RESTART_FLAG, startsHidden, hasTray, trayPlace } from "./tray-host.js";
 import { windowsSystemTool } from "../windows-system.js";
 
-export const ENTRY_NAME = "Orion scheduler";
+export const ENTRY_NAME = "Gizmo scheduler";
 export const LEGACY_ENTRY_NAME = "EDITH scheduler";
-export const EARLIER_ENTRIES = Object.freeze(["Wingman scheduler", LEGACY_ENTRY_NAME]);
+export const EARLIER_ENTRIES = Object.freeze(["Orion scheduler", "Wingman scheduler", LEGACY_ENTRY_NAME]);
 export const RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
 export const APPROVED_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
 export const MACHINE_RUN_KEY = String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Run`;
 export const MACHINE_APPROVED_KEY = String.raw`HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`;
 export const LAUNCH_AGENT_LABEL = "computer.ascii.edith.scheduler";
 export const LINUX_DESKTOP_FILE = "edith-scheduler.desktop";
-const NO_NODE = "Start Orion from its shortcut to use this; Orion then knows which program starts it.";
+const NO_NODE = "Start Gizmo from its shortcut so it can identify the program that launches it.";
 
 // The command the entry runs: [executable, ...arguments]. Where there is a
 // tray, the desktop starts hidden in it: on Windows in the runtime's own
@@ -40,8 +40,9 @@ export function signInCommand({ node, root, platform = process.platform }) {
 function commandRunsThisInstall(commandText, root, platform) {
   if (!commandText || !root) return false;
   if (platform === "win32") {
-    const parts = /^\s*(?:"[^"]+"|\S+)\s+(?:"([^"]+)"|(\S+))(?:\s|$)/.exec(commandText);
-    return Boolean(parts) && win32.normalize(parts[1] ?? parts[2]).toLowerCase() === win32.join(root, "src", "main.js").toLowerCase();
+    const parts = /^\s*(?:"([^"]+)"|([^\s"]+))\s+(?:"([^"]+)"|([^\s"]+))\s+(?:desktop\s+--hidden|scheduler(?:\s+--detach)?(?:\s+--sign-in)?)\s*$/i.exec(commandText);
+    return Boolean(parts) && /\\(?:node|electron)\.exe$/i.test(parts[1] ?? parts[2]) &&
+      win32.normalize(parts[3] ?? parts[4]).toLowerCase() === win32.join(root, "src", "main.js").toLowerCase();
   }
   const launcher = posix.join(root, "src", "main.js");
   if (platform === "darwin") return commandText.split("\n")[1] === xml(launcher);
@@ -78,7 +79,7 @@ function isStartupDisabled(approved) {
 
 function windowsEntry({ reg = runReg, name = ENTRY_NAME, root }) {
   // Only the installer writes HKLM. A desktop repair can change its own
-  // user's entries, including ones written before the rename to Orion.
+  // user's entries, including ones written before the rename to Gizmo.
   const names = name === ENTRY_NAME ? [name, ...EARLIER_ENTRIES] : [name];
   async function read(key, valueName) {
     const { ok, code, stdout } = await reg(["query", key, "/v", valueName]);
@@ -86,86 +87,72 @@ function windowsEntry({ reg = runReg, name = ENTRY_NAME, root }) {
     // or an unreadable answer must never look like a missing disable.
     if (!ok && code === 1) return null;
     const value = ok && registryValue(stdout, valueName);
-    if (!value) throw new Error("Orion could not read the Windows sign-in settings.");
+    if (!value) throw new Error("Gizmo could not read the Windows sign-in settings.");
     return value;
   }
-  async function userEntry(valueName) {
-    const value = await read(RUN_KEY, valueName);
-    if (!value) return null;
-    const approved = await read(APPROVED_KEY, valueName);
-    return { name: valueName, command: value.data, approved, switchedOffElsewhere: isStartupDisabled(approved) };
-  }
-  function belongsHere(found) {
-    return found && commandRunsThisInstall(found.command, root, "win32");
-  }
-  async function installedForEveryone(expected) {
-    const value = await read(MACHINE_RUN_KEY, name);
-    return Boolean(value && expected && value.data.toLowerCase() === expected.toLowerCase());
+  // A shared entry keeps its original name. Each account's Startup apps
+  // switch is keyed by that name, even when it has no personal Run value.
+  async function inspectName(valueName, expected) {
+    const [user, machine] = await Promise.all([
+      read(RUN_KEY, valueName), expected ? read(MACHINE_RUN_KEY, valueName) : null,
+    ]);
+    const command = commandRunsThisInstall(user?.data, root, "win32") ? user.data : null;
+    const shared = Boolean(machine && machine.data.toLowerCase() === expected.toLowerCase());
+    const [approved, machineApproved] = await Promise.all([
+      command || shared ? read(APPROVED_KEY, valueName) : null,
+      shared ? read(MACHINE_APPROVED_KEY, valueName) : null,
+    ]);
+    return { name: valueName, command, taken: Boolean(user && !command), shared, approved,
+      switchedOffElsewhere: isStartupDisabled(approved) || isStartupDisabled(machineApproved) };
   }
   // The first sidebar status and startup repair often run together. Share
   // just the outstanding scan. Drop it before repair can change a value.
   let inspecting = null;
-  async function scanForRepair(expected) {
-    const scan = { machine: installedForEveryone(expected), users: names.map(userEntry) };
-    inspecting = scan;
-    try { return await Promise.all([scan.machine, ...scan.users]); }
-    finally { if (inspecting === scan) inspecting = null; }
-  }
-  // A disabled legacy entry must stay disabled after a rename or when the
-  // machine install replaces it. Never overwrite an existing disable with an
-  // enabled value and never remove the approval that applies to both scopes.
-  async function keepDisabled(found) {
-    return !found.switchedOffElsewhere || found.name === name ||
-      (await reg(["add", APPROVED_KEY, "/v", name, "/t", "REG_BINARY", "/d", found.approved.data, "/f"])).ok;
+  function inspect(expected) {
+    inspecting ??= Promise.all(names.map(valueName => inspectName(valueName, expected))).finally(() => { inspecting = null; });
+    return inspecting;
   }
   async function removeUser(found, keepApproval = false) {
     if (!(await reg(["delete", RUN_KEY, "/v", found.name, "/f"])).ok) {
-      throw new Error("Windows did not let Orion remove its sign-in entry.");
+      throw new Error("Windows did not let Gizmo remove its sign-in entry.");
     }
     if (!keepApproval && found.approved) await reg(["delete", APPROVED_KEY, "/v", found.name, "/f"]);
   }
   return {
     async disabledAtSignIn(expected) {
-      if (isStartupDisabled(await read(APPROVED_KEY, name))) return true;
-      const [machine, ...previous] = await Promise.all([installedForEveryone(expected), ...names.slice(1).map(userEntry)]);
-      if (previous.some(found => found?.switchedOffElsewhere && belongsHere(found))) return true;
-      return machine && isStartupDisabled(await read(MACHINE_APPROVED_KEY, name));
+      const entry = await this.read(expected);
+      return entry?.switchedOffElsewhere ?? isStartupDisabled(await read(APPROVED_KEY, name));
     },
     async read(expected) {
-      const scan = inspecting;
-      if (await (scan?.machine ?? installedForEveryone(expected))) {
-        const approvals = await Promise.all([read(MACHINE_APPROVED_KEY, name), read(APPROVED_KEY, name)]);
-        return { command: expected, switchedOffElsewhere: approvals.some(isStartupDisabled) };
-      }
-      for (const [index, valueName] of names.entries()) {
-        const found = await (scan?.users[index] ?? userEntry(valueName));
-        if (found) return found;
-      }
-      return null;
+      const entries = await inspect(expected);
+      const command = entries.some(entry => entry.shared) ? expected : entries.find(entry => entry.command)?.command;
+      return command ? { command, switchedOffElsewhere: entries.some(entry => entry.switchedOffElsewhere) } : null;
     },
     async repair(command) {
       const expected = windowsCommandLine(command);
-      // The installer can already have written the new name before the
-      // desktop first opens. Fold every matching older name into it.
-      const [machine, current, ...previous] = await scanForRepair(expected);
-      const duplicates = (machine ? [current, ...previous] : previous).filter(belongsHere);
-      const disabled = duplicates.find(found => found.switchedOffElsewhere);
-      if (disabled && !current?.switchedOffElsewhere && !await keepDisabled(disabled)) return false;
-      const write = !machine && current?.command !== expected;
-      if (write) await this.rewrite(command);
-      for (const found of duplicates) await removeUser(found, found.name === name);
-      return write || duplicates.length > 0;
-    },
-    async rewrite(command) {
-      if (!(await reg(["add", RUN_KEY, "/v", name, "/t", "REG_SZ", "/d", windowsCommandLine(command), "/f"])).ok) {
-        throw new Error("Windows did not let Orion add its sign-in entry (HKCU Run key).");
+      const entries = await inspect(expected);
+      const shared = entries.find(entry => entry.shared);
+      const owned = entries.filter(entry => entry.command);
+      // Keep using a working earlier name if the new one is taken.
+      const target = shared ?? (entries[0].taken ? owned[0] : entries[0]);
+      if (!target || target.taken) return false;
+      // Copy a disable before adding a Run value or retiring its predecessor.
+      const disabled = owned.find(entry => isStartupDisabled(entry.approved));
+      if (disabled && !isStartupDisabled(target.approved) &&
+          !(await reg(["add", APPROVED_KEY, "/v", target.name, "/t", "REG_BINARY", "/d", disabled.approved.data, "/f"])).ok) return false;
+      const write = !shared && target.command !== expected;
+      if (write && !(await reg(["add", RUN_KEY, "/v", target.name, "/t", "REG_SZ", "/d", expected, "/f"])).ok) {
+        throw new Error("Windows did not let Gizmo add its sign-in entry (HKCU Run key).");
       }
+      const duplicates = owned.filter(entry => shared || entry !== target);
+      for (const found of duplicates) await removeUser(found, found.shared);
+      return write || duplicates.length > 0;
     },
     async remove() {
       let removed = false;
       for (const valueName of names) {
-        const found = await userEntry(valueName);
-        if (!belongsHere(found)) continue;
+        const found = await inspectName(valueName);
+        if (!found.command) continue;
         await removeUser(found);
         removed = true;
       }
@@ -192,7 +179,7 @@ const desktopArgument = (part) => `"${part.replace(/[\\"`$]/g, (character) => `\
 
 export function desktopEntryText(command) {
   return ["[Desktop Entry]", "Type=Application", `Name=${ENTRY_NAME}`,
-    "Comment=Runs Orion's scheduled tasks while Orion is closed",
+    "Comment=Runs Gizmo's scheduled tasks while Gizmo is closed",
     `Exec=${command.map(desktopArgument).join(" ")}`, "Terminal=false", "NoDisplay=true", "X-GNOME-Autostart-enabled=true", ""].join("\n");
 }
 
@@ -255,7 +242,7 @@ function macEntry({ home }) {
 
 // --- Sign-in registration ---------------------------------------------------------------------
 
-// options: platform, node (the program that runs the launcher: ORION_NODE,
+// options: platform, node (the program that runs the launcher: GIZMO_NODE,
 // set by the launcher; src/launcher-executable.js), root (the install folder, not a versions/<commit> one), home,
 // env (where XDG_CONFIG_HOME is read; for tests), reg (Windows registry
 // runner, for tests), spawn (for tests).
@@ -265,8 +252,8 @@ export function createSignInStart({ platform = process.platform, node = readEnv(
 
   // { supported, enabled, reason?, current?, switchedOffElsewhere?, running, tray }
   // enabled: the entry exists. current: it runs this install's launcher with
-  // this Node.js. running: a background scheduler is running now (on Windows and macOS, Orion in the
-  // tray). tray: where the entry starts Orion ("the notification area",
+  // this Node.js. running: a background scheduler is running now (on Windows and macOS, Gizmo in the
+  // tray). tray: where the entry starts Gizmo ("the notification area",
   // "the menu bar"), or null where it starts the background scheduler (Linux).
   async function status() {
     const running = Boolean(runningDaemon());
@@ -280,7 +267,7 @@ export function createSignInStart({ platform = process.platform, node = readEnv(
 
   // On Linux the background scheduler takes over the lock once
   // this window lets it go. Nothing starts when one is already running, or
-  // where the entry starts the desktop: there Orion stays in the tray
+  // where the entry starts the desktop: there Gizmo stays in the tray
   // itself while it has work (src/desktop/tray-host.js).
   function startNow() {
     if (!command || hasTray(platform) || !backgroundWanted() || runningDaemon()) return false;

@@ -10,7 +10,7 @@ const api = window.orion;
 
 function GooglePermissions({ scopes, selected, onChange }) {
   return <fieldset className="app-permissions">
-    <legend>What may Orion read?</legend>
+    <legend>What may Gizmo read?</legend>
     {scopes.map(scope => <label key={scope.id}>
       <input type="checkbox" checked={selected.includes(scope.id)} onChange={event =>
         onChange(event.target.checked ? [...selected, scope.id] : selected.filter(id => id !== scope.id))} />
@@ -50,7 +50,7 @@ function ConnectApp({ app, directory, run, busy, onError }) {
     {directory.storage
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
           checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
-      : <p className="subtext">Secure storage is unavailable. This connection ends when you close Orion.</p>}
+      : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
     {remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
       checked={scheduled} onChange={setScheduled} />}
     <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
@@ -67,7 +67,7 @@ function ManageApp({ app, directory, run, busy }) {
   const granted = directory.googleScopes.filter(scope => connection.granted.includes(scope.id)).map(scope => scope.name);
   return <div className="app-setup">
     {!connection.removing && <>
-      <p>{connection.session ? 'Connected until Orion closes.' : 'Saved on this computer.'}
+      <p>{connection.session ? 'Connected until Gizmo closes.' : 'Saved on this computer.'}
         {' '}Last checked {new Date(connection.checkedAt).toLocaleString()}.</p>
       {granted.length > 0 && <p>Allowed apps · {granted.join(', ')}</p>}
       {!connection.session && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
@@ -78,7 +78,7 @@ function ManageApp({ app, directory, run, busy }) {
       <ConfirmButton className="text-button small-button" confirmLabel="Confirm disconnect" disabled={busy}
         onConfirm={() => run(() => api.connections.apps.disconnect(app.id))}>{connection.removing ? 'Retry disconnect' : 'Disconnect'}</ConfirmButton>
     </div>
-    <p className="subtext">Disconnecting removes Orion’s local sign-in. You can also revoke access in {app.name}.</p>
+    <p className="subtext">Disconnecting removes Gizmo’s local sign-in. You can also revoke access in {app.name}.</p>
   </div>;
 }
 
@@ -95,7 +95,7 @@ function AppContents({ app, directory, run, busy, onError }) {
       ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
       : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
     {!app.connection?.removing && <details className="connection-options">
-      <summary>What Orion can read</summary>
+      <summary>What Gizmo can read</summary>
       <ul>{app.actions.map((action, index) => <li key={index}>{action}</li>)}</ul>
     </details>}
   </>;
@@ -141,7 +141,7 @@ export function AppDirectory({ nativeApps, onError }) {
     </div>
     <LoadError request={request} label="apps" />
     <FormError>{error}</FormError>
-    {data?.demo && <p className="settings-empty">Open Orion on your computer to connect Google Workspace, Slack, Notion and other apps.</p>}
+    {data?.demo && <p className="settings-empty">Open Gizmo on your computer to connect Google Workspace, Slack, Notion and other apps.</p>}
     {data && !visible.length && <p role="status" className="settings-empty">No matching apps.
       <Button small variant="text" onClick={() => { setFilter(''); setSearch(''); }}>Show all</Button></p>}
     <ul className="app-list">{visible.map(app =>

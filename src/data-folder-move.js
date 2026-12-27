@@ -17,13 +17,13 @@
 //
 // A start after a crash between 2 and 3 finds a marked ~/.orion and no
 // ~/.edith, and makes the link. Nothing is ever copied or deleted: a folder
-// on another volume, a locked file, a ~/.orion that is not Orion's (no
+// on another volume, a locked file, a ~/.orion that is not Gizmo's (no
 // marker), a folder synced by OneDrive, or anything else unexpected leaves
 // the folder where it is, records a diagnostic, and the next start tries
 // again.
 //
 // Liveness ("nothing else may be using the folder") is judged
-// conservatively, from every record an Orion process leaves: the running
+// conservatively, from every record a Gizmo process leaves: the running
 // records of this install (versions/running, or the shared folder its
 // running pointer names), the launch record (run/<role>.json), the
 // processes record of this module (run/processes/<pid>.json), background
@@ -55,10 +55,10 @@ export const MOVE_ROLES = Object.freeze(new Set(["desktop", "terminal", "schedul
 // the folder again. `data-folder --move` removes it.
 export const NO_MOVE_FILE = ".wingman-no-move";
 
-const MARKER_TEXT = "This folder holds Orion’s bots, settings, skills and sign-ins.\n" +
-  "Orion finds it by this file. Do not delete it.\n";
-const NO_MOVE_TEXT = "Orion’s data folder was moved back here on request (data-folder --revert).\n" +
-  "While this file is here, Orion does not move it again. Run `orion data-folder --move` to move it.\n";
+const MARKER_TEXT = "This folder holds Gizmo’s bots, settings, skills and sign-ins.\n" +
+  "Gizmo finds it by this file. Do not delete it.\n";
+const NO_MOVE_TEXT = "Gizmo’s data folder was moved back here on request (data-folder --revert).\n" +
+  "While this file is here, Gizmo does not move it again. Run `gizmo data-folder --move` to move it.\n";
 
 // Error codes that mean "something is using it, try again later".
 const IN_USE_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -111,7 +111,7 @@ function linksTo(legacy, moved, platform) {
 //   moved      ~/.orion is marked and ~/.edith is a link to it: done
 //   unlinked   ~/.orion is marked and ~/.edith is missing: make the link
 //   pinned     ~/.edith holds the no-move file (a revert)
-//   taken      ~/.orion exists without the marker (not Orion's)
+//   taken      ~/.orion exists without the marker (not Gizmo's)
 //   both       ~/.orion is marked and ~/.edith is a folder of its own
 //   linked     ~/.edith is a link that is not to a marked ~/.orion
 //   odd        anything else (a file where a folder should be, ...)
@@ -203,7 +203,7 @@ async function heldLease(folder) {
 }
 
 // Why the folder may be in use: a short reason, or null when no other
-// Orion process is known to be alive. folder is the data folder as it is
+// Gizmo process is known to be alive. folder is the data folder as it is
 // now; packageRoot this copy's code (its install's running records).
 export async function folderInUse(folder, { packageRoot = null, pid = process.pid, isAlive = processAlive, home = homedir(), leases = heldLease } = {}) {
   if (packageRoot) {

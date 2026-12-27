@@ -2,7 +2,7 @@
 //
 //   EDITH-REPLY:<compressed JSON>
 //
-// Orion reads only the last matching line on stdout. Earlier output that
+// Gizmo reads only the last matching line on stdout. Earlier output that
 // looks like a reply cannot replace the program's own result.
 //
 // Results too large for stdout (event logs, check batches, run_remote's

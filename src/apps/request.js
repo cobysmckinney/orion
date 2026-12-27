@@ -83,11 +83,15 @@ export function appRequest(app, credential, { signal, fetchImpl = globalThis.fet
       // Some account endpoints, including Todoist's user record, can
       // include a token beside the display name. Drop secret fields
       // entirely before admitting any response to an adapter.
-      const json = JSON.parse(bytes.toString("utf8"), (key, value) => SECRET_FIELD.test(key) ? undefined : value);
-      // A proxy or broken endpoint can echo request headers, including an
-      // encoded Basic token. Fail closed before projecting any response.
+      const json = JSON.parse(bytes.toString("utf8"), (key, field) => SECRET_FIELD.test(key) ? undefined : field);
+      // A proxy can echo a header as a value, a property name, or just
+      // the encoded portion of Basic auth. Compare the encoded JSON forms
+      // too, so quotation marks in a token don't defeat this check.
       const text = JSON.stringify(json);
-      if (text.includes(credential.accessToken) || text.includes(value)) throw new AppProblem("The app returned an unusable response.");
+      const secret = JSON.stringify(credential.accessToken).slice(1, -1);
+      if (text.includes(secret) || (app.auth === "basic-token" && text.includes(value.slice("Basic ".length)))) {
+        throw new AppProblem("The app returned an unusable response.");
+      }
       return json;
     } catch (error) {
       signal?.throwIfAborted();

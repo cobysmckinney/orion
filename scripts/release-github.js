@@ -133,7 +133,7 @@ export function draftRelease({ release, deps = null, target, title, bodyFile, re
     }
     if (!existing) {
       const kind = isDeps || unsigned.channel === "beta" ? ["--prerelease"] : [];
-      const notes = isDeps ? ["--notes", `Dependency files only for Orion releases with lockfile fingerprint ${unsigned.manifest.modules.fingerprint}.`]
+      const notes = isDeps ? ["--notes", `Dependency files only for Gizmo releases with lockfile fingerprint ${unsigned.manifest.modules.fingerprint}.`]
         : ["--notes-file", bodyFile];
       gh(["release", "create", tag, "--repo", repo, "--draft", "--target", target, "--title", isDeps ? `Dependencies ${tag}` : title, ...notes, ...kind]);
     }

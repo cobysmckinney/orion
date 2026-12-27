@@ -23,7 +23,7 @@ export function useClipboard(electronClipboard) {
 
 export const clipboardAvailable = () => clipboard !== null;
 
-const UNAVAILABLE = "The clipboard is only available in the Orion desktop app.";
+const UNAVAILABLE = "The clipboard is only available in the Gizmo desktop app.";
 
 export async function readClipboardTool() {
   if (!clipboard) return { error: UNAVAILABLE };

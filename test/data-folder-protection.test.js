@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { removeTreeSync } from "../src/core/remove-tree.js";
+import { launcherEnv } from "./helpers/fixture-home.js";
 import fs, { mkdtempSync, mkdirSync, writeFileSync, existsSync, realpathSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -19,18 +20,22 @@ if (process.env[SCENARIO]) {
   await runScenario(...process.env[SCENARIO].split(","));
 } else {
   const names = [".edith", ".wingman", ".orion"];
-  for (const active of names) for (const other of names) {
-    if (active === other) continue;
+  const pairs = names.flatMap(active => names.filter(other => other !== active).map(other => [active, other]));
+  // A preferred override can leave both older overrides holding private data.
+  pairs.push(["chosen", "older"], ["chosen", "oldest"]);
+  for (const [active, other] of pairs) {
     test(`file tools protect ~/${other} and private copies while running on ~/${active}`, () => {
       const home = realpathSync.native(mkdtempSync(join(tmpdir(), "wingman-data-folders-")));
       try {
-        if (active !== ".edith") {
+        const env = { ...launcherEnv(), HOME: home, USERPROFILE: home, [SCENARIO]: [active, other].join(",") };
+        if (active === "chosen") {
+          env.GIZMO_HOME = join(home, active);
+          env.ORION_HOME = join(home, "older");
+          env.WINGMAN_HOME = join(home, "oldest");
+        } else if (active !== ".edith") {
           mkdirSync(join(home, active));
           writeFileSync(join(home, active, active + "-data"), "");
         }
-        const env = { ...process.env, HOME: home, USERPROFILE: home, [SCENARIO]: [active, other].join(",") };
-        delete env.ORION_HOME;
-        delete env.WINGMAN_HOME;
         const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { cwd: home, env, encoding: "utf8", timeout: 60_000 });
         assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
         assert.match(result.stdout, /scenario passed/);

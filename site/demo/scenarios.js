@@ -60,7 +60,7 @@ export const SCENARIOS = [
         prompt: 'Check for new messages from finance or legal since the last run. Report the sender, subject, request and deadline in this chat. Say if you could not check the inbox.' },
       { reasoning: 'A recurring task on weekdays at 7:30 AM. ' }),
       { content: 'Scheduled **Finance and legal digest** for weekdays at **7:30 AM**. Connect your inbox before the first run. ' +
-        'Reports will appear in this chat. Open **Scheduled tasks** from Orion’s menu to change the time or run it now.', usage: [7400, 120] },
+        'Reports will appear in this chat. Open **Scheduled tasks** from Gizmo’s menu to change the time or run it now.', usage: [7400, 120] },
     ],
   },
   {

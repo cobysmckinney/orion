@@ -155,7 +155,7 @@ test("a self-contained bridge request (an API gateway) keeps the workflow in its
   const last = textOf(messages.at(-1));
   assert.match(last, /ACTIVE WORKFLOWS \(follow these for the current task\)\n### Skill: data-entry/);
   assert.match(last, /\[Workflow troubleshooting omitted to stay within the workflow budget/);
-  const turnContext = last.slice(last.lastIndexOf("ORION TURN CONTEXT"));
+  const turnContext = last.slice(last.lastIndexOf("GIZMO TURN CONTEXT"));
   const workflowText = turnContext.split(/\n(?=### Skill: |\[Workflow )/).filter((part) => part.startsWith("### Skill: "))
     .reduce((sum, part) => sum + part.length, 0);
   assert.ok(workflowText <= MAX_WORKFLOW_CHARS);
@@ -211,11 +211,11 @@ test("a group a call loaded, or the user's message brought in, is sent after tha
   assert.match(textOf(compacted.find((message) => message.role === "user")), /TOOL GROUP batch/);
 });
 
-test("the native API profiles send Orion's instructions as a system message, or a developer one for reasoning models (#791)", () => {
+test("the native API profiles send Gizmo's instructions as a system message, or a developer one for reasoning models (#791)", () => {
   const history = [{ role: "user", content: "Hello" }];
   const system = request(history, { profile: nativeApi });
   assert.equal(system[0].role, "system");
-  assert.match(system[0].content, /^ORION LOCAL CLIENT CONTEXT\nYou are Orion, a general-purpose AI agent/);
+  assert.match(system[0].content, /^GIZMO LOCAL CLIENT CONTEXT\nYou are Gizmo, a general-purpose AI agent/);
   const reasoning = modelProfile({ kind: "api", apiUrl: "https://api.openai.com/v1", model: "o3" }, { toolMode: "native" });
   assert.equal(request(history, { profile: reasoning })[0].role, "developer");
   // A provider that refuses both gets them as user text first, the 6.4 layout.
@@ -223,10 +223,10 @@ test("the native API profiles send Orion's instructions as a system message, or 
   const user = request(history, { profile: refusing });
   assert.equal(user.length, 1);
   assert.equal(user[0].role, "user");
-  assert.match(user[0].content, /^ORION LOCAL CLIENT CONTEXT\nYou are Orion[\s\S]*Hello/);
+  assert.match(user[0].content, /^GIZMO LOCAL CLIENT CONTEXT\nYou are Gizmo[\s\S]*Hello/);
 });
 
 test("a subagent's instructions say whose task it is doing", () => {
   const messages = buildRequestMessages({ history: [{ role: "user", content: "Find the file." }], profile: claude, subagent: true, turnState: {} });
-  assert.match(textOf(messages[0]), /^ORION LOCAL CLIENT CONTEXT\nYou are an Orion subagent: Orion, a general-purpose AI agent/);
+  assert.match(textOf(messages[0]), /^GIZMO LOCAL CLIENT CONTEXT\nYou are a Gizmo subagent: Gizmo, a general-purpose AI agent/);
 });

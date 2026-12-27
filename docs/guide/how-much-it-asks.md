@@ -1,20 +1,20 @@
-# How much Orion asks
+# How much Gizmo asks
 
-Orion works on its own. You can ask it to compare options, prepare a document or update files, and it can complete the ordinary steps without stopping at each one. If you want to review a plan, ask the bot to describe the steps and wait for your feedback.
+Gizmo works on its own. You can ask it to compare options, prepare a document or update files, and it can complete the ordinary steps without stopping at each one. If you want to review a plan, ask the bot to describe the steps and wait for your feedback.
 
 ## When to expect a question
 
-Orion asks when it needs information, permission for an Administrator action, or approval for a step such as sending an email through Microsoft 365. It checks risky commands and follows the rules your administrator set.
+Gizmo asks when it needs information, permission for an Administrator action, or approval for a step such as sending an email through Microsoft 365. It checks risky commands and follows the rules your administrator set.
 
-Use **Settings → Rules** to require approval or block an action. For example, you can have Orion ask before deleting files. A block applies even if another rule allows the same action.
+Use **Settings → Rules** to require approval or block an action. For example, you can have Gizmo ask before deleting files. A block applies even if another rule allows the same action.
 
 ## Answering a request
 
-Look for the bot waiting for you in the sidebar. Open its chat to see the request above the message box. An approval shows what will happen, where, and whether it can be undone. Orion’s own explanation comes last.
+Look for the bot waiting for you in the sidebar. Open its chat to see the request above the message box. An approval shows what will happen, where, and whether it can be undone. Gizmo’s own explanation comes last.
 
 - **Allow once** lets this step run.
 - **Don’t allow** stops this step and tells the bot.
-- When available, **Always allow…** shows what the rule would cover. Review the details before confirming. Orion saves the rule after the step succeeds.
+- When available, **Always allow…** shows what the rule would cover. Review the details before confirming. Gizmo saves the rule after the step succeeds.
 
 ## Bots and scheduled tasks
 

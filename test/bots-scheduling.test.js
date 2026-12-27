@@ -1,4 +1,4 @@
-// Scheduled tasks and bots, from the user's side: running while Orion is
+// Scheduled tasks and bots, from the user's side: running while Gizmo is
 // closed (#227), changing a task in place, its run history and turning it
 // into a bot (#228), what a run's notification says and where the welcome
 // brief leads (#230), and a bot's notebook history (#232).
@@ -463,9 +463,9 @@ test("the welcome brief counts bots in next up and lists the runs since the user
   assert.equal(welcomeSchedule(roster, "yesterday", now).recentRuns.length, 2);
 });
 
-// --- #227: running while Orion is closed ------------------------------------------
+// --- #227: running while Gizmo is closed ------------------------------------------
 
-test("the scheduler notice says which process runs tasks and what happens while Orion is closed, without npm", () => {
+test("the scheduler notice says which process runs tasks and what happens while Gizmo is closed, without npm", () => {
   const notices = [
     view.schedulerNotice({ enabled: true, running: true, here: true }, { supported: true, enabled: false }),
     view.schedulerNotice({ enabled: true, running: true, role: "background" }, { supported: true, enabled: true }),
@@ -474,10 +474,10 @@ test("the scheduler notice says which process runs tasks and what happens while 
     view.schedulerNotice({ enabled: true, running: true }),
   ].map(({ text, details }) => [text, details].join(" "));
   for (const text of notices) assert.doesNotMatch(text, /npm|turn on|Settings/);
-  assert.match(notices[0], /This window runs scheduled tasks[\s\S]*Tasks wait until you open Orion/);
+  assert.match(notices[0], /This window runs scheduled tasks[\s\S]*Tasks wait until you open Gizmo/);
   assert.match(notices[1], /background scheduler runs scheduled tasks[\s\S]*starts when you sign in/);
   assert.match(notices[2], /switched off in the system's startup apps/);
-  assert.match(notices[4], /Another Orion window or terminal/);
+  assert.match(notices[4], /Another Gizmo window or terminal/);
   for (const tray of [null, "the notification area"]) {
     const unsupported = view.schedulerNotice({ enabled: true }, { tray, supported: false, enabled: false });
     assert.doesNotMatch(unsupported.details, /turn on|Settings/);
@@ -490,7 +490,7 @@ test("the scheduler notice explains the tray and operating system startup contro
   const place = "the notification area";
   const notice = (background) => view.schedulerNotice({ enabled: true, running: true, here: true }, background).details;
   assert.match(notice({ supported: true, enabled: false, tray: place }),
-    /Orion stays in the notification area when you close the window\.[\s\S]*tasks wait for Orion to open/);
+    /Gizmo stays in the notification area when you close the window\.[\s\S]*tasks wait for Gizmo to open/);
   assert.match(notice({ supported: true, enabled: true, tray: place }), /It also starts there when you sign in\./);
   assert.match(notice({ supported: true, enabled: true, switchedOffElsewhere: true, tray: "the menu bar" }), /menu bar[\s\S]*switched off in the system's startup apps/);
   assert.doesNotMatch(notice({ supported: true, enabled: false, tray: place }), /background scheduler/);
@@ -528,7 +528,7 @@ test("Windows: automatic registration creates a Run value that starts the instal
   assert.deepEqual(enabled, { supported: true, enabled: true, running: false, tray: "the notification area", current: true, switchedOffElsewhere: false });
   const value = registry.values.get(`${RUN_KEY}|${autostart.ENTRY_NAME}`);
   assert.equal(value.type, "REG_SZ");
-  // The desktop, with no window: Orion starts in the tray (#776).
+  // The desktop, with no window: Gizmo starts in the tray (#776).
   assert.equal(value.data, String.raw`"C:\Program Files\nodejs\node.exe" "C:\Users\Some One\Orion\src\main.js" desktop --hidden`);
   assert.doesNotMatch(value.data, /versions/, "it points at the launcher, not a versions/<commit> folder");
   assert.equal(daemon.backgroundWanted(), true);
@@ -664,10 +664,10 @@ test("Windows: uninstall removes only an exact match for the launcher's path", a
   assert.equal(registry.values.has(key), false);
 });
 
-test("Windows: an entry left pointing elsewhere is rewritten and a missing one is registered", async () => {
+test("Windows: an owned entry with a stale runtime is repaired and a missing one is registered", async () => {
   const registry = fakeRegistry();
   const start = autostart.createSignInStart({ platform: "win32", node: "C:\\node\\node.exe", root: "C:\\Orion", reg: registry.reg, home });
-  registry.values.set(`${RUN_KEY}|${autostart.ENTRY_NAME}`, { type: "REG_SZ", data: "\"C:\\old\\node.exe\" \"C:\\Old\\src\\main.js\" scheduler" });
+  registry.values.set(`${RUN_KEY}|${autostart.ENTRY_NAME}`, { type: "REG_SZ", data: "\"C:\\old\\node.exe\" \"C:\\Orion\\src\\main.js\" scheduler" });
   assert.equal((await start.status()).current, false);
   assert.equal(await start.repair(), true);
   assert.equal((await start.status()).current, true);
@@ -676,7 +676,7 @@ test("Windows: an entry left pointing elsewhere is rewritten and a missing one i
   assert.equal(registry.values.size, 1);
 });
 
-for (const previous of ["EDITH scheduler", "Wingman scheduler"]) {
+for (const previous of ["EDITH scheduler", "Wingman scheduler", "Orion scheduler"]) {
   test(`Windows: ${previous} moves to the new name with Task Manager's switch`, async () => {
     const registry = fakeRegistry();
     const node = "C:\\node\\node.exe", root = "C:\\Orion";
@@ -689,13 +689,13 @@ for (const previous of ["EDITH scheduler", "Wingman scheduler"]) {
     const start = autostart.createSignInStart({ platform: "win32", node, root, reg, home });
     assert.deepEqual(await start.status(), { supported: true, enabled: true, running: false, tray: "the notification area", current: true, switchedOffElsewhere: true });
     assert.equal(await start.repair(), false);
-    assert.equal(registry.values.has(`${RUN_KEY}|Orion scheduler`), false, "never enable if the switch can't be copied");
+    assert.equal(registry.values.has(`${RUN_KEY}|Gizmo scheduler`), false, "never enable if the switch can't be copied");
     assert.equal(registry.values.get(`${RUN_KEY}|${previous}`).data, command);
     blocked = false;
     assert.equal(await start.repair(), true);
     assert.equal(registry.values.has(`${RUN_KEY}|${previous}`), false);
     assert.equal(registry.values.has(`${APPROVED_KEY}|${previous}`), false);
-    assert.equal(registry.values.get(`${RUN_KEY}|Orion scheduler`).data, command);
+    assert.equal(registry.values.get(`${RUN_KEY}|Gizmo scheduler`).data, command);
     assert.equal((await start.status()).switchedOffElsewhere, true);
     assert.equal(await start.repair(), false, "nothing left to move");
     registry.values.set(`${RUN_KEY}|${previous}`, { type: "REG_SZ", data: command });
@@ -704,7 +704,7 @@ for (const previous of ["EDITH scheduler", "Wingman scheduler"]) {
   });
 }
 
-// #681: an update moves Orion to another runtime folder, so the entry's
+// #681: an update moves Gizmo to another runtime folder, so the entry's
 // command changes. Putting that right at startup is not the user turning it on.
 test("Windows: repairing an entry's command leaves it switched off in Task Manager", async () => {
   const registry = fakeRegistry();
@@ -726,7 +726,7 @@ test("Windows: repairing an entry's command leaves it switched off in Task Manag
   registry.values.set(`${RUN_KEY}|EDITH scheduler`, { type: "REG_SZ", data: "\"C:\\old\\node.exe\" \"C:\\Orion\\src\\main.js\" scheduler" });
   registry.values.set(`${APPROVED_KEY}|EDITH scheduler`, disabled);
   assert.equal(await second.repair(), true);
-  assert.deepEqual([...registry.values.keys()].sort(), [`${APPROVED_KEY}|Orion scheduler`, `${RUN_KEY}|Orion scheduler`]);
+  assert.deepEqual([...registry.values.keys()].sort(), [`${APPROVED_KEY}|Gizmo scheduler`, `${RUN_KEY}|Gizmo scheduler`]);
   assert.deepEqual([(await second.status()).current, (await second.status()).switchedOffElsewhere], [true, true]);
 
   await autostart.removeUserSignInEntry({ platform: "win32", root, reg: registry.reg });
@@ -802,7 +802,7 @@ test("Linux and macOS: an autostart entry and a LaunchAgent that run the launche
 
 // #776: an older release's entry started the Node scheduler. At startup it
 // becomes the tray start, keeping Task Manager's switch.
-test("Windows and macOS: an older release's scheduler --sign-in entry is rewritten to start Orion in the tray", async () => {
+test("Windows and macOS: an older release's scheduler --sign-in entry is rewritten to start Gizmo in the tray", async () => {
   const registry = fakeRegistry();
   const node = String.raw`C:\Program Files\Wingman\electron\win32-x64-v44.4.5-8ea7670d94e5\electron.exe`, root = String.raw`C:\Program Files\Wingman\app`;
   const old = autostart.windowsCommandLine([node, String.raw`${root}\src\main.js`, "scheduler", "--detach", "--sign-in"]);
@@ -828,7 +828,7 @@ test("Windows and macOS: an older release's scheduler --sign-in entry is rewritt
   await autostart.removeUserSignInEntry({ platform: "darwin", root: "/Applications/Orion", home });
 });
 
-test("closing the window starts no background scheduler where Orion stays in the tray", async () => {
+test("closing the window starts no background scheduler where Gizmo stays in the tray", async () => {
   const spawned = [];
   const spawnProcess = (executable, args, options) => { spawned.push({ executable, args, options }); return { unref() {}, on() {} }; };
   await daemon.enableBackground();
@@ -911,7 +911,7 @@ const childEnv = { ...process.env, HOME: home, USERPROFILE: home, ORION_HOME: CO
 test("a sign-in start with the switch off exits at once and runs nothing", () => {
   const result = spawnSync(process.execPath, [MAIN, "scheduler", "--sign-in"], { env: childEnv, encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Run when Orion is closed is off; exiting\./);
+  assert.match(result.stdout, /Run when Gizmo is closed is off; exiting\./);
   assert.equal(existsSync(join(CONFIG_DIR, "scheduler.lock")), false);
 });
 
@@ -920,5 +920,5 @@ test("a second background scheduler exits instead of waiting", () => {
   writeFileSync(daemon.DAEMON_LOCK_PATH, JSON.stringify({ pid: process.ppid }));
   const result = spawnSync(process.execPath, [MAIN, "scheduler"], { env: childEnv, encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Another Orion background scheduler \(pid \d+\) is already running; exiting\./);
+  assert.match(result.stdout, /Another Gizmo background scheduler \(pid \d+\) is already running; exiting\./);
 });

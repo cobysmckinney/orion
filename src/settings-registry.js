@@ -25,7 +25,7 @@
 //   description  one line on what it does
 //   scope        request: read before each request; window: the desktop
 //                window's own behavior, changed while chats work; app: the
-//                rest of Orion (scheduler, learning, sign-ins); provider: set
+//                rest of Gizmo (scheduler, learning, sign-ins); provider: set
 //                with the provider flows (/model, Settings, AI model), never
 //                with /config
 //   env          an environment variable that overrides the saved value, or
@@ -100,15 +100,15 @@ export const SETTINGS = Object.freeze([
     label: "API key", description: "The endpoint's key, kept in the system's protected store where there is one.",
     group: "Model and provider", changedIn: "Settings, AI model",
     docs: [
-      "Orion saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.",
-      "A saved key is only sent to the address it was saved for. If API_URL changes, Orion asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.",
+      "Gizmo saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.",
+      "A saved key is only sent to the address it was saved for. If API_URL changes, Gizmo asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.",
     ] },
   { key: "MODEL", type: "text", default: null, scope: "provider", env: "MODEL",
     label: "Model", description: "The default model for new sessions.",
     group: "Model and provider", changedIn: "the model picker below the message box", docsValues: "a model ID without spaces, or an Envision model name",
     docs: "The default model for new sessions, the terminal and scheduled runs. Choosing a model below the message box sets this default." },
   { key: "TOOL_MODE", type: "enum", values: ["bridge", "native"], default: "bridge", scope: "provider", env: "TOOL_MODE",
-    label: "Tool mode", description: "bridge (Orion's text protocol, recommended) or native (the provider's function calling).", safeForDiagnostics: true,
+    label: "Tool mode", description: "bridge (Gizmo's text protocol, recommended) or native (the provider's function calling).", safeForDiagnostics: true,
     group: "Model and provider", changedIn: "Settings, AI model",
     docs: "How the model asks for tools: bridge (recommended) has it write machine-readable directives, native uses the API's function calling. See [Tools](tools.md#bridge-and-native-tool-modes)." },
 
@@ -118,9 +118,9 @@ export const SETTINGS = Object.freeze([
     group: "Requests and context",
     docs: "Tool rounds one request may take. Raise it for long tasks that need many steps in a row. An unparsable value is reported and the default used. Three identical operations returning the same result stop the request as a loop whatever this is." },
   { key: "REQUEST_DEADLINE_MS", type: "integer", min: MIN_REQUEST_DEADLINE_MS, max: MAX_REQUEST_DEADLINE_MS, default: DEFAULT_REQUEST_DEADLINE_MS, scope: "request",
-    label: "Time budget per request", description: "Milliseconds per request; waiting for you does not count. When it is used up Orion wraps up after its step.", help: true,
+    label: "Time budget per request", description: "Milliseconds per request; waiting for you does not count. When it is used up Gizmo wraps up after its step.", help: true,
     group: "Requests and context",
-    docs: "Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval or a question) does not count. When it is used up Orion finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped." },
+    docs: "Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval or a question) does not count. When it is used up Gizmo finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped." },
   { key: "MAX_CONTEXT_CHARS", type: "integer", min: MIN_CONTEXT_CHARS, max: MAX_CONTEXT_CHARS_LIMIT, default: DEFAULT_MAX_CONTEXT_CHARS, scope: "request",
     label: "Request budget", description: "Characters per request when set; otherwise the budget follows the model's context window.", safeForDiagnostics: true,
     group: "Requests and context", docsDefault: "from the model's context window",
@@ -145,7 +145,7 @@ export const SETTINGS = Object.freeze([
     ] },
   { key: "COMPACTION", type: "enum", values: ["model", "deterministic"], default: "model", field: "compaction", scope: "request",
     invalid: "Choose how older messages are summarized.",
-    label: "Summarizing older messages", description: "model asks the model to summarize removed turns; deterministic keeps only Orion's own record.", safeForDiagnostics: true,
+    label: "Summarizing older messages", description: "model asks the model to summarize removed turns; deterministic keeps only Gizmo's own record.", safeForDiagnostics: true,
     group: "Requests and context", changedIn: "Settings, Model details",
     docs: "When older turns must be removed, model asks the model to summarize them (goals, findings, what was done, problems, next steps) and keeps a factual record of requests and tool outcomes beside it; deterministic keeps only that record. If summarizing fails, the record is used." },
   { key: "REQUEST_TIMEOUT_MS", type: "integer", min: MIN_REQUEST_TIMEOUT_MS, max: MAX_REQUEST_TIMEOUT_MS, default: CHAT_TIMEOUT_MS, scope: "request",
@@ -155,7 +155,7 @@ export const SETTINGS = Object.freeze([
   { key: "REQUEST_RETRIES", type: "integer", min: 0, max: MAX_REQUEST_RETRIES, default: DEFAULT_REQUEST_RETRIES, scope: "request",
     label: "Retries", description: "Retries of a model request after a transient failure.", safeForDiagnostics: true,
     group: "Requests and context",
-    docs: "Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Orion never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count." },
+    docs: "Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count." },
   { key: "TEMPERATURE", type: "number", min: MIN_TEMPERATURE, max: MAX_TEMPERATURE, default: null, scope: "request",
     label: "Temperature", description: "Sent to the provider only when set.", safeForDiagnostics: true,
     group: "Model and provider",
@@ -197,7 +197,7 @@ export const SETTINGS = Object.freeze([
   { key: "SEARCH_API_KEY", type: "secret", default: null, field: "searchKey", scope: "request",
     label: "Search key", description: "The brave or tavily key, kept in the system's protected store where there is one.",
     group: "Web search", changedIn: "Settings, Web search",
-    docs: "The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Orion's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER)." },
+    docs: "The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Gizmo's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER)." },
   { key: "SEARCH_KEY_PROVIDER", type: "enum", values: SEARCH_PROVIDERS, default: null, scope: "request",
     label: "Search key's provider", description: "The provider SEARCH_API_KEY was entered for; the key is sent to no other.",
     group: "Web search", changedIn: "Settings, Web search (saved with the key)",
@@ -213,27 +213,27 @@ export const SETTINGS = Object.freeze([
     group: "Desktop app", changedIn: "Settings, Behavior (Concurrent tasks)",
     docs: "How many requests your bots can work on at once in the desktop app. Changes apply to the next message." },
   { key: "NOTIFY_CHATS", type: "boolean", default: true, field: "notifyChats", scope: "window",
-    label: "Notify when a bot needs you", description: "1 flashes the taskbar and shows a notification when a bot finishes or needs you while Orion is in the background.", safeForDiagnostics: true,
+    label: "Notify when a bot needs you", description: "1 flashes the taskbar and shows a notification when a bot finishes or needs you while Gizmo is in the background.", safeForDiagnostics: true,
     group: "Desktop app", changedIn: "Settings, General",
-    docs: "1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Orion is in the background. The notification includes a title and status. It omits message text. Select it to return to the request." },
+    docs: "1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. The notification includes a title and status. It omits message text. Select it to return to the request." },
   { key: "ON_CLOSE", type: "enum", values: ON_CLOSE_CHOICES, default: "ask", field: "onClose", scope: "window",
     invalid: "Choose what closing the window does while a bot is working.",
-    label: "Closing with tasks running", description: "ask, background (they finish without a window) or stop (they stop and Orion quits).", safeForDiagnostics: true,
+    label: "Closing with tasks running", description: "ask, background (they finish without a window) or stop (they stop and Gizmo quits).", safeForDiagnostics: true,
     group: "Desktop app", changedIn: "Settings, General",
-    docs: "What closing the window does while tasks are running. Choose ask (the question has \"Don't ask again\", which saves the answer here), background (they finish without a window) or stop (they stop and Orion quits). Restart to update always keeps them working." },
+    docs: "What closing the window does while tasks are running. Choose ask (the question has \"Don't ask again\", which saves the answer here), background (they finish without a window) or stop (they stop and Gizmo quits). Restart to update always keeps them working." },
 
-  // --- The rest of Orion ----------------------------------------------------
+  // --- The rest of Gizmo ----------------------------------------------------
   { key: "SCHEDULER_ENABLED", type: "boolean", default: true, field: "schedulerEnabled", scope: "app",
     label: "Scheduled tasks", description: "1 lets scheduled tasks run. Set 0 to pause all schedules while keeping bots available for messages.", safeForDiagnostics: true,
     group: "Scheduled tasks and bots", changedIn: "Settings, Behavior (Run scheduled tasks)",
-    docs: "0 pauses all schedules in every Orion process. You can still message your bots." },
+    docs: "0 pauses all schedules in every Gizmo process. You can still message your bots." },
   { key: "LEARNING", type: "enum", values: LEARNING_MODES, default: "auto", field: "learningMode", scope: "app",
-    invalid: "Choose how Orion learns from your work.",
+    invalid: "Choose how Gizmo learns from your work.",
     label: "Learning", description: "auto applies learned skills and memories with undo, suggest queues them for review, off learns nothing.",
     group: "Learning", changedIn: "Settings, Behavior (Learn from my work)",
     docs: "After a task, auto saves what the bot learned and offers Undo. With suggest, right-click the bot and choose Skills or Memory to review suggestions. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md)." },
   { key: "LEARNING_DAILY_LIMIT", type: "integer", min: 0, max: 500, default: 20, scope: "app",
-    label: "Reflections per day", description: "How many finished tasks Orion reflects on per day.",
+    label: "Reflections per day", description: "How many finished tasks Gizmo reflects on per day.",
     group: "Learning",
     docs: "Learning reviews per day." },
   { key: "LEARNING_SCHEDULED", type: "flag", default: false, scope: "app",
@@ -245,7 +245,7 @@ export const SETTINGS = Object.freeze([
     group: "Learning",
     docs: "Tool calls that make a task worth reviewing." },
   { key: "LEARNING_NUDGE_EVERY", type: "integer", min: 0, max: 1000, default: 8, scope: "app",
-    label: "Memory nudge", description: "Turns without memory_save before Orion is reminded to save what it learned (0: never).",
+    label: "Memory nudge", description: "Turns without memory_save before Gizmo is reminded to save what it learned (0: never).",
     group: "Learning",
     docs: "Turns without a memory_save before the model is reminded it can save one; 0 never reminds." },
   { key: "LEARNING_CURATE_WEEKLY", type: "flag", default: false, scope: "app",
@@ -255,11 +255,11 @@ export const SETTINGS = Object.freeze([
   { key: "ADMIN_IDLE_MINUTES", type: "integer", min: 1, max: MAX_ADMIN_IDLE_MINUTES, clamp: true, default: DEFAULT_ADMIN_IDLE_MINUTES, scope: "app",
     label: "Administrator session idle time", description: "Minutes without commands before an elevated PowerShell session closes (Windows).",
     group: "Tools and approvals",
-    docs: "Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Orion closes it." },
+    docs: "Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Gizmo closes it." },
   { key: "SHELL_IDLE_MINUTES", type: "integer", min: 0, max: MAX_ADMIN_IDLE_MINUTES, clamp: true, default: DEFAULT_SHELL_IDLE_MINUTES, scope: "app",
     label: "Shell session idle time", description: "Minutes without commands before a PowerShell session closes (Windows; 0: never).", safeForDiagnostics: true,
     group: "Tools and approvals",
-    docs: "On Windows, how many minutes a persistent PowerShell session (run_shell) may sit unused before Orion ends it to free memory. 0 keeps it until the bot's session ends. The next command starts a new session and its result says the earlier state is gone." },
+    docs: "On Windows, how many minutes a persistent PowerShell session (run_shell) may sit unused before Gizmo ends it to free memory. 0 keeps it until the bot's session ends. The next command starts a new session and its result says the earlier state is gone." },
   { key: "GRAPH_CLIENT_ID", type: "text", default: null, scope: "app", env: "GRAPH_CLIENT_ID",
     label: "Microsoft 365 application", description: "An application registered in your own tenant, instead of the public Graph client.",
     group: "Microsoft 365", docsDefault: "Microsoft Graph Command Line Tools", docsValues: "an application (client) ID",
@@ -409,15 +409,15 @@ export function nearestSettingKey(key) {
 export const RETIRED_SETTING_KEYS = Object.freeze(["CONFIRM_TOOLS", "CONFIRM_TOOLS_SKIP", "KEEP_AWAKE", "RECOVERY_ENABLED", "AGENTS_ENABLED", "NOTES_ENABLED"]);
 const RETIRED_KEYS = new Set(RETIRED_SETTING_KEYS);
 
-// Keys in a config that are no Orion setting: [{ key, suggestion }].
+// Keys in a config that are no Gizmo setting: [{ key, suggestion }].
 export function unknownSettingKeys(config = {}) {
   return Object.keys(config).filter((key) => !BY_KEY.has(key) && !RETIRED_KEYS.has(key)).map((key) => ({ key, suggestion: nearestSettingKey(key) }));
 }
 
 export function unknownKeyWarning({ key, suggestion }) {
   return suggestion
-    ? `${key} in ${DATA_DIR_LABEL}/config is not an Orion setting; did you mean ${suggestion}? It is ignored.`
-    : `${key} in ${DATA_DIR_LABEL}/config is not an Orion setting; it is ignored.`;
+    ? `${key} in ${DATA_DIR_LABEL}/config is not a Gizmo setting; did you mean ${suggestion}? It is ignored.`
+    : `${key} in ${DATA_DIR_LABEL}/config is not a Gizmo setting; it is ignored.`;
 }
 
 // Every setting's value ({ KEY: value }) and every problem in the config:

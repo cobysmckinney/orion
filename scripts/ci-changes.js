@@ -38,7 +38,7 @@ const MARKDOWN_INPUT = /^(?:src|test|eval|vendor)\//;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const lanePattern = new RegExp(`^test/(?:${POWERSHELL_LANE.map(escape).join("|")})$`);
 
-// What starts PowerShell or installs Orion, and what decides how the tests run.
+// What starts PowerShell or installs Gizmo, and what decides how the tests run.
 const POWERSHELL_RELEVANT = [
   /\.ps[dm]?1$/i,
   /^src\/(?:constants|debug|file-move|notify)\.js$/,

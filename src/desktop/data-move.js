@@ -10,7 +10,7 @@ export function runTransferWorker(request) {
       if (error) reject(Object.assign(new Error(error), { incomplete, backup }));
       else resolve(result);
     });
-    const failed = () => reject(Object.assign(new Error('Orion could not finish the transfer. Check the data folder before trying again.'),
+    const failed = () => reject(Object.assign(new Error('Gizmo could not finish the transfer. Check the data folder before trying again.'),
       { incomplete: request.kind === 'import' }));
     worker.once('error', failed);
     worker.once('exit', failed);
@@ -22,10 +22,10 @@ function importWarning(view) {
   const detail = [
     view.folder,
     'Only import an export you trust. Its custom tools can run code, its permission rules can change access, and scheduled tasks may start automatically.',
-    replace.length ? 'Orion will back up and replace these items on this computer.\n' + replace.join(', ') : '',
-    'Orion will close your chats, import the reviewed files and restart.',
+    replace.length ? 'Gizmo will back up and replace these items on this computer.\n' + replace.join(', ') : '',
+    'Gizmo will close your chats, import the reviewed files and restart.',
   ].filter(Boolean).join('\n\n');
-  return { type: 'warning', title: 'Import Orion setup', message: 'Import this setup and restart Orion?', detail,
+  return { type: 'warning', title: 'Import Gizmo setup', message: 'Import this setup and restart Gizmo?', detail,
     buttons: ['Cancel', 'Import and restart'], cancelId: 0, defaultId: 0, noLink: true };
 }
 
@@ -82,12 +82,12 @@ export function createDesktopTransfers({ choose, confirm, checkReady, restart, r
     const request = pending;
     if (!request || applying) return null;
     pending = null;
-    if (!ready) throw new Error('Orion was still busy. Nothing was imported. Review the export again.');
+    if (!ready) throw new Error('Gizmo was still busy. Nothing was imported. Review the export again.');
     applying = true;
     try {
       const { backup, redo } = await run({ ...request, kind: 'import', ownProcesses });
       return { type: 'info', title: 'Import complete', message: 'Your setup is ready.',
-        detail: [backup && 'Previous data saved in ' + backup, ...redo].filter(Boolean).join('\n\n'), buttons: ['Restart Orion'] };
+        detail: [backup && 'Previous data saved in ' + backup, ...redo].filter(Boolean).join('\n\n'), buttons: ['Restart Gizmo'] };
     } finally { applying = false; }
   }
   return { save, preview, apply, finish,

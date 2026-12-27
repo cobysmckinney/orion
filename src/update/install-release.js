@@ -9,7 +9,7 @@
 // release it runs: installRelease's options and result are a contract
 // (INSTALLER_CONTRACT). Add to them; never change what one means.
 //
-// Imports Node.js built-ins and Orion's own files only: the release has no
+// Imports Node.js built-ins and Gizmo's own files only: the release has no
 // node_modules yet when this runs (test/installer-update.test.js checks).
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, writeSync } from "node:fs";
@@ -116,7 +116,7 @@ async function installNew(target, channel, common) {
   const { report, platformKey } = common;
   const original = folderId(target);
   if (lstatSync(target, { throwIfNoEntry: false }) && (!original || readdirSync(target).length)) {
-    throw new Error(`${target} already exists and is not an Orion install. Choose another folder.`);
+    throw new Error(`${target} already exists and is not a Gizmo install. Choose another folder.`);
   }
   const latest = await latestForChannel(channel, common);
   const held = releaseNodeHold(latest, common.nodeVersion, { installing: true });
@@ -147,13 +147,13 @@ async function installNew(target, channel, common) {
 
 // The installed copy at root brought up to date, as Settings, Updates does
 // it: the newer release staged beside it in versions/<commit> (never over
-// files a running Orion may use), made the channel's release, and
+// files a running Gizmo may use), made the channel's release, and
 // releases nothing uses removed. channel: the one asked for, which the copy
 // then follows; null keeps its own.
 async function updateInstalled(root, channel, common) {
   const { report, platformKey, prepareRuntime, pruneRuntimes, keep = [] } = common;
   const unlock = lockStaging(root);
-  if (!unlock) throw new Error("Orion is downloading an update into this folder right now. Run this again when it has finished.");
+  if (!unlock) throw new Error("Gizmo is downloading an update into this folder right now. Run this again when it has finished.");
   try {
     const before = readActive(root, { forUpdate: true });
     const followed = channel ?? before.channel;
@@ -205,7 +205,7 @@ async function desktopRuntime(runtimeDirectory = null) {
 //   runtimeDirectory  where a new desktop runtime goes (default: this user's own folder)
 //   keep         commits of releases to keep although no channel names them
 //   retainRollback  keep the outgoing channel's predecessor for one more update
-// Tests also pass nodeVersion (the Node.js Orion would start on), platformKey, install (npm ci), downloads, prepareRuntime,
+// Tests also pass nodeVersion (the Node.js Gizmo would start on), platformKey, install (npm ci), downloads, prepareRuntime,
 // pruneRuntimes, resultPath and now.
 // Returns { status: "installed" | "updated" | "up-to-date", directory,
 // channel?, version, commit, from?, dependencies? }.

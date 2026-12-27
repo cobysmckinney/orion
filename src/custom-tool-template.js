@@ -8,9 +8,9 @@ import { isReservedToolName } from "./tool-definitions.js";
 import { ensureExtensionDirs } from "./config.js";
 
 export function customToolTemplate(name) {
-  return `// ${name}: a custom Orion tool.
+  return `// ${name}: a custom Gizmo tool.
 //
-// Orion loads every .js and .mjs file in this folder (~/.edith/tools) and
+// Gizmo loads every .js and .mjs file in this folder (~/.edith/tools) and
 // reloads a file when you save it. A file that fails to load is left out of
 // the model's tools and reported once in Activity, and in Settings, Extensions,
 // Custom tools (also by /tools status in the terminal).
@@ -29,11 +29,11 @@ export function customToolTemplate(name) {
 //                context.onOutput   onOutput(text) shows live progress in the
 //                                   step; it never reaches the model
 //
-// The tool runs inside Orion with your permissions. Keep it small, and return
+// The tool runs inside Gizmo with your permissions. Keep it small, and return
 // { error: "..." } to report a problem.
 export default {
   name: ${JSON.stringify(name)},
-  description: "Describe what ${name} does and when Orion should use it.",
+  description: "Describe what ${name} does and when Gizmo should use it.",
   parameters: {
     type: "object",
     properties: {

@@ -43,7 +43,7 @@ export function useChatEvents(dispatch, setToast) {
       dispatch({ type: 'events', events, now: Date.now() });
     };
     const unsubscribe = api.chats.onEvent(event => {
-      if (event?.type === 'transfer-closing') { setToast('Orion will close when the setup transfer finishes.'); return; }
+      if (event?.type === 'transfer-closing') { setToast('Gizmo will close when the setup transfer finishes.'); return; }
       queue.push(event);
       if (event?.type === 'append') { if (!frame) frame = requestAnimationFrame(flush); return; }
       flush();
@@ -141,7 +141,7 @@ export function useOverview(refresh, { entries, profiles }) {
 }
 
 // A locked schedule returns empty lists with an error. A failed read must
-// not turn a specialist into Orion or make its scheduled work disappear.
+// not turn a specialist into Gizmo or make its scheduled work disappear.
 function useScheduleView(fetcher, refresh) {
   const request = useLoader(async () => {
     const view = await fetcher();

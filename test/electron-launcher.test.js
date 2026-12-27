@@ -1,4 +1,4 @@
-// #565: on Windows Orion runs on the desktop runtime's own Node.js. The
+// #565: on Windows Gizmo runs on the desktop runtime's own Node.js. The
 // shortcuts start electron.exe with the launcher (src/main.js), which then
 // runs in Electron's main process (src/desktop/electron-launcher.js); the
 // edith command runs it as Node, reading keys from the console
@@ -148,15 +148,15 @@ test("on Windows the desktop knows the runtime as the program that runs the laun
 });
 
 test('"Restart to update" with the runtime runs the launcher as Node, which starts the active release\'s runtime', () => {
-  const [file, args, options] = relaunchCommand({ node: electron, root: join("C:", "Orion"), cwd: () => tmpdir(), env: { PATH: "x" } });
+  const [file, args, options] = relaunchCommand({ node: electron, root: join("C:", "Gizmo"), cwd: () => tmpdir(), env: { PATH: "x" } });
   assert.equal(file, electron);
-  assert.deepEqual(args, [join("C:", "Orion", "src", "main.js"), "desktop", "--detach"]);
+  assert.deepEqual(args, [join("C:", "Gizmo", "src", "main.js"), "desktop", "--detach"]);
   assert.equal(options.env.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(options.env.PATH, "x");
   // From the tray, the new release starts hidden in it too (#776), on the same runtime.
-  const [hiddenFile, hiddenArgs] = relaunchCommand({ node: electron, root: join("C:", "Orion"), hidden: true, cwd: () => tmpdir(), env: { PATH: "x" } });
+  const [hiddenFile, hiddenArgs] = relaunchCommand({ node: electron, root: join("C:", "Gizmo"), hidden: true, cwd: () => tmpdir(), env: { PATH: "x" } });
   assert.equal(hiddenFile, electron);
-  assert.deepEqual(hiddenArgs, [join("C:", "Orion", "src", "main.js"), "desktop", "--detach", "--hidden", "--tray-restart"]);
+  assert.deepEqual(hiddenArgs, [join("C:", "Gizmo", "src", "main.js"), "desktop", "--detach", "--hidden", "--tray-restart"]);
 });
 
 test("the sign-in entry's --hidden goes along when the desktop is left to another runtime", async () => {

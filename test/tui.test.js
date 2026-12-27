@@ -700,7 +700,7 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
     ui.setState("Ready", false);
     await wait(60);
     const text = stripVTControlCharacters(output);
-    for (const expected of ["O R I O N", "◆ Orion", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
+    for (const expected of ["O R I O N", "◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
       assert(text.includes(expected), `missing ${expected}`);
     }
   } finally {

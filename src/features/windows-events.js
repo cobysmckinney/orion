@@ -1,5 +1,5 @@
 // Feature module: Windows event log triage (core in ../windows-events.js;
-// Orion's own event log is the unrelated ../event-log.js).
+// Gizmo's own event log is the unrelated ../event-log.js).
 import { queryEventLog, listEventLogs, DEFAULT_MAX_EVENTS, MAX_EVENTS_CAP } from "../windows-events.js";
 import { writeOutputFile } from "../output-files.js";
 import { remoteTargets } from "../remote.js";
@@ -8,7 +8,7 @@ import { toolDefinition, param } from "./tool-definition.js";
 
 const definitions = [
   toolDefinition("event_log_query",
-    "Query a Windows event log with server-side filtering and get a grouped summary: per group count, level, first/last time, provider, id and a representative message with variable parts collapsed, plus totals. The full matching events are saved as JSON lines at full_output_path (read with read_file/search_files). Groups include memory_scope and known_fixes from memory. The Security log needs Orion running as administrator.",
+    "Query a Windows event log with server-side filtering and get a grouped summary: per group count, level, first/last time, provider, id and a representative message with variable parts collapsed, plus totals. The full matching events are saved as JSON lines at full_output_path (read with read_file/search_files). Groups include memory_scope and known_fixes from memory. The Security log needs Gizmo running as administrator.",
     {
       log: param.string("Log name: System, Application, Security, Setup, or e.g. Microsoft-Windows-TaskScheduler/Operational (see event_log_list)."),
       levels: { type: "array", items: { type: "string", enum: ["critical", "error", "warning", "information"] }, description: "Levels to include. Default: all." },

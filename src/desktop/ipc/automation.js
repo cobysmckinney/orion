@@ -1,4 +1,4 @@
-// Scheduled tasks, task bots, and running them while Orion is closed
+// Scheduled tasks, task bots, and running them while Gizmo is closed
 // (PROTOCOL.md, Bot chats). Ids, actions and fields are re-validated in main.
 import { arg, method, v } from './declare.js';
 
@@ -28,7 +28,7 @@ export default [
   }),
   method('bots.view', 'bots'),
   method('bots.create', 'bot-create', { params: [arg('fields')] }),
-  // Only the host knows the folder. Null refers to Orion's workspace.
+  // Only the host knows the folder. Null refers to Gizmo's workspace.
   method('bots.openFolder', 'bot-folder', {
     params: [arg('id', v.nullOr(v.string({ pattern: 'BOT_ID' })))], invalid: 'Invalid bot.',
   }),

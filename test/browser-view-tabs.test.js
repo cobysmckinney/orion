@@ -1,4 +1,4 @@
-// Orion's browser manager (src/desktop/browser-view.js): which tabs, windows
+// Gizmo's browser manager (src/desktop/browser-view.js): which tabs, windows
 // and downloads belong to whom, and tabs that end without being closed here.
 // The manager runs on a stand-in for Electron, just enough for its tabs to
 // exist; pages themselves are exercised in the real app by test/desktop-smoke.js.
@@ -110,13 +110,13 @@ test("a window a run's page opens long after its last action is still the run's 
     const popup = await later(60_000, () => pageOpens(contentsOf("https://sso.example/start"), "https://sso.example/popup"));
     const popupTab = (await browser.run("tabs", {}, { run })).tabs.find((tab) => tab.tab !== opened.tab);
     assert.ok(popupTab, "the run sees the popup");
-    assert.equal(popupTab.opened_by, "Orion");
+    assert.equal(popupTab.opened_by, "Gizmo");
     assert.equal(browser.view().activeTabId, userTab, "the popup does not take the user's panel");
     assert.deepEqual((await browser.run("tabs", {})).tabs.map((tab) => tab.tab), [userTab], "the chats do not see the run's tabs");
     browser.endRun(run);
     assert.equal(popup.isDestroyed(), true, "it closes with the run");
     assert.equal(tabCount(browser), 1);
-    // The user's own tab: what its page opens long after Orion acted there is the user's.
+    // The user's own tab: what its page opens long after Gizmo acted there is the user's.
     await browser.run("press", { tab: userTab, key: "Tab" }, {});
     await later(60_000, () => pageOpens(contentsOf("https://news.example/"), "https://news.example/story"));
     const story = (await browser.run("tabs", {})).tabs.find((tab) => tab.tab !== userTab);
@@ -141,18 +141,18 @@ test("only downloads from the operation's own tab, or a tab it opened, are its o
     const users = browser.user.open("https://payroll.example/");
     await settle(2);
     const own = contentsOf("https://bank.example/");
-    // The user's download in their own tab, while Orion presses a key in its tab.
+    // The user's download in their own tab, while Gizmo presses a key in its tab.
     const once = (start) => { let started = false; return async (method) => { if (method === "Input.dispatchKeyEvent" && !started) { started = true; start(); } return {}; }; };
     own.onCommand = once(() => downloadFrom(contentsOf("https://payroll.example/"), "payslip.pdf"));
     const pressed = await browser.run("press", { tab: mine, key: "Enter" }, {});
     assert.equal(pressed.ok, true);
-    assert.equal(pressed.downloads, undefined, "the user's download is not Orion's result");
+    assert.equal(pressed.downloads, undefined, "the user's download is not Gizmo's result");
     assert.equal(JSON.stringify(pressed).includes("payslip"), false);
-    // A download from Orion's own tab is.
+    // A download from Gizmo's own tab is.
     own.onCommand = once(() => downloadFrom(own, "statement.pdf").emit("done", {}, "completed"));
     const second = await browser.run("press", { tab: mine, key: "Enter" }, {});
     assert.deepEqual(second.downloads.map((entry) => entry.name), ["statement.pdf"]);
-    // wait_for download in Orion's tab does not wait on the user's download.
+    // wait_for download in Gizmo's tab does not wait on the user's download.
     const waited = await browser.run("wait_for", { tab: mine, download: true, timeout_ms: 300 }, {});
     assert.equal(waited.download.name, "statement.pdf");
     assert.ok(users);
@@ -438,7 +438,7 @@ test("a chat at its tab limit gets a refusal that lists its own tabs (#810)", { 
     const before = created.length;
     const refused = await browser.run("open", { url: "https://three.example/" }, a);
     assert.equal(refused.not_executed, true);
-    assert.match(refused.error, /Orion has 2 tabs open for this bot, the most allowed\..*close_tab.*Nothing was opened/);
+    assert.match(refused.error, /Gizmo has 2 tabs open for this bot, the most allowed\..*close_tab.*Nothing was opened/);
     assert.deepEqual(refused.tabs.map((tab) => tab.tab), [first, second]);
     assert.equal(created.length, before, "no page was made");
     assert.equal((await browser.run("status", {}, a)).max_tabs, 2);
@@ -448,11 +448,11 @@ test("a chat at its tab limit gets a refusal that lists its own tabs (#810)", { 
     const answer = contentsOf("https://one.example/").openHandler({ url: "https://popup.example/" });
     assert.equal(answer.action, "deny");
     const next = await browser.run("press", { tab: first, key: "Tab" }, a);
-    assert.match(next.page_requests_refused.join(" "), /Orion already has 2 tabs open here/);
+    assert.match(next.page_requests_refused.join(" "), /Gizmo already has 2 tabs open here/);
   } finally { browser.dispose(); }
 });
 
-test("the user's own tabs are never refused by the chat's limit and do not count toward Orion's (#810)", { skip }, async () => {
+test("the user's own tabs are never refused by the chat's limit and do not count toward Gizmo's (#810)", { skip }, async () => {
   const browser = createBrowserManager({ profilePath: join(fixture, "browser-810-user-cap") });
   try {
     const a = { chat: "chat-aaaaaaaaaaaa" };
@@ -462,11 +462,11 @@ test("the user's own tabs are never refused by the chat's limit and do not count
     assert.equal(new Set(users).size, 9);
     let status = await browser.run("status", {}, a);
     assert.deepEqual([status.tabs, status.opened_by_orion, status.max_tabs], [9, 0, 8]);
-    // Orion still opens its own 8 beside them; its 9th is refused, with every tab of the chat listed.
-    for (let index = 0; index < 8; index++) assert.equal((await browser.run("open", { url: `https://agent-${index}.example/` }, a)).ok, true, `Orion's tab ${index + 1}`);
+    // Gizmo still opens its own 8 beside them; its 9th is refused, with every tab of the chat listed.
+    for (let index = 0; index < 8; index++) assert.equal((await browser.run("open", { url: `https://agent-${index}.example/` }, a)).ok, true, `Gizmo's tab ${index + 1}`);
     const refused = await browser.run("open", { url: "https://agent-8.example/" }, a);
     assert.equal(refused.not_executed, true);
-    assert.match(refused.error, /Orion has 8 tabs open for this bot/);
+    assert.match(refused.error, /Gizmo has 8 tabs open for this bot/);
     assert.equal(refused.tabs.length, 17);
     // The user can still open a tab of their own.
     assert.ok(browser.user.open("https://user-9.example/"));
@@ -713,7 +713,7 @@ test("a certificate request from anything but a live tab gets no certificate, al
     assert.deepEqual(ask(closing), none, "a tab just closed");
     assert.deepEqual(ask({}), none, "contents that are not the browser's");
     browser.dispose();
-    assert.deepEqual(ask(open), none, "while Orion quits");
+    assert.deepEqual(ask(open), none, "while Gizmo quits");
     finish.shift()();
     assert.deepEqual(ask(open), none, "a page is still closing");
     finish.shift()();

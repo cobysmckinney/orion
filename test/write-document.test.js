@@ -1,8 +1,8 @@
-// write_document: Word and Excel files Orion builds itself. Every file must
-// read back through Orion's own strict readers with the content it was
+// write_document: Word and Excel files Gizmo builds itself. Every file must
+// read back through Gizmo's own strict readers with the content it was
 // given; writes follow edit_file's protection and no-overwrite rules, and
 // the approval shows the destination and an outline. (Microsoft Office is
-// not part of these tests: they prove what Orion's readers see.)
+// not part of these tests: they prove what Gizmo's readers see.)
 import { askBefore } from "./helpers/approval-rules.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -228,7 +228,7 @@ test("a workbook that outgrows the reader's XML limit is refused before approval
   const preflight = await featurePreflight({ name: "write_document", args });
   assert.equal(preflight?.blocked, true);
   assert.match(preflight.message, /too large.*split/i);
-  assert.doesNotMatch(preflight.message, /fault in Orion/);
+  assert.doesNotMatch(preflight.message, /fault in Gizmo/);
   assert.equal(existsSync(path), false);
 });
 
@@ -261,7 +261,7 @@ test("an existing file is replaced only with overwrite, and never one with sever
   assert.equal(readFileSync(linked, "utf8"), "shared");
 });
 
-test("Orion's protected paths, other formats and malformed content are refused without writing", async () => {
+test("Gizmo's protected paths, other formats and malformed content are refused without writing", async () => {
   mkdirSync(CONFIG_DIR, { recursive: true });
   const protectedPath = join(CONFIG_DIR, "skills", "report.docx");
   assert.match((await write({ path: protectedPath, markdown: "# X" })).error, /user-managed|private configuration/);
@@ -294,7 +294,7 @@ test("a sheet name with a tab or a line break is refused as a name, not reported
     const path = target(".xlsx");
     const result = await write({ path, sheets: [{ name, rows: [["x"]] }] });
     assert.match(result.error ?? "", /Sheet 1 needs a name of 1 to 31 characters on one line, without tabs/, JSON.stringify(name));
-    assert.doesNotMatch(result.error, /fault in Orion/);
+    assert.doesNotMatch(result.error, /fault in Gizmo/);
     assert.equal(existsSync(path), false);
   }
   const path = target(".xlsx");
@@ -312,7 +312,7 @@ test("cell text that looks like a workbook's _xHHHH_ escape is written so Excel 
   const written = [...sheet.matchAll(/<t xml:space="preserve">([^<]*)<\/t>/g)].map((match) => match[1]);
   assert.deepEqual(written, ["_x005F_x0041_ part", "_x005F_x000D_", "a_x005F_x005F_b", "_x005F_x0041_x005F_x0042_", "__x005F_x00e9__",
     "_xZZZZ_ _x41_ _X0041_ x0041_", "plain_text"]);
-  // Orion's readers decode what Excel would: extract_document and the Artifacts preview show the text as given.
+  // Gizmo's readers decode what Excel would: extract_document and the Artifacts preview show the text as given.
   assert.deepEqual(Object.values(TOOL_REGISTRY.extract_document({ path }).items[0].cells), values);
   assert.deepEqual(parseWorkbook(readFileSync(path)).sheets[0].rows[0].cells.map((cell) => cell.text), values);
 });

@@ -1,6 +1,6 @@
 // Only an ordinary message from the composer can invite bots. Both sides
 // of the desktop bridge resolve exactly the same words before sharing it.
-export const ORION_BOT = Object.freeze({ id: "main", name: "Orion", enabled: true });
+export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
@@ -13,14 +13,14 @@ export const botNameKey = name => keyOf(handleOf(name));
 // Reserve ~ for duplicate names, so a bot named "Inbox-1" can't take
 // another's handle. Renaming or reordering a duplicate never swaps them.
 export function botRosterHandles(bots) {
-  const members = [ORION_BOT, ...(bots ?? [])].map(({ id, name }) => ({ id, name, handle: handleOf(name) }));
+  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name }) => ({ id, name, handle: handleOf(name) }));
   const counts = new Map();
   for (const { handle } of members) {
     const key = keyOf(handle);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   for (const member of members) {
-    if (member.id !== ORION_BOT.id && counts.get(keyOf(member.handle)) > 1) member.handle += "~" + member.id;
+    if (member.id !== MAIN_BOT_IDENTITY.id && counts.get(keyOf(member.handle)) > 1) member.handle += "~" + member.id;
   }
   return members;
 }

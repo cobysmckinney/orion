@@ -1,4 +1,4 @@
-// Images saved for one model request: page screenshots from Orion's browser
+// Images saved for one model request: page screenshots from Gizmo's browser
 // (src/browser/screenshots.js). They may show a signed-in page, so each store keeps
 // them in a folder of this process's own: made new under a random name
 // (nobody can prepare the folder, or a link inside it, beforehand), readable

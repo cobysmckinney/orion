@@ -1,9 +1,9 @@
 // node src/main.js uninstall [--data] [--yes]: removes what the installers
 // created for an installed copy (release.json, no .git): the shortcuts and
-// applications-menu entry, the `edith` command, the per-user desktop runtime
-// and the install folder. ~/.edith is kept unless --data is given. Node.js
+// applications-menu entry, the terminal commands, the per-user desktop runtime
+// and the install folder. User data is kept unless --data is given. Node.js
 // is never touched, and a git checkout is never removed. On Windows it runs
-// on the desktop runtime it removes (#565), often through the orion command:
+// on the desktop runtime it removes (#565), often through the gizmo command:
 // Windows cannot delete a running program, and cmd.exe still reads the
 // command's file, so those go once this exits.
 //
@@ -18,10 +18,10 @@
 // kept, and said so, for the user to delete. A copy installed in the
 // user's own profile is not removed as an administrator at all.
 //
-// It lists what it found, with sizes, and asks once. It refuses while an
-// Orion process runs (the desktop app, chats finishing in the background,
+// It lists what it found, with sizes, and asks once. It refuses while a
+// Gizmo process runs (the desktop app, chats finishing in the background,
 // the terminal, the scheduler), since Windows cannot delete files in use and
-// a running Orion would lose its work.
+// a running Gizmo would lose its work.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -34,8 +34,8 @@ import { DATA_DIR_LABEL, dataDir, dataDirCandidates, chosenDataVariable } from "
 import { processAlive } from "../process-owner.js";
 import { entryKind, removeLink } from "../data-folder-move.js";
 import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, runsElevated, windowsSystemTool } from "../windows-system.js";
-import { ENTRY_NAME, MACHINE_RUN_KEY, removeUserSignInEntry } from "../desktop/autostart.js";
-import { commandRunsInstall, terminalCommandPaths, WINDOWS_LAUNCHERS } from "../desktop/app-identity.js";
+import { ENTRY_NAME, EARLIER_ENTRIES, MACHINE_RUN_KEY, removeUserSignInEntry } from "../desktop/autostart.js";
+import { commandRunsInstall, launcherCommandRunsInstall, menuEntryRunsInstall, terminalCommandPaths, WINDOWS_LAUNCHERS } from "../desktop/app-identity.js";
 import { readEnv } from "../env-names.js";
 import { terminalInput, releaseTerminalInput } from "../console-input.js";
 import { powerShellLiteral, runElevated } from "./elevate.js";
@@ -45,10 +45,10 @@ import { ADMIN_TEMP_PREFIX, withAdminTemp } from "./admin-temp.js";
 import { removeTreeNoFollowLines } from "./remove-tree-powershell.js";
 
 export const UNINSTALL_USAGE = [
-  "Usage: node src/main.js uninstall [--data] [--yes]   (or: orion uninstall)",
+  "Usage: node src/main.js uninstall [--data] [--yes]   (or: gizmo uninstall)",
   "",
-  "Removes this copy of Orion, its shortcuts, sign-in entry, terminal commands and desktop runtime.",
-  `  --data   also delete your Orion data folder (${DATA_DIR_LABEL}: bots, history, memory, skills, settings)`,
+  "Removes this copy of Gizmo, its shortcuts, sign-in entry, terminal commands and desktop runtime.",
+  `  --data   also delete your Gizmo data folder (${DATA_DIR_LABEL}: bots, history, memory, skills, settings)`,
   "  --yes    do not ask (for scripts)",
   "Node.js, where installed, stays. A git checkout is never removed.",
 ].join("\n");
@@ -138,11 +138,15 @@ function lnkArguments(paths, env) {
 // Shortcuts and menu entries that run this copy: [{ path, admin }].
 export function findShortcuts(root, { folders, env = process.env, platform = process.platform, readLnk = lnkArguments } = {}) {
   const names = platform === "win32" ? WINDOWS_LAUNCHERS : ["edith.desktop"];
-  const candidates = folders.flatMap(({ folder, admin }) => names.map((name) => ({ path: join(folder, name), admin }))).filter(({ path }) => existsSync(path));
+  const candidates = folders.flatMap(({ folder, admin }) => names.map((name) => ({ path: join(folder, name), admin }))).filter(({ path }) => {
+    try { return lstatSync(path).isFile(); } catch { return false; }
+  });
   const links = readLnk(candidates.filter(({ path }) => path.toLowerCase().endsWith(".lnk")).map(({ path }) => path), env);
   return candidates.filter(({ path }) => {
     let text = "";
     try { text = path.toLowerCase().endsWith(".lnk") ? links.get(path) ?? "" : readFileSync(path, "utf8"); } catch { return false; }
+    if (path.endsWith(".desktop")) return menuEntryRunsInstall(text, root);
+    if (path.toLowerCase().endsWith(".cmd")) return launcherCommandRunsInstall(text, root);
     return runsThisCopy(text, root, platform);
   });
 }
@@ -163,7 +167,7 @@ export function recordedEdithProcesses({ root, home, env = process.env, selfPids
   const records = liveRunningRecords(root, { isAlive: alive });
   if (records === null && !allowMissing) return null;
   const edith = dataDir({ home, env });
-  const found = (records ?? []).filter(({ pid }) => !selfPids.has(pid)).map(({ pid }) => ({ pid, what: "an Orion window or command" }));
+  const found = (records ?? []).filter(({ pid }) => !selfPids.has(pid)).map(({ pid }) => ({ pid, what: "a Gizmo window or command" }));
   const add = (pid, startedAt, what) => {
     if (Number.isSafeInteger(pid) && !selfPids.has(pid) && alive(pid, startedAt) && !found.some((entry) => entry.pid === pid)) found.push({ pid, what });
   };
@@ -174,7 +178,7 @@ export function recordedEdithProcesses({ root, home, env = process.env, selfPids
 }
 
 // Every running process: [{ pid, command }] (command line and executable).
-// Read here only to find Orion's own processes; nothing is kept or logged.
+// Read here only to find Gizmo's own processes; nothing is kept or logged.
 export function listProcesses(env = process.env, platform = process.platform) {
   if (platform === "win32") {
     const script = "Get-CimInstance Win32_Process | ForEach-Object { Write-Output ([string]$_.ProcessId + '|' + $_.ExecutablePath + ' ' + $_.CommandLine) }";
@@ -199,7 +203,7 @@ export function scannedEdithProcesses(processes, { root, runtimeDirectory, machi
     const text = normal(command);
     return markers.some(marker => text.includes(marker));
   })
-    .map(({ pid }) => ({ pid, what: "an Orion process" }));
+    .map(({ pid }) => ({ pid, what: "a Gizmo process" }));
 }
 
 // Whether this account may change folder: writes a probe file and removes it.
@@ -236,7 +240,7 @@ const realOrNull = (path) => {
 export function planUninstall({ root, home = homedir(), env = process.env, platform = process.platform, withData = false,
   folders = shortcutFolders({ env, platform, home }), readLnk, canChange = canChangeFolder, execPath = process.execPath, systemFolders = null } = {}) {
   if (!isInstalledCopy(root)) {
-    return { refusal: `${root} is not an installed copy of Orion (it has no release.json, or it is a git checkout), so nothing was removed. ` +
+    return { refusal: `${root} is not an installed copy of Gizmo (it has no release.json, or it is a git checkout), so nothing was removed. ` +
       "To remove a checkout's shortcuts, run its scripts/install-orion script with --remove (-Remove on Windows)." };
   }
   const remove = [], admin = [], kept = [];
@@ -251,7 +255,7 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
   }
   const runtime = runtimeCacheDirectory({ env, platform });
   if (runtime && existsSync(runtime)) {
-    remove.push({ label: "Desktop runtime (shared by every Orion on this computer; downloaded again when needed)", path: runtime, bytes: pathSize(runtime), own: true,
+    remove.push({ label: "Desktop runtime (shared by every Gizmo installation on this computer; downloaded again when needed)", path: runtime, bytes: pathSize(runtime), own: true,
       ...(platform === "win32" && within(execPath, runtime, platform) ? { afterExit: true } : {}) });
   }
   // Program Files\Wingman\electron: an administrator put it there (the website's install.ps1 asks
@@ -261,7 +265,7 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
   const machine = machineFolder ? join(machineFolder, "electron") : null;
   if (machine && existsSync(machine)) admin.push({ label: "Desktop runtime under Program Files (shared by every user of this computer)", path: machine, bytes: pathSize(machine), machineRuntime: true });
   const data = dataDir({ home, env });
-  // A folder chosen with ORION_HOME can be any folder at all, so it is
+  // A folder chosen with GIZMO_HOME or an earlier name can be any folder at all, so it is
   // never deleted for the user, not even with --data.
   const chosen = chosenDataVariable(env);
   if (chosen && existsSync(data)) kept.push(`Your data in ${data} (${chosen}: messages, memory, skills, bots, settings). Delete it yourself if you no longer need it.`);
@@ -269,13 +273,13 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
     // After the move to ~/.orion (#765), ~/.edith is a junction or symlink
     // to it (after a revert, ~/.orion to ~/.edith): each link to the data
     // goes first, removed itself and never followed, then the folder. A link
-    // to anywhere else is not Orion's and stays.
+    // to anywhere else is not Gizmo's and stays.
     const real = realOrNull(data);
     for (const name of dataDirCandidates({ current: data, home, env: {} })) {
       if (resolve(name) === resolve(data) || entryKind(name) !== "link" || !real || realOrNull(name) !== real) continue;
       remove.push({ label: "A link to your data under its other name", path: name, link: true });
     }
-    remove.push({ label: "Your Orion data (bots, history, memory, skills, settings, keys, window preferences)", path: data, bytes: pathSize(data), own: true, data: true });
+    remove.push({ label: "Your Gizmo data (bots, history, memory, skills, settings, keys, window preferences)", path: data, bytes: pathSize(data), own: true, data: true });
   }
   else if (existsSync(data)) kept.push(`Your data in ${data} (chats, memory, skills, bots, settings). Delete it too with: uninstall --data`);
   const underProgramFiles = Boolean(machineFolder) && [programFiles, machineFolder].some((folder) => sameText(platform)(resolve(root, "..")) === sameText(platform)(resolve(folder)));
@@ -294,16 +298,16 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
   // Removed by the administrator's step once the install folder is gone.
   if (underProgramFiles) admin.push({ label: "Detection value for deployment tools", path: DETECTION_KEY_POWERSHELL, detection: true, root });
   if (platform !== "win32") kept.push("Node.js stays installed.");
-  // Orion's own Electron profile is in the data folder (src/desktop/profile.js)
+  // Gizmo's own Electron profile is in the data folder (src/desktop/profile.js)
   // and goes with it. Releases before 27.1 used Electron's shared one.
   const sharedProfile = sharedElectronProfile({ env, platform, home });
   if (sharedProfile && existsSync(sharedProfile)) {
-    kept.push(`${sharedProfile}: the desktop runtime's shared profile, which Orion used before 27.1 and other Electron apps run from source may use. Delete it yourself if nothing else uses it.`);
+    kept.push(`${sharedProfile}: the desktop runtime's shared profile, which Gizmo used before 27.1 and other Electron apps run from source may use. Delete it yourself if nothing else uses it.`);
   }
   return { remove, admin, kept };
 }
 
-// The profile Electron gives an app it does not know the name of: Orion's
+// The profile Electron gives an app it does not know the name of: Gizmo's
 // before 27.1, and any other Electron app's run from source.
 export function sharedElectronProfile({ env = process.env, platform = process.platform, home = homedir() } = {}) {
   if (platform === "win32") return env.APPDATA?.trim() ? join(env.APPDATA.trim(), "Electron") : null;
@@ -319,7 +323,7 @@ export function runtimeCacheDirectory({ env = process.env, platform = process.pl
 }
 
 // What an uninstall may remove as an administrator (Windows asks first):
-// Program Files\Wingman\electron, an Orion install folder in Program
+// Program Files\Wingman\electron, a Gizmo install folder in Program
 // Files\Wingman (app, where the website installs it) or directly under
 // Program Files, and the all-users shortcuts. Anything else an administrator
 // put somewhere is left to them.
@@ -329,7 +333,7 @@ export const elevatedRemovable = (item) => Boolean(item.machineRuntime || item.s
 // running-copy records. The task goes first, so it cannot start while its
 // files go. The inbox and running folders (in ProgramData, where users may
 // make folders) are emptied only when each and their parent are folders, not
-// links, that Administrators own: Orion made them so
+// links, that Administrators own: Gizmo made them so
 // (src/update/update-inbox.js), and no user can then change them. Only
 // files are removed from them (a link there removes only the link), then
 // the folders, each only when empty.
@@ -360,19 +364,20 @@ function updateTaskRemovalLines({ task, inbox }) {
   return lines;
 }
 
-// Elevated cleanup is restricted to the installer's Run value and its exact
+// Elevated cleanup is restricted to the installer's Run values and their exact
 // launcher in Program Files. Never remove a renamed or unrelated command.
 function machineSignInRemovalLines() {
   return [
     "if ($detectionMain -ieq (Join-Path $installParent 'app\\src\\main.js') -and -not (Test-Path -LiteralPath $detectionMain)) {",
     `  $signInKey = ${powerShellLiteral(MACHINE_RUN_KEY.replace("HKLM", "HKLM:"))}`,
-    `  $signInName = ${powerShellLiteral(ENTRY_NAME)}`,
-    "  $signInCommand = (Get-ItemProperty -LiteralPath $signInKey -Name $signInName -ErrorAction SilentlyContinue).$signInName",
     "  $signInMain = [regex]::Escape($detectionMain)",
     "  $signInRuntime = [regex]::Escape((Join-Path $installParent 'electron')) + '\\\\[^\\\\\\s\"]+\\\\electron\\.exe'",
     "  if ($installParent -match '\\s') { $signInMain = '\"' + $signInMain + '\"'; $signInRuntime = '\"' + $signInRuntime + '\"' }",
-    "  if ($signInCommand -and $signInCommand -imatch ('^' + $signInRuntime + '\\s+' + $signInMain + '\\s+desktop\\s+--hidden$')) {",
-    "    Remove-ItemProperty -LiteralPath $signInKey -Name $signInName -Force -ErrorAction SilentlyContinue",
+    `  foreach ($signInName in @(${[ENTRY_NAME, ...EARLIER_ENTRIES].map(powerShellLiteral).join(", ")})) {`,
+    "    $signInCommand = (Get-ItemProperty -LiteralPath $signInKey -Name $signInName -ErrorAction SilentlyContinue).$signInName",
+    "    if ($signInCommand -and $signInCommand -imatch ('^' + $signInRuntime + '\\s+' + $signInMain + '\\s+desktop\\s+--hidden$')) {",
+    "      Remove-ItemProperty -LiteralPath $signInKey -Name $signInName -Force -ErrorAction SilentlyContinue",
+    "    }",
     "  }",
     "}",
   ];
@@ -492,7 +497,7 @@ function removeWithoutWalking(path) {
 }
 
 // Removes the plan's items, the install folder last. What this command runs
-// from (afterExit: the runtime, the orion and edith commands) is left for after it exits,
+// from (afterExit: the runtime, the terminal commands) is left for after it exits,
 // as is an install folder Windows still has open (deferred). walk false (run
 // as an administrator): only the install folder is removed with everything
 // in it; any other item only when it is a file, a link or an empty folder
@@ -586,9 +591,9 @@ export async function runUninstall(args = [], options = {}) {
     const allowMissing = platform === "win32" && elevation === true && processes?.some(({ command }) => command.trim());
     const records = recordedEdithProcesses({ root, home, env, selfPids, allowMissing });
     if (!records || (machineRuntime && !processes)) {
-      const action = platform === "win32" ? "Close Orion for every user and run uninstall from an administrator's terminal."
+      const action = platform === "win32" ? "Close Gizmo for every user and run uninstall from an administrator's terminal."
         : "Check the permissions on the running records and try again.";
-      write("Orion cannot check which copies are running. " + action + " Nothing was removed.");
+      write("Gizmo cannot check which copies are running. " + action + " Nothing was removed.");
       return true;
     }
     const running = [...records, ...scannedEdithProcesses(processes, {
@@ -596,7 +601,7 @@ export async function runUninstall(args = [], options = {}) {
     })];
     if (!running.length) return false;
     const which = [...new Map(running.map((entry) => [entry.pid, entry])).values()].slice(0, 5).map(({ pid, what }) => `${what} (pid ${pid})`).join(", ");
-    write(`Orion is still running: ${which}. Close Orion, and let any chat finishing in the background end or stop it, then run this again. Nothing was removed.`);
+    write(`Gizmo is still running: ${which}. Close Gizmo, and let any chat finishing in the background end or stop it, then run this again. Nothing was removed.`);
     return true;
   };
   if (busy()) return 1;
@@ -608,7 +613,7 @@ export async function runUninstall(args = [], options = {}) {
   write("Sign-in entries for this installation are removed with it.");
   const yes = args.includes("--yes") || args.includes("-y");
   if (!yes && !(options.ask ? true : terminalInput().isTTY)) { write("\nNothing was removed. Run it in a terminal to answer, or add --yes."); return 1; }
-  const confirmed = yes || await (options.ask ?? askYes)(`\n${withData ? "Remove Orion and delete your data?" : "Remove Orion?"} [y/N] `);
+  const confirmed = yes || await (options.ask ?? askYes)(`\n${withData ? "Remove Gizmo and delete your data?" : "Remove Gizmo?"} [y/N] `);
   if (!confirmed) { write("Nothing was removed."); return 1; }
   // A window or a scheduled job may have started while the prompt was up.
   if (!yes && busy()) return 1;
@@ -652,10 +657,10 @@ export async function runUninstall(args = [], options = {}) {
     catch (error) { signInFailed = true; write(`Could not remove the sign-in entry (${error.message}).`); }
   }
   if (signInFailed || outcome.failed.length || leftForAdmin) {
-    write(`Orion was partly removed; ${leftForAdmin ? "its install folder needs an administrator (see above)" : "the lines above say what is left"}.`);
+    write(`Gizmo was partly removed; ${leftForAdmin ? "its install folder needs an administrator (see above)" : "the lines above say what is left"}.`);
     return 1;
   }
-  write(`Orion was removed.${withData && (dataRemoved || !dataPlanned) ? "" : " Your data is kept."}`);
+  write(`Gizmo was removed.${withData && (dataRemoved || !dataPlanned) ? "" : " Your data is kept."}`);
   return 0;
 }
 

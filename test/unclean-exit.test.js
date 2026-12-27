@@ -1,4 +1,4 @@
-// "Orion closed unexpectedly" (#774): the boot guard's launch record says
+// "Gizmo closed unexpectedly" (#774): the boot guard's launch record says
 // whether the last run ended cleanly, the desktop reports an unclean end
 // once (one incident pack, one notice), and crash dumps stay on this
 // computer, ten kept, listed in packs by name and size only.
@@ -145,10 +145,10 @@ test("the desktop reports an unclean end once, with names and times only, and wo
 
   const today = new Date(2026, 11, 11, 18, 0);
   const at = new Date(2026, 11, 11, 14, 2);
-  assert.match(uncleanExitHeadline({ at: at.toISOString() }, today), /^Orion closed unexpectedly at .*2.*\.$/);
+  assert.match(uncleanExitHeadline({ at: at.toISOString() }, today), /^Gizmo closed unexpectedly at .*2.*\.$/);
   assert.doesNotMatch(uncleanExitHeadline({ at: at.toISOString() }, today), / on /);
-  assert.match(uncleanExitHeadline({ at: at.toISOString() }, new Date(2026, 11, 13)), /^Orion closed unexpectedly on .+ at .+\.$/);
-  assert.equal(uncleanExitHeadline({ at: "never" }), "Orion closed unexpectedly.");
+  assert.match(uncleanExitHeadline({ at: at.toISOString() }, new Date(2026, 11, 13)), /^Gizmo closed unexpectedly on .+ at .+\.$/);
+  assert.equal(uncleanExitHeadline({ at: "never" }), "Gizmo closed unexpectedly.");
   assert.equal(uncleanExitDetail({ restored: true }), "Your work was restored.");
   assert.equal(uncleanExitDetail({ restored: false }), "");
 });
@@ -167,7 +167,7 @@ test("the incident pack keeps the run's facts and dump names and sizes, never an
   assert.doesNotMatch(text, /secret|Program Files|private/);
   assert.ok(!text.includes(Buffer.alloc(8, 7).toString("base64")), "never a dump's bytes");
   const described = describeDebugPack(pack);
-  assert.match(described, /Last run: {2}started \S+, last seen \S+ \(up 1320 s\), Orion 27\.1\.0, had not finished starting, run 0a1b2c3d; last events: tool_started, main_stall/);
+  assert.match(described, /Last run: {2}started \S+, last seen \S+ \(up 1320 s\), Gizmo 27\.1\.0, had not finished starting, run 0a1b2c3d; last events: tool_started, main_stall/);
   assert.match(described, /Crashes: {3}1 in the data folder \(0b3c5d7e-1111-2222-3333-444455556666\.dmp 2 kB\); kept on this computer, never in a pack/);
 });
 

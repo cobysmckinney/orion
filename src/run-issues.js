@@ -7,12 +7,12 @@ import { CONFIG_DIR } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { ownerOf } from "./bot-tasks.js";
 import { jobIdsForPruning } from "./schedule.js";
-import { ORION_BOT } from "./bot-mentions.js";
+import { MAIN_BOT_IDENTITY } from "./bot-mentions.js";
 import { knownOutcome } from "./outcomes.js";
 import { reviewFacts } from "./run-outcome.js";
 import { EXPIRED_ISSUES_PER_JOB } from "./run-report-text.js";
 
-export const reviewOwner = job => ownerOf(job) ?? ORION_BOT.id;
+export const reviewOwner = job => ownerOf(job) ?? MAIN_BOT_IDENTITY.id;
 export const reviewId = (job, stem) => [reviewOwner(job), job.id, stem].join("/");
 export const earlierKey = group => `earlier-${group.stem}-${group.count}`;
 

@@ -101,7 +101,7 @@ test("Undo keeps a bot picked before the change finished saving in view", { skip
   assert.equal(store.current.selectedChatId, "chat-new");
 });
 
-test("Undo after Done by Orion brings the chat back without showing it", { skip }, async () => {
+test("Undo after Done by Gizmo brings the chat back without showing it", { skip }, async () => {
   const { store, render } = windowWithChats();
   render().showDoneByOrion({ chatId: "chat-a", title: "Report" });
   store.current.selectedChatId = "chat-new";

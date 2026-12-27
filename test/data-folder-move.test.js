@@ -1,6 +1,6 @@
 // The data folder's move from ~/.edith to ~/.orion (#765): every state the
 // resolver can meet, each step boundary a crash can stop at, every record
-// that means another Orion process is alive, the places it must not move
+// that means another Gizmo process is alive, the places it must not move
 // from, the revert, and a 6.4-style reader through the link. Each test has
 // its own temporary home; nothing here touches this computer's own folders.
 import test from "node:test";
@@ -11,8 +11,9 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { removeTree } from "./helpers/fixture-home.js";
-import { dataDir, DATA_FOLDER_MARKER } from "../src/data-dir.js";
+import { launcherEnv, removeTree } from "./helpers/fixture-home.js";
+import { chosenDataVariable, dataDir, dataDirCandidates, DATA_DIR_VARIABLE, DATA_DIR_VARIABLES, DATA_FOLDER_MARKER } from "../src/data-dir.js";
+import { deleteEnv, envNames } from "../src/env-names.js";
 import {
   completeLink, createFresh, daemonLeaseName, dataFolders, dataFolderState, entryKind, folderInUse, moveDataFolderNow, moveDiagnostic, moveFolder,
   NO_MOVE_FILE, placeProblem, realHomeUnderTest, recordHostProcess, removeLink, revertDataFolder, schedulerLeaseName, settleDataFolderAtStart,
@@ -84,9 +85,34 @@ test("a marked profile from the previous release stays put through repair, rever
   for (const name of [".edith", ".wingman", ".orion"]) assertAllThere(place, name);
 });
 
+test("the first absolute home wins and all configured data folders stay protected", t => {
+  const place = home(t);
+  const marked = join(place, ".orion");
+  mkdirSync(marked);
+  writeFileSync(join(marked, DATA_FOLDER_MARKER), "");
+  assert.equal(DATA_DIR_VARIABLE, "GIZMO_HOME");
+  assert.deepEqual(DATA_DIR_VARIABLES, ["GIZMO_HOME", "ORION_HOME", "WINGMAN_HOME"]);
+  const current = join(place, "current");
+  const env = { GIZMO_HOME: `  ${current}  `, ORION_HOME: join(place, "older"), WINGMAN_HOME: join(place, "oldest") };
+  assert.equal(chosenDataVariable(env), "GIZMO_HOME");
+  assert.equal(dataDir({ home: place, env }), current);
+  const candidates = dataDirCandidates({ current, home: place, env });
+  for (const path of [current, env.ORION_HOME, env.WINGMAN_HOME, marked, join(place, ".wingman"), join(place, ".edith")]) {
+    assert.ok(candidates.includes(path), path);
+  }
+  env.GIZMO_HOME = "relative";
+  assert.equal(dataDir({ home: place, env }), env.ORION_HOME);
+  env.ORION_HOME = " ";
+  assert.equal(dataDir({ home: place, env }), env.WINGMAN_HOME);
+  env.WINGMAN_HOME = "";
+  env.EDITH_HOME = join(place, "ignored");
+  assert.equal(chosenDataVariable(env), undefined);
+  assert.equal(dataDir({ home: place, env }), marked, "6.4 had no home override");
+});
+
 test("data-folder reports the variable that selected the folder and leaves it alone", async t => {
   const place = home(t);
-  for (const name of ["ORION_HOME", "WINGMAN_HOME"]) {
+  for (const name of DATA_DIR_VARIABLES) {
     const lines = [];
     const options = { home: place, env: { [name]: join(place, "custom") }, write: line => lines.push(line) };
     for (const args of [[], ["--move"], ["--revert"]]) {
@@ -97,7 +123,7 @@ test("data-folder reports the variable that selected the folder and leaves it al
   }
 });
 
-test("the resolver finds the data in every state, and never adopts or merges a ~/.orion that is not Orion's", (t) => {
+test("the resolver finds the data in every state, and never adopts or merges a ~/.orion that is not Gizmo's", (t) => {
   const place = home(t);
   const edith = join(place, ".edith"), orion = join(place, ".orion");
   // Before the move.
@@ -215,10 +241,12 @@ test("a new home gets a marked ~/.orion and the link, and a stranger's ~/.orion 
   else (await import("node:fs")).symlinkSync(elsewhere, join(linked, ".edith"));
   assert.deepEqual([(await settle(linked)).reason, existsSync(join(linked, ".orion"))], ["linked", false]);
 
-  // ORION_HOME: nothing is touched.
+  // An explicit home keeps even a standalone legacy folder in place.
   const chosen = home(t);
   legacyData(chosen);
-  assert.deepEqual(await settle(chosen, { env: { ORION_HOME: join(chosen, "x") } }), { state: "chosen", outcome: "none" });
+  for (const name of DATA_DIR_VARIABLES) {
+    assert.deepEqual(await settle(chosen, { env: { [name]: join(chosen, "x") } }), { state: "chosen", outcome: "none" });
+  }
   assert.equal(existsSync(join(chosen, ".orion")), false);
 });
 
@@ -288,7 +316,7 @@ test("only hosts move the folder: update, uninstall and one-off modes never do",
 });
 
 test("a scheduled run started by a running host never moves its parent's folder", async (t) => {
-  for (const name of ["ORION_SCHEDULED_CHILD", "WINGMAN_SCHEDULED_CHILD", "EDITH_SCHEDULED_CHILD"]) {
+  for (const name of envNames("SCHEDULED_CHILD")) {
     const place = home(t);
     legacyData(place);
     assert.deepEqual(await settle(place, { role: "run-job", env: { [name]: "1" } }), { state: "legacy", outcome: "none" }, name);
@@ -300,9 +328,9 @@ test("a scheduled run started by a running host never moves its parent's folder"
   assert.equal((await settle(place, { role: "run-job" })).outcome, "moved");
 });
 
-// --- Another Orion process alive ---------------------------------------------------
+// --- Another Gizmo process alive ---------------------------------------------------
 
-test("any record of another live Orion process keeps the folder where it is", async (t) => {
+test("any record of another live Gizmo process keeps the folder where it is", async (t) => {
   const self = 7_000_001, other = 7_000_002;
   const isAlive = (pid) => pid === other || pid === self;
   const cases = [
@@ -372,10 +400,10 @@ test("a held scheduler lease keeps the folder where it is", async (t) => {
   assert.equal(await folderInUse(data, { home: place }), null);
 });
 
-test("two users on an all-users install: another user's running Orion does not hold this user's folder; a record of unknown owner does", async (t) => {
+test("two users on an all-users install: another user's running Gizmo does not hold this user's folder; a record of unknown owner does", async (t) => {
   const place = home(t);
   const data = legacyData(place);
-  const root = join(home(t), "Orion");
+  const root = join(home(t), "Gizmo");
   mkdirSync(join(root, "versions"), { recursive: true });
   const shared = join(home(t), "running");
   mkdirSync(shared);
@@ -477,7 +505,7 @@ test("data-folder --revert removes the link, renames back and pins the folder; -
   assertAllThere(place);
 });
 
-test("a revert refused while Orion runs, or whose rename fails, leaves the moved folder and its link", async (t) => {
+test("a revert refused while Gizmo runs, or whose rename fails, leaves the moved folder and its link", async (t) => {
   const place = home(t);
   legacyData(place);
   await settle(place);
@@ -486,7 +514,7 @@ test("a revert refused while Orion runs, or whose rename fails, leaves the moved
   assert.equal(dataFolderState({ home: place, env: {} }).state, "moved");
   const lines = [];
   assert.equal(await runDataFolder(["--revert"], { home: place, env: {}, write: (line) => lines.push(line), inUse: async () => "launch_record" }), 1);
-  assert.match(lines.pop(), /Orion is still running/);
+  assert.match(lines.pop(), /is still running .*Close it and try again/);
   assert.equal(await runDataFolder(["--bogus"], { home: place, env: {}, write: (line) => lines.push(line) }), 2);
   // A crash after the link is removed: the next start makes it again.
   removeLink(join(place, ".edith"));
@@ -538,15 +566,29 @@ test("6.4's reads and writes through the link: atomic replace, new files, folder
 
 // --- At a real start ---------------------------------------------------------------------
 
+function launcher(place, settings) {
+  const env = { ...launcherEnv(), HOME: place, USERPROFILE: place, APPDATA: join(place, "AppData", "Roaming"),
+    LOCALAPPDATA: join(place, "AppData", "Local"), ...settings };
+  return (...args) => spawnSync(process.execPath, [join(repo, "src", "main.js"), ...args], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
+}
+
+test("a host uses GIZMO_HOME without moving the existing profile or opening either older override", t => {
+  const place = home(t);
+  legacyData(place);
+  const settings = { GIZMO_HOME: join(place, "selected"), ORION_HOME: join(place, "older"), WINGMAN_HOME: join(place, "oldest") };
+  const job = launcher(place, settings)("run-job", "no-such-task");
+  assert.match(job.stdout, /No scheduled task with id no-such-task/);
+  assert.deepEqual(readdirSync(join(settings.GIZMO_HOME, "run", "processes")), []);
+  assert.equal(existsSync(settings.ORION_HOME), false);
+  assert.equal(existsSync(settings.WINGMAN_HOME), false);
+  assert.equal(dataFolderState({ home: place, env: {} }).state, "legacy");
+  assertAllThere(place);
+});
+
 test("a host started through src/main.js moves the folder before it opens anything, and records it", (t) => {
   const place = home(t);
   legacyData(place);
-  const env = { ...process.env, HOME: place, USERPROFILE: place, APPDATA: join(place, "AppData", "Roaming"), LOCALAPPDATA: join(place, "AppData", "Local") };
-  delete env.ORION_HOME;
-  delete env.WINGMAN_HOME;
-  delete env.EDITH_HOME;
-  env.ORION_LOG = "1";
-  const run = (...args) => spawnSync(process.execPath, [join(repo, "src", "main.js"), ...args], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
+  const run = launcher(place, { GIZMO_LOG: "1" });
   // A one-off mode leaves it where it is.
   const version = run("--version");
   assert.equal(version.status, 0, version.stderr);
@@ -569,12 +611,7 @@ test("a host started through src/main.js moves the folder before it opens anythi
 
 test("a brand-new home started through src/main.js ends as a moved one, and a start that finds the link gone makes it again", (t) => {
   const place = home(t);
-  const env = { ...process.env, HOME: place, USERPROFILE: place, APPDATA: join(place, "AppData", "Roaming"), LOCALAPPDATA: join(place, "AppData", "Local") };
-  delete env.ORION_HOME;
-  delete env.WINGMAN_HOME;
-  delete env.EDITH_HOME;
-  env.ORION_LOG = "1";
-  const run = (...args) => spawnSync(process.execPath, [join(repo, "src", "main.js"), ...args], { env, encoding: "utf8", timeout: 60_000, windowsHide: true });
+  const run = launcher(place, { ORION_LOG: "1" });
   const events = () => readdirSync(join(place, ".orion", "logs")).map((name) => read(join(place, ".orion", "logs", name))).join("")
     .split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.event === "data_folder_move");
   const assertMovedShape = () => {
@@ -642,9 +679,10 @@ test("export, import and --replace act on the real folder after the move", async
   await settle(place);
   const { exportData, importData } = await import("../src/data-transfer.js");
   const target = join(home(t), "export");
-  const saved = process.env.ORION_HOME;
-  delete process.env.ORION_HOME;
-  t.after(() => { if (saved !== undefined) process.env.ORION_HOME = saved; });
+  const overrides = envNames("HOME");
+  const saved = Object.fromEntries(Object.entries(process.env).filter(([name]) => overrides.includes(name.toUpperCase())));
+  deleteEnv(process.env, "HOME");
+  t.after(() => Object.assign(process.env, saved));
   const { manifest } = exportData(target, { home: place, version: "27.1.0" });
   assert.ok(manifest.categories.some((category) => category.id === "memory"));
   writeFileSync(join(place, ".orion", "memory", "office.md"), "changed\n");

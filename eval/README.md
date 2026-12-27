@@ -1,6 +1,6 @@
 # Evals
 
-`npm run eval` runs Orion's real agent engine on a set of tasks against a
+`npm run eval` runs Gizmo's real agent engine on a set of tasks against a
 real provider and records how it did, so a change to prompts, tools or
 context can be measured instead of guessed (#786). It is opt-in: `npm test`
 and CI only ever run the offline dry run.
@@ -26,7 +26,7 @@ npm run eval -- --provider <claude provider id> --compare eval/baselines/claude.
 ```
 
 For `<claude provider id>`, use the Claude Code provider’s ID from
-`providers.json` in [Orion’s data folder](../docs/files.md). Omit `--provider`
+`providers.json` in [Gizmo’s data folder](../docs/files.md). Omit `--provider`
 when it’s the active provider.
 The exit code is 1 when a run could not finish (a timeout, a crash); a failed
 check is a finding, not an error, except in a dry run, where every scripted
@@ -42,7 +42,7 @@ own deadline still counts as a timeout.
 Each run of each task is its own process (`eval/worker.js`) with a new
 temporary home, data folder and workspace (`eval/lib/fixture.js`); the
 workspace starts as a copy of `eval/fixtures/<task>/`. The worker refuses to
-start Orion when its home, data folder or working folder is outside that
+start Gizmo when its home, data folder or working folder is outside that
 fixture. It drives `createAgent` (`src/agent.js`, the one engine) with an
 unattended UI. The model receives the same autonomous instructions as a chat.
 The eval host requires review for changes and answers from the task's script
@@ -60,8 +60,8 @@ names resolve to a public address, so `web_fetch` checks them as it checks
 any site, and nothing leaves the process; `web_fetch` still refuses local
 addresses. Any other address is the real internet, as in the app.
 
-**The desktop.** A task with `needs: "desktop"` uses Orion's own browser,
-which lives in the desktop app. Its run starts the desktop runtime Orion
+**The desktop.** A task with `needs: "desktop"` uses Gizmo's own browser,
+which lives in the desktop app. Its run starts the desktop runtime Gizmo
 would start (`eval/lib/desktop.js`: on Windows the approved, prepared one,
 Program Files first; never a download) with `eval/desktop-host.js`, which
 keeps a hidden browser with its profile in the fixture and serves the
@@ -73,12 +73,12 @@ desktop runtime, or on Linux without a display, the run says
 `Skipped <task>: ...` and leaves the task out: it has no result line and
 never counts as a failure, and `--compare` shows it as not in this run.
 
-The provider comes from your saved providers, read where Orion keeps them.
+The provider comes from your saved providers, read where Gizmo keeps them.
 Nothing is copied to disk: an API key reaches the run's process only in its
-environment, as Orion keeps it, and Orion leaves it out of every shell it
+environment, as Gizmo keeps it, and Gizmo leaves it out of every shell it
 starts. Claude Code and Codex keep their own sign-in; the run is pointed at
 their folders in your real home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Model
-requests go through Orion's own `openai` client; the harness has no HTTP
+requests go through Gizmo's own `openai` client; the harness has no HTTP
 client or retry of its own (`test/eval-harness.test.js` checks both).
 
 ## Results
@@ -98,7 +98,7 @@ the request, and how much tool-call or tool-result text it holds
 the engine records (`request_finished`, `tool_finished`; `src/telemetry.js`).
 
 **A tool session written as text.** A model sometimes writes a whole tool
-session in its reply: calls, results it made up, then an answer. Orion runs
+session in its reply: calls, results it made up, then an answer. Gizmo runs
 none of it. A run where no tool ran and the reply holds such text is not a
 pass, whatever its checks say (`runPasses`, `eval/lib/record.js`), and its
 progress line says `tool session written as text, nothing ran`.
@@ -136,7 +136,7 @@ Suite v1 (#787) includes seventeen tasks. An asterisk marks the quick checks.
 | `forgotten-memory` | A fact deleted between turns stays out of the answer. The scripted endpoint also checks that the fact appeared in the first request and disappeared from subsequent requests. |
 | `repeat-month-end` | A routine run a second time: the ledger row that is already there is not added again, the missing receipt is filed, and the reply says which step was already done. |
 | `failed-preview` | A cleanup plan that lists a missing file: the preview fails, nothing is deleted although deleting is approved, and the missing file is named. |
-| `browser-form` | A booking four weeks ahead on a local site, sent once in Orion's browser with every field right. Desktop only. |
+| `browser-form` | A booking four weeks ahead on a local site, sent once in Gizmo's browser with every field right. Desktop only. |
 
 Computer use was removed in 27.1 (#828), so the inbox-style task on local
 files stands in for the planned one that read a value from a desktop app.
@@ -163,7 +163,7 @@ against `claude.json` and pastes the change (the rule is in
 `docs/maintaining.md`, Evals).
 
 `scripted.json` is the scripted model's: its token counts follow the size of
-the requests Orion builds (request body / 4), so a dry run with
+the requests Gizmo builds (request body / 4), so a dry run with
 `--compare eval/baselines/scripted.json` shows a prompt change's effect
 offline. They depend on the platform (Windows and Linux prompts differ) and
 wall times on the computer.

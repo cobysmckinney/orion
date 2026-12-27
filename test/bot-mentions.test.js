@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, ORION_BOT, MAX_INVITES } from "../src/bot-mentions.js";
+import { botRosterHandles, botMentions, matchingBots, insertMention, removeMention, MAIN_BOT_IDENTITY, MAX_INVITES } from "../src/bot-mentions.js";
 import { passes } from "../src/desktop/ipc/contract.js";
 
 const bot = (num, name) => ({ id: String(num).padStart(8, "0"), name });
@@ -12,8 +12,8 @@ test("bot mentions use whole handles in first-mentioned order including non-Lati
   assert.deepEqual(peers.map(bot => bot.handle), ["Inbox", "Research", "Jane-s-Desk", "杭州快讯"]);
   assert.deepEqual(ids("🫶 (@杭州快讯), @inbox: ask @research? Ask @Inbox again.\n@Jane-s-Desk!"),
     [news.id, inbox.id, research.id, desk.id]);
-  assert.deepEqual(ids("Reach @Orion and @Inbox"), [inbox.id]);
-  assert.deepEqual(ids("@Orion!", [ORION_BOT].map(member => ({ ...member, handle: member.name }))), ["main"]);
+  assert.deepEqual(ids("Reach @Gizmo and @Inbox"), [inbox.id]);
+  assert.deepEqual(ids("@Gizmo!", [MAIN_BOT_IDENTITY].map(member => ({ ...member, handle: member.name }))), ["main"]);
   assert.deepEqual(ids("@Inbox-2 @Inbox_2026 @Inbox.com @Inbox/name @Inbox@research @Inbox2 @Inbox~bad"), []);
 });
 
@@ -27,12 +27,12 @@ test("commands, addresses, escapes, URLs, quotations and pasted code don't invit
 });
 
 test("duplicate, punctuation-only and reserved names get usable stable handles", () => {
-  const copy = bot(5, "INBOX"), other = bot(6, "Orion"), blank = bot(7, "💫"), slug = bot(8, "Inbox~00000001");
+  const copy = bot(5, "INBOX"), other = bot(6, "Gizmo"), blank = bot(7, "💫"), slug = bot(8, "Inbox~00000001");
   const bots = [inbox, copy, other, blank, slug];
   const roster = botRosterHandles(bots);
   assert.equal(new Set(roster.map(member => member.handle.toLowerCase())).size, roster.length);
   assert.deepEqual(ids("@Inbox", roster), []);
-  assert.deepEqual(ids("@Orion @Inbox~00000001 @INBOX~00000005 @Orion~00000006 @bot @Inbox-00000001", roster),
+  assert.deepEqual(ids("@Gizmo @Inbox~00000001 @INBOX~00000005 @Gizmo~00000006 @bot @Inbox-00000001", roster),
     ["main", inbox.id, copy.id, other.id, blank.id, slug.id]);
   assert.deepEqual(botRosterHandles(bots.reverse()).slice(1).reverse(), roster.slice(1));
 });
@@ -52,7 +52,8 @@ test("picker follows the caret, skips prior invitations and removes repeated men
 
 test("typed prefixes come first and toolbar insertion preserves the suffix and caret", () => {
   const roster = botRosterHandles([bot(5, "Writing"), research]);
-  assert.deepEqual(matchingBots(roster, botMentions("@r", roster, 2)).map(bot => bot.name), ["Research", "Orion", "Writing"]);
+  assert.deepEqual(matchingBots(roster, botMentions("@r", roster, 2)).map(bot => bot.name), ["Research", "Writing"]);
+  assert.deepEqual(matchingBots(roster, botMentions("@g", roster, 2)).map(bot => bot.name), ["Gizmo", "Writing"]);
   const marker = insertMention("Check here.", { start: 6, end: 6 });
   assert.deepEqual(marker, { text: "Check @ here.", caret: 7 });
   const { active } = botMentions(marker.text, peers, marker.caret);

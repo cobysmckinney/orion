@@ -12,7 +12,7 @@ import { parseLearnedSkill, skillDisplayFields } from "./learning/skill-file.js"
 import { readSkillText } from "./learning/skill-store.js";
 import { machinePolicy } from "./machine-policy.js";
 
-// Skills that ship with Orion. Always active; no install step.
+// Skills that ship with Gizmo. Always active; no install step.
 export { readBuiltInSkills };
 
 // computer-use was built in until 27.1, when desktop control was removed: a

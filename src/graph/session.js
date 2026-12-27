@@ -1,6 +1,6 @@
-// The Microsoft 365 sign-in of this Orion process: who is signed in, the
+// The Microsoft 365 sign-in of this Gizmo process: who is signed in, the
 // current access token, and silent renewal. Every chat, bot and scheduled run
-// in the process shares it; other Orion processes share it through the token
+// in the process shares it; other Gizmo processes share it through the token
 // store. Tokens stay in this module and the store. Nothing here returns one
 // to a tool result.
 import {
@@ -16,7 +16,7 @@ import { accountSummary } from "./token-store.js";
 // An access token this close to expiry is renewed before use.
 const RENEW_MARGIN_MS = 5 * 60_000;
 const MAX_SIGN_IN_URL_CHARS = 2_000;
-const CHANGING_SIGN_IN = "The Microsoft 365 sign-in was being updated by another Orion process. Nothing is wrong with it; try again.";
+const CHANGING_SIGN_IN = "The Microsoft 365 sign-in was being updated by another Gizmo process. Nothing is wrong with it; try again.";
 export const SIGN_IN_METHODS = ["browser", "device_code"];
 
 // The public sign-in summary stays the same through silent renewals. An
@@ -68,7 +68,7 @@ export function createGraphSession({
     return { version: -1, loaded: null, failure: CHANGING_SIGN_IN };
   }
 
-  // Picks up a sign-in, renewal or sign-out made by another Orion process.
+  // Picks up a sign-in, renewal or sign-out made by another Gizmo process.
   // While this process is writing the store, the change on disk is its own.
   // A read that failed (the PowerShell or keyring call can time out once) is
   // tried again at the next call.
@@ -115,7 +115,7 @@ export function createGraphSession({
     const stale = version !== loadedVersion && version !== unreadVersion;
     const account = stale ? store.readAccount() : accountSummary(record);
     const temporary = !stale && unsavedSignIn;
-    const storage = temporary ? "kept in memory until Orion closes (the sign-in could not be saved)" : store.description;
+    const storage = temporary ? "kept in memory until Gizmo closes (the sign-in could not be saved)" : store.description;
     return { signedIn: Boolean(account) && !(problem && !stale), account, problem: stale ? "" : problem,
       persistent: store.persistent && !temporary, ...(storage ? { storage } : {}),
       signingIn: Boolean(signInController), renewedAt: stale ? 0 : renewedAt };
@@ -133,7 +133,7 @@ export function createGraphSession({
     return actual && actual.name !== cloud.name ? actual : null;
   }
 
-  // A sign-in saved under the wrong one of those clouds (before Orion
+  // A sign-in saved under the wrong one of those clouds (before Gizmo
   // checked) moves to its tenant's cloud before its next renewal. Checked
   // once per cloud and tenant in this process.
   const checkedTenants = new Set();
@@ -275,7 +275,7 @@ export function createGraphSession({
       renewed = await refreshTokens({ cloud: actual, tenant: request.tenant, clientId: request.clientId, refreshToken: signedIn.refreshToken, scope }, { fetch, signal, now });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new GraphAuthError(`This account uses the ${publicCloudName(actual.name)} cloud. Orion could not move the sign-in there ` +
+      throw new GraphAuthError(`This account uses the ${publicCloudName(actual.name)} cloud. Gizmo could not move the sign-in there ` +
         `(${error.message}). Nothing was saved. Sign in again with cloud ${publicCloudName(actual.name)}.`, { code: error.code || "wrong_cloud" });
     }
     return { cloud: actual, scope, tokens: { ...renewed, refreshToken: renewed.refreshToken || signedIn.refreshToken, account: signedIn.account } };
@@ -295,7 +295,7 @@ export function createGraphSession({
       const opened = await openBrowser(url);
       signal.throwIfAborted();
       if (!opened) {
-        throw new GraphAuthError("Orion could not open a browser on this computer. Sign in with method \"device_code\" instead.", { code: "no_browser" });
+        throw new GraphAuthError("Gizmo could not open a browser on this computer. Sign in with method \"device_code\" instead.", { code: "no_browser" });
       }
       announce({ method: "browser" });
       const { code } = await listener.result;
@@ -328,7 +328,7 @@ export function createGraphSession({
         ? await signInWithDeviceCode(request, { fetch, signal, now, announce: (code) => announce({ method: "device_code", ...code }) })
         : await browserSignIn(request, { signal, announce });
       if (!signedIn.refreshToken) {
-        throw new GraphAuthError("Microsoft signed you in but issued no refresh token, so Orion cannot keep the sign-in. Nothing was saved.", { code: "no_refresh_token" });
+        throw new GraphAuthError("Microsoft signed you in but issued no refresh token, so Gizmo cannot keep the sign-in. Nothing was saved.", { code: "no_refresh_token" });
       }
       if (adding && !matchesExistingAccount(adding, signedIn.account)) {
         throw new GraphAuthError("Microsoft did not confirm the current account. Nothing was saved. Use the same account to add permissions, or sign out first to switch accounts.",

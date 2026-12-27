@@ -1,4 +1,4 @@
-// Web work that needs a sign-in or interaction goes to Orion's own browser
+// Web work that needs a sign-in or interaction goes to Gizmo's own browser
 // where the process has one (the desktop app); elsewhere there is no route.
 // These tests run in plain Node, where there is no browser feature, so the
 // browser route is declared by hand where a test needs it.
@@ -48,7 +48,7 @@ test("there is no route until a feature declares one, and only where its tool is
   assert.equal(hasOwnBrowser(), false);
   withOwnBrowser(() => {
     assert.equal(interactiveWebRoute().tool, "browser");
-    assert.match(interactiveWebRoute().label, /Orion's own browser/);
+    assert.match(interactiveWebRoute().label, /Gizmo's own browser/);
     assert.equal(hasOwnBrowser(), true);
     // A subagent whose tools do not include the browser has no route.
     assert.equal(interactiveWebRoute((name) => name === "read_file"), null);
@@ -69,7 +69,7 @@ test("the always-sent instructions name the browser tool only where the run has 
   assert.doesNotMatch(terminal, /computer tool|Cua|- Desktop:/);
 
   const desktop = withOwnBrowser(() => buildRuntimeContext("native", [], withBrowserTool));
-  assert.match(desktop, /much faster than the browser tool \(Orion's own browser\), which is for logged-in sites and interaction/);
+  assert.match(desktop, /much faster than the browser tool \(Gizmo's own browser\), which is for logged-in sites and interaction/);
   assert.doesNotMatch(desktop, /computer tool|Cua|- Desktop:/);
 
   // The process has a browser, but this run's tools do not include it.
@@ -82,7 +82,7 @@ test("web_fetch's description and its private-address refusal name the same tool
   assert.match(description(webToolDefinitions()), /It cannot read pages behind a login or that need interaction\./);
   assert.match(privateTargetNote(), /or use run_shell with their approval\./);
   withOwnBrowser(() => {
-    assert.match(description(webToolDefinitions()), /Use the browser tool \(Orion's own browser\) instead for pages behind a login/);
+    assert.match(description(webToolDefinitions()), /Use the browser tool \(Gizmo's own browser\) instead for pages behind a login/);
     assert.match(privateTargetNote(), /run_shell or the browser tool/);
   });
   for (const text of [description(webToolDefinitions()), privateTargetNote()]) assert.doesNotMatch(text, /computer tool/);
@@ -132,15 +132,15 @@ test("a website task's request carries no desktop-control guidance (#828)", () =
   assert.doesNotMatch(text(withOwnBrowser(() => request(withBrowserTool))), /Work alongside the user, not instead of them|computer tool/);
 });
 
-test("the built-in inbox and data-entry skills send web work to Orion's browser and say desktop apps are out", () => {
+test("the built-in inbox and data-entry skills send web work to Gizmo's browser and say desktop apps are out", () => {
   const content = (name) => readBuiltInSkills().find((skill) => skill.name === name).content;
   for (const name of ["inbox-triage", "data-entry", "browser-research"]) {
-    assert.match(content(name), /Orion's own browser/, name);
+    assert.match(content(name), /Gizmo's own browser/, name);
   }
   assert.match(content("inbox-triage"), /for web mail[^.]*use browser/);
-  assert.match(content("inbox-triage"), /Orion does not control a desktop mail client/);
+  assert.match(content("inbox-triage"), /Gizmo does not control a desktop mail client/);
   assert.match(content("data-entry"), /website or web app, use browser/);
-  assert.match(content("data-entry"), /Orion does not control desktop applications/);
+  assert.match(content("data-entry"), /Gizmo does not control desktop applications/);
 });
 
 test("web_fetch hints at the interactive route for a page drawn by scripts", async () => {
@@ -153,7 +153,7 @@ test("web_fetch hints at the interactive route for a page drawn by scripts", asy
   });
   await withFetch(async () => html(shell), async () => {
     const result = await withOwnBrowserAsync(() => fetchPage("https://app.example.test/"));
-    assert.match(result.hint, /Open it with the browser tool \(Orion's own browser\)/);
+    assert.match(result.hint, /Open it with the browser tool \(Gizmo's own browser\)/);
   });
 });
 

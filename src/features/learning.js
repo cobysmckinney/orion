@@ -1,4 +1,4 @@
-// Feature module: Orion's learning loop (src/learning/). Adds the read-only
+// Feature module: Gizmo's learning loop (src/learning/). Adds the read-only
 // session_search tool, a per-chat learner that reflects on finished tasks in
 // the background, and an occasional memory note in the turn context.
 import { allowsAutomaticUse, mentionsSkill } from "../built-in-skills.js";

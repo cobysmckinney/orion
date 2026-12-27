@@ -1,24 +1,24 @@
-# Install Orion for Windows. The managed runtime, machine install and
+# Install Gizmo for Windows. The managed runtime, machine install and
 # deployment identifiers keep their approved paths.
 #   irm https://agent.ascii.computer/install.ps1 | iex
 #
-# Options, in order of precedence: ORION_, WINGMAN_, EDITH_.
-#   $env:ORION_CHANNEL = 'beta'             stable (default) or beta
-#   $env:ORION_INSTALL_DIR = 'D:\Apps\Orion'
-#   $env:ORION_PER_USER = '1'               no administrator required
-#   $env:ORION_PER_USER = '0'               install for every user
+# Options, in order of precedence: GIZMO_, ORION_, WINGMAN_, EDITH_.
+#   $env:GIZMO_CHANNEL = 'beta'             stable (default) or beta
+#   $env:GIZMO_INSTALL_DIR = 'D:\Apps\Gizmo'
+#   $env:GIZMO_PER_USER = '1'               no administrator required
+#   $env:GIZMO_PER_USER = '0'               install for every user
 #
 # New per-user copies live in %LOCALAPPDATA%\Programs\Orion. A copy already
 # installed for this user is updated in place. The per-user desktop runtime
 # stays in %LOCALAPPDATA%\edith-electron.
 #
-# Without ORION_PER_USER it picks: for every user when this account is an
+# Without GIZMO_PER_USER it picks: for every user when this account is an
 # administrator or runs as one (SYSTEM too, for deployment tools), otherwise
 # for you alone. Deploying it in an organization (silent install, detection,
-# uninstall): docs/deploying.md in Orion's repository.
+# uninstall): docs/deploying.md in Gizmo's repository.
 #
 # What it does (Node.js is not needed, and never installed):
-#   1. downloads Orion's desktop runtime (Electron, about 160 MB, with
+#   1. downloads Gizmo's desktop runtime (Electron, about 160 MB, with
 #      curl.exe, which ships with Windows; PowerShell's web client where that
 #      fails) to your temporary folder, unless it is already installed, and
 #      uses it only when its size and SHA-256 match the pin below and Windows
@@ -32,30 +32,30 @@
 #   3. runs the release's scripts\install-orion.ps1 (install-edith.ps1 before
 #      27.1), as you, which test-starts
 #      the runtime and creates your Desktop and Start Menu shortcuts and the
-#      orion command and its older aliases.
-# So all of Orion is in Program Files\Wingman and no program is kept in
+#      gizmo command and its older aliases.
+# So all of Gizmo is in Program Files\Wingman and no program is kept in
 # your user folder. Windows asks for an administrator once, and only steps 1
 # and 2 run as one. They also record the installed version for deployment
 # tools in HKLM\SOFTWARE\Wingman (value Version) and set up shortcuts and
 # sign-in for every account on a shared installation.
-# Run again where Orion is installed, it brings that copy up to date the way
+# Run again where Gizmo is installed, it brings that copy up to date the way
 # Settings, Updates does: the newer release is downloaded beside the installed
-# one and starts the next time Orion does.
+# one and starts the next time Gizmo does.
 # Setup leaves your data in place. Updates under Program Files are
 # installed from Settings, Updates, which asks for an administrator too.
-# Remove Orion (it asks first and keeps your data) with:
-#   orion uninstall
+# Remove Gizmo (it asks first and keeps your data) with:
+#   gizmo uninstall
 # Hosts it downloads from, which a network that filters the web must allow:
 # agent.ascii.computer, github.com and release-assets.githubusercontent.com
 # (GitHub Releases, where the runtime and releases are kept).
 
-function Install-Orion {
+function Install-Gizmo {
   $ErrorActionPreference = 'Stop'
   $site = 'https://agent.ascii.computer'
   # Pages copies both files verbatim. When install.mjs changes, update this
   # pin in the same commit with the output of
   #   (Get-FileHash site/public/install.mjs -Algorithm SHA256).Hash.ToLowerInvariant()
-  $installerSha256 = '41fa3e68209584a79343382a3d4556a4f655dfa6b6b420dc444d964d26c29bc0'
+  $installerSha256 = 'e7a2fdf1691e0270cf8dd114347fde7a500d4556a8c4b32cca2e4f4215b68ee1'
   # The desktop runtime: the same pin as src\desktop\electron-runtime.json
   # (test/site.test.js fails when they differ).
   $runtimePin = @{
@@ -67,14 +67,14 @@ function Install-Orion {
   # Read the value and its name with the same precedence. The Env: drive
   # works even where Constrained Language Mode refuses [Environment].
   function Get-Setting([string]$Name, [switch]$Variable) {
-    foreach ($prefix in @('ORION_', 'WINGMAN_', 'EDITH_')) {
+    foreach ($prefix in @('GIZMO_', 'ORION_', 'WINGMAN_', 'EDITH_')) {
       $item = Get-Item -LiteralPath "Env:$prefix$Name" -ErrorAction SilentlyContinue
       if ($item -and $item.Value) {
         if ($Variable) { return "$prefix$Name" }
         return $item.Value
       }
     }
-    if ($Variable) { return "ORION_$Name" }
+    if ($Variable) { return "GIZMO_$Name" }
     return $null
   }
   $chosenChannel = Get-Setting 'CHANNEL'
@@ -89,8 +89,8 @@ function Install-Orion {
     try { return "$(& $whoami /groups /fo csv /nh 2>$null)" } catch { return '' }
   }
 
-  # Where Orion goes: 'machine' (for every user, under Program Files) or
-  # 'user' (for this user alone). ORION_PER_USER decides when it is set
+  # Where Gizmo goes: 'machine' (for every user, under Program Files) or
+  # 'user' (for this user alone). GIZMO_PER_USER decides when it is set
   # (1: user, 0: machine). Otherwise for every user when this PowerShell
   # runs as an administrator (High or System integrity: an elevated window,
   # SYSTEM from a deployment tool) or Windows can ask for one (the account
@@ -109,7 +109,7 @@ function Install-Orion {
 
   # The copy for every user, $MachineCopy (Program Files\Wingman\app), when
   # this run brings it up to date although Select-InstallMode picked this
-  # user alone ($Mode): ORION_PER_USER and ORION_INSTALL_DIR are unset
+  # user alone ($Mode): GIZMO_PER_USER and GIZMO_INSTALL_DIR are unset
   # and this user has no copy of their own ($Earlier). A standard user who
   # runs the installer again over a copy IT installed for every user (6.4
   # went there by default) then updates it, Windows asking for an
@@ -123,14 +123,14 @@ function Install-Orion {
     return $null
   }
 
-  # Orion and its desktop runtime go in Program Files\Wingman (app and
+  # Gizmo and its desktop runtime go in Program Files\Wingman (app and
   # electron), or for this user alone (Select-InstallMode). Program Files is
   # the one Windows names, never %ProgramFiles% (#945).
   $machineFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Wingman'
   $tokenGroups = Get-TokenGroups
   $installMode = Select-InstallMode -PerUser "$(Get-Setting 'PER_USER')" -Groups $tokenGroups
   $perUser = $installMode -eq 'user'
-  # Chosen here, not by ORION_PER_USER: said under the heading.
+  # Chosen here, not by GIZMO_PER_USER: said under the heading.
   $perUserChosen = $perUser -and -not (Get-Setting 'PER_USER')
   # Running as an administrator now (elevated, or SYSTEM): the shortcuts are every user's.
   $administrator = $tokenGroups -match '"S-1-16-(12288|16384)"'
@@ -154,7 +154,7 @@ function Install-Orion {
   # A drive root (C:\) keeps its backslash.
   if ($directory -notmatch '^[A-Za-z]:[\\/]+$') { $directory = $directory.TrimEnd('\', '/') }
   # A copy already there is brought up to date instead (install.mjs), and
-  # keeps the channel it follows unless ORION_CHANNEL names one.
+  # keeps the channel it follows unless GIZMO_CHANNEL names one.
   $existing = Test-Path -LiteralPath (Join-Path $directory 'src\main.js')
 
   # What the installer prints: a heading, one line per finished step, closing
@@ -190,7 +190,7 @@ function Install-Orion {
 
   function Write-Heading([string]$Text, [string]$Detail) {
     Write-Host ''
-    Write-Host '  O R I O N' -ForegroundColor White
+    Write-Host '  G I Z M O' -ForegroundColor White
     Write-Host "  $($marks.Rule * 9)" -ForegroundColor DarkGray
     Write-Host "  $Text"
     Write-Host "  $Detail" -ForegroundColor DarkGray
@@ -206,7 +206,7 @@ function Install-Orion {
 
   # Thrown to end the install once the reason is printed; the last lines of
   # this file catch it, so PowerShell adds no error of its own.
-  $stopped = 'Orion install stopped'
+  $stopped = 'Gizmo install stopped'
   # Says why (install.mjs has already, when $Text is empty) and that nothing
   # was installed, then ends the install.
   function Stop-Install([string]$Text, [string[]]$Reason = @()) {
@@ -217,29 +217,29 @@ function Install-Orion {
   }
 
   if ($channel -notin @('stable', 'beta')) { Stop-Install "$(Get-Setting 'CHANNEL' -Variable) must be stable or beta, not '$channel'." }
-  if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install 'Orion needs 64-bit Windows.' }
+  if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install 'Gizmo needs 64-bit Windows.' }
   # A 32-bit PowerShell (a deployment agent's, say) sees Program Files (x86)
   # and the 32-bit registry.
   if (-not [Environment]::Is64BitProcess) {
     Stop-Install 'This is 32-bit PowerShell: run the installer in 64-bit PowerShell.' @(
       "From a 32-bit program, start $(Join-Path ([Environment]::GetFolderPath('Windows')) 'Sysnative\WindowsPowerShell\v1.0\powershell.exe').")
   }
-  if ($existing) { Write-Heading 'Updating Orion' $directory } else { Write-Heading "Installing the $channel release" $directory }
+  if ($existing) { Write-Heading 'Updating Gizmo' $directory } else { Write-Heading "Installing the $channel release" $directory }
   if ($perUserChosen -and -not $existing) {
-    Write-Host '    For you alone: this account is not an administrator of this computer, so Orion goes in your own folder.' -ForegroundColor DarkGray
+    Write-Host '    For you alone: this account is not an administrator of this computer, so Gizmo goes in your own folder.' -ForegroundColor DarkGray
   }
   if ($machineCopy) {
-    Write-Host '    For every user: Orion is installed under Program Files, so Windows asks for an administrator to update it.' -ForegroundColor DarkGray
-    Write-Host "    For a copy of your own instead, set  `$env:ORION_PER_USER = '1'  and run this again." -ForegroundColor DarkGray
+    Write-Host '    For every user: Gizmo is installed under Program Files, so Windows asks for an administrator to update it.' -ForegroundColor DarkGray
+    Write-Host "    For a copy of your own instead, set  `$env:GIZMO_PER_USER = '1'  and run this again." -ForegroundColor DarkGray
   }
   # Windows PowerShell 5.1 may default to older TLS versions.
   try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
   # --- The desktop runtime -----------------------------------------------------
-  # Unpacked where Orion looks for it (src\desktop\launch.js), in the same
+  # Unpacked where Gizmo looks for it (src\desktop\launch.js), in the same
   # layout: <folder>\win32-x64-v<version>-<first 12 of its SHA-256>, with the
   # SHA-256 electron.exe had when it was unpacked beside it. Under Program
-  # Files, which Orion looks in first; ORION_PER_USER: for this user.
+  # Files, which Gizmo looks in first; GIZMO_PER_USER: for this user.
   $archiveName = $runtimePin.Url.Substring($runtimePin.Url.LastIndexOf('/') + 1)
   $runtimeName = "win32-x64-v$($runtimePin.Version)-$($runtimePin.Sha256.Substring(0, 12))"
   $machineRuntimes = Join-Path $machineFolder 'electron'
@@ -247,7 +247,7 @@ function Install-Orion {
   $runtimes = if ($perUser) { $userRuntimes } else { $machineRuntimes }
 
   # electron.exe unpacked earlier (under Program Files, or with
-  # ORION_PER_USER for this user too) that still has the SHA-256 recorded
+  # GIZMO_PER_USER for this user too) that still has the SHA-256 recorded
   # then, or $null.
   function Find-PreparedRuntime {
     foreach ($directory in @($machineRuntimes, $runtimes | Select-Object -Unique)) {
@@ -352,12 +352,12 @@ function Install-Orion {
       $folder = Join-Path $Directory $Name
       if (Test-Path -LiteralPath $folder) {
         Remove-TreeNoFollow $folder
-        if (Test-Path -LiteralPath $folder) { return "Could not replace $folder. A running Orion may be using it: close every Orion window and run this again." }
+        if (Test-Path -LiteralPath $folder) { return "Could not replace $folder. Close any open Gizmo windows and run this again." }
       }
       Move-Item -LiteralPath $contents -Destination $folder
-      # What Orion records once it has hashed electron.exe (src\desktop\launch.js,
+      # What Gizmo records once it has hashed electron.exe (src\desktop\launch.js,
       # executableStamp: the hash, the size and the modification time in
-      # nanoseconds), so a start does not hash it again. Orion cannot record
+      # nanoseconds), so a start does not hash it again. Gizmo cannot record
       # it under Program Files itself, and would hash at every start.
       $placed = Get-Item -LiteralPath (Join-Path $folder 'electron.exe')
       $modified = ($placed.LastWriteTimeUtc.ToFileTimeUtc() - 116444736000000000) * 100
@@ -367,7 +367,7 @@ function Install-Orion {
   }
 
   # versions\running in an install folder outside Program Files, where every
-  # Orion records the release it runs (src\update\running-folder.js does
+  # Gizmo records the release it runs (src\update\running-folder.js does
   # the same for updates): every user may add files to it and change the ones
   # they added, and nothing more. Under Program Files Lock-RunningFolder
   # applies instead (#953). Whoever may add files to an empty folder
@@ -391,7 +391,7 @@ function Install-Orion {
     # (one a user made while every user could change the folder, too). By
     # name: Windows PowerShell gives the long form of a short (8.3) path.
     $keeper = '.keep-' + [guid]::NewGuid()
-    Set-Content -LiteralPath (Join-Path $Folder $keeper) -Encoding ASCII -Value 'Orion keeps this file here so that this folder is never empty: Windows lets whoever may add files to an empty folder turn it into a link to another folder.'
+    Set-Content -LiteralPath (Join-Path $Folder $keeper) -Encoding ASCII -Value 'Gizmo keeps this file here so that this folder is never empty: Windows lets whoever may add files to an empty folder turn it into a link to another folder.'
     Get-ChildItem -LiteralPath $Folder -Force -Filter '.keep-*' | Where-Object { -not $_.PSIsContainer -and $_.Name -ne $keeper } |
       ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     & (Join-Path $system 'icacls.exe') $Folder /remove:g '*S-1-5-32-545' /grant '*S-1-5-32-545:(RX,WD)' '*S-1-3-0:(OI)(IO)M' /L /Q | Out-Null
@@ -432,7 +432,7 @@ function Install-Orion {
   # and versions\running is a file of the administrator's (the running
   # pointer, src\update\running-folder.js), which 6.4 cannot make a folder
   # of. The installed release's `update-task on` moves a copy in Program
-  # Files\Orion over first, records and all; this makes sure no folder is
+  # Files\Wingman over first, records and all; this makes sure no folder is
   # left for any copy: a link or junction is removed (never what it points
   # to), a folder of records removed, and a pointer that names no folder put
   # in its place (a later update names the folder). A folder of records is
@@ -655,7 +655,7 @@ function Install-Orion {
     if (-not $approved) {
       Stop-Install 'The desktop runtime was not installed: no administrator approved it.' @(
         "It goes in $Directory, so that no program is kept in your user folder.",
-        "Without an administrator, set  `$env:ORION_PER_USER = '1'  and run this again: it then goes in $userRuntimes.")
+        "Without an administrator, set  `$env:GIZMO_PER_USER = '1'  and run this again: it then goes in $userRuntimes.")
     }
     $said = "$(Get-Content -LiteralPath $outcome -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim() -replace '[^\x20-\x7E]', '?'
     if ($said -eq 'installed') { return }
@@ -684,7 +684,7 @@ function Install-Orion {
         Write-Running 'Desktop runtime: unpacking'
         $reason = Install-RuntimeArchive -Archive $archive -Directory $runtimes -Name $runtimeName -Version $runtimePin.Version -Size $runtimePin.Size -Sha256 $runtimePin.Sha256
       } elseif ($installNeedsAdmin) {
-        # Installed with Orion, as an administrator, so Windows asks once.
+        # Installed with Gizmo, as an administrator, so Windows asks once.
         $pending.Archive = $archive; $pending.Download = $download; $download = $null
         return $exe
       } else { $reason = Install-RuntimeElevated $archive $runtimes }
@@ -693,7 +693,7 @@ function Install-Orion {
     } finally { if ($download) { Remove-TreeNoFollow $download } }
   }
 
-  # The runtime that runs the installer: ORION_ELECTRON_PATH as it is, else
+  # The runtime that runs the installer: GIZMO_ELECTRON_PATH as it is, else
   # the pinned one with a valid signature. { Path, Detail }.
   function Get-DesktopRuntime {
     $given = Get-Setting 'ELECTRON_PATH'
@@ -708,7 +708,7 @@ function Install-Orion {
     return @{ Path = $exe; Detail = "Electron $($runtimePin.Version), signed by $(Get-RuntimeSigner $exe)" }
   }
 
-  # What IT runs to install Orion for every user (docs\deploying.md has the
+  # What IT runs to install Gizmo for every user (docs\deploying.md has the
   # same command; a test checks).
   $itCommand = 'irm https://agent.ascii.computer/install.ps1 | iex'
 
@@ -733,7 +733,7 @@ function Install-Orion {
     if ("$folder".ToLower().StartsWith("$userRuntimes\".ToLower())) { Remove-TreeNoFollow $folder }
     if ($Block -eq 'folder') {
       Stop-Install 'Your organization only allows programs from Program Files.' @('Ask IT to run, in PowerShell as an administrator:', "  $itCommand",
-        'It installs Orion under Program Files for every user of this computer.')
+        'It installs Gizmo under Program Files for every user of this computer.')
     }
     Stop-Install "Your organization's application control does not allow the desktop runtime in your own folder." @(
       'Ask IT to allow it by its publisher (Properties, Digital Signatures), or to run, in PowerShell as an administrator:', "  $itCommand")
@@ -862,12 +862,12 @@ function Install-Orion {
   # install.mjs's exit code; a refused prompt ends the install.
   function Invoke-InstallerElevated([string]$Installer, [string[]]$Arguments) {
     # Only the runtime under Program Files\Wingman\electron runs as an
-    # administrator: one ORION_ELECTRON_PATH names, or one in this user's
+    # administrator: one GIZMO_ELECTRON_PATH names, or one in this user's
     # own folder, could be changed by any program running as the user
     # (#982). The elevated steps check it again.
     $expectedRuntime = Join-Path (Join-Path $machineRuntimes $runtimeName) 'electron.exe'
     if ($runtime.Path -ine $expectedRuntime) {
-      Stop-Install "Orion was not $(if ($existing) { 'updated' } else { 'installed' }): its desktop runtime must be $expectedRuntime to run as an administrator." @(
+      Stop-Install "Gizmo was not $(if ($existing) { 'updated' } else { 'installed' }): its desktop runtime must be $expectedRuntime to run as an administrator." @(
         "Runtime: $($runtime.Path) ($($runtime.Detail))",
         "Run this again without $(Get-Setting 'ELECTRON_PATH' -Variable) and $(Get-Setting 'PER_USER' -Variable): the runtime then goes in $machineRuntimes.")
     }
@@ -909,7 +909,7 @@ function Install-Orion {
         "    if ((Get-FileHash -LiteralPath `$installerCopy -Algorithm SHA256).Hash -ne '$installerSha256') { Set-Content -LiteralPath (Join-Path `$elevatedOutput 'errors.txt') -Value 'The installer did not match its pinned SHA-256, so it was not run. Download install.ps1 again and retry.'; return }",
         # Only the runtime under the Program Files Windows names (#982).
         "    if (-not ($(ConvertTo-Literal $runtime.Path) -like (Join-Path `$orionFolder 'electron\*\electron.exe')) -or ($(ConvertTo-Literal $runtime.Path) -like '*\..\*')) { Set-Content -LiteralPath (Join-Path `$elevatedOutput 'errors.txt') -Value 'The desktop runtime is not under Program Files\Wingman\electron, so it was not run as an administrator.'; return }",
-        # Every Orion records the release it runs, so no update removes it:
+        # Every Gizmo records the release it runs, so no update removes it:
         # made safe before the release's installer reads the records, if the
         # copy has them, and after (#924). Under Program Files no user may
         # write in the install folder (#953): Lock-RunningFolder.
@@ -921,7 +921,11 @@ function Install-Orion {
         "    foreach (`$nodeSetting in @($(($nodeCodeSettings | ForEach-Object { "'$_'" }) -join ', '))) { Remove-Item -LiteralPath ('Env:' + `$nodeSetting) -ErrorAction SilentlyContinue }",
         '    $env:TEMP = $elevatedOutput',
         '    $env:TMP = $elevatedOutput')
-      if ($updateUrl) { $lines += @("    `$env:ORION_UPDATE_URL = $(ConvertTo-Literal $updateUrl)", "    `$env:WINGMAN_UPDATE_URL = $(ConvertTo-Literal $updateUrl)", "    `$env:EDITH_UPDATE_URL = $(ConvertTo-Literal $updateUrl)") }
+      if ($updateUrl) {
+        foreach ($prefix in @('GIZMO_', 'ORION_', 'WINGMAN_', 'EDITH_')) {
+          $lines += "    `$env:${prefix}UPDATE_URL = $(ConvertTo-Literal $updateUrl)"
+        }
+      }
       $lines += @(
         "    `$process = Start-Process -FilePath $(ConvertTo-Literal $runtime.Path) -ArgumentList ('`"' + `$installerCopy + '`" ' + $(ConvertTo-Literal $quoted)) -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path `$elevatedOutput 'output.txt') -RedirectStandardError (Join-Path `$elevatedOutput 'errors.txt')",
         '    $null = $process.Handle',
@@ -952,13 +956,13 @@ function Install-Orion {
         "    Set-Content -LiteralPath (Join-Path `$elevatedOutput 'exit-code.txt') -Encoding ASCII -Value `$process.ExitCode",
         '  } finally { Remove-Item -LiteralPath $installerCopy -Force -ErrorAction SilentlyContinue }',
         '}')
-      $what = if ($existing) { 'the update goes' } elseif ($pending.Archive) { 'Orion and its desktop runtime go' } else { 'Orion goes' }
+      $what = if ($existing) { 'the update goes' } elseif ($pending.Archive) { 'Gizmo and its desktop runtime go' } else { 'Gizmo goes' }
       if (-not $administrator) { Write-Host "    Windows asks for an administrator: $what in Program Files." -ForegroundColor DarkGray }
       if (-not (Invoke-Elevated $lines $work 'Installing as an administrator' $files.Output)) {
         if ($administrator) { Stop-Install 'Windows could not start the machine setup.' }
-        Stop-Install "Orion was not $(if ($existing) { 'updated' } else { 'installed' }): no administrator approved it." @(
+        Stop-Install "Gizmo was not $(if ($existing) { 'updated' } else { 'installed' }): no administrator approved it." @(
           "It goes in $directory, so that no program is kept in your user folder.",
-          "Without an administrator, set  `$env:ORION_PER_USER = '1'  and run this again: it then goes in $userCopy.")
+          "Without an administrator, set  `$env:GIZMO_PER_USER = '1'  and run this again: it then goes in $userCopy.")
       }
       if ($pending.Archive) {
         $said = "$(Get-Content -LiteralPath $files.Runtime -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim() -replace '[^\x20-\x7E]', '?'
@@ -979,7 +983,7 @@ function Install-Orion {
       if ($code -match '^-?\d+$') { return [int]$code }
       $said = @(Get-Content -LiteralPath $files.Errors -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last 5)
       foreach ($line in $said) { Write-Host "    $line" }
-      if (-not $said.Count) { Write-StepLine $marks.Fail 'Red' "The administrator's PowerShell ended before Orion's installer said how it went." }
+      if (-not $said.Count) { Write-StepLine $marks.Fail 'Red' "The administrator's PowerShell ended before Gizmo's installer said how it went." }
       return 1
     } finally {
       Remove-TreeNoFollow $work
@@ -1027,7 +1031,7 @@ function Install-Orion {
     if (-not $installNeedsAdmin) { try { $script:detected = Set-DetectionVersion $directory } catch { } }
     if ($script:detected) { Write-StepLine $marks.Ok 'Green' 'Detection value' "HKLM\SOFTWARE\Wingman, Version $($script:detected)" }
   }
-  $outcome = if ($existing -and $code -eq 0) { 'Orion is updated' } else { 'Orion is installed' }
+  $outcome = if ($existing -and $code -eq 0) { 'Gizmo is updated' } else { 'Gizmo is installed' }
 
   # Node.js 22.13+, only for the setup of a release from before #565, which
   # still runs Node.js. Never installed for you.
@@ -1045,7 +1049,7 @@ function Install-Orion {
     return $null
   }
 
-  # The release's setup: shortcuts and the orion command, on the runtime
+  # The release's setup: shortcuts and the gizmo command, on the runtime
   # checked above. It prints its steps under the ones above
   # (SETUP_NESTED: no heading of its own). It shortcuts to the install
   # folder's launcher, which starts whichever release is active.
@@ -1068,7 +1072,7 @@ function Install-Orion {
     }
     $setupPowerShell = Get-PowerShellProgram
     if (-not $setupPowerShell) {
-      Write-StepLine $marks.Fail 'Red' 'There is no PowerShell to set Orion up with.'
+      Write-StepLine $marks.Fail 'Red' 'There is no PowerShell to set Gizmo up with.'
       foreach ($line in $noPowerShell) { Write-Host "    $line" }
     } elseif ($setupArguments) {
       # Pass the settings an older signed release reads, then restore them.
@@ -1076,7 +1080,7 @@ function Install-Orion {
       $savedSettings = @{}
       foreach ($name in @($handOver.Keys)) {
         if (-not $handOver[$name]) { continue }
-        foreach ($full in @("ORION_$name", "WINGMAN_$name", "EDITH_$name")) {
+        foreach ($full in @("GIZMO_$name", "ORION_$name", "WINGMAN_$name", "EDITH_$name")) {
           $savedSettings[$full] = (Get-Item -LiteralPath "Env:$full" -ErrorAction SilentlyContinue).Value
           Set-Item -LiteralPath "Env:$full" -Value $handOver[$name]
         }
@@ -1104,7 +1108,7 @@ function Install-Orion {
 
   # The copy of this runtime an earlier install unpacked for this user, once
   # the shortcuts and the terminal commands run the one under Program Files.
-  # Renamed first, which Windows refuses while an Orion runs from it, so a
+  # Renamed first, which Windows refuses while Gizmo runs from it, so a
   # runtime in use is never left half removed; the launcher clears a leftover
   # .extract- folder (src\desktop\launch.js).
   function Remove-PerUserRuntime {
@@ -1114,7 +1118,7 @@ function Install-Orion {
     try { Rename-Item -LiteralPath $earlierCopy -NewName $aside -ErrorAction Stop }
     catch {
       Write-StepLine '!' 'Yellow' 'An earlier copy of the desktop runtime is still in use' $earlierCopy
-      Write-Host '    Close Orion and run this again to remove it.'
+      Write-Host '    Close Gizmo and run this again to remove it.'
       return
     }
     Remove-TreeNoFollow (Join-Path $userRuntimes $aside)
@@ -1123,7 +1127,7 @@ function Install-Orion {
   $underProgramFiles = "$($runtime.Path)".ToLower().StartsWith("$machineRuntimes\".ToLower())
   if ($setupCode -eq 0 -and -not $perUser -and $underProgramFiles) { Remove-PerUserRuntime }
 
-  # A copy this user installed in their own folder before Orion went under
+  # A copy this user installed in their own folder before Gizmo went under
   # Program Files stays where it is: moving it would break what refers to it.
   $leftInUserFolder = $earlier -and -not $perUser -and -not $chosenDirectory -and $directory -eq $earlier
   $closing = @('Open it from the Start Menu or the Desktop shortcut.')
@@ -1152,7 +1156,7 @@ function Install-Orion {
 # Windows PowerShell 5.1 started from it inherits them. 5.1 then loads pwsh's
 # copies of its built-in modules, which fail to load: Get-FileHash and Get-Acl
 # disappear. pwsh drops these folders only when it starts powershell.exe
-# itself, so a window opened from pwsh another way, or a child of Orion,
+# itself, so a window opened from pwsh another way, or a child of Gizmo,
 # keeps them. The Microsoft Store's PowerShell 7 keeps its folder under
 # WindowsApps. The same folders as src\windows-system.js. The elevated step
 # that puts the desktop runtime under Program Files runs this function's text
@@ -1175,10 +1179,10 @@ function Remove-PowerShell7ModulePaths {
 $savedModulePath = $env:PSModulePath
 try {
   if ($PSVersionTable.PSVersion.Major -lt 6 -and $env:PSModulePath) { $env:PSModulePath = Remove-PowerShell7ModulePaths $env:PSModulePath }
-  Install-Orion
+  Install-Gizmo
 }
 catch {
-  if ("$($_.Exception.Message)" -ne 'Orion install stopped') { Write-Host "  Orion install: $($_.Exception.Message)" -ForegroundColor Red }
+  if ("$($_.Exception.Message)" -ne 'Gizmo install stopped') { Write-Host "  Gizmo install: $($_.Exception.Message)" -ForegroundColor Red }
   if ($PSCommandPath) { exit 1 }
 }
 finally { $env:PSModulePath = $savedModulePath }

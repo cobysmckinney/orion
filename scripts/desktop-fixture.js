@@ -7,9 +7,18 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeTree, removeTreeSync } from "../src/core/remove-tree.js";
 import { isEntryPoint } from "../src/entry-point.js";
+import { setEnv } from "../src/env-names.js";
 import { useFixtureHome } from "./fixture-environment.js";
 
 const PARENT = "--orion-fixture-parent=";
+
+// The launcher can log a failed start before the desktop fixture runs.
+// Give it the temporary home before loading anything that resolves paths.
+async function launchFixture(entrypoint, options, parent) {
+  useFixtureHome(parent);
+  const { launchDesktop } = await import("../src/desktop/launch.js");
+  return launchDesktop(entrypoint, options);
+}
 
 // Chromium keeps parts of its profile open until Electron exits. The
 // attached launcher waits for that exit, then removes only its own folder.
@@ -18,7 +27,7 @@ export async function runDesktopFixture([entrypoint, ...args], launch) {
   if (!entrypoint || args.includes("--detach")) throw new Error("A desktop check needs an attached entrypoint.");
   const parent = mkdtempSync(join(tmpdir(), "orion-ui-"));
   try {
-    await launch(resolve(entrypoint), { args: [...args, PARENT + parent] });
+    await launch(resolve(entrypoint), { args: [...args, PARENT + parent] }, parent);
   } finally {
     // A child can retain the recorder's working directory briefly after
     // Electron exits on Windows. Allow up to 21 seconds for that handle.
@@ -38,10 +47,7 @@ export function desktopFixtureFolder(prefix, args = process.argv) {
   return { fixture, release };
 }
 
-if (isEntryPoint(import.meta.url)) {
-  const { launchDesktop } = await import("../src/desktop/launch.js");
-  await runDesktopFixture(process.argv.slice(2), launchDesktop);
-}
+if (isEntryPoint(import.meta.url)) await runDesktopFixture(process.argv.slice(2), launchFixture);
 
 export function useDesktopFixture(app, root, { home = root, env = process.env } = {}) {
   const folder = (...parts) => {
@@ -50,16 +56,19 @@ export function useDesktopFixture(app, root, { home = root, env = process.env } 
     return path;
   };
   const temp = folder("tmp");
+  const desktop = folder("Desktop");
   useFixtureHome(home, env);
   // Crash recovery uses the event log in this isolated profile.
-  env.ORION_LOG ||= "1";
+  setEnv(env, "LOG", "1");
+  setEnv(env, "BIN_DIR", folder("bin"));
+  setEnv(env, "SHORTCUT_DIRS", desktop);
   Object.assign(env, {
     TEMP: temp, TMP: temp, TMPDIR: temp,
-    ORION_BIN_DIR: folder("bin"), XDG_DATA_HOME: folder("share"),
+    XDG_DATA_HOME: folder("share"),
     APPDATA: folder("AppData", "Roaming"), LOCALAPPDATA: folder("AppData", "Local"),
   });
   app.setPath("userData", folder("electron"));
-  app.setPath("desktop", folder("Desktop"));
+  app.setPath("desktop", desktop);
   app.setPath("documents", folder("Documents"));
   app.setPath("downloads", folder("Downloads"));
   app.setPath("temp", temp);

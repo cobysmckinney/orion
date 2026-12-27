@@ -1,12 +1,12 @@
 // The feature tour: what each step points at and says, and which steps to
 // show. One list serves both tours. The tour is four steps (#755): the message
-// box, watching Orion work, answering it, and the sidebar. First launch
+// box, watching Gizmo work, answering it, and the sidebar. First launch
 // offers it on the welcome screen and never starts it by itself. After an
 // update, the steps whose `since` is newer than the release whose tour was
 // last seen show as "What's new".
 //
 // To announce a feature in a release: add a step with `since` set to the
-// first release of its line, in three parts: '27.2.0' for Orion 27.2
+// first release of its line, in three parts: '27.2.0' for Gizmo 27.2
 // (src/update/version-scheme.js; a test checks the form). Nightlies toward
 // it (27.2.0-beta.20270415) show the step already, since the suffix is
 // ignored. `target` is a CSS selector; a step whose
@@ -23,10 +23,10 @@ import { versionLine } from '../../update/version-scheme.js';
 export const BASELINE = '1.0.0';
 
 export const TOUR_STEPS = [
-  { id: 'rename', since: '5.5.0', newsOnly: true, area: 'sidebar', target: '.sidebar-top', title: 'EDITH is now Orion',
-    body: 'Your messages, memories, skills, bots and settings are still here. Your shortcuts now say Orion.' },
+  { id: 'rename', since: '5.5.0', newsOnly: true, area: 'sidebar', target: '.sidebar-top', title: 'Your app is now called Gizmo',
+    body: 'Your messages, memories, skills, bots and settings are still here. Your shortcuts now say Gizmo.' },
   { id: 'meet-orion', since: '27.1.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Switch between bots',
-    body: 'Orion is your main bot. Pick a bot in the sidebar or use Find a bot to get back to its messages and draft. Ask your bot to recall earlier conversations.' },
+    body: 'Gizmo is your main bot. Pick a bot in the sidebar or use Find a bot to get back to its messages and draft. Ask your bot to recall earlier conversations.' },
   { id: 'bots-and-tasks', since: '27.1.0', newsOnly: true, area: 'sidebar', target: '#new-bot', title: 'Create a bot and schedule tasks',
     body: 'Choose a template or start from scratch. Open Tasks beside the bot’s name to schedule work. Reports arrive in its messages. Right-click a bot for its settings, skills and memory.' },
   { id: 'invite-bots', since: '27.1.0', newsOnly: true, area: 'chat', target: '#composer', title: 'Invite another bot with @',
@@ -42,44 +42,44 @@ export const TOUR_STEPS = [
   { id: 'answer', since: BASELINE, area: 'chat', target: '#mode-chip', title: 'Review rules',
     body: 'Open Rules to see which actions are allowed or blocked. Requests for your approval appear above the message box.' },
   { id: 'sidebar', since: BASELINE, area: 'sidebar', target: '#sidebar', title: 'Pick up where you left off',
-    body: 'Use Orion for everything or choose New bot to add a specialist. Right-click a bot to manage its schedule, skills and memory. Ask the bot to recall earlier work.' },
-  { id: 'browser', since: '5.3.0', newsOnly: true, area: 'chat', target: '#browser-toggle', title: 'Orion\'s own browser',
+    body: 'Use Gizmo for everything or choose New bot to add a specialist. Right-click a bot to manage its schedule, skills and memory. Ask the bot to recall earlier work.' },
+  { id: 'browser', since: '5.3.0', newsOnly: true, area: 'chat', target: '#browser-toggle', title: 'Gizmo\'s own browser',
     body: 'Open Browser to watch your bot work or take over for sign-ins, codes and CAPTCHAs. New bots have separate website sign-ins. Sign in here for this bot and its scheduled tasks.' },
   { id: 'artifacts', since: '5.5.0', newsOnly: true, area: 'chat', target: '#artifact-toggle', title: 'Documents you can see and keep',
-    body: 'Ask for a report, a one-pager, a slide deck or a spreadsheet and Orion makes it as a real file: an HTML page, a PDF, a PowerPoint presentation or an Excel workbook. It opens beside the conversation in the Files panel. From there you can save a copy, open it in its own app, or ask Orion to change it.' },
+    body: 'Ask for a report, a one-pager, a slide deck or a spreadsheet and Gizmo makes it as a real file: an HTML page, a PDF, a PowerPoint presentation or an Excel workbook. It opens beside the conversation in the Files panel. From there you can save a copy, open it in its own app, or ask Gizmo to change it.' },
   { id: 'chats', since: '5.0.0', newsOnly: true, area: 'sidebar', target: '#new-bot', title: 'Create a specialist',
     body: 'Start from a template or name your bot and tell it what to do. Choose a face and a color. Open Tasks after creating it to schedule work. Ctrl+N opens New bot.' },
   { id: 'bots', since: '5.1.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Switch bots',
     body: 'Click a bot to see its messages. Its face shows when it’s thinking, working or waiting for you. Ctrl+Tab cycles through bots. Ctrl+1 to Ctrl+9 go directly to a bot by position.' },
   { id: 'subagents', since: '5.0.0', newsOnly: true, title: 'Subagents',
-    body: 'For bigger tasks Orion can hand parts to subagents (a researcher, a verifier, a worker) that run at the same time and report back. Their steps appear nested in the reply.' },
+    body: 'For bigger tasks Gizmo can hand parts to subagents (a researcher, a verifier, a worker) that run at the same time and report back. Their steps appear nested in the reply.' },
   { id: 'usage-pause', since: '5.0.0', newsOnly: true, title: 'Pauses on usage limits',
     body: 'When every provider is out of quota, a task pauses and continues by itself after the limit resets, instead of failing.' },
   { id: 'context', since: '5.1.0', newsOnly: true, area: 'chat', target: '#chat-menu-toggle', title: 'Fewer tokens for long work',
-    body: 'Orion shortens older results to keep longer tasks within the model’s limits. Open Activity and diagnostics in the bot menu or type /context to see how much space is left.' },
+    body: 'Gizmo shortens older results to keep longer tasks within the model’s limits. Open Activity and diagnostics in the bot menu or type /context to see how much space is left.' },
   { id: 'live-output', since: '5.2.0', newsOnly: true, area: 'chat', target: '#conversation', title: 'See commands as they run',
     body: 'A running step now shows its output as it arrives. Expand it to follow along; when the step ends, its result takes the place of the live output.' },
   { id: 'dictation', since: '5.4.0', newsOnly: true, area: 'chat', target: '#dictate', title: 'Dictate instead of typing',
-    body: 'Click the microphone below the message box and speak: your words appear where the cursor is as you say them, punctuated. Pause, click again or press Enter to finish. Speech is turned into text on this computer and never leaves it. The first time, Orion downloads the speech model once (about 660 MB).' },
+    body: 'Click the microphone below the message box and speak: your words appear where the cursor is as you say them, punctuated. Pause, click again or press Enter to finish. Speech is turned into text on this computer and never leaves it. The first time, Gizmo downloads the speech model once (about 660 MB).' },
   { id: 'chat-folder', since: '5.3.0', newsOnly: true, area: 'chat', target: '#attach', title: 'Choose a working folder',
     body: 'Choose Work in a folder under the attachment button. The bot’s file tools and commands will start there.' },
   { id: 'microsoft-365', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'Microsoft 365',
-    body: 'Sign in to Microsoft 365 from Settings and Orion can read and organise your mail, calendar and files. Anything that reaches other people or cannot be undone always asks first.' },
-  { id: 'learn', since: '5.3.0', newsOnly: true, area: 'chat', target: '#composer', title: 'Teach Orion your procedures',
-    body: 'Type /learn with a folder of SOPs, a document, a page or a described workflow, and Orion saves skills from it. Type /btw to ask a side question without interrupting the task.' },
-  { id: 'review-learning', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Review what Orion learned',
+    body: 'Sign in to Microsoft 365 from Settings and Gizmo can read and organise your mail, calendar and files. Anything that reaches other people or cannot be undone always asks first.' },
+  { id: 'learn', since: '5.3.0', newsOnly: true, area: 'chat', target: '#composer', title: 'Teach Gizmo your procedures',
+    body: 'Type /learn with a folder of SOPs, a document, a page or a described workflow, and Gizmo saves skills from it. Type /btw to ask a side question without interrupting the task.' },
+  { id: 'review-learning', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Review what Gizmo learned',
     body: 'Right-click a bot and choose Memory to see where a memory came from and undo learned ones. In Skills, you can correct a procedure or review suggested edits.' },
   { id: 'bot-chats', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Run reports from your bots',
     body: 'Each bot sends its reports directly to you. Select the bot to read the latest report or ask a follow-up question.' },
   { id: 'web-browser', since: '5.2.0', newsOnly: true, title: 'More from the web',
-    body: 'Orion now saves PDF, Word, Excel and PowerPoint files it finds online and reads them, and it never fetches addresses on your private network. In the browser it can also scroll, upload files and wait for a page to be ready.' },
+    body: 'Gizmo now saves PDF, Word, Excel and PowerPoint files it finds online and reads them, and it never fetches addresses on your private network. In the browser it can also scroll, upload files and wait for a page to be ready.' },
   { id: 'task-notes', since: '5.2.0', newsOnly: true, title: 'Notes for long tasks',
-    body: 'During long research, Orion keeps notes on what it found and where. The notes stay with the work even when Orion shortens older results. Use /new to clear the current context.' },
+    body: 'During long research, Gizmo keeps notes on what it found and where. The notes stay with the work even when Gizmo shortens older results. Use /new to clear the current context.' },
   { id: 'signed', since: '6.1.0', newsOnly: true, title: 'Signed for Windows',
-    body: 'Orion\'s desktop runtime and its PowerShell scripts are now signed, so Windows protections such as Smart App Control are less likely to block them. This release also fixes many smaller problems and asks before more kinds of Microsoft 365 changes that reach other people.' },
+    body: 'Gizmo\'s desktop runtime and its PowerShell scripts are now signed, so Windows protections such as Smart App Control are less likely to block them. This release also fixes many smaller problems and asks before more kinds of Microsoft 365 changes that reach other people.' },
   { id: 'updates', since: '5.2.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'Smoother updates',
-    body: 'Orion downloads updates in the background. Restart after your bots finish. Choose Stable or Beta under Updates in Settings.' },
-  { id: 'tour', since: '5.1.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'A tour of Orion',
+    body: 'Gizmo downloads updates in the background. Restart after your bots finish. Choose Stable or Beta under Updates in Settings.' },
+  { id: 'tour', since: '5.1.0', newsOnly: true, area: 'sidebar', target: '#settings', title: 'A tour of Gizmo',
     body: 'New users are offered a short tour on first launch, and updates show what changed, like this. Take the tour any time from Settings, Updates.' },
 ];
 
@@ -110,7 +110,7 @@ export function newsSince(seenVersion, version, steps = TOUR_STEPS) {
     compareVersions(step.since, seenVersion) > 0 && compareVersions(step.since, version) <= 0);
 }
 
-function newsTour(version, steps, title = `What's new in Orion ${majorMinor(version)}`) {
+function newsTour(version, steps, title = `What's new in Gizmo ${majorMinor(version)}`) {
   if (!steps.length) return null;
   const intro = { id: 'news', title, list: steps.map(step => step.title), body: 'Pick a topic or explore them in order.' };
   return { kind: 'news', version, steps: [intro, ...steps] };

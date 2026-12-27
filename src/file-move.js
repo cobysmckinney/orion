@@ -111,7 +111,7 @@ export function retireMoveSource(source, destination, check) {
       const recovered = dropCapturedFile(held, destination, check);
       if (!recovered) return;
       recovery = recovered;
-      throw new Error("A file changed as the move finished. Orion recovered the source file's contents.");
+      throw new Error("A file changed as the move finished. Gizmo recovered the source file's contents.");
     } catch (error) {
       // Put a captured replacement back only if the name is still free.
       // A second save or a volume without links can prevent recovery.

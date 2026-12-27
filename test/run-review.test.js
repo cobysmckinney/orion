@@ -78,7 +78,7 @@ test("the review list retains failures beyond the five reports delivered to chat
   assert.doesNotMatch(JSON.stringify(items), /private detail/);
   assert.equal(items.find(item => item.refused === 2).owner, research.id);
   assert.equal(items.find(item => item.gaps === 3).owner, "main");
-  assert.equal(items.find(item => item.gaps === 3).bot, "Orion");
+  assert.equal(items.find(item => item.gaps === 3).bot, "Gizmo");
   assert.deepEqual(items.filter(item => item.owner === inbox.id).map(item => item.started), [6, 5, 4, 3, 2, 1, 0].map(time));
   assert.deepEqual((await reviewList()).items, items, "equal start times are stable across asynchronous reads");
 });

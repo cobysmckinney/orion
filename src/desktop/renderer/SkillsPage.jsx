@@ -153,12 +153,12 @@ function Learning({ botId, view, onChanged, onError }) {
   </>;
 }
 
-// Files in the skills folder that Orion left out, each with the reason. The
+// Files in the skills folder that Gizmo left out, each with the reason. The
 // names and reasons are shown as text.
 function SkippedFiles({ files }) {
   if (!files.length) return null;
   return <div role="status" aria-label="Skipped files">
-    <p className="page-note">Skipped files: Orion could not load {files.length === 1 ? 'this file' : 'these files'} from your skills folder.</p>
+    <p className="page-note">Skipped files: Gizmo could not load {files.length === 1 ? 'this file' : 'these files'} from your skills folder.</p>
     <dl className="row-facts">{files.map(({ file, reason }) => <React.Fragment key={file}><dt>{file}</dt><dd>{reason}</dd></React.Fragment>)}</dl>
   </div>;
 }
@@ -219,10 +219,10 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
   const compose = text => onCompose(botId ?? MAIN_BOT, text);
   const use = skill => compose(`/skills run ${skill.name} `);
   return <LibraryPanel label="Skills" embedded={embedded}>
-    <PageHeader description="Orion can pick a matching skill. Start pstack skills here or ask for one by name.">
+    <PageHeader description="Gizmo can pick a matching skill. Start pstack skills here or ask for one by name.">
       <Button icon="download" iconSize={15} onClick={() => setPstack(true)}> Add from pstack</Button>
       <Button icon="folder" iconSize={15} onClick={() => api.openFolder('skills', botId).catch(onError)}> Open folder</Button>
-      <Button icon="layers" iconSize={15} title="Point Orion at a folder of SOPs, a document or a web page and it saves a skill for each procedure"
+      <Button icon="layers" iconSize={15} title="Point Gizmo at a folder of SOPs, a document or a web page and it saves a skill for each procedure"
         onClick={() => compose('/learn ')}> Learn from documents</Button>
       <Button variant="primary" icon="plus" iconSize={16} onClick={() => compose('/author-skill ')}> Teach a new skill</Button>
     </PageHeader>
@@ -240,7 +240,7 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
       <SkippedFiles files={skippedSkillFiles(learning)} />
       {personal.length
         ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
-        : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Orion from a document, folder or web page.</Empty>}
+        : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
     </>}
     {data && (!searching || builtIn.length > 0) && <>
       <h2 className="section-title">Built in</h2>

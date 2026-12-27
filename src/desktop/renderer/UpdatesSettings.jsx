@@ -28,7 +28,7 @@ function ProgressMeter({ progress }) {
   </div>;
 }
 
-// The top of the tab: where Orion stands now, and the one thing to do next.
+// The top of the tab: where Gizmo stands now, and the one thing to do next.
 function StatusCard({ view, working, onCheck, onRestart, onRetry, onInstall, restarting }) {
   const status = updateStatus(view);
   const { current } = view;
@@ -62,10 +62,10 @@ function StatusCard({ view, working, onCheck, onRestart, onRetry, onInstall, res
     </div>
     {['downloading', 'installing', 'updating'].includes(status.state) && <ProgressMeter progress={view.progress} />}
     {notes && <div className="update-notes-block">
-      <strong>What's new in Orion {notes.version}</strong>
+      <strong>What's new in Gizmo {notes.version}</strong>
       <p className="update-notes subtext">{notes.text}</p>
     </div>}
-    {status.state === 'ready' && <small className="update-hero-foot caption">Wait for running tasks to finish. Orion will reopen your bot with its current draft.</small>}
+    {status.state === 'ready' && <small className="update-hero-foot caption">Wait for running tasks to finish. Gizmo will reopen your bot with its current draft.</small>}
   </section>;
 }
 
@@ -73,7 +73,7 @@ function StatusCard({ view, working, onCheck, onRestart, onRetry, onInstall, res
 // does not download again.
 function ChannelChoice({ view, disabled, onChoose }) {
   return <SettingsGroup id="settings-update-channel" title="Release channel"
-    description="Orion keeps both versions on this computer so you can switch back.">
+    description="Gizmo keeps both versions on this computer so you can switch back.">
     <div className="channel-choice" role="radiogroup" aria-label="Release channel">
       {CHANNELS.map(([value, label, hint]) =>
         <label key={value} className={`channel-option${view.channel === value ? ' selected' : ''}${disabled ? ' disabled' : ''}`}>
@@ -86,8 +86,8 @@ function ChannelChoice({ view, disabled, onChoose }) {
   </SettingsGroup>;
 }
 
-// Where Orion is installed under Program Files: whether Windows installs
-// updates by itself (the Orion Update task), and turning that on once.
+// Where Gizmo is installed under Program Files: whether Windows installs
+// updates by itself (the Gizmo Update task), and turning that on once.
 function AutomaticUpdates({ view, working, onTurnOn }) {
   const automatic = automaticUpdates(view);
   if (!automatic) return null;
@@ -102,13 +102,13 @@ function AutomaticUpdates({ view, working, onTurnOn }) {
 function UpdateDetails({ view }) {
   const { current, last } = view;
   return <SettingsGroup id="settings-update-details" title="How updates work"
-    description={view.blocker || 'Orion checks every few hours and downloads updates in the background. It verifies the release signature and each file before installing.'}>
+    description={view.blocker || 'Gizmo checks every few hours and downloads updates in the background. It verifies the release signature and each file before installing.'}>
     <dl className="update-facts">
       <div><dt>Build</dt><dd><code>{releaseDetails(current, view.channel)}</code>{current.checkout && ' (git checkout)'}</dd></div>
       {current.releasedAt && <div><dt>Released</dt><dd>{day(current.releasedAt)}</dd></div>}
-      <div><dt>Last checked</dt><dd>{view.checkedAt ? `${day(view.checkedAt)}, ${time(view.checkedAt)}` : 'Not yet since Orion started'}</dd></div>
+      <div><dt>Last checked</dt><dd>{view.checkedAt ? `${day(view.checkedAt)}, ${time(view.checkedAt)}` : 'Not yet since Gizmo started'}</dd></div>
       {last && <div><dt>Last update</dt><dd>{last.ok
-        ? <>{last.version ? `Orion ${displayVersion(last.version)}` : 'A release'} {last.to && <code>{shortCommit(last.to)}</code>} downloaded {day(last.at)}</>
+        ? <>{last.version ? `Gizmo ${displayVersion(last.version)}` : 'A release'} {last.to && <code>{shortCommit(last.to)}</code>} downloaded {day(last.at)}</>
         : <span className="form-error" role="alert">Did not install: {last.error}</span>}</dd></div>}
     </dl>
   </SettingsGroup>;

@@ -21,7 +21,7 @@ export const RESTORE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // The longest message-box text kept (as the renderer's restart-restore.js).
 export { MAX_RESTORE_TEXT };
 
-// { chatId, text } when value is a restore Orion can bring back, else null.
+// { chatId, text } when value is a restore Gizmo can bring back, else null.
 export function restartRestoreOf(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   if (typeof value.chatId !== "string" || !CHAT_ID_PATTERN.test(value.chatId)) return null;

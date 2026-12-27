@@ -1,6 +1,6 @@
 # Ask for research
 
-Orion can search the web, read the pages and documents it finds, compare them and tell you where each fact came from.
+Gizmo can search the web, read the pages and documents it finds, compare them and tell you where each fact came from.
 
 ## Ask
 
@@ -15,21 +15,21 @@ It helps to say:
 
 - how far to look ("only sources from this year", "official documentation only");
 - what form the answer should take (a short summary, a table, a one-page PDF);
-- what you will use it for, so Orion knows what matters.
+- what you will use it for, so Gizmo knows what matters.
 
 ## While it works
 
-Each search and page Orion reads shows as a step in the reply. During long research it keeps notes of what it found and where, so the findings stay with your work. PDF, Word, Excel and PowerPoint files it finds online are saved and read too.
+Each search and page Gizmo reads shows as a step in the reply. During long research it keeps notes of what it found and where, so the findings stay with your work. PDF, Word, Excel and PowerPoint files it finds online are saved and read too.
 
-Pages that need a sign-in go to Orion's own browser. See [Have Orion use a website](use-a-website.md).
+Pages that need a sign-in go to Gizmo's own browser. See [Have Gizmo use a website](use-a-website.md).
 
 ## If searches are blocked
 
-Some networks limit the default search service. When that happens Orion says the search was blocked, not that nothing was found. Choose another search service in Settings, Web search.
+Some networks limit the default search service. When that happens Gizmo says the search was blocked, not that nothing was found. Choose another search service in Settings, Web search.
 
 ## A report you can check and refresh
 
-For research you will rely on or repeat, ask for a structured report. Orion then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Orion read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
+For research you will rely on or repeat, ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
 
 ```
 Research the current plans and prices of our three project-tracking tools. Make it a
@@ -37,7 +37,7 @@ structured report with a claim list, source dates, conflicts and open questions.
 as an HTML page at C:\Users\me\Documents\research\trackers.html.
 ```
 
-To bring it up to date, ask Orion to refresh it. It opens the earlier report, reads every source again (the saved copy is not treated as evidence) and writes the same file with a section **Changes since last verified run**: what is unchanged, changed, newly stale, new or dropped. If the earlier report is missing, Orion says there is nothing to compare with. If it cannot reach the sources, the report keeps the old verified date and says this run did not verify.
+To bring it up to date, ask Gizmo to refresh it. It opens the earlier report, reads every source again (the saved copy is not treated as evidence) and writes the same file with a section **Changes since last verified run**: what is unchanged, changed, newly stale, new or dropped. If the earlier report is missing, Gizmo says there is nothing to compare with. If it cannot reach the sources, the report keeps the old verified date and says this run did not verify.
 
 ```
 Refresh C:\Users\me\Documents\research\trackers.html and tell me what changed.

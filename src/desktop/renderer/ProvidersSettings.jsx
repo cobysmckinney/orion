@@ -30,7 +30,7 @@ function windowOf(provider, model) {
 }
 
 // An Envision provider's models: the built-in ones, then the names added to
-// it. A name is added only once a query with it answers (Orion checks it
+// it. A name is added only once a query with it answers (Gizmo checks it
 // again on save unless this check just did).
 function EnvisionModels({ preset, values, provider, checking, onChange, onCheck }) {
   const [name, setName] = useState('');
@@ -62,7 +62,7 @@ function EnvisionModels({ preset, values, provider, checking, onChange, onCheck 
       {added.map(model => <span key={model} className="tag">{model}
         <Button variant="text" small aria-label={`Remove ${model}`} onClick={() => remove(model)}>Remove</Button></span>)}
     </div>}
-    <small>Text only. Replies arrive all at once. Tools use the text bridge. Orion shortens messages to fit the 256 KiB request limit. Sampling settings and output limits do not apply. Add model sends “Reply with OK” to check the name.</small>
+    <small>Text only. Replies arrive all at once. Tools use the text bridge. Gizmo shortens messages to fit the 256 KiB request limit. Sampling settings and output limits do not apply. Add model sends “Reply with OK” to check the name.</small>
   </>;
 }
 
@@ -188,7 +188,7 @@ export function ClaudeCodeNote({ status }) {
     <p className="form-error">{status.problem}</p>
     {status.setupUrl && <Button small onClick={() => api.openExternal(status.setupUrl).catch(() => {})}>How to install Claude Code</Button>}
   </div>;
-  return <p className="wide">Orion uses your own Claude Code{status?.path ? <> ({status.path})</> : null} and its sign-in on this computer. Check the connection to list the available models. Orion handles tool actions and permissions.</p>;
+  return <p className="wide">Gizmo uses your own Claude Code{status?.path ? <> ({status.path})</> : null} and its sign-in on this computer. Check the connection to list the available models. Gizmo handles tool actions and permissions.</p>;
 }
 
 // Setup and Settings use the same address for the selected service.
@@ -198,7 +198,7 @@ export function ProviderAddress({ preset, setup, ...input }) {
   if (preset && !envision && !preset.customAddress) return null;
   const palantir = preset?.id === 'palantir';
   const google = preset?.dialect === 'google';
-  const hint = envision ? 'Paste the complete HTTPS address, including the version. Orion verifies the address before sending your token.'
+  const hint = envision ? 'Paste the complete HTTPS address, including the version. Gizmo verifies the address before sending your token.'
     : palantir ? PALANTIR_HINT : google ? 'Google-compatible base URL, without /models. Most end in /v1beta.'
     : 'OpenAI-compatible base URL, without /chat/completions. Most end in /v1.';
   const placeholder = envision ? undefined : palantir ? 'https://foundry.example.com' : google ? 'https://example.com/v1beta' : 'https://example.com/v1';
@@ -318,7 +318,7 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
       </Field>
       {values.kind === 'api' && <ServiceChoice id="provider-service" label="Service" hint={preset ? preset.keyHint : 'Any OpenAI-compatible server: enter its address and key.'}
         current={savedService} service={values.service} onChoose={chooseService} />}
-      {values.kind === 'codex' && <p className="wide">Install Codex and run codex login on this computer. Orion uses that local sign-in and lists its models. Orion handles tool actions and permissions.</p>}
+      {values.kind === 'codex' && <p className="wide">Install Codex and run codex login on this computer. Gizmo uses that local sign-in and lists its models. Gizmo handles tool actions and permissions.</p>}
       {values.kind === 'claude' && <ClaudeCodeNote status={claudeCode} />}
       <Field label="Name" hint="How it appears in the model picker.">
         <input {...input('name')} placeholder={preset?.name ?? (values.kind === 'api' ? 'My server' : '')} />
@@ -353,8 +353,8 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
           placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel}
           onChange={model => { changeConnection('model', model); change('contextTokens', windowOf(provider, model)); }} />
         <small>{foundry ? 'Check connection tests streamed text and a simulated tool exchange for this RID.'
-          : values.kind !== 'api' ? 'Choose a model or enter its ID. Orion checks it with a short test message.'
-          : 'Choose a model or enter its ID. Orion checks its reply and tests tools with a simulated file listing.'}</small></>}
+          : values.kind !== 'api' ? 'Choose a model or enter its ID. Gizmo checks it with a short test message.'
+          : 'Choose a model or enter its ID. Gizmo checks its reply and tests tools with a simulated file listing.'}</small></>}
       </div>
       {values.kind === 'api' && <>
       {envision ? <Field label="Query timeout (seconds)" hint="Allow 1 to 300 seconds for a complete reply. A shorter global request timeout still applies.">
@@ -367,7 +367,7 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
       <Field label="Context window" hint={envision ? 'Tokens this model takes. Blank: Envision’s 256 KiB request limit decides.' : 'Tokens this model takes. Blank: what the server reports, else 32,000 assumed.'}>
         <input inputMode="numeric" {...input('contextTokens')} placeholder="Detected" aria-label="Context window in tokens" />
       </Field>
-      {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Orion lays out requests for this provider.`}>
+      {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Gizmo lays out requests for this provider.`}>
         <select id="provider-profile" {...input('profile')}>
           <option value="">Detected: {profiles.detectedLabel}</option>
           {profiles.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
@@ -462,7 +462,7 @@ export function ProvidersSettings({ view, onChanged, onUse, onError }) {
               {provider.modelProfile && <span className="tag" title={`Model profile${provider.modelProfile.chosen ? ', chosen in Edit' : ', detected'}: ${provider.modelProfile.description}`}>{provider.modelProfile.label}</span>}
               {(!provider.kind || provider.kind === 'api') && !provider.keyConfigured && <span className="tag tag-rose">No key</span>}
               {provider.kind === 'claude' && view.claudeCode && !view.claudeCode.installed && <span className="tag tag-rose" title={view.claudeCode.problem}>Claude Code not installed</span>}
-              {providerOff(provider) && <span className="tag tag-rose" title="Orion uses the provider again when the limit resets.">Usage limit, off {offUntilLabel(provider)}</span>}
+              {providerOff(provider) && <span className="tag tag-rose" title="Gizmo uses the provider again when the limit resets.">Usage limit, off {offUntilLabel(provider)}</span>}
             </div>
             <div className="row-sub">{provider.kind === 'codex' ? 'Local Codex sign-in' : provider.kind === 'claude' ? (view.claudeCode?.installed === false ? 'Claude Code is not installed on this computer. Edit for how to get it' : 'Your Claude Code and its sign-in') : provider.dialect === 'envision' ? `Envision · ${provider.timeoutSeconds}s timeout` : provider.dialect === 'google' ? `Google API · ${provider.apiUrl}` : provider.apiUrl}{provider.id === view.active && view.model ? `, ${view.model}` : ''}{view.balance?.enabled && provider.catalogSize ? `, ${provider.catalogSize} models listed` : ''}</div>
             <QuotaFallback provider={provider} view={view} onChanged={onChanged} onError={onError} />
@@ -489,7 +489,7 @@ function WindowRow({ item, onChanged, onError }) {
     onChanged(await api.setModelWindow(item.providerId, item.model, value));
   }, onError);
   const assumed = (item.assumedTokens ?? 32_000).toLocaleString('en-US');
-  return <SettingRow label={item.model} description={`${item.provider ? `On ${item.provider}. ` : ''}The server does not report it; Orion assumes ${assumed} tokens.`}>
+  return <SettingRow label={item.model} description={`${item.provider ? `On ${item.provider}. ` : ''}The server does not report it; Gizmo assumes ${assumed} tokens.`}>
     <form className="window-form wrap-row" aria-busy={saving} onSubmit={save}>
       <input className="short-input" inputMode="numeric" disabled={saving} value={tokens} onChange={event => setTokens(event.target.value)} placeholder={assumed}
         aria-label={`Context window of ${item.model} in tokens`} aria-invalid={problem ? true : undefined} />
@@ -506,7 +506,7 @@ export function ContextWindowSettings({ unknown = [], view, onChanged, onError, 
   const open = unknown.filter(item => !savedWindow(view, item));
   if (!open.length && !requested) return null;
   return <SettingsGroup id="settings-context-window" title="Context window"
-    description="How many tokens a model takes. A larger window lets Orion keep more of your message history before it needs to shorten it.">
+    description="How many tokens a model takes. A larger window lets Gizmo keep more of your message history before it needs to shorten it.">
     {!open.length && <p className="subtext">No models need a window size right now. If a model doesn’t report its limit, you can enter it here.</p>}
     {open.map(item => <WindowRow key={`${item.providerId}\n${item.model}`} item={item} onChanged={onChanged} onError={onError} />)}
   </SettingsGroup>;

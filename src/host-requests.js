@@ -1,10 +1,10 @@
-// Recognizes bridge-mode host request lines ("orion: NAME({JSON})"). Shared by
+// Recognizes bridge-mode host request lines ("gizmo: NAME({JSON})"). Shared by
 // the parser in protocol.js and the streaming response view, so what the view
 // hides and what the parser runs never disagree.
 
-import { BEFORE_ORION, DUAL_READ } from "./legacy-names.js";
+import { BEFORE_GIZMO, BEFORE_ORION, DUAL_READ } from "./legacy-names.js";
 
-const prefixes = ["orion", BEFORE_ORION.bridgePrefix, DUAL_READ.bridgePrefix, "tool"].map(name => name + ":");
+const prefixes = ["gizmo", BEFORE_GIZMO.bridgePrefix, BEFORE_ORION.bridgePrefix, DUAL_READ.bridgePrefix, "tool"].map(name => name + ":");
 
 // The parser, approvals, streaming and completion checks must recognize
 // the same saved requests. Only literal names from the list above are used.
@@ -12,11 +12,11 @@ export const hostLine = body => new RegExp(`^(?:${prefixes.join("|")})${body.sou
 export const hasHostPrefix = text => prefixes.some(prefix => text.startsWith(prefix));
 const REQUEST_START = hostLine(/\s*[A-Za-z_][A-Za-z0-9_]*\s*\(/);
 // The original bridge treated a bare name as a request missing arguments.
-// A line like "Orion: done" is ordinary prose.
+// A line like "Gizmo: done" is ordinary prose.
 const LEGACY_BARE = /^edith:\s*[A-Za-z_][A-Za-z0-9_]*\s*$/i;
 export const FENCE_LINE = /^```[A-Za-z0-9_+-]*$/;
 
-// A request wrapped in inline code (`orion: ...`) is still a request.
+// A request wrapped in inline code (`gizmo: ...`) is still a request.
 export function unwrapInlineCode(line) {
   const match = /^`([^`]+)`$/.exec(line);
   return match ? match[1].trim() : line;

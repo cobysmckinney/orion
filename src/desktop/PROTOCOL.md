@@ -40,11 +40,11 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `undoChange(chatId, scope, id)` | `{ id, undoneAt }` | After confirmation, reverse an eligible file edit or move if the target is unchanged. No paths come from the window. |
 | `clearChanges(chatId, scope)` | count | After confirmation, discard this conversation’s retained restore copies. Does not remove the task evidence. |
 | `list()` | `ChatsView` | Same payload as `chats:status`. |
-| `create({ title?, activate? = true })` | `ChatSummary` | Starts the agent once Orion is configured. Up to 24 general sessions can be open, plus one for each specialist. |
+| `create({ title?, activate? = true })` | `ChatSummary` | Starts the agent once Gizmo is configured. Up to 24 general sessions can be open, plus one for each specialist. |
 | `close(chatId)` | `{ closed, sessionId, activeChatId }` | Cancels work (bounded, 5 s), saves a recovery checkpoint, quits the agent. Closing the active chat activates the most recently used remaining chat (open ones first); closing the last chat opens a new one. |
 | `rename(chatId, title)` | `ChatSummary` | Sets a custom title (kept across restarts). |
-| `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Orion. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Orion needs room for more work, the oldest finished session closes if it is idle and off screen. |
-| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Orion mark it Done (see Done by Orion). |
+| `settle(chatId, settled = true)` | `{ settled, activeChatId }` | Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen. |
+| `inView(showing)` | `showing` | Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Gizmo mark it Done (see Done by Gizmo). |
 | `delete(chatId)` | `{ deleted, activeChatId }` | Delete in the chat's menu, after the renderer has asked the user: closes the chat without saving it and deletes every saved record of its conversation. The active chat is replaced by a new chat first. Rejects for a bot's chat or while the chat works; rejects after closing when a record could not be deleted. |
 | `activate(chatId)` | `Snapshot` | Marks the chat shown (clears `done`/unseen) and returns its snapshot. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
@@ -53,7 +53,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `cancel(chatId)` | `true` | Stop button: dismisses that chat's prompt and cancels its request only. |
 | `setReasoning(chatId, visible)` | `visible` | "Show reasoning in replies": a boolean (validated in the preload and main). The main process owns the flag, which `/thinking` also toggles; the chat's `reasoning-visible` event reports it. |
 | `pickDirectory(chatId)` | path or `null` | Shows a folder dialog in the main process and makes the chosen folder the chat's working folder: its relative paths, `run_shell`, approvals' workspace, and the model's `Workspace` use it (`src/workspace.js`). The renderer never supplies a path. Resolves the folder now in use; a cancelled dialog changes nothing. Rejects while the chat works or awaits an answer. The folder is `meta.directory`, is saved with the open-chat list and the conversation, and survives `/new`. Changing it ends the chat's shell (and Administrator) session. |
-| `clearDirectory(chatId)` | `string | null` | Back to the bot’s working folder, or the default workspace if it uses Orion’s folder. Same rules as `pickDirectory`. |
+| `clearDirectory(chatId)` | `string | null` | Back to the bot’s working folder, or the default workspace if it uses Gizmo’s folder. Same rules as `pickDirectory`. |
 | `openDirectory(chatId)` | `true` | Opens the chat's folder (`meta.directory`), or the default workspace without one, in the file manager. The folder is the chat's own; the renderer sends none. Rejects when it no longer exists. |
 | `revealFile(chatId, fileId)` | `true` | "Show in folder" for a file a reply wrote: selects it in the file manager (`shell.showItemInFolder`), never opens it. `fileId` is an id from that chat's `turn-files` events; main looks the path up in the chat's own record. Rejects any id the chat did not record (`That file is not one this chat recorded.`) and a file that is gone. |
 | `closeAdmin(chatId)` | `boolean` | Ends that chat's elevated (Administrator) PowerShell session (`true` if one was running). The header's "Admin session ×" button. |
@@ -92,7 +92,7 @@ received timestamp. A missing saved connection returns
 ten minutes and are bound to the sign-in that supplied the headers.
 
 `outlook.watch(choice, botId, mode, minutes, deadline)` confirms a choice
-once and returns the schedule view. A null bot id means Orion. The deadline
+once and returns the schedule view. A null bot id means Gizmo. The deadline
 is an absolute time in milliseconds within 90 days. The permitted intervals
 are 5, 15, 30, 60, 240 and 1440 minutes. A job's `watch` view contains
 `account`, `mode`, `deadline`, the last successful `checked` time and any
@@ -108,7 +108,7 @@ when the list overflows. `moreChats` holds up to 40 additional entries.
 When an older desktop has reopened the same bot or session, the record
 in `chats` wins.
 `createScheduledTask(fields)` accepts an optional `botId` checked against
-the schedule under its lock. A missing or null owner means Orion. A task
+the schedule under its lock. A missing or null owner means Gizmo. A task
 in `schedule().jobs` has its own id, timing and history. A
 specialist's task has a `botId`, and its reports and notifications lead to
 that bot. A `bots.action` of `profile` changes the name and instructions.
@@ -134,7 +134,7 @@ assigns its owner and folder and stores both records in one change. The
 `computer` action accepts
 the same switches when the bot and its tasks are idle. The main process
 chooses the paths and browser session. `bots.openFolder(botId)` opens the
-saved working folder, with null for Orion's workspace. Changing the
+saved working folder, with null for Gizmo's workspace. Changing the
 settings closes this bot's tabs and stops its browser downloads. Each
 scheduled run has fresh tabs in its bot's browser profile. Sign-ins and
 visit history stay with the profile. Bookmarks are shared.
@@ -202,7 +202,7 @@ them newest first: `{ version, at, by, run, from, chars, diff, text }`, where
 session, report, errors, notebookVersion }`: `report` is the run's reply
 ('' when it gave none). A shortened reply includes `truncated: true` and
 `reportKey`. Prefix the key with the owner id and a slash for `review.detail`.
-`errors` is the list Orion recorded for the run
+`errors` is the list Gizmo recorded for the run
 (src/run-records.js), and `notebookVersion` the version that run wrote, or
 null. The tag colour of an `outcome` comes from src/outcomes.js.
 `action(id, 'restore-notebook-version', n)` makes version n current again
@@ -220,12 +220,12 @@ id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,
 switchedOffElsewhere?, reason? }`, whether scheduled tasks and bots run
-while Orion is closed. Installed copies register at sign-in and respect
+while Gizmo is closed. Installed copies register at sign-in and respect
 operating system startup settings. `autostart.status()` reads the current
 status. `scheduler.role` says which kind of process
 runs the scheduler: `desktop`, `terminal` or `background`.
 
-`overview()` returns Orion's `memories` and `personalSkills` counts and, for a
+`overview()` returns Gizmo's `memories` and `personalSkills` counts and, for a
 managed installation, `policy`. The welcome screen derives the next scheduled
 task and up to five recent results from the same bot and task views as the
 sidebar. Selecting the next task opens its owner's schedule.
@@ -233,7 +233,7 @@ sidebar. Selecting the next task opens its owner's schedule.
 While the desktop app runs the scheduler, it raises each run's notification
 itself; clicking one sends the global event `open-run` `{ jobId, botId,
 sessionId }`: the renderer opens that bot's chat (`botId`), else that
-task’s report (`sessionId`), else that task (`jobId`) or Orion’s schedule.
+task’s report (`sessionId`), else that task (`jobId`) or Gizmo’s schedule.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
 `saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
@@ -260,7 +260,7 @@ text, for Copy); both are plain text, never HTML. `customTools()` returns
 ~/.orion/tools (`name` and `effect` empty when `error` says why the file did not
 load); `openFolder('tools')` opens that folder. The renderer never writes it.
 `dataExport(includeKeys)` shows a folder dialog in main and exports into a new
-`Orion export <date>` folder there: `{ folder, keysIncluded, removedKeys,
+`Gizmo export <date>` folder there: `{ folder, keysIncluded, removedKeys,
 categories: [{ label, files }], notMoved }`, or `null` when cancelled.
 `dataImportPreview()` opens a folder dialog and returns a review or `null` on cancellation.
 The review includes `{ id, folder, createdAt, edith, keysIncluded, categories: [{ label, conflict }], command, terminal, notMoved, dataFolder }`.
@@ -277,11 +277,11 @@ the process-wide default. `orion.chats.routing(chatId)` and
 `orion.chats.context(chatId)` return the providers a chat's requests use and
 its context-window numbers.
 
-`openFolder(name, botId?)` opens one of Orion's own folders by name: `skills`,
+`openFolder(name, botId?)` opens one of Gizmo's own folders by name: `skills`,
 `memory`, `debug`, `logs`, `attachments`, `runs`, `subagents`,
 `tools`, `downloads` (documents
 `web_fetch` saved) and `outputs` (full outputs of long commands). Only
-`skills` and `memory` accept a bot id. An omitted id opens Orion's folder.
+`skills` and `memory` accept a bot id. An omitted id opens Gizmo's folder.
 
 `help.topics(query = '')` lists the manual for the Help page: `[{ id, title,
 headings }]`, the commands first (from the command catalog, without the
@@ -328,14 +328,14 @@ it is rejected, and so is a removal or a move from an out-of-date list. Rules ad
 here get a dated `note` ("Added in Settings, YYYY-MM-DD"); "Always allow" adds
 "From an approval, YYYY-MM-DD". The renderer never writes a note itself.
 
-The library methods take a bot id first. Pass `null` for Orion and the
+The library methods take a bot id first. Pass `null` for Gizmo and the
 profile id for another bot. Main rejects an absent or unknown id before
 accessing files. `skills(botId)` includes the built-in skills and that
 bot's personal skills. `memories(botId)`, `saveMemory(botId, fields)` and
 `deleteMemory(botId, name, revision?)` return that bot's memories, newest first:
 `{ name, description, type, updated, content, provenance, project, application,
 observedAt, status, replaces, replacedBy, learnedFrom }`. `provenance` is
-`user-explicit` (the user said or typed it), `inferred` (Orion's guess) or
+`user-explicit` (the user said or typed it), `inferred` (Gizmo's guess) or
 `legacy` (not recorded); `saveMemory` always stores `user-explicit`, and with
 `create: true` (the Add form) refuses a name that is taken instead of replacing
 that memory. `status` is
@@ -350,7 +350,7 @@ model-influenced: render it as plain text.
 
 ### Browser (`window.orion.browser`)
 
-Orion's own browser (`src/desktop/browser-view.js`). Its tabs are native views
+Gizmo's own browser (`src/desktop/browser-view.js`). Its tabs are native views
 owned by the main process; the renderer draws the panel around the shown tab
 and tells main where the page area is. A page in the browser has no preload
 and cannot call any of this. Operations that do not name a tab take the
@@ -362,21 +362,21 @@ a different bot's browser.
 | Method | Resolves to | Notes |
 | --- | --- | --- |
 | `state()` | `BrowserView` | Same payload as the `browser-state` event. |
-| `open(address = '', chatId?)` | tab id | A new tab, shown. Empty: a blank tab. `address` is a web address or text to search for (at most 4,096 characters). It belongs to the chat in view. The user's tabs have no per-chat limit (Orion's 8 per chat do not count them). |
+| `open(address = '', chatId?)` | tab id | A new tab, shown. Empty: a blank tab. `address` is a web address or text to search for (at most 4,096 characters). It belongs to the chat in view. The user's tabs have no per-chat limit (Gizmo's 8 per chat do not count them). |
 | `navigate(tabId, address)` | the URL opened | Only `http`, `https` and `about:blank` are ever loaded; anything else becomes a search. |
 | `back(tabId)` / `forward(tabId)` / `reload(tabId)` / `stop(tabId)` / `close(tabId)` / `activate(tabId)` | `true` | `activate` makes the tab the shown one. `reload` of a tab whose page did not load (`failed`) tries that address again. |
 | `reloadFresh(tabId)` | `true` | Reloads without the browser's cache (Shift with Reload, Ctrl+Shift+R or Shift+F5 in a page). |
-| `zoom(tabId, direction)` | percent | Zooms the page `'in'`, `'out'` or `'reset'` (to 100 %), in the steps other browsers use (25 % to 500 %). Chromium keeps the level per site in the browser's profile while Orion runs, so every tab of that site follows; it is not kept after Orion quits. Ctrl+= / Ctrl+- / Ctrl+0 (and Ctrl with the mouse wheel) in a page zoom the page, not Orion's text. |
+| `zoom(tabId, direction)` | percent | Zooms the page `'in'`, `'out'` or `'reset'` (to 100 %), in the steps other browsers use (25 % to 500 %). Chromium keeps the level per site in the browser's profile while Gizmo runs, so every tab of that site follows; it is not kept after Gizmo quits. Ctrl+= / Ctrl+- / Ctrl+0 (and Ctrl with the mouse wheel) in a page zoom the page, not Gizmo's text. |
 | `historyMenu(tabId, direction)` | number | Opens a native menu of the tab's pages before (`'back'`) or after (`'forward'`) the shown one, nearest first, at most 15; choosing one goes there. Resolves how many it lists (`0`: no menu opened). |
-| `tabMenu(chatId?)` | number | Opens a native menu of every tab of the chat in view (title, host, `· Orion` for Orion's, "(reloads when opened)" for an unloaded one), the shown one checked; choosing one shows it. The panel opens it on a right-click of "+n" (a click opens the Library). |
-| `reopen(chatId?)` | tab id or `null` | Opens the tab closed last again (the last 10 closed are remembered while Orion runs). `null` when none is left. |
+| `tabMenu(chatId?)` | number | Opens a native menu of every tab of the chat in view (title, host, `· Gizmo` for Gizmo's, "(reloads when opened)" for an unloaded one), the shown one checked; choosing one shows it. The panel opens it on a right-click of "+n" (a click opens the Library). |
+| `reopen(chatId?)` | tab id or `null` | Opens the tab closed last again (the last 10 closed are remembered while Gizmo runs). `null` when none is left. |
 | `find(tabId, text, forward = true, next = false)` | `true` | Find in page (at most 200 characters, case ignored). `next` moves to the next (`forward`) or previous match of the same text; otherwise a new search starts. Matches arrive as `browser-find` events. |
 | `stopFind(tabId)` | `true` | Ends find in page, keeping the match selected. |
 | `setBounds(bounds)` | `true` | `{ x, y, width, height }` (whole pixels inside the window's content, at least 50 x 50): where the shown tab's page is drawn. `null` hides it; the tab keeps running out of sight. The page is a native layer above the app's own content, so send `null` while anything is drawn over the page area. |
 | `answerDialog(tabId, dialogId, accept, text = null)` | boolean | Answers the displayed page dialog with OK (`true`) or Cancel and up to 2,000 characters of prompt text. Returns `false` if `dialogId` no longer matches the waiting dialog. |
 | `chooseCertificate(tabId, requestId, index = null)` | boolean | Answers a site's request for a client certificate (a smart card's, or one installed on this computer): `index` is the chosen one's place in the request's `choices`, `null` continues without a certificate. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot. |
-| `handoff(tabId, done)` | boolean | Hands back a tab Orion handed to the user (`tab.handoff`): `done` `true` is "Done, continue", `false` is "I can't do this". `false` when no hand-off is waiting there. |
-| `takeOver(tabId)` | boolean | Take over (#848): Orion pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user's or a hand-off waits there. |
+| `handoff(tabId, done)` | boolean | Hands back a tab Gizmo handed to the user (`tab.handoff`): `done` `true` is "Done, continue", `false` is "I can't do this". `false` when no hand-off is waiting there. |
+| `takeOver(tabId)` | boolean | Take over (#848): Gizmo pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user's or a hand-off waits there. |
 | `handBack(tabId, note = '')` | boolean | Ends a take-over. `note` is an optional plain line of at most 500 characters. A waiting operation gets it in `taken_over` (`{ by, handed_back, paused_ms, note? }`). Otherwise `chats.handBackNote` delivers it to this tab’s chat. A running task reads it before its next step (a `follow-up` event, as `updateTask`). An idle chat queues up to five notes (`follow-up` with `next: true`) for the user’s next message. A rejected note leaves the take-over and draft open. Notes never reach diagnostics. Returns `false` when the tab is not taken over. |
 | `clearData(chatId?, ownBrowser?)` | `true` | Clears the selected browser profile's site data, cache, history and timelines, then reloads its tabs. Other profiles are unaffected. |
 | `history(query = '', limit = 50, chatId?)` | `Visit[]` | Pages visited in the active browser profile (#848, `src/browser/visits.js`, `~/.orion/browser-visits.json` for the shared profile or `visits.json` beside a bot's profile), newest first, one entry a page, with every word of `query` (at most 200 characters) in the title or address; `limit` 1 to 200. Built from navigation events in the chats' tabs (not a run's), never from the profile's stored site data; kept 90 days. For the Library and the address bar's suggestions only: the browser tool cannot read it and diagnostics never get it. |
@@ -396,21 +396,21 @@ a different bot's browser.
 BrowserView = { chatId, // selected conversation, null before selection. Ignore stale views after switching bots.
                 ownBrowser?, // once bound, true for a separate profile, false for shared. Clear requests can require this value to still match.
                 tabs: Tab[], activeTabId,
-                maxAgentTabs, // how many tabs Orion may have open in a chat (8); the user's do not count
+                maxAgentTabs, // how many tabs Gizmo may have open in a chat (8); the user's do not count
                 downloads: [{ id, name, state, received, total, // this chat's, newest first (at most 20 in all chats)
                               host,       // the site it came from, or ''
-                              byAgent }],  // Orion's action started it
+                              byAgent }],  // Gizmo's action started it
                 waiting: [{ chat, kind }], // every chat whose browser waits on the user: 'certificate', 'handoff' or 'dialog'
                 waitingTabs: [{ chat, tab, kind, since }], // each waiting tab, including 'paused' while work waits for hand-back, with start time in ms
                 paused: [chatId] }         // every chat with a tab the user took over (#848): while it works,
                                            // its status line and sidebar row say "Paused: you have the browser"
 Tab = { id, title, url, loading, canGoBack, canGoForward,
-        agent,      // Orion acted in this tab moments ago
-        activity,   // while agent: what Orion is doing there (#848), or null:
+        agent,      // Gizmo acted in this tab moments ago
+        activity,   // while agent: what Gizmo is doing there (#848), or null:
                     // { operation, host?, count?, key?, download?, target? }. operation is a
                     // browser tool operation; target a control's name (one line, at most 80
                     // characters, page text: render it as text). Never typed text or form values.
-        lastAction, // what Orion did there last, or null: { operation, at } (milliseconds)
+        lastAction, // what Gizmo did there last, or null: { operation, at } (milliseconds)
         openedAt,   // when the tab was opened (milliseconds)
         crashed,
         failed,     // the page did not load: { error, url } (a Chromium error name such as
@@ -420,19 +420,19 @@ Tab = { id, title, url, loading, canGoBack, canGoForward,
         dialog,     // { type: 'alert'|'confirm'|'prompt', message, default_text? } waiting for an answer, or null
         certificate, // a site waiting for the user's client certificate, or null:
                     // { id, site, choices: [{ name, issuer, serial, expires, expired, uses: string[] }] }
-        byAgent,    // Orion opened it (it counts toward Orion's 8 in the chat)
+        byAgent,    // Gizmo opened it (it counts toward Gizmo's 8 in the chat)
         unloaded,   // its page was unloaded to save memory; it loads again when shown
-        link,       // the link under the pointer, or null: { url, agent } (agent: Orion's own
+        link,       // the link under the pointer, or null: { url, agent } (agent: Gizmo's own
                     // pointer, while its action runs). A web address without credentials.
         zoom,       // the page's zoom in percent (100: none)
         loadStage,  // how far a load has come: 'start', 'response', 'dom', or null
         takenOver,  // the user took the tab over (takeOver), or null: { since, waiting }
-                    // (waiting: an operation of Orion's waits for handBack)
-        handoff }   // Orion handed this tab to the user, or null: { reason, waiting, since? }
-                    // (since: when Orion started waiting, in milliseconds).
+                    // (waiting: an operation of Gizmo's waits for handBack)
+        handoff }   // Gizmo handed this tab to the user, or null: { reason, waiting, since? }
+                    // (since: when Gizmo started waiting, in milliseconds).
                     // reason is model text (at most 200 characters): render it as text.
-                    // waiting: Orion holds its work (show with wait) until handoff() or
-                    // 10 minutes; otherwise it is a notice that goes when Orion acts there.
+                    // waiting: Gizmo holds its work (show with wait) until handoff() or
+                    // 10 minutes; otherwise it is a notice that goes when Gizmo acts there.
 Visit = { url,      // a web address without user name, password or #fragment
           title,    // the page's title (one plain line, page text: render it as text), or ''
           at,       // when, an ISO time
@@ -468,7 +468,7 @@ come from web pages or certificates, and a bookmark's title and note from a
 page or the model: render them as plain text, and show a bookmark's host
 beside its title (the title alone does not say where it leads).
 
-Bookmarks are one list for the user and Orion: the browser tool's
+Bookmarks are one list for the user and Gizmo: the browser tool's
 `bookmark`, `bookmarks` and `remove_bookmark` operations read and write the
 same file. They are apart from the browser's profile, so `clearData()` leaves
 them. A folder is a field of the bookmark (one level); the file stays
@@ -479,13 +479,13 @@ waits until the user picks one of `choices` (at most 50, from the operating
 system's certificate store, a smart card's among them) or continues without
 one. The renderer sees only these descriptions; the certificate and its key
 stay in the main process and the store. Chromium remembers the answer for
-that site until Orion restarts. The request disappears when the tab loads
+that site until Gizmo restarts. The request disappears when the tab loads
 something else, stops or closes.
 
 Global events: `browser-state` `{ view }` whenever tabs, loading, titles,
 dialogs, certificate requests or downloads change; `browser-bookmarks`
-`{ bookmarks }` (a `Bookmark[]`) when the user or Orion saved or removed
-one; `browser-show` `{ tab, requested }` when Orion
+`{ bookmarks }` (a `Bookmark[]`) when the user or Gizmo saved or removed
+one; `browser-show` `{ tab, requested }` when Gizmo
 opened a page (`requested: false`; open the panel unless the user closed it)
 or asks the user to look at a tab (`requested: true`; always open it);
 `browser-focus-address` when Ctrl+L was pressed in a page; `browser-shortcut`
@@ -551,7 +551,7 @@ its outstanding preview.
 Per-chat event `artifact` (see Events) announces one. Global events:
 `artifact-link` `{ url }` when the page tried to open a web link (an http or
 https address of at most 2,048 characters; the page stayed where it was: show
-the address and let the user open it in Orion's browser with
+the address and let the user open it in Gizmo's browser with
 `browser.open`); `artifact-view` `{ state }` (an `ArtifactView`)
 when the shown page stopped working.
 
@@ -601,11 +601,11 @@ UpdateView = { phase: 'idle' | 'checking' | 'downloading' | 'installing' | 'upda
 `blocker` is a sentence when this copy cannot update itself (a git checkout,
 for example): show it instead of the controls. `needsAdmin` is
 `'install-folder'` when only administrators can change the install folder
-(Orion under Program Files), a newer release is available and the Orion
+(Gizmo under Program Files), a newer release is available and the Gizmo
 Update task cannot install it: nothing downloads by itself, so offer
 `install()`; `setChannel` there also runs as an administrator. `automatic`
 is that task's state there (`'on'`, `'off'` when an administrator turned it
-off, `'missing'`), and `null` where Orion updates itself or before the
+off, `'missing'`), and `null` where Gizmo updates itself or before the
 first check. While it is `'on'` a newer release needs no administrator: it is
 downloaded into the task's inbox and the task installs it (`phase:
 'updating'`; `progress` is `{ phase: 'downloading', received, total }`, then
@@ -617,7 +617,7 @@ sentence for the user; `last` is the result of the previous update attempt.
 `fallback` is set while this release runs because the active one (`from`)
 did not start (src/update/boot-guard.js); `ready` is then never that
 release. `notice` is true in the first window that learns of it: show
-"Orion <from> did not start, so you are on <current>" once, with Try again
+"Gizmo <from> did not start, so you are on <current>" once, with Try again
 (`retry()`).
 
 ### Feature tour (`window.orion.tour`)
@@ -651,7 +651,7 @@ keeps a notice for the window until it is closed.
 | `dismiss()` | `true` | Closes the notice for the rest of this run. |
 <!-- END GENERATED ipc -->
 
-Show "Orion closed unexpectedly at <time>." (and "Your chats were
+Show "Gizmo closed unexpectedly at <time>." (and "Your chats were
 restored." when `restored`) once, with Details opening the pack. There is no
 report action: nothing is sent anywhere.
 
@@ -685,7 +685,7 @@ the user's terminal. The window receives no access token, code verifier or refre
 <!-- END GENERATED ipc -->
 
 `microsoft`: `{ signedIn, account: { username, name, cloud, tenant, permissions, abilities, signedInAt } | null, problem, saved, phase, method, code, error, refreshedAt, refreshHours, refreshError, clouds, cloud }`.
-`abilities` says in plain words what each granted permission lets Orion do
+`abilities` says in plain words what each granted permission lets Gizmo do
 (display only: the page never chooses permissions).
 `phase` is `idle`, `signing-in` (started here), `signing-in-chat` or
 `refreshing`. `code` is `{ userCode, verificationUri }` during a device-code
@@ -702,7 +702,7 @@ The composer's microphone and Settings, General, Dictation
 this computer with Parakeet Unified English 0.6B (sherpa-onnx, in a utility
 process); audio and text never leave it, and diagnostics keep only lengths
 and timings. The window may use the microphone only while the model is
-installed, only from Orion's own page and only for audio; every other
+installed, only from Gizmo's own page and only for audio; every other
 permission (camera, screen, notifications, ...) is refused.
 
 <!-- BEGIN GENERATED ipc dictation: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
@@ -754,12 +754,12 @@ batched per chat). Events without `chatId` are global.
 
 ### Global
 
-- `done-by-orion` -> `{ id, title }`: Orion marked that chat Done (it is
+- `done-by-orion` -> `{ id, title }`: Gizmo marked that chat Done (it is
   `settled` with `settledByModel` in the next `chats:status`). The window
-  shows the Done notice with Undo (`settle(id, false)`). Done by Orion: the
+  shows the Done notice with Undo (`settle(id, false)`). Done by Gizmo: the
   model calls `mark_done` with its final reply (src/agent/mark-done.js; only
   desktop chats that are not a bot's are offered it, and only while
-  Settings has "Orion may mark finished chats Done" on). The chat moves
+  Settings has "Gizmo may mark finished chats Done" on). The chat moves
   only after the reply was on screen (the chat shown, the window visible
   and not minimized, no page over it) and the user then left it (another
   chat or page shown, or the window closed); never while it is pinned,
@@ -774,9 +774,9 @@ batched per chat). Events without `chatId` are global.
                   createdAt, lastActivity, sessionId, conversationId, ready, admin,
                   settled, settledAt, // Done (and when); the sidebar leaves it out of Chats
                   settledAuto,  // it became Done by itself after days idle
-                  settledByModel, // Orion marked it Done (see Done by Orion)
+                  settledByModel, // Gizmo marked it Done (see Done by Gizmo)
                   kept,         // pinned and exempt from automatic conversation pruning
-                  background,   // true while another Orion process finishes this chat's task
+                  background,   // true while another Gizmo process finishes this chat's task
                   selection,    // the chat's own { providerId, model }, or null
                   botId }       // the bot this chat is with (see Bot chats), or null
   status: 'idle' | 'working' | 'awaiting_approval' | 'error' | 'done'
@@ -820,20 +820,20 @@ batched per chat). Events without `chatId` are global.
 | `meta` | `{ meta: { toolMode, approvalMode, directory, skillCount? }, model }`. Interactive chats always report `auto` in `approvalMode`. `directory`: the folder the chat works in (a full path), or `null` for the default workspace; show it as plain text. |
 | `state` | `{ phase, busy }` live status line |
 | `run-start` / `finished` | `finished: { outcome, done?, hasActions? }` with an outcome such as `Finished`, `Stopped`, `Needs attention`, `Verified`, `Partial` or `Paused`. The optional `done` flag records the request to mark this chat done. With `hasActions`, offer Action history on the latest reply. Read the records only when requested. |
-| `message` | `{ entry: { id, role, text, retry? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Orion's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), then one `SESSION` entry: `Conversation resumed. Nothing from it was run again.`, followed by a line each only when the saved model, workspace or tool mode differs. Show `SESSION` as a quiet divider. |
-| `follow-up` | `{ status, text }` a follow-up sent while the task runs (`updateTask`). `queued`: show `text` as waiting; a newer `queued` replaces it. `applied`: Orion read it; remove the waiting copy (the same text follows as a `YOU` message). `cancelled`: the task stopped first; remove it and put `text` back in the message box if that is empty. A `finished` with one still waiting does the same, except for outcome `Paused` (the task continues by itself and still reads it). Replayed with the chat; a replayed `cancelled` must not refill the message box. `next: true` marks a note the user handed back with a browser tab while the chat was idle (#848): it waits for the user's next message, not a step of a task, so a `finished` leaves it, and its `applied` comes as that message is sent (the message, notes first, follows as a `YOU` message). |
+| `message` | `{ entry: { id, role, text, retry? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Gizmo's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), then one `SESSION` entry: `Conversation resumed. Nothing from it was run again.`, followed by a line each only when the saved model, workspace or tool mode differs. Show `SESSION` as a quiet divider. |
+| `follow-up` | `{ status, text }` a follow-up sent while the task runs (`updateTask`). `queued`: show `text` as waiting; a newer `queued` replaces it. `applied`: Gizmo read it; remove the waiting copy (the same text follows as a `YOU` message). `cancelled`: the task stopped first; remove it and put `text` back in the message box if that is empty. A `finished` with one still waiting does the same, except for outcome `Paused` (the task continues by itself and still reads it). Replayed with the chat; a replayed `cancelled` must not refill the message box. `next: true` marks a note the user handed back with a browser tab while the chat was idle (#848): it waits for the user's next message, not a step of a task, so a `finished` leaves it, and its `applied` comes as that message is sent (the message, notes first, follows as a `YOU` message). |
 | `side` | `{ id, phase, question?, text? }` the answer to a side question (`sideQuestion`). `start` (`question`) opens the answer panel, `delta` (`text`, batched like `append`) adds to it, `done` ends it, `error` (`text`) ends it with a message. `id` is unique within the chat; ignore events whose `id` is not the question shown. Render as safe Markdown in a panel over the message box, never in the conversation. Not replayed (see Replay). |
 | `append` | `{ id, text }` streamed text for a message entry |
 | `step-start` / `step-finish` | `{ id, label, target?, parent?, agent?, speaker? }` / `{ id, ok, summary, detail, duration_ms }`. `label` is `<action> · <target>`, where a file or folder shows by its name; `target` (at most 2,000 characters) is then the whole path or address, for the step's details. `update_plan` has no step (the plan has its own panel). A bot board post carries `speaker` (a bot id or `main`) for its avatar. Its detail is plain text. A subagent's steps carry `parent` (the id of its `delegate_task` step, labelled `Subagent <name> · <task>`) and `agent` (the subagent's name): render them nested under that step. They never change the `state` line. A message outside the run (`SYSTEM`, `ERROR`, a `learned` notice) can arrive while a step is running, for example a subagent's approval saved as a rule: place it after the running steps have finished, so the reply is not cut in two between a step and the steps nested under it. A `delegate_task` step finishes with `summary` `<status> · <first line of its report>`; `ok` is false when the subagent failed or was stopped. |
 | `step-progress` | `{ id, text }` output a running step produced since the last event (`run_shell`, `run_shell_elevated`, `run_remote` over ssh; several hosts' lines start with `[host] `). At most one per step every 100 ms and at most 8,192 characters, ANSI sequences and control characters removed; the preload drops malformed ones. Append it to the step's live tail, keep the last 4,096 characters / 40 lines (`appendTail` in `step-progress.js`), render as plain text, and replace it with the result on `step-finish`. It is shown to the user only: never part of the model's history or diagnostics. A snapshot carries one combined `step-progress` per still-running step, after the other events. |
 | `plan` | `{ plan: [{ text, status }] }` |
-| `context-window` | `{ unknown: { providerId, provider, model, assumedTokens } }` when the chat's model does not report its context window and none is saved (Orion assumes `assumedTokens`), or `{ unknown: null }` once it is known. Sent before each of the chat's requests; replayed with the chat. Never a message in the conversation: mark the model picker ("Set context window") and list the model in Settings, Models, where `window.orion.setModelWindow(providerId, model, tokens)` saves it. |
+| `context-window` | `{ unknown: { providerId, provider, model, assumedTokens } }` when the chat's model does not report its context window and none is saved (Gizmo assumes `assumedTokens`), or `{ unknown: null }` once it is known. Sent before each of the chat's requests; replayed with the chat. Never a message in the conversation: mark the model picker ("Set context window") and list the model in Settings, Models, where `window.orion.setModelWindow(providerId, model, tokens)` saves it. |
 | `continuation` | `{ continuation: { objective, outcome, manual? } }` or `{ continuation: null }`. The unfinished task has an objective of at most 200 characters and an outcome such as `Stopped` or `Partial`. The next message normally continues it, with `/task new` to start over. After an incoming report, `manual: true` offers **Resume previous task** (`/continue`) and a plain reply starts a new task. Replayed with the chat. |
 | `usage` | `{ text, sessionText }` |
 | `turn-files` | `{ files: [{ id, name, folder, kind }], more }` just before a run's `finished`, when its tools reported files they wrote. `kind`: `created`, `changed`, `moved`, `copied` or `saved` (a document `web_fetch` or Graph downloaded). At most 20 files; `more` counts the rest. List them under the finished reply as plain text with "Show in folder" (`revealFile(chatId, id)`); the paths stay in the main process. |
 | `open-help` | `{ topic, query }` `/help` or `/docs [topic]` was typed: show the Help page on `topic` (an id from `help.topics()`, or `null`) and search for `query` (`''` when a topic matched). Nothing is added to the conversation. Not replayed. |
 | `open-schedule` | `{}` `/schedule` was typed with nothing after it: show the Bots page's Upcoming view, the bots and scheduled tasks by their next run. Nothing is added to the conversation. Not replayed. |
-| `prompt` | `{ id, kind: 'confirm'|'input'|'choice'|'credential'|'question', title, label?, items?, secret?, initial?, allowAlways?, alwaysScope?, alwaysUnavailable?, ... }`. A `question` is Orion asking the user mid-task (`ask_user`): `label` is the question (at most 2,000 characters) and `items` up to 6 choices `{ key, label }`. Show the choices and a line for a typed answer; answer with `answer(chatId, id, text)` (a choice's `key`, or the typed text) or `null` to skip. The task goes on either way. With `allowAlways`, `alwaysScope` (at most 2,000 characters) says what the rule "Always allow" saves covers, completing "skips this prompt from now on for ...": show it next to the button before the click. Without it, `alwaysUnavailable` (at most 500 characters) may say why no rule can be saved for this call. An approval's `label` is the text to approve: first the lines that say `agent`, `targets` and `risk` in words, then a blank line, then the request itself (a command starts `$ `). A card that shows those three from their fields may drop that leading block only; every line after it is the request, which the model wrote, and must be shown even when it reads like one of them. An approval's `risk` is rebuilt as bounded plain data, never passed through: `risk: { findings: [{ category, label, reason }] }`, present only when there are findings (at most 20 of them; 40, 200 and 500 characters per field). An approval Orion can describe carries `effect: { kind, title, what, where, undo, undoable, count? }`, built by Orion's code from the call's arguments and the risk findings, never from text the model wrote (src/approval-effect.js): `kind` is one of a fixed list and `title` the fixed headline for it ("Orion wants to delete files"); `what` (at most 300 characters) says what happens, naming only the files, folders or pages acted on; `where` (at most 400) the folder, site or account; `undo` (at most 200) whether and how it can be undone, with `undoable` `'yes'`, `'no'` or `'unknown'`; `count` the number of items when known. Every field is one line of plain text with control and direction-changing characters removed (src/approval-wording.js `effectView`, applied again in the renderer). Show What, Where and Undo first, as plain text, with `title` as the heading. With an `effect` comes `reason` (at most 400 characters): the model's own explanation, the prose of the reply that made the call. Show it last, quoted and labelled "Orion's own explanation", never as the heading or merged into the effect. An approval without `effect` keeps `title`, `description` and `label` as before. `agent` (at most 40 characters) names the subagent that asked: show it on the card ("Requested by the worker subagent"). `elevated: true` marks a command that runs as Administrator: show a prominent "Runs as Administrator" badge, default to Deny; such prompts never have `allowAlways`. Approvals that concern inventory hosts (`run_remote`; `health_check_run` and `health_baseline` with a host; `health_schedule` with hosts; `host_update` and `host_add` when they would take protection away) carry `targets: { count, hosts: [{ name, production, read_only }], reasons }`: show the count and hosts prominently; `reasons` (production hosts, fan-out, a host losing its read-only or production protection, a changed address or account) mean the approval can never be skipped and `allowAlways` is false. `credential` prompts carry `{ host, address, title, label }` only; answer them with `answerCredential`. |
+| `prompt` | `{ id, kind: 'confirm'|'input'|'choice'|'credential'|'question', title, label?, items?, secret?, initial?, allowAlways?, alwaysScope?, alwaysUnavailable?, ... }`. A `question` is Gizmo asking the user mid-task (`ask_user`): `label` is the question (at most 2,000 characters) and `items` up to 6 choices `{ key, label }`. Show the choices and a line for a typed answer; answer with `answer(chatId, id, text)` (a choice's `key`, or the typed text) or `null` to skip. The task goes on either way. With `allowAlways`, `alwaysScope` (at most 2,000 characters) says what the rule "Always allow" saves covers, completing "skips this prompt from now on for ...": show it next to the button before the click. Without it, `alwaysUnavailable` (at most 500 characters) may say why no rule can be saved for this call. An approval's `label` is the text to approve: first the lines that say `agent`, `targets` and `risk` in words, then a blank line, then the request itself (a command starts `$ `). A card that shows those three from their fields may drop that leading block only; every line after it is the request, which the model wrote, and must be shown even when it reads like one of them. An approval's `risk` is rebuilt as bounded plain data, never passed through: `risk: { findings: [{ category, label, reason }] }`, present only when there are findings (at most 20 of them; 40, 200 and 500 characters per field). An approval Gizmo can describe carries `effect: { kind, title, what, where, undo, undoable, count? }`, built by Gizmo's code from the call's arguments and the risk findings, never from text the model wrote (src/approval-effect.js): `kind` is one of a fixed list and `title` the fixed headline for it ("Gizmo wants to delete files"); `what` (at most 300 characters) says what happens, naming only the files, folders or pages acted on; `where` (at most 400) the folder, site or account; `undo` (at most 200) whether and how it can be undone, with `undoable` `'yes'`, `'no'` or `'unknown'`; `count` the number of items when known. Every field is one line of plain text with control and direction-changing characters removed (src/approval-wording.js `effectView`, applied again in the renderer). Show What, Where and Undo first, as plain text, with `title` as the heading. With an `effect` comes `reason` (at most 400 characters): the model's own explanation, the prose of the reply that made the call. Show it last, quoted and labelled "Gizmo's own explanation", never as the heading or merged into the effect. An approval without `effect` keeps `title`, `description` and `label` as before. `agent` (at most 40 characters) names the subagent that asked: show it on the card ("Requested by the worker subagent"). `elevated: true` marks a command that runs as Administrator: show a prominent "Runs as Administrator" badge, default to Deny; such prompts never have `allowAlways`. Approvals that concern inventory hosts (`run_remote`; `health_check_run` and `health_baseline` with a host; `health_schedule` with hosts; `host_update` and `host_add` when they would take protection away) carry `targets: { count, hosts: [{ name, production, read_only }], reasons }`: show the count and hosts prominently; `reasons` (production hosts, fan-out, a host losing its read-only or production protection, a changed address or account) mean the approval can never be skipped and `allowAlways` is false. `credential` prompts carry `{ host, address, title, label }` only; answer them with `answerCredential`. |
 | `dismiss-prompt` | `{ id }` |
 | `learned` | `{ notice: { id, botId, kind, status, action, name, version, suggestionId, text } }` from the background learning loop, after `finished`. Use `botId` to open or undo changes in the bot that learned them. `kind`: `skill`, `memory`, `merge`, `archive`, `curator`, or `notebook` (a bot's notebook, updated from the chat with it: `name` is the bot's id, `version` identifies the notebook the update produced, View opens that bot on the Bots page and Undo is `bots.action(name, 'restore-notebook', version)`, which rejects once the notebook has changed again; the Bots page's own Undo last change sends no version and always undoes the last change); `status`: `applied` or `queued`. Show as text with View (Skills page) and, for an applied skill, Undo (`learning.undo(botId, name, version)`). For `memory`, View opens the Memory page on `name` (a queued one is in its Suggested section), `action` is `created` or `updated`, and a `created` one carries a `version` for Undo (`undoMemory(botId, name, version)`); a memory the loop rewrote in place has no Undo. |
 | `artifact` | `{ artifact, show, card }` a document the chat created or showed (`Artifact`, see Artifacts). Keep the chat's list of artifacts by `id` (a later event for the same `id` is its new version). `card: true`: add its card to the reply in progress, shown under the answer; one card per artifact in a reply, with its newest version. `show: true`: open the Artifacts panel on it, for a live event only (not one from a snapshot). After a `/resume`, the conversation's artifacts arrive again with `show` and `card` false. A `reset` empties the list. |
@@ -878,11 +878,11 @@ starts waiting for an approval, answer, browser hand-off or certificate
 choice, or its task ends. A notification carries the chat's title and the
 kind of help needed or how the task ended. It omits replies, prompt text,
 web addresses and certificate details. Clicking it brings the
-window forward on that chat (`show-chat`); with no window it opens Orion
+window forward on that chat (`show-chat`); with no window it opens Gizmo
 again. Nothing fires while the window is focused; focusing it resets what was
 already told. Bots' unattended runs never reach it (the scheduler notifies
 for them). `notifyChats: false` turns all of it off. On Windows, Electron's
-notifications are used once a Start Menu shortcut carries Orion's
+notifications are used once a Start Menu shortcut carries Gizmo's
 AppUserModelID (`src/desktop/app-identity.js`); until then the notification
 comes from `src/notify.js` and a click does nothing.
 
@@ -905,9 +905,9 @@ the others stop them. Otherwise closing the window does not stop work.
   task that is waiting for an approval or an answer is stopped instead of
   left waiting. The process exits when the last task ends. It
   publishes which chats it is finishing in `~/.orion/background` (chat and
-  recovery ids only) and releases the single-instance lock, so Orion can be
+  recovery ids only) and releases the single-instance lock, so Gizmo can be
   opened again meanwhile. Its browser stays with it: tabs only the user used
-  are closed, tabs Orion opened or worked in stay for the tasks still
+  are closed, tabs Gizmo opened or worked in stay for the tasks still
   running, muted.
 
 Only one process can have the browser's profile open
@@ -948,7 +948,7 @@ A window opened while another process is finishing chats restores them with
 
 After a qualifying task (see `src/learning/digest.js`) each chat runs one background
 reflection model call and sends a `learned` event when it created, updated or
-queued something. Every method takes that bot's id first (`null` for Orion).
+queued something. Every method takes that bot's id first (`null` for Gizmo).
 The preload and main validate arguments. The bot's chat and scheduled tasks
 share its skills, memories, version history, suggestions and usage counts.
 
@@ -965,7 +965,7 @@ share its skills, memories, version history, suggestions and usage counts.
 | `archive(botId, name, version?)` / `unarchive(botId, name)` | `{ action, name }` | Moves to or from `.archive` in this bot's skills folder; never deletes. `unarchive` takes a `name` from the view's `archived` list: the skill's name, or `<name>.<number>` for a further archived skill of the same name (it comes back as `<name>`). |
 | `decide(botId, suggestionId, decision, text?, revision?)` | view | Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill comparison. If the skill changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive. |
 | `source(botId, name)` | `{ name, version, text, revision }` | A personal skill's Markdown for the editor, without the learning front matter. Rejects for built-in skills. |
-| `edit(botId, name, text, version, revision?)` | `{ action, name, version, previousVersion }` | Saves the edited Markdown as the skill's next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Orion's settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files. |
+| `edit(botId, name, text, version, revision?)` | `{ action, name, version, previousVersion }` | Saves the edited Markdown as the skill's next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Gizmo's settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files. |
 <!-- END GENERATED ipc -->
 
 A suggestion in `view(botId).suggestions` is `{ id, kind, createdAt, reason, name, title, preview }`, plus `mode` for a
@@ -1004,7 +1004,7 @@ in main.
 | `chats.activate(chatId)` | `chats:activate` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.snapshot(chatId)` | `chats:snapshot` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.openSession(sessionId, here = false)` | `chats:open-session` | none | |
-| `chats.submit(chatId, text, attachmentIds = [], invitees?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 4 distinct bot ids (including `main` for Orion) (optional) | |
+| `chats.submit(chatId, text, attachmentIds = [], invitees?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 4 distinct bot ids (including `main` for Gizmo) (optional) | |
 | `chats.cancel(chatId)` | `chats:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.setReasoning(chatId, visible)` | `chats:set-reasoning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `visible`: a boolean | Invalid reasoning setting. |
 | `chats.pickDirectory(chatId)` | `chats:pick-directory` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |

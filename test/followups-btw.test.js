@@ -85,7 +85,7 @@ test("the resume notice is one line unless the user needs to know more", () => {
   ]);
 });
 
-test("a resume names the operations still running when Orion closed, by tool only (#774)", () => {
+test("a resume names the operations still running when Gizmo closed, by tool only (#774)", () => {
   const boundary = (extra = {}) => JSON.stringify({ error: "Recovery boundary: execution outcome unconfirmed. This operation may or may not have run.", outcome_unknown: true, ...extra });
   const conversation = [
     { role: "user", content: "earlier task" },
@@ -111,7 +111,7 @@ Result: ${boundary()}` }];
   assert.deepEqual(interruptedOperations([{ role: "user", content: "task" }, { role: "tool", tool_call_id: "x", content: boundary() }]), ["an operation"]);
   const same = { savedModel: "fixture", currentModel: "fixture", savedWorkspace: "/w", foreignWorkspace: false, toolMode: "native", previousToolMode: "native" };
   assert.deepEqual(resumeSummary({ ...same, interrupted: ["run_shell"] }).split("\n"), ["Conversation resumed. Nothing from it was run again.",
-    "Outcome unknown: run_shell was still running when Orion closed. Check before trying again; Orion does not repeat it."]);
+    "Outcome unknown: run_shell was still running when Gizmo closed. Check before trying again; Gizmo does not repeat it."]);
   assert.match(resumeSummary({ ...same, interrupted: ["run_shell", "write_file"] }), /run_shell and write_file were still running .* repeat them\.$/);
   assert.doesNotMatch(resumeSummary({ ...same, interrupted: interruptedOperations(conversation) }), /secret-argument/);
 });

@@ -15,7 +15,7 @@ const MAX_PLAN_TEXT = 200;
 
 export const AGENT_TOOL_DEFINITIONS = [
   toolDefinition("update_plan",
-    "Show the user a checklist for a multi-step task and keep it current. Send the complete list each time (it replaces the last): one step in_progress while you work on it, done when verified, blocked when waiting on the user. ORION TURN CONTEXT repeats it.",
+    "Show the user a checklist for a multi-step task and keep it current. Send the complete list each time (it replaces the last): one step in_progress while you work on it, done when verified, blocked when waiting on the user. GIZMO TURN CONTEXT repeats it.",
     {
       items: {
         type: "array",
@@ -45,7 +45,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     "Look at a PNG or JPEG image file on this computer, such as an attachment, a downloaded chart or a saved screenshot. The image is shown to you with the next step.",
     { path: param.string("Image file path.") }, ["path"]),
   toolDefinition("task_notes",
-    "Keep notes for this chat: findings and decisions with their sources. ORION TURN CONTEXT shows them on every step " +
+    "Keep notes for this chat: findings and decisions with their sources. GIZMO TURN CONTEXT shows them on every step " +
       "and they survive compaction. add appends one; remove deletes one by its number; clear empties the list.",
     {
       action: { type: "string", enum: ["add", "remove", "clear"] },
@@ -81,7 +81,7 @@ export function planSummary(plan) {
 // Reads and validates the image once; the bytes are reused for the message.
 function readImageFile(pathText) {
   const path = resolveAbsPath(pathText);
-  if (isPrivateConfigFile(path)) throw new Error("Orion private configuration is not exposed to the model.");
+  if (isPrivateConfigFile(path)) throw new Error("Gizmo private configuration is not exposed to the model.");
   const stats = statSync(path);
   if (!stats.isFile()) throw new Error("Path is not a file.");
   if (stats.size > MAX_IMAGE_BYTES) throw new Error(`Image exceeds the ${MAX_IMAGE_BYTES / 1_000_000} MB limit.`);
@@ -134,11 +134,11 @@ export function createAgentToolHandlers({ setPlan, findSkill, activateSkill, que
     use_skill(args = {}) {
       const skill = findSkill(args.name);
       if (!skill) return { error: `No skill named ${args.name}. Check the skill index.` };
-      if (!allowsAutomaticUse(skill)) return { error: "This workflow starts only when the user names it. Orion loads it directly for those requests." };
+      if (!allowsAutomaticUse(skill)) return { error: "This workflow starts only when the user names it. Gizmo loads it directly for those requests." };
       activateSkill(skill.name);
       // The request builder adds the instructions where this conversation
       // gets them (src/protocol.js, deliveries): after this result, or in
-      // ORION TURN CONTEXT for a provider that may not see history.
+      // GIZMO TURN CONTEXT for a provider that may not see history.
       return { action: "skill_loaded", name: skill.name, note: "Follow its instructions for the current task." };
     },
     view_image(args = {}) {

@@ -11,7 +11,7 @@ export const UPDATE_SNOOZE_KEY = 'orion.updateSnooze';
 // an administrator needs to install (Install…), or that install under way.
 // It never takes the keyboard: nothing here calls focus() or autoFocus, and
 // it is a polite status. × hides it for three days; after two days it turns
-// amber, after seven it keeps no ×. With a window open Orion restarts
+// amber, after seven it keeps no ×. With a window open Gizmo restarts
 // only on a click (decision D4).
 // now and snooze: for tests; otherwise the clock and the stored snooze.
 export function UpdateLine({ view, onExpand, restart, install, working, restarting, now: fixedNow, snooze: fixedSnooze }) {

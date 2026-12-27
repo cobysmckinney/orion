@@ -384,7 +384,7 @@ test('on macOS and Linux a codex file in the current folder is not run when PATH
   }
 });
 
-// #811: Orion starts the user's own Claude Code, found the way the Codex
+// #811: Gizmo starts the user's own Claude Code, found the way the Codex
 // lookup is (#906): only fully qualified folders, never the current one.
 test('Claude Code is the user\'s own install: the path setting, then where its installers put it', () => {
   const home = 'C:\\Users\\me';

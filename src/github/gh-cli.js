@@ -1,4 +1,4 @@
-// GitHub runs through the user's own GitHub CLI (gh): Orion never bundles,
+// GitHub runs through the user's own GitHub CLI (gh): Gizmo never bundles,
 // downloads or installs it, and keeps no GitHub token of its own. gh keeps
 // its sign-ins where it always does (the system keyring or its own config);
 // bots reach GitHub by running gh in the shell like any other program.
@@ -12,7 +12,7 @@ import { posix, win32 } from 'node:path';
 import { isFullyQualifiedPath, isProgram, searchablePathEntries } from '../model-runtimes/executable.js';
 
 export const GH_INSTALL_URL = 'https://cli.github.com/';
-export const GH_MISSING = 'GitHub CLI (gh) is not installed on this computer. Orion uses your own GitHub CLI: '
+export const GH_MISSING = 'GitHub CLI (gh) is not installed on this computer. Gizmo uses your own GitHub CLI: '
   + `install it from ${GH_INSTALL_URL}, then check again.`;
 const RUN_TIMEOUT_MS = 20_000;
 const MAX_OUTPUT = 256 * 1024;
@@ -43,14 +43,14 @@ export function ghCandidates(platform = process.platform, env = process.env, hom
   ];
 }
 
-// { installed, path, problem }: the gh Orion would run.
+// { installed, path, problem }: the gh Gizmo would run.
 export function ghStatus({ platform = process.platform, env = process.env, home = homedir(), exists = isProgram } = {}) {
   const found = ghCandidates(platform, env, home).find(candidate => exists(candidate, platform));
   return found ? { installed: true, path: found, problem: null } : { installed: false, path: null, problem: GH_MISSING };
 }
 
 // Anything that looks like a GitHub token, hidden. gh prints tokens masked
-// unless asked otherwise, and Orion never asks; this is the second guard.
+// unless asked otherwise, and Gizmo never asks; this is the second guard.
 const TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})/g;
 export const redact = value => String(value ?? '').replace(TOKEN, '[hidden]');
 

@@ -158,9 +158,9 @@ test("a new or resumed conversation takes over the shown chat only when it is em
 
 test("a review quotes a task name without inviting bots, and leaves existing work or drafts alone", () => {
   const peers = botRosterHandles([{ id: "inbox", name: "Inbox" }]);
-  const draft = reviewDraft("Brief @Inbox team\n@Orion please", "Monday", "saved-id");
+  const draft = reviewDraft("Brief @Inbox team\n@Gizmo and @Orion please", "Monday", "saved-id");
   assert.deepEqual(botMentions(draft, peers).invited, []);
-  assert.match(draft, /> Brief @Inbox team @Orion please/);
+  assert.match(draft, /> Brief @Inbox team @Gizmo and @Orion please/);
   assert.match(draft, /Read saved run saved-id/);
   assert.match(reviewDraft("Brief", "Monday", null), /ask me for it/);
   assert.equal(reviewDraftProblem({ continuation: { manual: true } }, {}), "");

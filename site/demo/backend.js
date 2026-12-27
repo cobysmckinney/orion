@@ -12,11 +12,11 @@ const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/
 // capped so nothing stalls.
 const PACE = 1.7;
 const MAX_GAP_MS = 1400;
-const READ_ONLY = 'This is a demo with recorded data, so it cannot change that. Install Orion to use it for real.';
+const READ_ONLY = 'This is a demo with recorded data, so it cannot change that. Install Gizmo to use it for real.';
 // What a side question (/btw) is answered with: the real panel, a fixed text.
-export const SIDE_ANSWER = 'In Orion, a side question is answered here from the conversation so far, while the task keeps running, ' +
+export const SIDE_ANSWER = 'In Gizmo, a side question is answered here from the conversation so far, while the task keeps running, ' +
   'and the answer never joins the conversation.\n\nThis demo replays recorded tasks, so it has no model to ask. ' +
-  'Install Orion and connect your own model to try it.';
+  'Install Gizmo and connect your own model to try it.';
 
 // The Help page's topics in the demo: a short stand-in for the manual the
 // app reads from its own docs folder. Searched like the app's (title, headings, text).
@@ -24,10 +24,10 @@ export const DEMO_HELP = [
   { id: 'commands', title: 'Commands', markdown: [
     '### /help', 'Opens this Help page on the commands.', '',
     '### /docs [topic]', 'Opens Help on a topic, or searches it.', '',
-    '### /btw <question>', 'Ask a side question while Orion works.', '',
+    '### /btw <question>', 'Ask a side question while Gizmo works.', '',
     '### /schedule', 'Opens Tasks for the selected bot. In the desktop app, each bot can run several scheduled tasks.'].join('\n') },
   { id: 'about-the-demo', title: 'About this demo', markdown: [
-    'This interactive replay uses the real Orion interface with sample data, scripted replies and simulated search results. ' +
+    'This interactive replay uses the real Gizmo interface with sample data, scripted replies and simulated search results. ' +
     'It cannot run commands or connect to your accounts.', '',
     '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
 ];
@@ -100,7 +100,7 @@ function maxId(events) {
 
 // "Compare the three CRM vendors on our shortlist: price per..." like the app.
 export function titleFor(text) {
-  const line = String(text).split('\n').find(part => part.trim())?.trim().replace(/\s+/g, ' ') ?? 'Orion';
+  const line = String(text).split('\n').find(part => part.trim())?.trim().replace(/\s+/g, ' ') ?? 'Gizmo';
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}...` : line;
 }
 
@@ -109,7 +109,7 @@ export function titleFor(text) {
 export function genericTurn(text) {
   const reply = 'This demo replays a few recorded tasks, so it can\'t answer that one. Try one of these:\n\n' +
     SCENARIOS.map(item => `- ${item.request}`).join('\n') +
-    '\n\nInstall Orion and connect your own model to ask anything.';
+    '\n\nInstall Gizmo and connect your own model to ask anything.';
   const events = [
     { at: 0, event: { type: 'run-start' } },
     { at: 0, event: { type: 'state', phase: 'Thinking', busy: true } },
@@ -383,9 +383,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       close: guarded(close),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
-      // Whether the chat view is showing (Done by Orion): nothing to do here.
+      // Whether the chat view is showing (Done by Gizmo): nothing to do here.
       inView: guarded(() => true),
-      // Done leaves Orion ready for another request.
+      // Done leaves Gizmo ready for another request.
       settle: guarded((chatId, settled = true) => {
         const chat = find(chatId);
         if (chat.play) throw new Error('Wait for the task to finish first.');
@@ -469,7 +469,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // The demo has no data folder to export or import into.
     dataExport: refuse, dataImportPreview: refuse, dataImport: refuse,
     subagents: { view: value(() => data.subagents) },
-    // Orion's browser is part of the desktop app: the demo's panel stays empty.
+    // Gizmo's browser is part of the desktop app: the demo's panel stays empty.
     browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true),
       history: value(() => []), timeline: value(() => []), clearHistory: value(() => true) },
     // Artifacts are shown in a page of the desktop app: the demo has none.

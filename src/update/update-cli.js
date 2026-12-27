@@ -3,13 +3,13 @@
 // Brings the installed copy this runs in up to date, as Settings, Updates
 // does, with the same functions (src/update/install-release.js): the newer
 // release staged beside it, made the channel's release, and releases nothing
-// uses removed. Where Orion is installed under Program Files, which the
-// desktop cannot change itself, the Orion Update task runs it as SYSTEM
+// uses removed. Where Gizmo is installed under Program Files, which the
+// desktop cannot change itself, the Gizmo Update task runs it as SYSTEM
 // (src/update/system-task.js), and Settings, Updates runs it as an
 // administrator (src/update/elevate.js) while the task is missing; that run
 // also registers the task. --runtime-dir puts a new desktop runtime in that
 // folder (the one under Program Files) instead of this user's own; --keep
-// keeps a release a running Orion uses. An option a newer release added is
+// keeps a release a running Gizmo uses. An option a newer release added is
 // skipped with a warning. Exit codes: 0 updated, 3 already up to date, 1 failed.
 //
 // node src/main.js update-task on --runtime-dir <folder> | off | status
@@ -49,7 +49,7 @@ export function parseUpdateArguments(args, { warn = () => {} } = {}) {
     const name = args[index], value = args[index + 1];
     if (!UPDATE_OPTIONS.includes(name)) {
       if (!/^--[a-z0-9][a-z0-9-]*$/i.test(name)) throw new Error(`Unknown option: ${name}`);
-      warn(`Orion: ignoring ${name}, which this release does not know.`);
+      warn(`Gizmo: ignoring ${name}, which this release does not know.`);
       if (value !== undefined && !value.startsWith("--")) index++;
       continue;
     }
@@ -65,7 +65,7 @@ export function parseUpdateArguments(args, { warn = () => {} } = {}) {
   return options;
 }
 
-// Every Orion records the release it runs, so an update never removes it.
+// Every Gizmo records the release it runs, so an update never removes it.
 // Under Program Files those records now go to ProgramData\Wingman\running
 // and versions\running becomes a file users cannot change
 // (src/update/running-folder.js, #953). Run as an administrator, first
@@ -150,7 +150,7 @@ export async function enableUpdateTask({ root, runtimeDirectory, platform = proc
 async function turnOnAfterUpdate(context) {
   try {
     const { task } = await enableUpdateTask(context);
-    return task === "disabled" ? "Automatic updates stay off: an administrator turned the Orion Update task off." :
+    return task === "disabled" ? "Automatic updates stay off: an administrator turned the Gizmo Update task off." :
       "Automatic updates are on: Windows installs new releases without asking an administrator.";
   } catch (error) { return `Automatic updates are not on: ${error.message}`; }
 }
@@ -191,8 +191,8 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
     if (inbox) cleanInbox(inbox, { before: startedAt });
     const upToDate = result.status === "up-to-date";
     writeTaskStatus(root, { ...status, state: "done", result: upToDate ? "up-to-date" : "updated", version: result.version ?? null, finishedAt: new Date(now()).toISOString() });
-    write(upToDate ? `Orion ${displayVersion(result.version)} is up to date  ${result.channel} channel`
-      : `Updated Orion${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
+    write(upToDate ? `Gizmo ${displayVersion(result.version)} is up to date  ${result.channel} channel`
+      : `Updated Gizmo${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
     // For deployment tools (#737): HKLM\SOFTWARE\Wingman, Version, the
     // version the copy now runs, as install.ps1 and the elevated update write it.
     const detected = detect(root, { env, platform });
@@ -233,23 +233,23 @@ export async function runUpdate(args, { root = installRoot(PACKAGE_ROOT), write 
     // Again: the release now active may name another runtime.
     if (machine) write(result.status === "up-to-date" ? turnedOn : await turnOnAfterUpdate(task));
     if (result.status === "up-to-date") {
-      write(`Orion ${displayVersion(result.version)} is up to date  ${result.channel} channel`);
+      write(`Gizmo ${displayVersion(result.version)} is up to date  ${result.channel} channel`);
       return UP_TO_DATE;
     }
-    write(`Updated Orion${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
+    write(`Updated Gizmo${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
     return 0;
   } finally { releaseTemp?.(); }
 }
 
 export function runUpdateCli(args) {
   return runUpdate(args, { progress: !process.stdout.isTTY }).then((code) => { process.exitCode = code; }, (error) => {
-    console.error(`Orion: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }
 
 export const UPDATE_TASK_USAGE = [
-  "Usage: orion update-task on --runtime-dir <folder> | off | status",
+  "Usage: gizmo update-task on --runtime-dir <folder> | off | status",
   "",
   "  on      as an administrator: Windows installs new releases of this copy (under",
   "          Program Files) by itself, as SYSTEM, with no administrator prompt",
@@ -268,7 +268,7 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
   }
   if (action === "off" && !rest.length) {
     const removed = removeUpdateTask(common);
-    write(removed ? "Automatic updates are off: the Orion Update task was removed." : "Windows did not remove the Orion Update task. Run this as an administrator.");
+    write(removed ? "Automatic updates are off: the Gizmo Update task was removed." : "Windows did not remove the Gizmo Update task. Run this as an administrator.");
     return removed ? 0 : 1;
   }
   if (action !== "on") { write(UPDATE_TASK_USAGE); return 2; }
@@ -292,7 +292,7 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
 
 export function runUpdateTaskCli(args) {
   return runUpdateTask(args).then((code) => { process.exitCode = code; }, (error) => {
-    console.error(`Orion: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }

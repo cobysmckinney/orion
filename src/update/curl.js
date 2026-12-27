@@ -49,7 +49,7 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 
 const sizeOf = (path) => { try { return statSync(path).size; } catch { return 0; } };
 
-// curl's exit code and message as an Orion error. A missing file carries
+// curl's exit code and message as a Gizmo error. A missing file carries
 // notFound, like the other transports.
 export function curlError(url, code, stderr) {
   const detail = String(stderr ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1) ?? `exit ${code}`;

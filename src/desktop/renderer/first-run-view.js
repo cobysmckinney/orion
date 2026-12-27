@@ -42,7 +42,7 @@ export function connectionDraft({ service, apiUrl, resource, model }) {
   return { ...BLANK_CONNECTION, service, apiUrl: /@|[?#]/.test(apiUrl) ? '' : apiUrl, resource, model };
 }
 
-export const KEY_STORAGE_HINT = 'Orion uses the system key store when available. A plain-text copy stays in your Orion data folder for compatibility with older versions. Only this service receives the key.';
+export const KEY_STORAGE_HINT = 'Gizmo uses the system key store when available. A plain-text copy stays in your Gizmo data folder for compatibility with older versions. Only this service receives the key.';
 
 // The address a connection reaches: a preset's (with its resource), what was
 // typed for another server, nothing for a local sign-in.
@@ -124,11 +124,11 @@ export function checkFailed(check) {
 // "I don't have a key": what to ask whoever runs the model server for,
 // ready to copy into a message.
 export const NO_KEY_REQUEST = [
-  "I'd like to use Orion, a general-purpose AI agent, on my computer.",
+  "I'd like to use Gizmo, a general-purpose AI agent, on my computer.",
   'It needs access to an AI model service that you approve:',
   '• the service\'s address (an OpenAI- or Google-compatible endpoint)',
   '• a key for it',
   '• which model to use',
-  'Orion keeps the key on this computer and sends it only to that service.',
+  'Gizmo keeps the key on this computer and sends it only to that service.',
   'By default, my requests use that provider alone. I can opt in to additional providers for quota fallback or load balancing.',
 ].join('\n');

@@ -1,4 +1,4 @@
-// Orion's own configuration never leaves the computer through an upload
+// Gizmo's own configuration never leaves the computer through an upload
 // (src/shareable-files.js), whether to a web page or to Microsoft 365.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ const { validateBrowserCall } = await import("../src/browser/operations.js");
 
 const write = (path) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, "x"); return path; };
 
-test("an upload never takes Orion's own configuration, but outputs and other files go", () => {
+test("an upload never takes Gizmo's own configuration, but outputs and other files go", () => {
   const providers = write(join(CONFIG_DIR, "providers.json"));
   const config = write(join(CONFIG_DIR, "config"));
   const output = write(join(CONFIG_DIR, "outputs", "2026-11-30", "report.txt"));
@@ -26,8 +26,8 @@ test("an upload never takes Orion's own configuration, but outputs and other fil
   assert.equal(isOrionPrivateFile(own), false);
 
   assert.throws(() => checkLocalFiles([own, providers], "upload"),
-    { message: "upload: file 2 is one of Orion's own configuration or session files, which are never uploaded." });
-  assert.throws(() => checkLocalFiles([config], "browser_upload"), /browser_upload: file 1 is one of Orion's own/);
+    { message: "upload: file 2 is one of Gizmo's own configuration or session files, which are never uploaded." });
+  assert.throws(() => checkLocalFiles([config], "browser_upload"), /browser_upload: file 1 is one of Gizmo's own/);
   assert.doesNotThrow(() => checkLocalFiles([own, output], "upload"));
   assert.throws(() => validateBrowserCall({ operation: "upload", tab: "t1", ref: "e1", files: [providers] }), /never uploaded/);
 });

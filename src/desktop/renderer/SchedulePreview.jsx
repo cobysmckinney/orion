@@ -69,7 +69,7 @@ export function SchedulePreview({ spec, item = null, owner = null, approvalMode 
     <h3 aria-live="polite">Next local run · <time dateTime={first.iso}>{first.text}</time></h3>
     {first.note && <span className="schedule-preview-clock">{first.note}</span>}
     {state && <p className="schedule-preview-state">{state}</p>}
-    <p className="subtext">Read only. Orion saves a report and leaves mail, events and files unchanged.</p>
+    <p className="subtext">Read only. Gizmo saves a report and leaves mail, events and files unchanged.</p>
     {!compact && <details>
       <summary>More times and scheduling details</summary>
       {times.runs.length > 1 && <ol className="schedule-preview-times">

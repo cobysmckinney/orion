@@ -33,7 +33,7 @@ function tabRequest(tab) {
 }
 
 // One tab on the strip: its site's letter (or what it waits for, or that it
-// loads), its name, and a dot while Orion works there.
+// loads), its name, and a dot while Gizmo works there.
 function Tab({ tab, selected, onSelect, onError }) {
   const { botName } = useContext(BrowserBot);
   const label = tabLabel(tab);
@@ -57,8 +57,8 @@ function Tab({ tab, selected, onSelect, onError }) {
   </div>;
 }
 
-// The tabs in two groups (#848): Orion's, with how many of the tabs it may
-// open it has, then the user's. Without a tab of Orion's the strip is one
+// The tabs in two groups (#848): Gizmo's, with how many of the tabs it may
+// open it has, then the user's. Without a tab of Gizmo's the strip is one
 // plain row. "+n" opens the Library on This chat, where every tab is
 // (right-click lists them in a native menu instead).
 function TabStrip({ view, onSelect, onAllTabs, onError }) {
@@ -135,8 +135,8 @@ function AddressBar({ chatId, tab, field, home, onNavigate, reset = 0, suggestio
   useEffect(() => { if (reset) setText(addressOf(tab)); }, [reset]);
   const leave = () => { onTyped(null); field.current?.blur(); };
   // A blank tab starts in the address bar, unless the user is typing in
-  // another field (a follow-up in the message box while Orion opens a tab):
-  // the rest of their keys must not become a search in Orion's tab.
+  // another field (a follow-up in the message box while Gizmo opens a tab):
+  // the rest of their keys must not become a search in Gizmo's tab.
   useEffect(() => {
     if (tab && !addressOf(tab) && !tab.loading && mayTakeFocus(document.activeElement, { ownField: field.current })) field.current?.focus();
   }, [tab?.id]);
@@ -239,7 +239,7 @@ function BrowserPrompt({ card, label, className = '', armed, onAccept, onKeyDown
 }
 
 // A page's alert, confirm or prompt, answered here instead of in a native
-// window. The page waits until it is answered (by the user, or by Orion).
+// window. The page waits until it is answered (by the user, or by Gizmo).
 // Focus follows the prompt rule (focus-policy.js): someone typing elsewhere
 // keeps the keyboard, or it goes to the card where keys answer nothing, and
 // OK accepts nothing for a moment after the question appears.
@@ -268,7 +268,7 @@ function PageDialog({ tab, onError }) {
 
 // A site asks for a client certificate: a smart card's, or one installed on
 // this computer. Only the user chooses; the computer then asks for a card's
-// PIN in its own window, which Orion never sees. A certificate is never
+// PIN in its own window, which Gizmo never sees. A certificate is never
 // sent by a key meant for something else: while the user is typing, focus
 // stays put or goes to the card, and "Use this certificate" accepts nothing
 // for a moment after the request appears (focus-policy.js).
@@ -290,15 +290,15 @@ function CertificatePrompt({ tab, onError }) {
         </span>
       </label>)}
     </div>
-    <p className="browser-certificate-note">For a smart card, your computer asks for the card's PIN in its own window. Orion never sees the PIN and cannot choose for you.</p>
+    <p className="browser-certificate-note">For a smart card, your computer asks for the card's PIN in its own window. Gizmo never sees the PIN and cannot choose for you.</p>
     <div className="browser-dialog-actions">
-      <Button small title="The site is not sent a certificate. It will not ask again until Orion restarts." onClick={() => answer(null)}>Continue without one</Button>
+      <Button small title="The site is not sent a certificate. It will not ask again until Gizmo restarts." onClick={() => answer(null)}>Continue without one</Button>
       <Button ref={primary} type="submit" variant="primary" small aria-disabled={!armed}>Use this certificate</Button>
     </div>
   </BrowserPrompt>;
 }
 
-// Orion handed this tab to the user (show with a reason, or waiting for
+// Gizmo handed this tab to the user (show with a reason, or waiting for
 // them): what it needs, and the buttons that hand the tab back.
 function Handoff({ tab, onError }) {
   const { botName } = useContext(BrowserBot);
@@ -412,7 +412,7 @@ function Bookmarks({ chatId, bookmarks, query, onOpened, onEdit, onError }) {
 }
 
 // Import from a bookmarks file another browser exported (HTML). The file is
-// chosen in Orion's own file window; only its links, titles and folders
+// chosen in Gizmo's own file window; only its links, titles and folders
 // are kept. Says what was added.
 function ImportBookmarks({ onError }) {
   const [summary, setSummary] = useState('');
@@ -451,7 +451,7 @@ const SiteLead = ({ url }) => <span className="browser-site-letter" aria-hidden=
 
 // What the address bar found for the text typed, in the page's place (the
 // page is out of view meanwhile): this chat's tabs, bookmarks, visited
-// pages, a web search, and asking Orion, which only fills the message box.
+// pages, a web search, and asking Gizmo, which only fills the message box.
 function Suggestions({ rows, choice, onChoose, onPick }) {
   const { botName, botId } = useContext(BrowserBot);
   let heading = '';
@@ -517,7 +517,7 @@ function LibraryChat({ view, query, onDone, onError }) {
   </>;
 }
 
-// The Library's History: Orion's own list of the pages visited in its
+// The Library's History: Gizmo's own list of the pages visited in its
 // browser (not the profile's), by day, newest first; kept 90 days, never
 // given to the model. Clear history forgets it.
 function LibraryHistory({ chatId, query, onDone, onError }) {
@@ -571,10 +571,10 @@ function Library({ section, onSection, view, bookmarks, onEdit, onClose, onError
 }
 
 // The line under the page (always there while a tab is shown, so the page
-// never jumps): the link under the pointer, the user's or Orion's own, what
-// Orion is doing, a load, a download, the page's zoom. Nothing is drawn
+// never jumps): the link under the pointer, the user's or Gizmo's own, what
+// Gizmo is doing, a load, a download, the page's zoom. Nothing is drawn
 // over the page itself.
-// While Orion works in the tab it has Take over; while the user has the
+// While Gizmo works in the tab it has Take over; while the user has the
 // tab, Hand back (onHandBack opens the strip for a note).
 function StatusLine({ tab, downloads, onHandBack, onAsk, onError }) {
   const { botName } = useContext(BrowserBot);
@@ -623,7 +623,7 @@ function StatusLine({ tab, downloads, onHandBack, onAsk, onError }) {
 }
 
 // Handing a taken-over tab back: a strip in the line's place (it pushes the
-// page; nothing is drawn over it), with a note Orion gets with its next
+// page; nothing is drawn over it), with a note Gizmo gets with its next
 // step in the tab. Enter hands back, Escape keeps the tab.
 function HandBack({ tab, onClose, onError }) {
   const { botName } = useContext(BrowserBot);
@@ -640,7 +640,7 @@ function HandBack({ tab, onClose, onError }) {
   </form>;
 }
 
-// How long Orion has waited, counting up each second.
+// How long Gizmo has waited, counting up each second.
 function WaitClock({ since }) {
   const now = useClock(1000);
   return <span className="browser-status-clock">{waitedFor(since, now)}</span>;
@@ -723,7 +723,7 @@ const browserScope = (view, name) => view.tabs.length ? `${name} · ${plural(vie
 // keyboard (new-tab, reopen, find, bookmark, next-tab, previous-tab,
 // take-over, library);
 // findResult: the latest browser-find event ({ tab, active, matches }).
-// onAsk(text): "Ask Orion" in the address bar's suggestions puts the text
+// onAsk(text): "Ask Gizmo" in the address bar's suggestions puts the text
 // in the chat's message box (it sends nothing).
 export const BrowserPanel = memo(function BrowserPanel({ view, bookmarks = [], head, revealTab, shortcut = null, findResult = null, onAsk, onError }) {
   const stage = useRef(null);

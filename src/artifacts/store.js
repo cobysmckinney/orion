@@ -1,4 +1,4 @@
-// A chat's artifacts: the documents Orion created or showed in it. The list
+// A chat's artifacts: the documents Gizmo created or showed in it. The list
 // belongs to the conversation: it is saved with the session and comes back
 // when the conversation is resumed. The files themselves stay where they
 // were written; a record only points at one.
@@ -83,7 +83,7 @@ export async function announceArtifact(state, record, { show = true, card = true
 // A file another tool of this chat wrote (write_document's workbook): when
 // it is a kind the panel shows, it becomes an artifact of the chat and is
 // shown. featureStates: the chat's feature states. Returns its record, or
-// null when the file is not a kind Orion shows.
+// null when the file is not a kind Gizmo shows.
 export function offerArtifact(featureStates, { path, bytes = 0 } = {}) {
   const state = featureStates?.artifacts;
   const kind = artifactKindOf(path);

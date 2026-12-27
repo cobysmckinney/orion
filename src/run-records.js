@@ -1,7 +1,7 @@
 // The record of each unattended run (a scheduled task's, a bot's, a direct
 // job's such as a health check). Every run leaves two files in
 // ~/.edith/schedule-runs/<job id>/, named after the time the run started:
-//   <started>.json  the record as data, which Orion reads back;
+//   <started>.json  the record as data, which Gizmo reads back;
 //   <started>.md    the same record for people to read (the README and
 //                   Settings point at this folder).
 // Runs recorded by earlier versions have only the .md; they are read from it
@@ -81,7 +81,7 @@ function coverageOf(value) {
   return { partial: Boolean(value.partial), gaps: count(value.gaps), artifacts: count(value.artifacts), changes: count(value.changes) };
 }
 
-// A run as Orion uses it: { started, finished, outcome, session, workspace,
+// A run as Gizmo uses it: { started, finished, outcome, session, workspace,
 // evidence, coverage, approval?, report, errors }. report is the run's reply
 // ('' when it gave none); errors is the list the host recorded; session the
 // saved conversation's id or null.
@@ -334,7 +334,7 @@ function runMarkdown(job, record, reply) {
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
     ...(coverage ? [`- Subagent coverage: ${coverage.partial ? "partial" : "complete"}; gaps ${coverage.gaps}; sources ${coverage.artifacts}; changes ${coverage.changes} (private session refs; tool results only)`] : []),
-    // Lets a reader of the Markdown alone (an older Orion) find where the reply ends.
+    // Lets a reader of the Markdown alone (an older Gizmo) find where the reply ends.
     reportLengthLine(reply), "",
     "## Report", "", reply,
     ...(record.errors.length ? ["", "## Errors", "", ...record.errors.map((error) => `- ${error}`)] : []), "",

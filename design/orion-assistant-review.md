@@ -1,12 +1,12 @@
-# What should Orion bring to your attention?
+# What should Gizmo bring to your attention?
 
 Product review · 20 December 2026 · Grok Bot, Claude Duet and ChatGPT Dots
 
-**Put live requests in Needs review.** Let someone returning to Orion answer a question, take over a browser tab or inspect an incomplete run without hunting through bots. Keep chat as the main screen. Orion already has the information and needs no extra model calls.
+**Put live requests in Needs review.** Let someone returning to Gizmo answer a question, take over a browser tab or inspect an incomplete run without hunting through bots. Keep chat as the main screen. Gizmo already has the information and needs no extra model calls.
 
 ## What the other assistants do well
 
-| Product | Useful behavior | Where Orion stands | Decision |
+| Product | Useful behavior | Where Gizmo stands | Decision |
 | --- | --- | --- | --- |
 | [ChatGPT Dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) | Activity shows ongoing and recent work, task timelines, pending requests and pause controls. | Bot rows show live requests. Welcome shows recent runs. Needs review collects scheduled issues. | Bring pending decisions together. Keep the avatar click for appearance. |
 | [Claude Duet](https://claude.com/product/claude-duet) | Meeting prep in a morning brief. [Optional check-ins](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) can catch a promise and draft a reply. | Briefing schedules a read-only summary with links and gaps. Tracking promises takes extra prompting. | Track one commitment from a brief and review a suggested reply in chat. |
@@ -18,7 +18,7 @@ Imagine returning after a meeting. Research is waiting for a website sign-in. In
 
 1. **Needs review** shows two items. **Open browser** takes you to Research’s waiting tab. **Review in chat** opens Inbox with a draft question about the skipped step. Neither action grants permission.
 2. Briefing’s routine success stays in recent results. If you want the quote checked again, choose **Watch for a reply**, confirm the account and thread, then set a deadline.
-3. When a reply arrives, Orion shows one update linked to the thread. If the computer slept, it shows when it last checked. If access failed, it says the check failed. Only a successful check can support “No reply yet.”
+3. When a reply arrives, Gizmo shows one update linked to the thread. If the computer slept, it shows when it last checked. If access failed, it says the check failed. Only a successful check can support “No reply yet.”
 
 **Try it today.** Choose **New bot → Briefing**, create the bot, then use **Tasks → Run now**. Ask it to list promises due this week with links and flag any thread it could not check. The combined list and reply alerts above are proposals.
 
@@ -54,14 +54,14 @@ Group the brief into **Decide today**, **Meeting prep** and **Waiting on others*
 
 | Opportunity | Recommendation |
 | --- | --- |
-| More connected apps | Ask pilot users which workflow fails outside Microsoft 365. [Dots supports several mail and calendar providers](https://openai.com/index/bringing-dots-to-more-people-in-chatgpt/). Validate demand for a read-only Google connector before adding another account and consent flow. Orion’s browser already covers occasional webmail use. |
+| More connected apps | Ask pilot users which workflow fails outside Microsoft 365. [Dots supports several mail and calendar providers](https://openai.com/index/bringing-dots-to-more-people-in-chatgpt/). Validate demand for a read-only Google connector before adding another account and consent flow. Gizmo’s browser already covers occasional webmail use. |
 | Reusable teams | Try a saved list of @mentions with a visible confirmation for each message. Keep invited bots read-only. Automatic chains would change what gets shared, who can act and how much a request costs. |
 | Mobile and always-on work | [Grok’s cloud computer](https://grok.com/guides/bot/grok-bot-101) and [Duet’s mobile access](https://claude.com/product/claude-duet) solve real away-from-desk needs. First show last check, missed time and next check reliably. Revisit remote access only with a separate identity, hosting and privacy design. |
-| Screen recording, desktop control and automatic sends | Keep Orion’s own browser, explicit takeover and approval checks. Teach a workflow through /learn or /author-skill. A scheduled report can lead to a fresh review in chat. It must never stand in for live consent. |
+| Screen recording, desktop control and automatic sends | Keep Gizmo’s own browser, explicit takeover and approval checks. Teach a workflow through /learn or /author-skill. A scheduled report can lead to a fresh review in chat. It must never stand in for live consent. |
 
 ## Evidence and limits
 
-This review compares vendor documentation accessed 20 December 2026 with Orion checkout `43c2bbce`. It does not measure competitor reliability, adoption or speed. Availability can differ by plan and workspace. A gap here means I found no equivalent built-in flow in this checkout. A skilled user may already approximate it with instructions.
+This review compares vendor documentation accessed 20 December 2026 with checkout `43c2bbce`. It does not measure competitor reliability, adoption or speed. Availability can differ by plan and workspace. A gap here means I found no equivalent built-in flow in this checkout. A skilled user may already approximate it with instructions.
 
 - **Returning to work** — [Desktop guide](../docs/desktop.md), [Welcome](../src/desktop/renderer/Welcome.jsx), [bot status](../src/desktop/renderer/bots-view.js), [Needs review](../src/desktop/renderer/ReviewPage.jsx).
 - **Repeat and follow up** — [Bots and scheduled tasks](../docs/bots-and-schedules.md), [starter instructions](../src/desktop/renderer/bot-editor.js), [scheduler](../src/scheduler.js), [health notification policy](../src/health.js).

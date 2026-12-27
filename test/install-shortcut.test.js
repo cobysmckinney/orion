@@ -4,9 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { temporaryFolder } from './helpers/fixture-home.js';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { terminalCommandText } from '../src/desktop/app-identity.js';
+import { menuEntryRunsInstall, terminalCommandText } from '../src/desktop/app-identity.js';
 import { powerShellHost } from '../src/windows-system.js';
 import { everyPowerShell, spawnPowerShellSync } from './powershells.js';
 
@@ -25,7 +25,7 @@ const supported = bash && ['win32', 'linux'].includes(process.platform);
 
 // An inherited redirect must never point an installer test at a real shortcut or command.
 const testEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-  !/^(ORION|WINGMAN|EDITH)_(BIN_DIR|NODE|SHORTCUT_DIRS|ELECTRON_PATH|SETUP_NESTED)$/i.test(name)));
+  !/^(GIZMO|ORION|WINGMAN|EDITH)_(BIN_DIR|NODE|SHORTCUT_DIRS|ELECTRON_PATH|SETUP_NESTED)$/i.test(name)));
 
 function run(args, dirs, extra = {}) {
   // Git Bash understands forward-slash Windows paths (C:/...) in variables.
@@ -48,13 +48,13 @@ function readWindowsShortcut(path) {
 test('installer creates a Node.js shortcut for the desktop app and removes it again', { skip: !supported }, (t) => {
   const root = temporaryFolder('edith shortcut ', t);
   const dirs = [join(root, 'desktop'), join(root, 'menu')];
-  const name = process.platform === 'win32' ? 'Orion.lnk' : 'edith.desktop';
+  const name = process.platform === 'win32' ? 'Gizmo.lnk' : 'edith.desktop';
 
   const created = run(['--no-deps'], dirs);
   assert.equal(created.status, 0, created.stderr);
   for (const dir of dirs) assert.ok(existsSync(join(dir, name)), `missing ${name} in ${dir}`);
   // Redirected output: a heading, then one plain line per finished step.
-  assert.match(created.stdout, /^ {2}O R I O N\n {2}-{9}\n/m);
+  assert.match(created.stdout, /^ {2}G I Z M O\n {2}-{9}\n/m);
   assert.equal(created.stdout.match(/^ {2}\+ Shortcut {2}\S/gm)?.length, 2);
   assert.doesNotMatch(created.stdout, /[^\x0A\x20-\x7E]/, 'no symbols or colour codes when output is not a terminal');
 
@@ -63,15 +63,16 @@ test('installer creates a Node.js shortcut for the desktop app and removes it ag
     assert.equal(link.target.toLowerCase(), process.execPath.toLowerCase());
     assert.equal(link.args, `"${mainJs}" desktop --detach`);
     assert.equal(link.style, 7);
-    assert.equal(link.icon.toLowerCase(), `${icon('ico')},0`.toLowerCase(), "Orion's icon, not node.exe's");
+    assert.equal(link.icon.toLowerCase(), `${icon('ico')},0`.toLowerCase(), "Gizmo's icon, not node.exe's");
     assert.ok(existsSync(icon('ico')));
     assert.ok(!link.cwd.toLowerCase().startsWith(fileURLToPath(new URL('..', import.meta.url)).toLowerCase().replace(/\\$/, '')),
       'shortcut must not start inside the source tree');
   } else {
     const entry = readFileSync(join(dirs[0], name), 'utf8');
     assert.match(entry, /^Exec=".*node.*" ".*src\/main\.js" desktop$/m);
+    assert.match(entry, /^Name=Gizmo$/m);
     assert.match(entry, /^Terminal=false$/m);
-    assert.ok(entry.split('\n').includes(`Icon=${icon('png')}`), "Orion's icon");
+    assert.ok(entry.split('\n').includes(`Icon=${icon('png')}`), "Gizmo's icon");
     assert.ok(existsSync(icon('png')));
   }
 
@@ -80,11 +81,9 @@ test('installer creates a Node.js shortcut for the desktop app and removes it ag
   for (const dir of dirs) assert.ok(!existsSync(join(dir, name)));
 });
 
-// #816: Node.js 24 is the minimum. It is never installed for you: the
-// installer names the version needed and where to get it, and stops.
 test('the shell installer leaves a conflicting shortcut alone on setup and removal', { skip: !supported }, (t) => {
   const dir = temporaryFolder('orion shell ', t);
-  const name = process.platform === 'win32' ? 'Orion.lnk' : 'edith.desktop';
+  const name = process.platform === 'win32' ? 'Gizmo.lnk' : 'edith.desktop';
   const file = join(dir, name);
   const other = '[Desktop Entry]\nExec="some other program"\n';
   writeFileSync(file, other);
@@ -95,6 +94,8 @@ test('the shell installer leaves a conflicting shortcut alone on setup and remov
   assert.equal(readFileSync(file, 'utf8'), other);
 });
 
+// #816: Node.js 24 is the minimum. It is never installed for you: the
+// installer names the version needed and where to get it, and stops.
 test('install-orion.sh stops on Node.js 22 and says which version is needed', { skip: !supported }, (t) => {
   const root = temporaryFolder('edith shortcut ', t);
   const old = join(root, 'node');
@@ -102,7 +103,7 @@ test('install-orion.sh stops on Node.js 22 and says which version is needed', { 
   const dirs = [join(root, 'menu')];
   const result = run(['--no-deps'], dirs, { EDITH_NODE: old.replaceAll('\\', '/') });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stderr, /Orion needs Node\.js 24 or newer; found 22\.13\.0\./);
+  assert.match(result.stderr, /Gizmo needs Node\.js 24 or newer; found 22\.13\.0\./);
   assert.match(result.stderr, /https:\/\/nodejs\.org/);
   assert.equal(existsSync(dirs[0]), false, 'no shortcut is created');
 });
@@ -117,11 +118,12 @@ test('the Linux menu entry carries the Electron the installer was given', { skip
     return readFileSync(join(dirs[0], 'edith.desktop'), 'utf8');
   };
   // The entry sets all names, so an older release's launcher finds it too (#762).
-  const all = /^Exec=env "ORION_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "WINGMAN_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "EDITH_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" ".*node.*" ".*src\/main\.js" desktop$/m;
+  const all = /^Exec=env "GIZMO_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "ORION_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "WINGMAN_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" "EDITH_ELECTRON_PATH=\/opt\/my electron\/electron 100%%" ".*node.*" ".*src\/main\.js" desktop$/m;
   assert.match(entry({ EDITH_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
   assert.match(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%' }), all);
   assert.match(entry({ WINGMAN_ELECTRON_PATH: '/opt/my electron/electron 100%', EDITH_ELECTRON_PATH: '/old' }), all);
   assert.match(entry({ ORION_ELECTRON_PATH: '/opt/my electron/electron 100%', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
+  assert.match(entry({ GIZMO_ELECTRON_PATH: '/opt/my electron/electron 100%', ORION_ELECTRON_PATH: '/orion', WINGMAN_ELECTRON_PATH: '/previous', EDITH_ELECTRON_PATH: '/old' }), all);
   assert.match(entry({ EDITH_ELECTRON_PATH: '' }), /^Exec=".*node.*" ".*src\/main\.js" desktop$/m);
 });
 
@@ -137,9 +139,11 @@ test('Exec quoting survives the Desktop Entry string escapes', { skip: !bash }, 
   const source = readFileSync(script, 'utf8').replace(/\r\n/g, '\n');
   const quote = source.match(/^desktop_quote\(\) \{\n[\s\S]*?\n\}\n/m)[0];
   for (const value of ['/opt/plain/node', 'C:\\Users\\me\\node', '/home/a "b"/`c`/$HOME/100%/x\\y', '\\\\server\\share']) {
-    const result = spawnSync(bash, ['-c', `${quote}\ndesktop_quote "$1"`, 'bash', value], { encoding: 'utf8' });
+    const main = join(value, 'src', 'main.js');
+    const result = spawnSync(bash, ['-c', `${quote}\ndesktop_quote "$1"`, 'bash', main], { encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readExecArgument(result.stdout), value);
+    assert.equal(readExecArgument(result.stdout), main);
+    assert.equal(menuEntryRunsInstall(`Exec="node" ${result.stdout} desktop`, value), true);
   }
 });
 
@@ -179,77 +183,79 @@ const windowsOnly = { skip: process.platform !== 'win32' };
 
 for (const host of everyPowerShell()) {
 
-test(`the Windows installer creates and removes the shortcuts and all three terminal commands, which start the desktop runtime (${host.image})`, windowsOnly, (t) => {
+test(`the Windows installer creates and removes the shortcuts and all four terminal commands, which start the desktop runtime (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('edith ps1 shortcut ', t);
   const dirs = [join(root, 'desktop'), join(root, 'menu')];
   const bin = join(root, 'bin');
   // WINGMAN_BIN_DIR here, EDITH_BIN_DIR to remove them: both names are read (#762).
   const created = runPowerShell(host, ['-PerUser', '-SkipRuntimeCheck', '-ShortcutDirectories', dirs.join(';')], { WINGMAN_BIN_DIR: bin });
   assert.equal(created.status, 0, created.stdout + created.stderr);
-  for (const dir of dirs) assert.ok(existsSync(join(dir, 'Orion.lnk')), `missing Orion.lnk in ${dir}`);
-  const link = readWindowsShortcut(join(dirs[0], 'Orion.lnk'));
+  for (const dir of dirs) assert.ok(existsSync(join(dir, 'Gizmo.lnk')), `missing Gizmo.lnk in ${dir}`);
+  const link = readWindowsShortcut(join(dirs[0], 'Gizmo.lnk'));
   assert.equal(link.target.toLowerCase(), process.execPath.toLowerCase());
   // The runtime itself runs this folder's src\main.js, in a normal window: it has no console to hide.
   assert.equal(link.args, `"${mainJs}" desktop`);
   assert.equal(link.style, 1);
-  assert.equal(link.icon.toLowerCase(), `${icon('ico')},0`.toLowerCase(), "Orion's icon, not Electron's");
+  assert.equal(link.icon.toLowerCase(), `${icon('ico')},0`.toLowerCase(), "Gizmo's icon, not Electron's");
   assert.ok(!link.cwd.toLowerCase().startsWith(fileURLToPath(new URL('..', import.meta.url)).toLowerCase().replace(/\$/, '')),
     'shortcut must not start inside the source tree');
   // The commands run the launcher with the runtime as Node; the desktop writes the same text.
-  for (const name of ['orion', 'wingman', 'edith']) {
+  for (const name of ['gizmo', 'orion', 'wingman', 'edith']) {
     const command = readFileSync(join(bin, `${name}.cmd`), 'utf8');
     assert.equal(command, terminalCommandText({ executable: process.execPath, launcherRoot: join(mainJs, '..', '..') }));
     const ran = spawnSync('cmd.exe', ['/d', '/c', join(bin, `${name}.cmd`), '--version'], { encoding: 'utf8' });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-    assert.match(ran.stdout, /Orion/);
+    assert.match(ran.stdout, /Gizmo/);
   }
 
   // Redirected output: a heading, then one plain line per finished step.
-  assert.match(created.stdout, /^ {2}O R I O N\r?\n {2}-{9}\r?\n/m);
+  assert.match(created.stdout, /^ {2}G I Z M O\r?\n {2}-{9}\r?\n/m);
   assert.match(created.stdout, /^ {2}\+ Desktop runtime {2}from -Runtime\r?$/m);
   assert.doesNotMatch(created.stdout, /Node\.js \d/, 'Node.js is not looked for');
-  assert.equal(created.stdout.match(/^ {2}\+ Shortcut {2}.*Orion\.lnk\r?$/gm)?.length, 2);
+  assert.equal(created.stdout.match(/^ {2}\+ Shortcut {2}.*Gizmo\.lnk\r?$/gm)?.length, 2);
+  assert.match(created.stdout, /^ {2}\+ gizmo command {2}.*gizmo\.cmd\r?$/m);
   assert.match(created.stdout, /^ {2}\+ orion command {2}.*orion\.cmd\r?$/m);
   assert.match(created.stdout, /^ {2}\+ wingman command {2}.*wingman\.cmd\r?$/m);
   assert.match(created.stdout, /^ {2}\+ edith command {2}.*edith\.cmd\r?$/m);
-  assert.match(created.stdout, /The terminal interface \(a maintenance tool\): orion/);
+  assert.match(created.stdout, /The terminal interface \(a maintenance tool\): gizmo/);
   assert.doesNotMatch(created.stdout, /[^\x09\x0A\x0D\x20-\x7E]/, 'no symbols or colour codes when output is not a console');
 
   const removed = runPowerShell(host, ['-Remove', '-ShortcutDirectories', dirs.join(';')], { EDITH_BIN_DIR: bin });
   assert.equal(removed.status, 0, removed.stdout + removed.stderr);
-  for (const dir of dirs) assert.ok(!existsSync(join(dir, 'Orion.lnk')));
+  for (const dir of dirs) assert.ok(!existsSync(join(dir, 'Gizmo.lnk')));
   assert.ok(!existsSync(join(bin, 'edith.cmd')));
   assert.ok(!existsSync(join(bin, 'wingman.cmd')));
   assert.ok(!existsSync(join(bin, 'orion.cmd')));
-  assert.equal(removed.stdout.match(/^ {2}\+ Removed {2}.*Orion\.lnk\r?$/gm)?.length, 2);
+  assert.ok(!existsSync(join(bin, 'gizmo.cmd')));
+  assert.equal(removed.stdout.match(/^ {2}\+ Removed {2}.*Gizmo\.lnk\r?$/gm)?.length, 2);
 });
 
-test(`the Windows installer leaves another program's orion command alone and offers an available alias (${host.image})`, windowsOnly, (t) => {
+test(`the Windows installer leaves another program's gizmo command alone and offers an available alias (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('orion ps1 command ', t);
   const dirs = [join(root, 'desktop')];
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const foreign = '@echo off\r\necho another program\r\n';
-  writeFileSync(join(bin, 'orion.cmd'), foreign);
-  // With all three set, ORION_BIN_DIR wins.
-  const created = runPowerShell(host, ['-PerUser', '-SkipRuntimeCheck', '-ShortcutDirectories', dirs.join(';')], { ORION_BIN_DIR: bin, WINGMAN_BIN_DIR: join(root, 'elsewhere'), EDITH_BIN_DIR: join(root, 'elsewhere') });
+  writeFileSync(join(bin, 'gizmo.cmd'), foreign);
+  // With all four set, GIZMO_BIN_DIR wins.
+  const created = runPowerShell(host, ['-PerUser', '-SkipRuntimeCheck', '-ShortcutDirectories', dirs.join(';')], { GIZMO_BIN_DIR: bin, ORION_BIN_DIR: join(root, 'elsewhere'), WINGMAN_BIN_DIR: join(root, 'elsewhere'), EDITH_BIN_DIR: join(root, 'elsewhere') });
   assert.equal(created.status, 0, created.stdout + created.stderr);
-  assert.equal(readFileSync(join(bin, 'orion.cmd'), 'utf8'), foreign);
-  assert.match(created.stdout, /orion command {2}not created: .*orion\.cmd is another program's/);
+  assert.equal(readFileSync(join(bin, 'gizmo.cmd'), 'utf8'), foreign);
+  assert.match(created.stdout, /gizmo command {2}not created: .*gizmo\.cmd is another program's/);
   assert.ok(existsSync(join(bin, 'edith.cmd')));
   assert.ok(!existsSync(join(root, 'elsewhere')));
-  assert.match(created.stdout, /The terminal interface \(a maintenance tool\): wingman/);
+  assert.match(created.stdout, /The terminal interface \(a maintenance tool\): orion/);
   const removed = runPowerShell(host, ['-Remove', '-ShortcutDirectories', dirs.join(';')], { WINGMAN_BIN_DIR: bin });
   assert.equal(removed.status, 0, removed.stdout + removed.stderr);
-  assert.equal(readFileSync(join(bin, 'orion.cmd'), 'utf8'), foreign, 'only a command that runs this copy is removed');
+  assert.equal(readFileSync(join(bin, 'gizmo.cmd'), 'utf8'), foreign, 'only a command that runs this copy is removed');
   assert.ok(!existsSync(join(bin, 'edith.cmd')));
 });
 
 test(`setup only retires shortcuts for this installation and preserves unrelated names (${host.image})`, windowsOnly, (t) => {
   const root = temporaryFolder('orion shortcuts ', t);
   const folder = join(root, 'desktop');
-  const link = join(folder, 'Orion.lnk'), before = join(folder, 'Wingman.lnk');
-  const cmd = join(folder, 'Orion.cmd'), foreign = join(folder, 'EDITH.cmd');
+  const link = join(folder, 'Gizmo.lnk'), before = join(folder, 'Orion.lnk');
+  const cmd = join(folder, 'Gizmo.cmd'), foreign = join(folder, 'EDITH.cmd');
   const setup = (...args) => runPowerShell(host, ['-PerUser', '-SkipRuntimeCheck', '-ShortcutDirectories', folder, ...args]);
   const success = (result) => assert.equal(result.status, 0, result.stdout + result.stderr);
   success(setup());
@@ -263,7 +269,7 @@ test(`setup only retires shortcuts for this installation and preserves unrelated
   // An unreadable or unrelated .lnk must never be overwritten by a COM save.
   writeFileSync(link, 'another shortcut');
   success(setup());
-  assert.match(readFileSync(cmd, 'utf8'), /start "Orion" .* desktop/);
+  assert.match(readFileSync(cmd, 'utf8'), /start "Gizmo" .* desktop/);
   assert.equal(readFileSync(link, 'utf8'), 'another shortcut');
   writeFileSync(cmd, 'another launcher');
   assert.equal(setup().status, 1);
@@ -285,12 +291,12 @@ test(`the Windows installer says why the desktop runtime did not start, and stil
   assert.match(result.stdout, /^ {2}x Desktop runtime {2}could not start\r?\n {4}EDITH_ELECTRON_PATH does not point to an Electron executable/m);
   assert.doesNotMatch(result.stdout, /starting the desktop runtime/, 'progress lines are not part of the reason');
   assert.match(result.stdout, /The desktop runtime could not start on this computer/);
-  assert.ok(existsSync(join(root, 'desktop', 'Orion.lnk')));
+  assert.ok(existsSync(join(root, 'desktop', 'Gizmo.lnk')));
   // Run by the website's install.ps1, which prints the heading and the closing lines itself.
   const nested = run({ EDITH_SETUP_NESTED: '1' });
   assert.equal(nested.status, 2, nested.stdout + nested.stderr);
   assert.match(nested.stdout, /x Desktop runtime {2}could not start/);
-  assert.doesNotMatch(nested.stdout, /O R I O N|Node\.js|could not start on this computer|Desktop runtime {2}from/);
+  assert.doesNotMatch(nested.stdout, /G I Z M O|Node\.js|could not start on this computer|Desktop runtime {2}from/);
   assert.deepEqual(readdirSync(temp), [], 'a failed check leaves no logs');
 });
 
@@ -306,7 +312,7 @@ test(`the Windows installer says when Windows will not start the desktop runtime
   assert.match(result.stdout, /x Desktop runtime {2}Windows would not start it/);
   assert.match(result.stdout, /Runtime: .*electron\.exe/);
   assert.match(result.stdout, /publisher/);
-  assert.ok(existsSync(join(root, 'desktop', 'Orion.lnk')), 'the shortcuts are still made');
+  assert.ok(existsSync(join(root, 'desktop', 'Gizmo.lnk')), 'the shortcuts are still made');
   assert.deepEqual(readdirSync(temp), [], 'even a failed Start-Process can create both logs');
 });
 
@@ -410,6 +416,57 @@ function fakeInstalledCopy(t) {
   return root;
 }
 
+// Exercise the website wrapper and the release's shortcut script together.
+// A local curl stand-in reports an existing, up-to-date release.
+test('the website installer prefers Gizmo settings and preserves other installations on rerun', { skip: !bash || process.platform !== 'linux' }, t => {
+  const root = fakeInstalledCopy(t);
+  const bin = join(root, 'my commands'), menu = join(root, 'my menu'), other = join(root, 'other');
+  const stubs = join(root, 'stubs');
+  mkdirSync(stubs);
+  writeFileSync(join(stubs, 'curl'), [
+    '#!/usr/bin/env bash',
+    'while [[ $# -gt 0 && $1 != -o ]]; do shift; done',
+    '[[ $# -eq 2 ]] || exit 1',
+    'echo \'process.exit(JSON.stringify(process.argv.slice(2)) === JSON.stringify(["--dir", process.env.HOME, "--channel", "beta"]) ? 3 : 1)\' > "$2"',
+  ].join('\n'), { mode: 0o755 });
+  const installer = fileURLToPath(new URL('../site/public/install.sh', import.meta.url));
+  const env = {
+    HOME: root, TMPDIR: root, PATH: `${stubs}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    GIZMO_INSTALL_DIR: root, GIZMO_BIN_DIR: bin, GIZMO_CHANNEL: 'beta', GIZMO_SHORTCUT_DIRS: menu, GIZMO_ELECTRON_PATH: '/runtime/electron',
+    ORION_INSTALL_DIR: other, ORION_BIN_DIR: other, ORION_CHANNEL: 'stable', ORION_SHORTCUT_DIRS: other, ORION_ELECTRON_PATH: '/old',
+  };
+  function setup() {
+    const result = spawnSync(bash, [installer], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /Could not create the menu entry/);
+    assert.equal(existsSync(other), false);
+    assert.match(readFileSync(join(menu, 'edith.desktop'), 'utf8'), /^Name=Gizmo$/m);
+    return result.stdout;
+  }
+  assert.match(setup(), /Start it with: gizmo\n/);
+  for (const name of ['gizmo', 'orion', 'wingman', 'edith']) {
+    const args = [name, 'two words', '$HOME', ''];
+    const result = spawnSync(join(bin, name), args, { cwd: root, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'started.json'), 'utf8')).args, args);
+  }
+  // An older installed release may only know one of the preceding names.
+  writeFileSync(join(root, 'scripts', 'install-orion.sh'), [
+    'set -eu',
+    '[[ $ORION_SHORTCUT_DIRS == "$HOME/my menu" && $EDITH_SHORTCUT_DIRS == "$ORION_SHORTCUT_DIRS" ]]',
+    '[[ $ORION_ELECTRON_PATH == /runtime/electron && $WINGMAN_ELECTRON_PATH == "$ORION_ELECTRON_PATH" ]]',
+    '[[ $EDITH_SETUP_NESTED == 1 && $EDITH_NODE == "$(command -v node)" ]]',
+  ].join('\n'));
+  const current = readFileSync(join(bin, 'gizmo'), 'utf8');
+  const older = current.replace('# Starts Gizmo', '# Starts Orion');
+  const elsewhere = older.replace('/src/main.js', '/elsewhere/src/main.js') + '# ' + older.split('\n')[2] + '\n';
+  writeFileSync(join(bin, 'gizmo'), elsewhere);
+  writeFileSync(join(bin, 'orion'), older);
+  assert.match(setup(), /Start it with: orion\n/);
+  assert.equal(readFileSync(join(bin, 'gizmo'), 'utf8'), elsewhere);
+  assert.equal(readFileSync(join(bin, 'orion'), 'utf8'), current);
+});
+
 for (const host of everyPowerShell()) {
 for (const name of versions('ps1')) {
 test(`in an installed copy, ${name} -Remove runs src/main.js uninstall with the desktop runtime (${host.image})`, windowsOnly, (t) => {
@@ -435,7 +492,7 @@ test(`install-edith.ps1 behaves exactly like install-orion.ps1 (${host.image})`,
     const result = spawnPowerShellSync(host, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', name), ...args(shortcuts)],
       { encoding: 'utf8', cwd: root, env: { ...testEnvironment, ...env } });
     // The shortcut folders differ by name only.
-    return { status: result.status, stdout: result.stdout.split(shortcuts).join('<shortcuts>'), made: existsSync(join(shortcuts, 'Orion.lnk')) };
+    return { status: result.status, stdout: result.stdout.split(shortcuts).join('<shortcuts>'), made: existsSync(join(shortcuts, 'Gizmo.lnk')) };
   };
   const cases = [
     ['setup for you alone', (shortcuts) => ['-Runtime', process.execPath, '-PerUser', '-ShortcutDirectories', shortcuts], {}],
@@ -522,7 +579,7 @@ test(`setup checks the runtime through src/main.js check and clears the copied-f
   const result = setup();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'started.json'), 'utf8')).args, ['check', '--every-percent']);
-  assert.equal(marked(own), false, "Orion's own files are unblocked");
+  assert.equal(marked(own), false, "Gizmo's own files are unblocked");
   assert.equal(marked(release), true, 'versions is not walked');
   assert.equal(marked(dependency), true, 'node_modules is not walked');
   mark(own);

@@ -55,7 +55,7 @@ export function writeOutputFile({ kind = "output", text = "", extension = "txt",
   const path = `${outputBase({ kind, root, now })}.${extension.replace(/[^a-z0-9]/gi, "") || "txt"}`;
   let body = Buffer.from(String(text), "utf8");
   const truncated = body.length > MAX_OUTPUT_FILE_BYTES;
-  if (truncated) body = Buffer.concat([utf8Prefix(body, MAX_OUTPUT_FILE_BYTES), Buffer.from("\n[Orion: output file truncated at 64 MB]\n")]);
+  if (truncated) body = Buffer.concat([utf8Prefix(body, MAX_OUTPUT_FILE_BYTES), Buffer.from("\n[Gizmo: output file truncated at 64 MB]\n")]);
   writeExclusiveFile(path, fd => writeAll(fd, body));
   return { path, bytes: body.length, truncated };
 }
@@ -152,7 +152,7 @@ export function createOutputSpool({
         bytes += copyFileInto(fd, parts[name].path);
         write(`\n===== end of ${name} =====\n\n`);
       }
-      if (truncated) write(`[Orion: output file truncated at ${Math.round(maxBytes / 1024 / 1024)} MB]\n`);
+      if (truncated) write(`[Gizmo: output file truncated at ${Math.round(maxBytes / 1024 / 1024)} MB]\n`);
       return { path, bytes, truncated };
     });
   }

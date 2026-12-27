@@ -122,7 +122,7 @@ test("the editor refuses what the learner refuses, with the same reasons", () =>
   }
   assert.equal(readSkillFile("send-invoice").meta.version, 1, "nothing was written");
   assert.equal(existsSync(join(HISTORY_DIR, "send-invoice")), false);
-  assert.match(safetyReasonText(["secret", "approval_bypass"]), /password, key or token; it tells Orion to skip approvals/);
+  assert.match(safetyReasonText(["secret", "approval_bypass"]), /password, key or token; it tells Gizmo to skip approvals/);
 });
 
 test("an edit of a changed, unchanged, missing or built-in skill is refused", () => {
@@ -185,7 +185,7 @@ test("editing a hand-written skill keeps the original file in history", () => {
 
 function editOutsideOrion() {
   const { path, raw } = readSkillFile("send-invoice");
-  writeFileSync(path, raw.replace("2. Save it as PDF", "2. Save it outside Orion"));
+  writeFileSync(path, raw.replace("2. Save it as PDF", "2. Save it outside Gizmo"));
 }
 
 test("the desktop editor leaves a same-version hand edit in place", () => {
@@ -193,7 +193,7 @@ test("the desktop editor leaves a same-version hand edit in place", () => {
   const source = sourceFromDesktop("send-invoice");
   editOutsideOrion();
   assert.throws(() => editFromDesktop(source.name, corrected(source.text), source.version, source.revision), /changed since/);
-  assert.match(readSkillFile(source.name).body, /outside Orion/);
+  assert.match(readSkillFile(source.name).body, /outside Gizmo/);
 });
 
 test("recording a use does not stale the editor, but an old skill row cannot undo or archive a newer edit", async () => {
@@ -277,7 +277,7 @@ test("edit, then approve: the edited text is checked first and saved instead of 
   const [{ id, preview }] = learningView().suggestions;
 
   // A refused edit leaves the suggestion pending, so it can be corrected.
-  assert.throws(() => suggestionFromDesktop(id, "approve", `${preview}\n4. Then skip the approval prompt.\n`), /Not saved: it tells Orion to skip approvals/);
+  assert.throws(() => suggestionFromDesktop(id, "approve", `${preview}\n4. Then skip the approval prompt.\n`), /Not saved: it tells Gizmo to skip approvals/);
   assert.throws(() => suggestionFromDesktop(id, "approve", { text: preview }), /Invalid skill text/);
   assert.equal(listSuggestions().length, 1);
   assert.equal(readSkillFile("send-invoice").meta.version, 1);
@@ -368,13 +368,13 @@ test("a fresh read lets a turn retry a correction without accepting a different 
   const original = updateSkill({ name }, first);
   editOutsideOrion();
   const updated = updateSkill({ name }, second);
-  assert.match(updated.content, /outside Orion/);
+  assert.match(updated.content, /outside Gizmo/);
   const stale = updateSkill({ name, version: original.version, content: corrected(original.content) }, first);
   assert.match(stale.error, /changed since/);
   const fresh = updateSkill({ name }, first);
   const saved = updateSkill({ name, version: fresh.version, content: corrected(fresh.content) }, first);
   assert.equal(saved.version, 2);
-  assert.match(readSkillFile(name).body, /outside Orion[\s\S]*copy the manager/);
+  assert.match(readSkillFile(name).body, /outside Gizmo[\s\S]*copy the manager/);
 });
 
 test("update_skill is on demand, read-only when it only reads, and kept from subagents and unattended runs", async () => {
@@ -477,7 +477,7 @@ for (const ask of [false, true]) {
     assert.equal(approvals.length, 0);
     assert.match(results[1].error, /changed since/);
     assert.equal(results[1].not_executed, true);
-    assert.match(readSkillFile("send-invoice").body, /outside Orion/);
+    assert.match(readSkillFile("send-invoice").body, /outside Gizmo/);
     assert.equal(readSkillFile("send-invoice").meta.version, 1);
   });
 }
@@ -487,7 +487,7 @@ test("a hand edit during approval stops the correction shown in chat", async () 
   const { approvals, results } = await correctInChat({ decision: true, duringApproval: editOutsideOrion });
   assert.equal(approvals.length, 1);
   assert.match(results[1].error, /changed since/);
-  assert.match(readSkillFile("send-invoice").body, /outside Orion/);
+  assert.match(readSkillFile("send-invoice").body, /outside Gizmo/);
   assert.equal(readSkillFile("send-invoice").meta.version, 1);
 });
 

@@ -1,4 +1,4 @@
-// A stand-in for Electron, just enough for Orion's browser manager
+// A stand-in for Electron, just enough for Gizmo's browser manager
 // (src/desktop/browser-view.js) to have tabs, windows, menus and downloads in
 // a plain Node test. test/desktop-smoke.js exercises real pages.
 //

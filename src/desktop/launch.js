@@ -98,13 +98,13 @@ const sizeInMegabytes = bytes => (bytes / 1_000_000).toFixed(0);
 export function createProgressReporter(stream = process.stderr, { everyPercent = false } = {}) {
   let shown = -1;
   return {
-    status: message => stream.write(`Orion: ${message}\n`),
+    status: message => stream.write(`Gizmo: ${message}\n`),
     progress: ({ received, total }) => {
       const percent = Math.min(100, Math.floor((received / total) * 100));
       const step = stream.isTTY || everyPercent ? percent : percent - (percent % 25);
       if (step === shown) return;
       shown = step;
-      const line = `Orion: downloading the desktop runtime ${step}% (${sizeInMegabytes(received)} of ${sizeInMegabytes(total)} MB)`;
+      const line = `Gizmo: downloading the desktop runtime ${step}% (${sizeInMegabytes(received)} of ${sizeInMegabytes(total)} MB)`;
       stream.write(stream.isTTY ? `\r${line}${step === 100 ? '\n' : ''}` : `${line}\n`);
     },
   };
@@ -175,7 +175,7 @@ async function renameDirectoryWithRetry(source, destination, signal) {
 // scripts/install-orion.ps1 unless -PerUser. No program is then kept in the user's
 // own folders, and organizations that only allow programs from Program Files
 // (AppLocker's default rules) can run it. It is beside the copy that
-// installer installs (Program Files\Wingman\app), so all of Orion is in
+// installer installs (Program Files\Wingman\app), so all of Gizmo is in
 // one folder. Program Files is the one Windows has on the drive it runs
 // from (standardMachineFolders), never %ProgramFiles% (#945): this runs at
 // every desktop start, so it starts no program to ask. null off Windows.
@@ -307,7 +307,7 @@ async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories 
   const manifest = readRuntimeManifest(manifestPath);
   if (!manifest) return null;
   if (!anyVersion && manifest.version !== TESTED_ELECTRON_VERSION) {
-    throw new Error(`Electron runtime version ${manifest.version} does not match Orion's tested Electron version ${TESTED_ELECTRON_VERSION}.`);
+    throw new Error(`Electron runtime version ${manifest.version} does not match Gizmo's tested Electron version ${TESTED_ELECTRON_VERSION}.`);
   }
   for (const directory of [...searchDirectories, cacheDirectory]) {
     const ready = directory && await preparedExecutable(directory, manifest, signal);
@@ -351,7 +351,7 @@ async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories 
       const preparedByAnother = await preparedExecutable(cacheDirectory, manifest, signal);
       if (preparedByAnother) return preparedByAnother;
       throw new Error(`Could not put the desktop runtime in place (${error.code ?? error.message}): ${destination}\n` +
-        'A running Orion may be using that folder. Close every Orion window and start Orion again.', { cause: error });
+        'A running Gizmo may be using that folder. Close every Gizmo window and start Gizmo again.', { cause: error });
     }
     return executable;
   } finally { await removeTree(staging, TREE_RETRIES); }
@@ -458,15 +458,15 @@ export async function resolveElectronExecutable({
   let directory = packageDirectory;
   if (!directory) {
     try { directory = dirname(require.resolve('electron/package.json')); }
-    catch { throw new Error(`No bundled Electron runtime is available for ${platform}/${arch}. Set ORION_ELECTRON_PATH to an approved Electron executable.`); }
+    catch { throw new Error(`No bundled Electron runtime is available for ${platform}/${arch}. Set GIZMO_ELECTRON_PATH to an approved Electron executable.`); }
   }
   const path = join(directory, 'dist', executableRelativePath(platform));
   if (isFile(path)) return path;
 
   throw new Error(
     `Electron's ${platform} executable is missing at ${path}. The npm package alone does not include the binary. ` +
-    'Install the approved Electron binary for this platform, or set ORION_ELECTRON_PATH to an extracted Electron executable. ' +
-    'Orion did not attempt a download.'
+    'Install the approved Electron binary for this platform, or set GIZMO_ELECTRON_PATH to an extracted Electron executable. ' +
+    'Gizmo did not attempt a download.'
   );
 }
 
@@ -580,9 +580,9 @@ export function createGracefulStop(child, { platform = process.platform, graceMs
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   };
   const stop = signal => {
-    if (requested) { log('Orion: forcing the desktop app to quit.'); forceKill(); return; }
+    if (requested) { log('Gizmo: forcing the desktop app to quit.'); forceKill(); return; }
     requested = true;
-    log('Orion: closing the desktop app. Press Ctrl+C again to force quit.');
+    log('Gizmo: closing the desktop app. Press Ctrl+C again to force quit.');
     try { if (child.connected) child.send({ type: 'orion:quit' }); } catch {}
     // The console already delivers Ctrl+C to the child; only forward SIGTERM,
     // and never on Windows, where kill() always terminates immediately.
@@ -659,7 +659,7 @@ const LAUNCH_FAILURE_PATH = join(LOG_DIR, 'desktop-launch-failed.txt');
 // line written by the caller stands when this cannot open anything.
 // heading: its first line (the boot guard's fallback notice has its own).
 export function showDetachedFailure(error, { path = LAUNCH_FAILURE_PATH, platform = process.platform, spawnChild = spawn, now = new Date(),
-  heading = 'Orion could not start.' } = {}) {
+  heading = 'Gizmo could not start.' } = {}) {
   const lines = [heading, '', String(error?.message ?? error), '', `(${now.toISOString()}) This file is ${path}`, ''];
   // Notepad needs Windows line ends, also in the message's own lines.
   const text = lines.join('\n').replace(/\r?\n/g, platform === 'win32' ? '\r\n' : '\n');
@@ -705,7 +705,7 @@ function existingDirectory(read) {
 }
 
 // What "Restart to update" spawns: the install folder's launcher, in the
-// folder this Orion was started in. That folder is the workspace, and saved
+// folder this Gizmo was started in. That folder is the workspace, and saved
 // chats only restore into the workspace they were saved in. The home folder
 // stands in when it is gone. Detached: the launcher exits once the window
 // starts. The desktop runtime (Windows) runs the launcher as Node, which
@@ -743,7 +743,7 @@ export async function runRuntimeCheck(options = []) {
 
 if (isEntryPoint(import.meta.url)) {
   Promise.resolve().then(() => runCli(process.argv.slice(2))).catch(error => {
-    console.error(`Orion: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }

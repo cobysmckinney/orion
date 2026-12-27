@@ -7,7 +7,7 @@ import { diffCounts } from './learning-view.js';
 import { NETWORK_WAIT_LABEL, isHealthJob, healthOptionsText } from './schedule-view.js';
 import { formatDate, formatTime } from './date-format.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
-import { ORION_BOT, botRosterHandles } from '../../bot-mentions.js';
+import { MAIN_BOT_IDENTITY, botRosterHandles } from '../../bot-mentions.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { isDailyBrief } from '../../daily-brief.js';
@@ -39,7 +39,7 @@ export function botScheduleText(bot, describe = spec => spec) {
 }
 
 // Build the sidebar, profile tabs and timetable together. A missing
-// specialist during a refresh never reassigns its tasks to Orion.
+// specialist during a refresh never reassigns its tasks to Gizmo.
 export function botRoster(data, jobs) {
   const mainBot = { ...orion, workspace: data?.workspace, tasks: [] };
   const bots = data && (Array.isArray(data.bots) ? data.bots : []).map(bot => ({ ...bot, tasks: [] }));
@@ -216,7 +216,7 @@ export function botChatOf(list, botId) {
 }
 
 // A bound conversation can arrive before the profile. Never label it
-// Orion unless a successful read confirmed the specialist is gone.
+// Gizmo unless a successful read confirmed the specialist is gone.
 export function botForSummary(summary, bots, error) {
   if (!summary?.botId) return null;
   return bots?.find(bot => bot.id === summary.botId) ?? (bots && !error ? null
@@ -229,9 +229,9 @@ export function chatsWithoutBots(list, bots) {
   return (Array.isArray(list) ? list : []).filter(summary => !summary.botId || (bots !== null && bots !== undefined && !isBot(bots, summary.botId)));
 }
 
-// Orion is the existing general assistant. Only specialists need a job
+// Gizmo is the existing general assistant. Only specialists need a job
 // record. Return to the same conversation even when another one finishes.
-export const orion = ORION_BOT;
+export const orion = MAIN_BOT_IDENTITY;
 
 // The library API names the main bot with null. Only its changes affect
 // the overview, whether the library is a page or a bot settings tab.

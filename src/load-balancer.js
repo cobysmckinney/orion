@@ -314,7 +314,7 @@ function blockedError(provider, model) {
 
 function unreadableProvidersError(cause) {
   const reason = cause?.message ? `${cause.message} ` : "The saved providers could not be read. ";
-  return new Error(`${reason}You selected a specific provider. Orion did not send the request to the default one.`, { cause });
+  return new Error(`${reason}You selected a specific provider. Gizmo did not send the request to the default one.`, { cause });
 }
 
 function missingProviderError() {
@@ -378,7 +378,7 @@ export async function balancedLlmCall(messages, onText, signal, options = {}, { 
     const resets = limited.map((entry) => entry.until).filter((until) => until instanceof Date && Number.isFinite(until.getTime()));
     const resumeAt = resets.length ? new Date(Math.min(...resets.map((until) => until.getTime()))) : null;
     const others = limited.length > 1 ? ` (as did ${limited.length - 1} other provider${limited.length === 2 ? "" : "s"} for this model)` : "";
-    throw Object.assign(new Error(`${last.name} reached its usage limit${others}${last.until ? `, so Orion switched it off until ${untilLabel(last.until)}` : ""}. ` +
+    throw Object.assign(new Error(`${last.name} reached its usage limit${others}${last.until ? `, so Gizmo switched it off until ${untilLabel(last.until)}` : ""}. ` +
       "Choose another provider in the model picker, or re-enable it in Settings, AI model, if the limit was raised."), { cause: error, usageLimit: true, resumeAt });
   }
 }

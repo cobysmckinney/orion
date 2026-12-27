@@ -2,7 +2,7 @@
 import { arg, method, methodsFor, v } from './declare.js';
 
 const learning = methodsFor('learning');
-// Explicit null for the main Orion bot. An omitted owner is a stale or
+// Explicit null for the main Gizmo bot. An omitted owner is a stale or
 // incomplete request and must never save a different bot's knowledge.
 const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
 
@@ -96,6 +96,6 @@ export default [
       arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid skill edit.',
     returns: '`{ action, name, version, previousVersion }`',
-    notes: 'Saves the edited Markdown as the skill\'s next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Orion\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
+    notes: 'Saves the edited Markdown as the skill\'s next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Gizmo\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
   }),
 ];

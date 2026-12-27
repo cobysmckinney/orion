@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { powerShellHost } from "./windows-system.js";
 import { DATA_DIR } from "./data-dir.js";
 
-// Orion's data folder, as src/data-dir.js resolves it. Every message that
+// Gizmo's data folder, as src/data-dir.js resolves it. Every message that
 // names the folder or a file in it writes it as DATA_DIR_LABEL from there.
 export const CONFIG_DIR = DATA_DIR;
 export const CONFIG_PATH = join(CONFIG_DIR, "config");
@@ -24,7 +24,7 @@ export const ATTACHMENTS_DIR = join(CONFIG_DIR, "attachments");
 export const DOWNLOADS_DIR = join(CONFIG_DIR, "downloads");
 // The embedded browser's own profile: cookies and site data, private to it.
 export const BROWSER_PROFILE_DIR = join(CONFIG_DIR, "browser");
-// Documents Orion creates as artifacts when no other place is given.
+// Documents Gizmo creates as artifacts when no other place is given.
 export const ARTIFACTS_DIR = join(CONFIG_DIR, "artifacts");
 // Large tool results saved whole, one folder per conversation
 // (src/result-store.js); 6.4 does not look here (#826).
@@ -63,7 +63,7 @@ export const STREAM_GAP_TIMEOUT_MS = 90_000;
 export const SILENCE_NOTICE_MS = 30_000;
 export const DEFAULT_SHELL_TIMEOUT_MS = 60_000;
 export const MAX_SHELL_TIMEOUT_MS = 300_000;
-// Orion's own long runs (a change's apply or rollback script, a WinRM
+// Gizmo's own long runs (a change's apply or rollback script, a WinRM
 // fan-out) may raise a session's limit up to this; a tool argument never can.
 export const MAX_INTERNAL_TIMEOUT_MS = 4 * 3_600_000;
 // The PowerShell this process starts (src/windows-system.js): PowerShell 7
@@ -109,7 +109,7 @@ export const MAX_TOOL_RESULT_CHARS = 60_000;
 // saved whole and sent as a preview with its file's path (src/result-store.js).
 export const SENT_RESULT_CHARS = 12_000;
 
-// Request tuning defaults. Values are optional: Orion only sends the fields the
+// Request tuning defaults. Values are optional: Gizmo only sends the fields the
 // user configures, so gateways that reject unknown keys keep working.
 export const REASONING_EFFORTS = ["minimal", "low", "medium", "high"];
 // The effort Claude Code is asked for at each setting: it has no "minimal".
@@ -144,7 +144,7 @@ export const MAX_SESSION_MESSAGES = 5_000;
 export const SESSION_TITLE_CHARS = 60;
 // A name the user gave a conversation (a chat's name): as long as a chat's.
 export const CUSTOM_TITLE_CHARS = 80;
-// Orion retains saved conversations within one storage budget.
+// Gizmo retains saved conversations within one storage budget.
 // past either limit the oldest conversations that are not kept (Keep) are
 // removed. Shown in Settings, Data and transfer.
 export const HISTORY_MAX_CONVERSATIONS = 1_000;

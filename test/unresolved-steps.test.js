@@ -1,5 +1,5 @@
 // Unresolved steps (#794): before its answer the model is shown what the
-// task left unresolved, from Orion's own record of the task's changes,
+// task left unresolved, from Gizmo's own record of the task's changes,
 // never from the model's words. A clean task's requests carry nothing extra.
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach } from "node:test";
@@ -62,7 +62,7 @@ for (const mode of ["native", "bridge"]) {
     assert.ok(!sent[1].includes(UNRESOLVED_TITLE));
     assert.match(sent[2], /submit_form: effect unknown/);
     // The request for the answer lists both, from the host's record.
-    const tail = sent[3].slice(sent[3].lastIndexOf("ORION TURN CONTEXT"));
+    const tail = sent[3].slice(sent[3].lastIndexOf("GIZMO TURN CONTEXT"));
     assert.ok(tail.includes(UNRESOLVED_TITLE), tail);
     assert.match(tail, /remove_record: denied, nothing ran/);
     assert.match(tail, /submit_form: effect unknown/);

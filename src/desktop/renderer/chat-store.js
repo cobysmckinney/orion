@@ -6,7 +6,8 @@
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isBotId } from '../../bot-tasks.js';
-import { ORION_BOT } from '../../bot-mentions.js';
+import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
+import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
 import { artifactOf } from './artifact-view.js';
 import { isFailure } from '../../outcomes.js';
@@ -33,7 +34,7 @@ export function createChat(id) {
     phase: 'Starting', phaseSince: 0, busy: false,
     prompt: null, plan: [], sessionUsage: '', commands: [], meta: null, model: '', unknownWindow: null,
     activity: [], reasoning: false,
-    // A follow-up sent while the task runs, until Orion reads it: { text }.
+    // A follow-up sent while the task runs, until Gizmo reads it: { text }.
     followUp: null,
     // The unfinished task the next message continues: { objective, outcome }.
     continuation: null,
@@ -51,7 +52,7 @@ export function createChat(id) {
     // Only the user can retry, restore or discard a rejected send. These
     // payloads never become hints for a new draft.
     failedSends: [],
-    // Orion asks to bring an artifact into view: { id, nonce }.
+    // Gizmo asks to bring an artifact into view: { id, nonce }.
     artifactRequest: null,
   };
 }
@@ -66,7 +67,7 @@ export function createStore() {
     setupRequired: false, setupRequest: 0, scheduleVersion: 0, runsFinished: 0, updateStatus: null,
     globalActivity: [], drawerOpen: false, activitySerial: 0,
     showChatRequest: 0,   // counts 'show-chat' events: the window shows the chat page
-    doneByOrion: null,  // { chatId, title, serial }: Orion marked that chat Done (offer Undo)
+    doneByOrion: null,  // { chatId, title, serial }: Gizmo marked that chat Done (offer Undo)
   };
 }
 
@@ -173,12 +174,12 @@ function addMessage(chat, event, now) {
   return addOutsideRun(chat, entry);
 }
 
-// A notice from the learning loop ("Orion learned a new skill: X"), shown as
+// A notice from the learning loop ("Gizmo learned a new skill: X"), shown as
 // its own row with View and Undo. Fields are copied as plain, bounded values.
 function learnedEntry(notice, now) {
   const source = notice && typeof notice === 'object' ? notice : {};
   return { id: `learned-${Number.isSafeInteger(source.id) ? source.id : now}`, role: 'LEARNED', at: now,
-    text: boundedText(source.text, 300) || 'Orion learned something from this task.',
+    text: boundedText(source.text, 300) || 'Gizmo learned something from this task.',
     learned: { ...(Object.hasOwn(source, 'botId') ? { botId: source.botId } : {}),
       kind: boundedText(source.kind, 20), status: source.status === 'queued' ? 'queued' : 'applied',
       name: boundedText(source.name, 64), version: Number.isSafeInteger(source.version) ? source.version : null,
@@ -194,7 +195,7 @@ function addLearned(chat, event, now) {
   return addOutsideRun(chat, entry);
 }
 
-// A document Orion created or showed. It joins the chat's artifacts (a new
+// A document Gizmo created or showed. It joins the chat's artifacts (a new
 // version replaces the one listed), gets a card in the reply being written,
 // and, when it just happened, asks the view to show it.
 function addArtifact(chat, event, now, replay) {
@@ -243,7 +244,7 @@ export function unknownWindows(chats) {
 function startStep(chat, event, now) {
   const step = { id: `step-${event.id}`, role: 'STEP', label: String(event.label ?? 'Tool'), status: 'running', at: now, turnId: chat.currentTurn,
     ...(Number.isSafeInteger(event.parent) ? { parent: `step-${event.parent}` } : {}),
-    ...(event.speaker === ORION_BOT.id || isBotId(event.speaker) ? { speaker: event.speaker } : {}),
+    ...(event.speaker === MAIN_BOT_IDENTITY.id || isBotId(event.speaker) ? { speaker: event.speaker } : {}),
     // The whole path or address, when the row shows only its file name (#742).
     ...(typeof event.target === 'string' && event.target ? { target: event.target.slice(0, 2000) } : {}),
     ...(typeof event.agent === 'string' ? { agent: event.agent.slice(0, 40) } : {}) };
@@ -298,7 +299,7 @@ function releaseFollowUp(chat, nonce, replay) {
   return replay ? next : { ...next, restoreInput: withStagedFiles(chat.restoreInput, { text: chat.followUp.text, nonce, ifEmpty: true }) };
 }
 
-// 'queued': waiting for Orion to read it. 'applied': it was read and follows
+// 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
 // as the user's own message. 'cancelled': the task stopped first.
 function applyFollowUp(chat, event, now, replay) {
   if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.next === true ? { next: true } : {}) } };
@@ -512,7 +513,7 @@ export function receiveEvent(store, event, now = Date.now()) {
     case 'activity': return addGlobalActivity(store, event, now);
     // A notification about this chat was clicked.
     case 'show-chat': return store.chats[event.id] ? { ...store, selectedChatId: event.id, showChatRequest: store.showChatRequest + 1 } : store;
-    // Orion marked a chat Done once it had been seen and left (#748).
+    // Gizmo marked a chat Done once it had been seen and left (#748).
     case 'done-by-orion': return typeof event.id === 'string'
       ? { ...store, doneByOrion: { chatId: event.id, title: String(event.title ?? ''), serial: (store.doneByOrion?.serial ?? 0) + 1 } } : store;
     default: return store;
@@ -687,13 +688,13 @@ export function livePhase(phase, summary, busy) {
 }
 
 // Whether Undo on a "… is Done" notice shows the chat it brings back: after
-// the user's own Done, yes (they were in that chat); after Orion marked it
+// the user's own Done, yes (they were in that chat); after Gizmo marked it
 // Done, no: the user has moved on and stays where they are (#825 round 5).
 export const undoShowsChat = notice => !notice?.byOrion;
 
 export function chatTitle(summary) {
   const title = typeof summary?.title === 'string' ? summary.title.trim() : '';
-  return (title || 'Orion').slice(0, MAX_TITLE);
+  return (title || BRAND).slice(0, MAX_TITLE);
 }
 
 // "now", "5m", "3h", "Yesterday", or a short date.
@@ -748,7 +749,7 @@ export function foldSummary(entries, turn, { showUsage = true } = {}) {
   return { text: parts.join(' · '), steps: steps.length, failed, stopped, attention };
 }
 
-// The live status line of a running turn: what Orion is doing right now.
+// The live status line of a running turn: what Gizmo is doing right now.
 export function liveLabel(entries, phase) {
   const value = String(phase ?? '').trim();
   if (value === 'Ready') return null;

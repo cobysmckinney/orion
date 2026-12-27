@@ -49,7 +49,7 @@ const destinations = [
   ['updates', 'update-channel', 'Release channel', 'stable beta'],
   ['updates', 'update-automatic', 'Automatic updates', 'download install schedule'],
   ['updates', 'release-notes', 'Release notes', 'whats new changes'],
-  ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn orion'],
+  ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn gizmo orion'],
   ['model-details', '', 'Message history', 'context window tokens compaction summarize messages fill budget'],
   ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
@@ -64,7 +64,7 @@ const destinations = [
 // Treat common phrases and configuration keys alike. Use the original
 // phrase for ranking and accept a single typo only after exact search fails.
 const wordsOf = value => typeof value !== 'string' ? [] : searchWords(value.normalize('NFKC').replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' '));
-const filler = /^(a|an|and|are|at|after|by|can|change|disable|do|during|enable|for|from|how|i|is|let|make|me|my|of|off|on|orion|set|show|the|this|to|turn|when|where)$/;
+const filler = /^(a|an|and|are|at|after|by|can|change|disable|do|during|enable|for|from|gizmo|how|i|is|let|make|me|my|of|off|on|orion|set|show|the|this|to|turn|when|where)$/;
 const index = destinations.map(item => {
   const [id, , label, aliases] = item;
   const [, section, , group] = settingsTab(id);

@@ -4,7 +4,7 @@ import { groupByTurn, splitTurn, thinkingDuration, formatElapsed, formatStepDura
 import { foldSummary, liveLabel, outcomeView } from "../src/desktop/renderer/chat-store.js";
 import { otherBotWork } from "../src/desktop/renderer/bots-view.js";
 
-test("Orion’s bot menu offers live requests, active work, unread results and pins without completed work", () => {
+test("Gizmo’s bot menu offers live requests, active work, unread results and pins without completed work", () => {
   const chat = (id, createdAt, fields = {}) => ({ id, sessionId: id, createdAt, status: "idle", settled: false, ...fields });
   const list = [
     chat("a", 1), chat("b", 3, { status: "working" }), chat("c", 2), chat("d", 4, { status: "awaiting_approval" }),

@@ -1,5 +1,5 @@
 /* The sidebar and utility panels sit one step behind the conversation.
-   Reserve colour for selection, status and Orion's gradient. System
+   Reserve colour for selection, status and Gizmo's gradient. System
    appearance follows nativeTheme, including the choice in Settings. */
 
 :root {
@@ -534,7 +534,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .prompt-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%; background: var(--attention-tint); color: var(--attention); font-weight: 700; }
 .prompt-tool { flex-shrink: 0; padding: 2px 7px; border-radius: 5px; background: var(--raised); color: var(--muted); font: var(--t-small) var(--mono); }
 .prompt-details { margin: 12px 0 0; max-height: 34vh; overflow: auto; padding: 10px 12px; border-radius: var(--radius); background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--t-ui)/1.55 var(--mono); color: var(--ink); }
-/* What, Where, Undo and Why (board M3): Orion's own words about the call. */
+/* What, Where, Undo and Why (board M3): Gizmo's own words about the call. */
 .approval-effect { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 14px 0 0; font-size: var(--t-body); }
 .approval-effect dt { color: var(--faint); font-size: var(--t-ui); padding-top: 1px; }
 .approval-effect dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
@@ -1665,7 +1665,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-bookmark-remove { width: 24px; height: 24px; margin-right: 4px; font-size: var(--t-body); color: var(--faint); }
 .browser-empty-bookmarks { width: min(100%, 480px); margin-top: 18px; gap: 6px; }
 /* The line under the page: the link under the pointer (the user's or
-   Orion's), what Orion is doing, loading, downloads, zoom. Always there
+   Gizmo's), what Gizmo is doing, loading, downloads, zoom. Always there
    while a tab is shown, so the page never jumps. */
 .browser-status { flex: none; gap: 8px; height: 36px; padding: 0 8px 0 12px; background: var(--rail); border-top: 1px solid var(--line); font-size: var(--t-small); color: var(--muted); white-space: nowrap; overflow: hidden; }
 .browser-status.working, .browser-status.agent-link { color: var(--working); }
@@ -1795,7 +1795,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-download-text { flex: 1; min-width: 0; gap: 2px; }
 .browser-download.cancelled .browser-download-name, .browser-download.interrupted .browser-download-name { color: var(--faint); }
 .browser-download-meter { display: block; height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; }
-/* Artifacts: a document Orion made. A card in the reply that made it, and
+/* Artifacts: a document Gizmo made. A card in the reply that made it, and
    the side pane that shows it (the page is a native view over the stage). */
 .artifact-cards { gap: 8px; margin-top: 12px; padding-left: 33px; }
 .artifact-card { gap: 12px; width: 100%; max-width: 460px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); text-align: left; }
@@ -1823,7 +1823,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .header-button[aria-pressed=true], .panel-switch button[aria-pressed=true], .files-item[aria-pressed=true] { border: 1px solid CanvasText; }
   .search-field:focus-within { outline: 2px solid Highlight; }
 }
-/* Launch splash: the mark settles in over Orion's glow, the name surfaces
+/* Launch splash: the mark settles in over Gizmo's glow, the name surfaces
    beneath it, then it all fades into the app. */
 .splash { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px; background: var(--ground); color: var(--ink); cursor: default; user-select: none; transition: opacity .12s ease, visibility 0s linear .12s; }
 .splash-leaving { opacity: 0; visibility: hidden; pointer-events: none; }

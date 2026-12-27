@@ -1,6 +1,6 @@
 // Structured research mode: a section of the built-in web research workflow
 // (src/skills/browser-research.md), not a new tool or skill. It rests on
-// mechanisms Orion already has: web_fetch for dated sources, create_artifact
+// mechanisms Gizmo already has: web_fetch for dated sources, create_artifact
 // for the report, read_file to read the earlier report, schedule_task for
 // repeats. These tests check the workflow's text, that every tool it names
 // exists, that the workflow still fits the request's workflow budget, and that
@@ -55,7 +55,7 @@ test("a recurring run gets a self-contained prompt and says when an unattended s
 test("the workflow keeps its other rules and is still chosen by the same name and description", () => {
   const entry = skill("browser-research");
   assert.match(entry.description, /^Use for research/);
-  assert.match(entry.content, /Orion's own browser/);
+  assert.match(entry.content, /Gizmo's own browser/);
   assert.match(entry.content, /^## Verification$/m);
   assert.match(entry.content, /^## Pitfalls$/m);
   // Structured mode sits between the procedure and the pitfalls.

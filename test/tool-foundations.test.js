@@ -10,7 +10,7 @@ import { join, basename, parse } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Import path constants only after isolating both home and workspace. No actual
-// Orion configuration, extension, provider, or PowerShell process is accessed.
+// Gizmo configuration, extension, provider, or PowerShell process is accessed.
 const { root: fixture, home, workspace } = fixtureHome("tool-foundations", { workspace: true });
 const constants = await import("../src/constants.js");
 // The guidance file of the directory the tests run in.
@@ -125,7 +125,7 @@ test("a network path that leads back to this computer gets the same protection a
   assert.equal(readFileSync(approvals, "utf8"), '{"rules":[]}\n');
   assert.ok(editFileTool({ path: viaShare(join(constants.TOOLS_DIR, "x.js")), old_str: "", new_str: "export default {}" }).error);
   assert.equal(existsSync(join(constants.TOOLS_DIR, "x.js")), false);
-  // Deleting Orion's folder, the home folder or the workspace is refused by either route.
+  // Deleting Gizmo's folder, the home folder or the workspace is refused by either route.
   for (const path of [constants.CONFIG_DIR, home, workspace, fixture]) {
     assert.ok(describeDestructivePath(viaShare(path)), path);
     assert.ok(deletePathTool({ path: viaShare(path), recursive: true }).error, path);
@@ -337,7 +337,7 @@ test("bridge replies that contain a request in the wrong shape are correctable e
   assert.throws(() => extractToolInvocations(`${read}\nThen I will summarize.`), BridgeProtocolError);
   assert.throws(() => extractToolInvocations(`${read}\nThen I will summarize.`), /last lines of the reply/);
   assert.throws(() => extractToolInvocations(`edith: read_file({"filename":a})\n${read}`), /not valid JSON/);
-  assert.throws(() => extractToolInvocations("edith: read_file"), /expected orion: NAME/);
+  assert.throws(() => extractToolInvocations("edith: read_file"), /expected gizmo: NAME/);
 });
 
 test("bridge requests alternate roles, echo short arguments and carry one footer per result batch", () => {
@@ -347,9 +347,9 @@ test("bridge requests alternate roles, echo short arguments and carry one footer
   const messages = buildRequestMessages({ history, mode: "bridge" });
   assert.deepEqual(messages.map((m) => m.role), ["user", "assistant", "user"]);
   const batch = messages[2].content;
-  assert.equal(batch.match(/ORION HOST RESULT/g).length, 2);
+  assert.equal(batch.match(/GIZMO HOST RESULT/g).length, 2);
   assert.equal(batch.match(/Continue the user's task/g).length, 1);
-  assert.ok(batch.indexOf("Continue the user's task") > batch.lastIndexOf("ORION HOST RESULT"));
+  assert.ok(batch.indexOf("Continue the user's task") > batch.lastIndexOf("GIZMO HOST RESULT"));
   const write = toolResultMessage({ name: "write_file", args: { path: "big.txt", content: "Z".repeat(50_000) } }, { action: "wrote" }, "bridge");
   assert.ok(write.content.length < 500);
   assert.match(write.content, /"path":"big\.txt"/);
@@ -370,17 +370,17 @@ test("the final bridge message includes the catalog, actual task, results and at
       const original = structuredClone(history);
       const messages = buildRequestMessages({ history, mode: "bridge", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: undefined, categories: {}, promptCaching,
         turnState: { currentImages: [image] } });
-      assert.doesNotMatch(JSON.stringify(messages[0]), /ORION LOCAL CLIENT CONTEXT/);
+      assert.doesNotMatch(JSON.stringify(messages[0]), /GIZMO LOCAL CLIENT CONTEXT/);
       const current = messages.at(-1);
-      assert.match(current.content[0].text, /^ORION LOCAL CLIENT CONTEXT/);
+      assert.match(current.content[0].text, /^GIZMO LOCAL CLIENT CONTEXT/);
       assert.match(current.content[0].text, /Available client operations:/);
       assert.match(current.content[1].text, /CURRENT USER REQUEST[^\n]*\nRead notes.txt/);
       if (tail.length) {
-        assert.match(current.content[1].text, /ORION HOST RESULT/);
-        assert.match(current.content[1].text, /EDITH CLIENT NOTE/); // the fixture above, saved before the rename
+        assert.match(current.content[1].text, /GIZMO HOST RESULT/);
+        assert.match(current.content[1].text, /GIZMO CLIENT NOTE/); // the saved fixture receives the new label when sent
       }
       assert.deepEqual(current.content.find(part => part.type === "image_url"), image);
-      assert.equal(JSON.stringify(messages).split("ORION LOCAL CLIENT CONTEXT").length - 1, 1);
+      assert.equal(JSON.stringify(messages).split("GIZMO LOCAL CLIENT CONTEXT").length - 1, 1);
       assert.deepEqual(messages.map(message => message.role), tail.length
         ? ["user", "assistant", "user", "assistant", "user"] : ["user", "assistant", "user"]);
       assert.deepEqual(history, original, "request construction must not modify stored history");
@@ -425,7 +425,7 @@ test("cloud-access refusals are recognized without flagging ordinary replies", (
     "The service account has access to the shared drive.",
     "The remote app cannot control your computer.",
     "I cannot help you steal credentials from your computer.",
-    // Orion does not control desktop apps, so this may be true.
+    // Gizmo does not control desktop apps, so this may be true.
     "I can’t directly interact with your desktop.",
   ]) assert.ok(!looksLikeDetachedToolRefusal(text), text);
 });

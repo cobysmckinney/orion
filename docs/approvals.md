@@ -1,14 +1,14 @@
 # Approvals
 
-## When Orion asks
+## When Gizmo asks
 
-Orion works on its own. Routine changes run automatically, including edits to files and ordinary shell commands. Use **Settings → Rules** to ask before a particular action or block it. For example, you can require approval for every edit in a shared folder.
+Gizmo works on its own. Routine changes run automatically, including edits to files and ordinary shell commands. Use **Settings → Rules** to ask before a particular action or block it. For example, you can require approval for every edit in a shared folder.
 
-Orion still asks before Administrator actions, actions that require review under a managed policy, and changes such as sending a Microsoft 365 message. A risky shell command prompts for review unless an exact approval already covers that command, its working folder and the scripts it runs. An explicit block always wins.
+Gizmo still asks before Administrator actions, actions that require review under a managed policy, and changes such as sending a Microsoft 365 message. A risky shell command prompts for review unless an exact approval already covers that command, its working folder and the scripts it runs. An explicit block always wins.
 
 ## What an approval says
 
-An approval leads with what will happen, in plain words that Orion's code writes from the call and the risk checks, never the model:
+An approval leads with what will happen, in plain words that Gizmo's code writes from the call and the risk checks, never the model:
 
 - **What**: for example "Delete every item matching "2024-*" and everything in them (3 found)", with the number of items when it is known.
 - **Where**: the folder, the site or the Microsoft 365 account.
@@ -37,14 +37,14 @@ A scheduled task cannot wait for your answer. It skips any step that requires ap
 
 A matching `deny` blocks the action wherever the rule appears. For routine actions, the first matching `ask` or `allow` rule applies. A general allow rule cannot bypass a mandatory review.
 
-If the rules file is damaged, Orion preserves it and restores the last good backup. Without a usable backup, Orion adds a block for **Any tool**. Recreate your rules in **Settings → Rules**, then remove the recovery block. If a rule is invalid, correct or remove it there. If Orion cannot access the file, restore access. Orion checks again on the next tool call.
+If the rules file is damaged, Gizmo preserves it and restores the last good backup. Without a usable backup, Gizmo adds a block for **Any tool**. Recreate your rules in **Settings → Rules**, then remove the recovery block. If a rule is invalid, correct or remove it there. If Gizmo cannot access the file, restore access. Gizmo checks again on the next tool call.
 
 Use a tool name or `*` in `tool`. For `run_shell`, `command` takes a regular expression. A command rule cannot allow a command chained to another or substituted into it. For browser actions, `operation` matches the requested operation.
 
 A `path` uses a glob, with `**` matching across folders. All path arguments must match for an allow rule to apply. A single match triggers a block or a request for approval, so a move into or out of a protected folder is covered.
 
-Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, Orion stops the action for another review. It saves a new rule only after the action succeeds.
+Review the scope of **Always allow** before confirming. A file rule can cover the entire working folder and its subfolders. A local shell rule applies to the exact command in the specified folder while the scripts it runs remain unchanged. If the rules change while the prompt is open, Gizmo stops the action for another review. It saves a new rule only after the action succeeds.
 
-You can reorder or remove rules in **Settings → Rules**. Orion’s file tools refuse to change the rules file. Other programs running under your account can still access it.
+You can reorder or remove rules in **Settings → Rules**. Gizmo’s file tools refuse to change the rules file. Other programs running under your account can still access it.
 
 Microsoft 365 has its own rules about what always asks; see [Microsoft 365](microsoft-365.md#what-needs-your-approval).

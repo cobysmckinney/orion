@@ -463,11 +463,11 @@ test("a bot run that times out is recorded by the scheduler, reaches the bot's c
   const owed = bots.unreportedRuns(bot.id).runs;
   assert.equal(owed.length, 1);
   assert.equal(owed[0].outcome, "Timed out");
-  assert.match(owed[0].report, /^Orion stopped this run after 37 minutes, the limit for an unattended run, before it reported\. Check what it changed/);
+  assert.match(owed[0].report, /^Gizmo stopped this run after 37 minutes, the limit for an unattended run, before it reported\. Check what it changed/);
   assert.equal(owed[0].started, bots.findBot(bot.id).last_run_at, "the record is the one of the run the scheduler started");
-  assert.match(bots.runReportPost(owed[0]).text, /^\*\*Unattended run: Timed out\*\* · .*\n\nOrion stopped this run/);
-  assert.deepEqual(notifications.map((sent) => sent.title), ["Orion · Supplier portal"]);
-  assert.match(notifications[0].message, /^Timed out\. Orion stopped this run after 37 minutes/);
+  assert.match(bots.runReportPost(owed[0]).text, /^\*\*Unattended run: Timed out\*\* · .*\n\nGizmo stopped this run/);
+  assert.deepEqual(notifications.map((sent) => sent.title), ["Gizmo · Supplier portal"]);
+  assert.match(notifications[0].message, /^Timed out\. Gizmo stopped this run after 37 minutes/);
   // The app is told the run has a record, so it does not report it a second way.
   const finished = events.find((event) => event.type === "finished");
   assert.equal(finished.result.outcome, "Timed out");
@@ -486,7 +486,7 @@ test("a run that crashes or cannot start is recorded too, for scheduled tasks as
   await tickOnce(async (job) => { if (job.id === bot.id) throw new Error("spawn node ENOENT"); return finishedRun(); }, { notify });
   assert.equal(bots.recentRuns(bot.id)[0].outcome, "Failed to start");
   assert.equal(bots.recentRuns(bot.id)[0].report, "The run could not be started: spawn node ENOENT");
-  assert.equal(notifications.at(-1).title, "Orion · Starter");
+  assert.equal(notifications.at(-1).title, "Gizmo · Starter");
   // A failing notification does not undo the record or stop the scheduler.
   const quiet = queuedBot("Quiet");
   await tickOnce(async () => ({ outcome: "Crashed" }), { notify: async () => { throw new Error("no notification service"); } });
@@ -542,9 +542,9 @@ test("a run cut off when its scheduler died is recorded and announced by the sch
   assert.equal(bots.findBot(bot.id).last_status, "Interrupted");
   const owed = bots.unreportedRuns(bot.id).runs;
   assert.deepEqual(owed.map((run) => [run.started, run.outcome]), [[started, "Interrupted"]]);
-  assert.match(owed[0].report, /^Orion's scheduler stopped while this task was running\. It was not retried/);
-  assert.deepEqual(notifications.map((sent) => sent.title), ["Orion · Night shift"]);
-  assert.match(notifications[0].message, /^Interrupted\. Orion's scheduler stopped/);
+  assert.match(owed[0].report, /^Gizmo's scheduler stopped while this task was running\. It was not retried/);
+  assert.deepEqual(notifications.map((sent) => sent.title), ["Gizmo · Night shift"]);
+  assert.match(notifications[0].message, /^Interrupted\. Gizmo's scheduler stopped/);
   assert.deepEqual(events.map((event) => [event.type, event.job.id, event.result.outcome]), [["finished", bot.id, "Interrupted"]]);
   // Reported once: the next check has nothing left to say.
   await tickOnce(finishedRun, { notify: async (args) => { notifications.push(args); } });

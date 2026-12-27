@@ -1,5 +1,5 @@
 // The fixture each eval run works in: a new temporary folder with its own
-// home (and Orion data folder in it) and a workspace copied from
+// home (and Gizmo data folder in it) and a workspace copied from
 // eval/fixtures/<task>/, its data folder starting with the task's personal
 // skills (eval/skills/<name>.md). Like test/helpers/fixture-home.js, but for a child
 // process: the run's process gets this home in its environment, so the
@@ -36,7 +36,7 @@ export function createFixture(taskId, fixturesDir, options = {}) {
 
 function populate(root, taskId, fixturesDir, { settings = {}, skills = [], skillsDir = SKILLS_DIR }) {
   const home = join(root, "home");
-  // The folder Orion would use in this home, as src/data-dir.js decides it.
+  // The folder Gizmo would use in this home, as src/data-dir.js decides it.
   const dataDir = resolveDataDir({ home, env: {} });
   const workspace = join(root, "workspace");
   mkdirSync(dataDir, { recursive: true });

@@ -210,7 +210,7 @@ test("--with-keys keeps the keys, and an export refuses a folder that is not emp
   assert.match(readFileSync(join(folder, DATA_FOLDER, "config"), "utf8"), /API_KEY=sk-secret-one/);
   assert.match(readFileSync(join(folder, DATA_FOLDER, "providers.json"), "utf8"), /sk-secret-three/);
   assert.throws(() => exportData(folder, { home, version: "5.4.0" }), /not empty/);
-  assert.throws(() => exportData(join(home, ".edith", "inside"), { home, version: "5.4.0" }), /outside your Orion data/);
+  assert.throws(() => exportData(join(home, ".edith", "inside"), { home, version: "5.4.0" }), /outside your Gizmo data/);
 });
 
 test("import on a clean machine brings memories, skills, bots and conversations, and says what to redo", () => {
@@ -537,7 +537,7 @@ test("an export says which categories it left out because they are links", () =>
   assert.equal(existsSync(join(base, "export-skipped-link", DATA_FOLDER, "skills")), false);
 });
 
-test("a manifest cannot name paths of its own, and import refuses while Orion runs", () => {
+test("a manifest cannot name paths of its own, and import refuses while Gizmo runs", () => {
   const folder = fresh("forged");
   write(join(folder, MANIFEST_NAME), JSON.stringify({ format: "edith-export", version: 1, categories: [{ id: "memory", path: "../../escape" }, { id: "../x" }] }));
   write(join(folder, DATA_FOLDER, "memory", "a.md"), "a\n");
@@ -546,12 +546,12 @@ test("a manifest cannot name paths of its own, and import refuses while Orion ru
   assert.deepEqual(previewImport(folder, { home }).categories.map((category) => category.path), ["memory"]);
   const lines = [];
   assert.equal(runTransfer("import", [folder], { home, running: [{ pid: 7, what: "the scheduler" }], write: (text) => lines.push(text) }), 1);
-  assert.match(lines.join("\n"), /Orion is running .*Nothing was imported/);
+  assert.match(lines.join("\n"), /Gizmo is running .*Nothing was imported/);
   assert.equal(existsSync(join(home, ".edith")), false);
   assert.equal(runTransfer("import", [folder], { home, running: [], write: (text) => lines.push(text) }), 0);
   assert.ok(existsSync(join(home, ".edith", "memory", "a.md")));
   assert.equal(runTransfer("import", [join(base, "nowhere")], { home, running: [], write: (text) => lines.push(text) }), 1);
-  assert.match(lines.at(-1), /not an Orion export/);
+  assert.match(lines.at(-1), /not a Gizmo export/);
   assert.equal(runTransfer("export", [], { home, write: (text) => lines.push(text) }), 2);
 });
 
@@ -559,16 +559,16 @@ test("the desktop views: an export into a new dated folder, and an import previe
   const parent = fresh("parent");
   const now = new Date("2026-11-27T10:00:00Z");
   const first = exportForDesktop(parent, false, { home: machineA(), now });
-  assert.equal(first.folder, join(parent, "Orion export 2026-11-27"));
+  assert.equal(first.folder, join(parent, "Gizmo export 2026-11-27"));
   assert.equal(first.keysIncluded, false);
   assert.ok(first.categories.some((category) => category.label === "Memories" && category.files === 1));
-  assert.equal(exportForDesktop(parent, false, { home: machineA(), now }).folder, join(parent, "Orion export 2026-11-27 (2)"));
+  assert.equal(exportForDesktop(parent, false, { home: machineA(), now }).folder, join(parent, "Gizmo export 2026-11-27 (2)"));
   assert.throws(() => exportForDesktop(parent, "yes"), /Invalid export/);
   const home = fresh("e");
   write(join(home, ".edith", "memory", "local.md"), "mine\n");
   const preview = importPreviewForDesktop(first.folder, { home });
   assert.equal(preview.categories.find((category) => category.label === "Memories").conflict, true);
-  assert.match(preview.command, /^node '.*main\.js' import '.*Orion export 2026-11-27' --replace$/);
+  assert.match(preview.command, /^node '.*main\.js' import '.*Gizmo export 2026-11-27' --replace$/);
   assert.ok(preview.notMoved.length > 3);
 });
 
@@ -587,7 +587,7 @@ test("the import command on Windows runs the desktop runtime, not node", async (
     assert.match(importPreviewForDesktop(folder, { home: fresh("i"), platform, program }).command, /^node '.*main\.js' import '/, platform);
   }
   assert.equal(importPreviewForDesktop(folder, { home: fresh("j"), platform: "linux" }).terminal, "a terminal");
-  assert.match(TRANSFER_USAGE, /^Usage: orion export <folder>/);
+  assert.match(TRANSFER_USAGE, /^Usage: gizmo export <folder>/);
 });
 
 // #405: the command is pasted into the user's shell, so a folder name must stay text.
@@ -616,8 +616,8 @@ test("an export may go to a folder whose name merely starts with .edith", () => 
     const { folder } = exportData(join(home, name), { home, version: "5.4.0" });
     assert.ok(existsSync(join(folder, MANIFEST_NAME)), name);
   }
-  assert.throws(() => exportData(join(home, ".edith"), { home, version: "5.4.0" }), /outside your Orion data/);
-  if (process.platform === "win32") assert.throws(() => exportData(join(home, ".EDITH", "out"), { home, version: "5.4.0" }), /outside your Orion data/);
+  assert.throws(() => exportData(join(home, ".edith"), { home, version: "5.4.0" }), /outside your Gizmo data/);
+  if (process.platform === "win32") assert.throws(() => exportData(join(home, ".EDITH", "out"), { home, version: "5.4.0" }), /outside your Gizmo data/);
 });
 
 // #572: a copy that fails partway is undone, or the error says where the backup is.
@@ -865,7 +865,7 @@ test("desktop import refuses other processes, new conflicts and changed bytes wi
   const { folder } = exportData(fresh("review-before-overwrite"), { home: source });
   const { review } = reviewDesktopImport(folder, { home });
   assert.throws(() => finishDesktopImport({ folder }, { home }), /Review/);
-  assert.throws(() => finishDesktopImport({ folder, review }, { home, running: () => [{ pid: 1 }] }), /Another Orion/);
+  assert.throws(() => finishDesktopImport({ folder, review }, { home, running: () => [{ pid: 1 }] }), /Another Gizmo/);
   assert.equal(checkDesktopImport({ folder, review }, { home }), true);
   const original = join(dataDir({ home }), "memory", "local.md");
   write(original, "my original");
@@ -888,5 +888,5 @@ test("desktop import refuses other processes, new conflicts and changed bytes wi
 test("an import refuses an export that overlaps the profile it would replace", () => {
   const source = machineA(), home = machineA();
   const { folder } = exportData(join(dataDir({ home }), "memory", "export"), { home: source });
-  assert.throws(() => previewImport(folder, { home }), /outside your Orion data folder/);
+  assert.throws(() => previewImport(folder, { home }), /outside your Gizmo data folder/);
 });

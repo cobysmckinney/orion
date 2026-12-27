@@ -1,5 +1,5 @@
-// Vendor runtimes own credentials. Orion only passes conversation input and
-// accepts a complete reply; host operations still use Orion's bridge parser.
+// Vendor runtimes own credentials. Gizmo only passes conversation input and
+// accepts a complete reply; host operations still use Gizmo's bridge parser.
 export const RUNTIME_KINDS = ['api', 'codex', 'claude'];
 export function runtimeKind(value = 'api') {
   if (!RUNTIME_KINDS.includes(value)) throw new Error('Choose API, Codex, or Claude Code.');
@@ -95,9 +95,9 @@ export function runtimeInput(messages) {
     ...(index === tailAt - 1 ? { cache: true } : {}),
   }));
   return {
-    instructions: instructions.join('\n\n') + '\n\nThe conversation below is Orion conversation history, one section per message, ' +
-      `each headed by a ### user or ### assistant line${tailAt >= 0 ? "; Orion's turn context for the next step comes last" : ''}. Continue it as the ` +
-      'assistant: write only your next message, without a heading. Use only the Orion host request protocol for operations. ' +
+    instructions: instructions.join('\n\n') + '\n\nThe conversation below is Gizmo conversation history, one section per message, ' +
+      `each headed by a ### user or ### assistant line${tailAt >= 0 ? "; Gizmo's turn context for the next step comes last" : ''}. Continue it as the ` +
+      'assistant: write only your next message, without a heading. Use only the Gizmo host request protocol for operations. ' +
       'Do not use runtime tools. Images are attached in the numbered order referenced in the history.',
     blocks, text: blocks.map(block => block.text).join(''), images,
   };

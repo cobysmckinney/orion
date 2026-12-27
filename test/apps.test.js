@@ -132,6 +132,17 @@ test("provider failure, echoed auth, malformed or oversized responses never esca
   }
 });
 
+test("app responses cannot echo a quoted credential, a secret property name or just the Basic payload", async () => {
+  const token = 'quoted-"fixture\\credential';
+  const basic = Buffer.from(token + ":api_token").toString("base64");
+  for (const data of [{ name: token }, { [token]: true }, { name: "value " + basic }]) {
+    const request = appRequest({ ...app, auth: "basic-token" }, { accessToken: token }, {
+      fetchImpl: async () => Response.json(data),
+    });
+    await assert.rejects(request({ url: "https://api.example.invalid/me" }), /unusable response/);
+  }
+});
+
 test("an account change in another process invalidates a pending result and an old refresh", async () => {
   let answer;
   const reply = new Promise(resolve => { answer = resolve; });

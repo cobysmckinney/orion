@@ -98,7 +98,7 @@ export function checkLocalFiles(files, label) {
     let stats;
     try { stats = lstatSync(path); } catch { throw new Error(`${label}: file ${index + 1} does not exist or cannot be read.`); }
     if (!stats.isFile()) throw new Error(`${label}: file ${index + 1} must be a regular file, not a folder or link.`);
-    if (isOrionPrivateFile(path)) throw new Error(`${label}: file ${index + 1} is one of Orion's own configuration or session files, which are never uploaded.`);
+    if (isOrionPrivateFile(path)) throw new Error(`${label}: file ${index + 1} is one of Gizmo's own configuration or session files, which are never uploaded.`);
   });
 }
 

@@ -1,5 +1,5 @@
 // npm run design:review. Capture only the isolated demo, never an installed
-// copy or the screen. The self-contained review opens locally without Orion.
+// copy or the screen. The self-contained review opens locally without Gizmo.
 import { nativeTheme } from 'electron';
 import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -104,7 +104,7 @@ runDemo(async window => {
   }
   const research = await run(populate);
   await wait(`[data-bot-id="${research}"] .chat-title`, 'Research');
-  await capture('home', 'Orion', 'Start a request or catch up on scheduled work from the main chat.', '#welcome');
+  await capture('home', 'Gizmo', 'Start a request or catch up on scheduled work from the main chat.', '#welcome');
   await click(`[data-bot-id="${research}"] .chat-open`);
   await wait(`[data-bot-id="${research}"].selected`);
   await capture('research', 'Research', 'Each specialist keeps its own work, reports and drafts.', '#input:not(:disabled)');
@@ -127,7 +127,7 @@ runDemo(async window => {
   await click('.settings-results button');
   await capture('defaults', 'Behavior', 'Pause all scheduled tasks or change how many requests can run at once.', '#settings-scheduling');
   await click('#settings-tab-permissions');
-  await capture('rules', 'Rules', 'Review which actions Orion should allow, ask about or block.', '#settings-permissions');
+  await capture('rules', 'Rules', 'Review which actions Gizmo should allow, ask about or block.', '#settings-permissions');
   await click('#place-back');
   await click('#new-bot');
   await click('.bot-starters button', 'Briefing');
@@ -187,7 +187,7 @@ runDemo(async window => {
   }
   if (checkOnly) return;
   const html = template.replace('/* EXPRESSIONS */', () => style).replace('<!-- SCENES -->', () => scenes.join('\n'));
-  const file = join(mkdtempSync(join(tmpdir(), 'orion-review-')), 'Orion.html');
+  const file = join(mkdtempSync(join(tmpdir(), 'gizmo-review-')), 'Gizmo.html');
   writeFileSync(file, html, { flag: 'wx' });
-  console.log('Orion review saved to', file);
+  console.log('Gizmo review saved to', file);
 });

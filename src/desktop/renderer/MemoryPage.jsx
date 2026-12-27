@@ -65,7 +65,7 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
     aria-busy={saving} aria-label={editing ? `Edit ${fields.name}` : 'Add a memory'}>
     <h2>{editing ? `Edit ${fields.name}` : 'Add a memory'}</h2>
     <fieldset className="editor-grid" disabled={saving}>
-      <Field label="Summary" hint="One line to help Orion find the right memory.">
+      <Field label="Summary" hint="One line to help Gizmo find the right memory.">
         <input {...input('description')} maxLength={MAX_MEMORY_DESCRIPTION} required autoFocus />
       </Field>
       <Field label="Kind">
@@ -80,13 +80,13 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
         <input {...input('name')} maxLength={64} placeholder="prefers-short-replies" />
       </Field>}
       <div className="wide"><Field label="Details"
-        hint={`What Orion should know, with enough context to be useful months from now. No passwords or keys. (${fields.content.length.toLocaleString()} / ${MAX_MEMORY_CONTENT.toLocaleString()} characters)`}>
+        hint={`What Gizmo should know, with enough context to be useful months from now. No passwords or keys. (${fields.content.length.toLocaleString()} / ${MAX_MEMORY_CONTENT.toLocaleString()} characters)`}>
         <textarea rows={5} {...input('content')} maxLength={MAX_MEMORY_CONTENT} required />
       </Field></div>
     </fieldset>
-    {editing && memory.provenance === 'inferred' && <p className="memory-editor-meta">Orion inferred this memory. Saving your edit marks it as something you told Orion.</p>}
+    {editing && memory.provenance === 'inferred' && <p className="memory-editor-meta">Gizmo inferred this memory. Saving your edit marks it as something you told Gizmo.</p>}
     {editing && memory.status === 'replaced' && <p className="memory-editor-meta memory-editor-warning">
-      Replaced by {memoryLabel(replacedBy) || memory.replacedBy}. Editing updates this archived copy, while Orion keeps using the newer memory until that one is forgotten.
+      Replaced by {memoryLabel(replacedBy) || memory.replacedBy}. Editing updates this archived copy, while Gizmo keeps using the newer memory until that one is forgotten.
     </p>}
     {editing && scope.length > 0 && <p className="memory-editor-meta">Applies to {scope.join(', ')}. Scope stays unchanged when editing.</p>}
     {changed && <div className="memory-editor-error wrap-row" role="alert">
@@ -145,7 +145,7 @@ export function MemoryRow({ memory, memories, focused, isEditing = false, busy =
   </ExpandableRow>;
 }
 
-// A memory Orion proposes while learning is set to "suggest": nothing is saved until approved.
+// A memory Gizmo proposes while learning is set to "suggest": nothing is saved until approved.
 export function SuggestedMemory({ item, pending = false, onDecide }) {
   return <ExpandableRow meta={whenLabel(item.createdAt)}
     title={<><span>{item.title || item.name}</span><span className="tag tag-brass">Suggested</span></>}
@@ -327,7 +327,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
       text: isNew
         ? `Saved "${fields.description}".`
         : wasInferred
-          ? `Saved "${fields.description}". Orion now treats this as something you told it.`
+          ? `Saved "${fields.description}". Gizmo now treats this as something you told it.`
           : `Updated "${fields.description}".`,
       targetName: fields.name,
       targetLabel: 'Show it',
@@ -342,7 +342,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
       onChanged();
       setNotice({
         kind: 'confirmed',
-        text: `Confirmed "${payload.description}". Orion now treats this as something you told it.`,
+        text: `Confirmed "${payload.description}". Gizmo now treats this as something you told it.`,
         targetName: memory.name,
         targetLabel: 'Show it',
       });
@@ -417,7 +417,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     onConfirm={confirmInferred} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
 
   return <LibraryPanel label="Memory" embedded={embedded}>
-    <PageHeader description="Review what Orion remembers. Project and app memories apply only in that context.">
+    <PageHeader description="Review what Gizmo remembers. Project and app memories apply only in that context.">
       <Button variant="primary" icon="plus" iconSize={16} disabled={Boolean(editing && !editing.name)} onClick={() => edit({})}> Add memory</Button>
     </PageHeader>
     {editing && !editing.name && <MemoryEditor key="new" memory={null} memories={data ?? []} onSave={save} onCancel={() => setEditing(null)} onDraft={rememberDraft}
@@ -463,7 +463,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
               <span>Try another search, kind or filter.</span>
               {hasFilters && <div className="memory-empty-action"><Button small onClick={clearFilters}>Clear filters</Button></div>}
             </>
-            : 'Ask your bot to remember something, or add a memory here. Orion also saves lasting preferences it learns along the way.'}
+            : 'Ask your bot to remember something, or add a memory here. Gizmo also saves lasting preferences it learns along the way.'}
         </Empty>)}
     {replaced.length > 0 && <details className="archived-skills subtext" open={replacedOpen} onToggle={event => setReplacedOpen(event.currentTarget.open)}>
       <summary>Replaced by a newer memory ({replaced.length})</summary>

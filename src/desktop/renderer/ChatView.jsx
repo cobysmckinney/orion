@@ -48,7 +48,7 @@ function StuckStop({ phase, busy, onForceQuit }) {
   if (!stuck) return null;
   return <div className="force-quit wrap-row subtext" role="alert">
     <span>Stopping is taking longer than expected.</span>
-    <Button variant="danger" small onClick={onForceQuit}>Force quit Orion</Button>
+    <Button variant="danger" small onClick={onForceQuit}>Force quit Gizmo</Button>
   </div>;
 }
 
@@ -136,7 +136,7 @@ const Conversation = memo(function Conversation({ groups, latest, turns, current
   </div>;
 });
 
-// A follow-up sent while the task runs, until Orion reads it: it then joins
+// A follow-up sent while the task runs, until Gizmo reads it: it then joins
 // the conversation as the user's message. If the task stops first, its text
 // goes back to the message box. A note the user handed back with a browser
 // tab while the chat was idle (next, #848) waits for their next message
@@ -321,7 +321,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   // A follow-up handed back while this chat was not on screen is still owed
   // to its message box (a request to compose something else comes first).
   const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
-  // A chat another Orion process is finishing: Stop works, input waits.
+  // A chat another Gizmo process is finishing: Stop works, input waits.
   const backgroundWork = summary?.background === true;
   const busy = chat.busy || backgroundWork;
   const waiting = Boolean(chat.prompt) || backgroundWork;

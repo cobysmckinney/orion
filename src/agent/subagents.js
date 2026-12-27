@@ -6,7 +6,7 @@
 //
 // What a child shares with the conversation, on purpose:
 //   - the task evidence: its changes are effects on the user's world, so an
-//     unknown effect blocks a matching retry anywhere, and Orion's outcome
+//     unknown effect blocks a matching retry anywhere, and Gizmo's outcome
 //     reflects them;
 //   - the approval prompt (labelled with the subagent's name), the request
 //     deadline and cancellation, and /update (a correction stops every child).
@@ -14,7 +14,7 @@
 //     saved, so a crash leaves both the delegation and the child's in-flight
 //     actions recorded as outcome unknown.
 // What it does not: the conversation history, the plan, loaded workflows,
-// memory writes, Orion's own configuration, the persistent shell session
+// memory writes, Gizmo's own configuration, the persistent shell session
 // (its run_shell calls are one-off processes), or further delegation.
 //
 // Only the child's report (src/subagents/report.js) enters the conversation.
@@ -37,7 +37,7 @@ import { unresolvedStepNotes } from "./unresolved-steps.js";
 // Subagents cannot start subagents of their own.
 export const MAX_SUBAGENT_DEPTH = 1;
 
-// Subagents work on the task, never on Orion itself: no changes to Orion's
+// Subagents work on the task, never on Gizmo itself: no changes to Gizmo's
 // configuration, memory, skills, schedules, saved hosts, or this
 // conversation's plan and workflows; nothing elevated; no further delegation;
 // no batch ledger (it belongs to the conversation's task). A built-in or
@@ -93,9 +93,9 @@ export function resolveSubagentModel(model, read = readProviders) {
 // brief (src/subagents/brief.js).
 function briefing(profile, brief, { mode }) {
   return [
-    `ORION SUBAGENT: ${profile.name}`,
-    `You are the ${profile.name} subagent. Orion, the user's personal assistant, delegated one task to you. You work on your own:`,
-    "you cannot ask questions or talk to the user, and nobody reads your replies except Orion's host, which takes only your final report.",
+    `GIZMO SUBAGENT: ${profile.name}`,
+    `You are the ${profile.name} subagent. Gizmo, the user's personal assistant, delegated one task to you. You work on your own:`,
+    "you cannot ask questions or talk to the user, and nobody reads your replies except Gizmo's host, which takes only your final report.",
     "",
     "YOUR ROLE",
     profile.instructions,
@@ -109,7 +109,7 @@ function briefing(profile, brief, { mode }) {
     ...(process.platform === "win32" ? ["- run_shell runs each command in a fresh PowerShell process: nothing carries over between calls."] : []),
     `- Finish by calling ${SUBMIT_REPORT_NAME} once, alone in its reply: status, a short summary, findings (key, value, and refs: the exact`,
     "  file paths or URLs you read that show it) and gaps (anything unfinished, uncertain, or needing the user).",
-    ...(mode === "bridge" ? [`  In this protocol that is one line: orion: ${SUBMIT_REPORT_NAME}({JSON}).`] : []),
+    ...(mode === "bridge" ? [`  In this protocol that is one line: gizmo: ${SUBMIT_REPORT_NAME}({JSON}).`] : []),
     "",
     ...briefSections(brief),
   ].join("\n");
@@ -117,7 +117,7 @@ function briefing(profile, brief, { mode }) {
 
 function stopOnUpdate(turn) {
   if (turn.current.pendingUpdate) {
-    throw Object.assign(new Error("A task update arrived for Orion, so this subagent stopped before its next step."), { subagentStop: true });
+    throw Object.assign(new Error("A task update arrived for Gizmo, so this subagent stopped before its next step."), { subagentStop: true });
   }
 }
 
@@ -261,7 +261,7 @@ export function installSubagents(ctx) {
         if (ctx.clarifyLocalAccess(turn, reply, round)) return { continue: true };
         if (!turn.askedForReport && round < turn.maxRounds()) {
           turn.askedForReport = true;
-          turn.history.push({ role: "user", content: `${CLIENT_NOTE_PREFIX}\nFinish by calling ${SUBMIT_REPORT_NAME} with your status, summary, findings (with the exact sources you read) and gaps. Nothing else is passed to Orion.` });
+          turn.history.push({ role: "user", content: `${CLIENT_NOTE_PREFIX}\nFinish by calling ${SUBMIT_REPORT_NAME} with your status, summary, findings (with the exact sources you read) and gaps. Nothing else is passed to Gizmo.` });
           return { continue: true };
         }
         return { done: true, value: { prose: reply.text } };
@@ -347,7 +347,7 @@ export function installSubagents(ctx) {
       // saved again: there the delegate_task call is already marked in
       // flight (outcome unknown), and the task's record now holds the
       // child's own in-flight actions. A failed save refuses the child's
-      // changes, exactly as it would Orion's. Only a batch that began an
+      // changes, exactly as it would Gizmo's. Only a batch that began an
       // action changes what the record holds: it is saved before the batch
       // and once after (its outcome); read-only rounds save nothing (#531).
       checkpointTools: () => childCheckpoint(child),

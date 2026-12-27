@@ -1,4 +1,4 @@
-// The loaded-page budget of Orion's browser. The manager owns the tab list,
+// The loaded-page budget of Gizmo's browser. The manager owns the tab list,
 // its chat scopes, and the connections. Here an idle tab can release a page
 // without closing the tab, and later open it again behind its normal queue.
 import { isWebUrl } from "../browser/operations.js";

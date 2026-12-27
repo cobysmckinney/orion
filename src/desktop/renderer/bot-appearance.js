@@ -1,4 +1,4 @@
-import { ORION_BOT } from '../../bot-mentions.js';
+import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { isBotId, MAX_BOTS } from '../../bot-tasks.js';
 import { isRecord } from '../../is-record.js';
 import { SHAPES, shapeSettings } from './bot-shape.js';
@@ -43,7 +43,7 @@ export function facePaint(color) {
 }
 
 export const EXPRESSIONS = [['idle', 'Ready'], ['thinking', 'Thinking'], ['working', 'Working'], ['waiting', 'Needs you'], ['done', 'Done']];
-export const MAIN_BOT = ORION_BOT.id;
+export const MAIN_BOT = MAIN_BOT_IDENTITY.id;
 
 function selectedLook(saved) {
   const { shape, color } = saved ?? {};

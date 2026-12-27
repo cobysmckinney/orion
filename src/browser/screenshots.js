@@ -1,4 +1,4 @@
-// Screenshots of pages in Orion's browser, kept by the shared image store
+// Screenshots of pages in Gizmo's browser, kept by the shared image store
 // (src/image-store.js): a private folder of this process's own, removed when
 // the browser closes or the process ends. What a process that was killed
 // left behind is removed by the next one, as are the pictures earlier

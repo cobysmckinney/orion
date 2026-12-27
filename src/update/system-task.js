@@ -1,4 +1,4 @@
-// The Orion Update scheduled task (#729, #739): where Orion is installed
+// The Gizmo Update scheduled task (#729, #739): where Gizmo is installed
 // under Program Files, Windows runs the install folder's `src/main.js update`
 // as SYSTEM, every day and when someone signs in, and any signed-in user may
 // start it (Settings, Updates does). A standard user's copy then updates
@@ -128,7 +128,7 @@ export function updateTaskAction({ runtime, launcher, runtimeDirectory }) {
 const xmlText = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 export const updateTaskDescription = () =>
-  `Keeps Orion under Program Files up to date: installs releases signed by the Orion release key (format ${UPDATE_TASK_FORMAT}).`;
+  `Keeps Gizmo under Program Files up to date: installs releases signed by the Gizmo release key (format ${UPDATE_TASK_FORMAT}).`;
 
 // The task's definition, for schtasks /create /xml. paths: machineTaskPaths.
 // Daily at 03:00 within four hours, and 15 minutes after anyone signs in;
@@ -140,7 +140,7 @@ export function updateTaskXml(paths) {
     '<?xml version="1.0" encoding="UTF-16"?>',
     '<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
     "  <RegistrationInfo>",
-    "    <Author>Orion</Author>",
+    "    <Author>Gizmo</Author>",
     `    <Description>${xmlText(updateTaskDescription())}</Description>`,
     `    <URI>${xmlText(UPDATE_TASK_NAME)}</URI>`,
     `    <SecurityDescriptor>${UPDATE_TASK_SECURITY}</SecurityDescriptor>`,

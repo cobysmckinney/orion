@@ -91,7 +91,7 @@ export function scheduleFileNoticeText(notice) {
   const at = Date.parse(notice.at ?? '');
   const when = Number.isNaN(at) ? '' : ` on ${formatDate(new Date(at), { dateStyle: 'medium', timeStyle: 'short' })}`;
   const folder = text(notice.folder);
-  return `The scheduled tasks file could not be read${when}, so Orion carried on from its last good copy. ` +
+  return `The scheduled tasks file could not be read${when}, so Gizmo carried on from its last good copy. ` +
     `The damaged file is kept as ${kept}${folder ? ` in ${folder}` : ''}.`;
 }
 
@@ -103,7 +103,7 @@ export function dismissScheduleFileNotice(notice, storage = globalThis.localStor
   if (notice?.kept) writeStoredText(FILE_NOTICE_KEY, notice.kept, storage);
 }
 
-// Where Orion waits when its window closes ("the notification area", "the
+// Where Gizmo waits when its window closes ("the notification area", "the
 // menu bar"), from the sign-in status (main's `background.tray`), or ''
 // where it has no tray (src/desktop/tray-host.js).
 function trayPlace(background) {
@@ -112,18 +112,18 @@ function trayPlace(background) {
 
 function whileClosed(background) {
   const place = trayPlace(background);
-  const closing = place ? `With active schedules, Orion stays in ${place} when you close the window. ` : '';
+  const closing = place ? `With active schedules, Gizmo stays in ${place} when you close the window. ` : '';
   if (background?.enabled && background.switchedOffElsewhere) {
-    return closing + "Orion is switched off in the system's startup apps. Open Orion after signing in to resume scheduled tasks.";
+    return closing + "Gizmo is switched off in the system's startup apps. Open Gizmo after signing in to resume scheduled tasks.";
   }
   if (background?.enabled) return place ? closing + 'It also starts there when you sign in.'
-    : 'The background scheduler starts when you sign in and runs tasks after you close Orion.';
-  const waiting = place ? 'After you sign in, tasks wait for Orion to open.' : 'Tasks wait until you open Orion.';
-  return `${closing}${waiting} A missed task runs once when Orion opens.`;
+    : 'The background scheduler starts when you sign in and runs tasks after you close Gizmo.';
+  const waiting = place ? 'After you sign in, tasks wait for Gizmo to open.' : 'Tasks wait until you open Gizmo.';
+  return `${closing}${waiting} A missed task runs once when Gizmo opens.`;
 }
 
 // One line about whether scheduled tasks will run, with a tone for styling.
-// background: whether they run while Orion is closed (see whileClosed).
+// background: whether they run while Gizmo is closed (see whileClosed).
 export function schedulerNotice(scheduler, background = null) {
   const state = scheduler && typeof scheduler === 'object' ? scheduler : {};
   if (state.runsDisabled) return { tone: 'note', text: 'Scheduling is paused by your administrator. Your saved schedule and reports are still available.' };
@@ -134,10 +134,10 @@ export function schedulerNotice(scheduler, background = null) {
   if (!state.enabled) {
     return { tone: 'note', text: 'Scheduled tasks are paused. You can still message your bots.' };
   }
-  const host = !state.running ? 'Scheduled tasks run while Orion is open.'
+  const host = !state.running ? 'Scheduled tasks run while Gizmo is open.'
     : state.here ? 'This window runs scheduled tasks.'
     : state.role === 'background' ? 'The background scheduler runs scheduled tasks.'
-    : 'Another Orion window or terminal runs scheduled tasks.';
+    : 'Another Gizmo window or terminal runs scheduled tasks.';
   const warning = background?.enabled && background.switchedOffElsewhere;
   return { tone: warning ? 'warning' : 'note', text: host, details: whileClosed(background) };
 }
@@ -209,7 +209,7 @@ export function newResultsText(job) {
 }
 
 // Whether a task's editor offers "Learns from each run" (the task's "Make
-// this a bot"): a task Orion carries out with a model (not a health
+// this a bot"): a task Gizmo carries out with a model (not a health
 // check), not running now.
 export function canBecomeBot(job) {
   return Boolean(job) && !job.kind && !job.botId && job.lastStatus !== 'running';

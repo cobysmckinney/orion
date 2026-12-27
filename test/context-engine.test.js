@@ -409,7 +409,7 @@ test("an oversized active turn shortens older results, keeps pairing and the lat
   assert(fitted.shortened >= 1);
   const tools = fitted.history.filter((message) => message.role === "tool");
   assert.deepEqual(tools.map((message) => message.tool_call_id), ["a", "b"]);
-  assert.equal(JSON.parse(tools[0].content).orion_truncated, true);
+  assert.equal(JSON.parse(tools[0].content).gizmo_truncated, true);
   assert.match(JSON.parse(tools[0].content).note, /truncated/);
   assert.equal(tools[1].content, history[6].content, "the most recent result stays intact");
   assert(measureRequest(fitted.history).chars <= 60_000);

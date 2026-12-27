@@ -6,7 +6,7 @@ import { reviewed, markExpired, reviewOwner, reviewId, earlierKey } from '../run
 import { knownOutcome } from '../outcomes.js';
 import { executionFacts } from '../run-outcome.js';
 import { reportPage } from '../run-report-text.js';
-import { ORION_BOT } from '../bot-mentions.js';
+import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { loadSession } from '../sessions.js';
 import { matchingRunSession } from './run-summaries.js';
 import { loadRunSummaries } from './run-summary-reader.js';
@@ -24,7 +24,7 @@ function lookup(id, allowGroup = false) {
 
 function reviewItem(job, current, { stem, ...preview }) {
   const owner = reviewOwner(job);
-  const item = { id: reviewId(job, stem), owner, bot: current.get(owner)?.name ?? ORION_BOT.name, task: job.name, ...preview };
+  const item = { id: reviewId(job, stem), owner, bot: current.get(owner)?.name ?? MAIN_BOT_IDENTITY.name, task: job.name, ...preview };
   if (job.kind === 'outlook') {
     // Keep the subject out of the follow-up draft (which uses task).
     item.watch = { id: job.id, subject: String(job.outlook?.title ?? '').slice(0, 160) };

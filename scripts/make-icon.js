@@ -43,7 +43,7 @@ async function drawAssets(source, sizes) {
   g.fillStyle = '#f7f8ff';
   g.font = '600 156px "Segoe UI Variable Display", "Segoe UI", sans-serif';
   g.letterSpacing = '-6px';
-  g.fillText('Orion', 504, 333);
+  g.fillText('Gizmo', 504, 333);
   g.fillStyle = '#b3b9cf';
   g.font = '400 40px "Segoe UI", sans-serif';
   g.letterSpacing = '-1px';
@@ -87,7 +87,7 @@ async function main() {
   writeFileSync(join(iconDir, 'orion.ico'), packIco(ICO_SIZES.map((size, i) => ({ size, data: pngs[i] }))));
   outputs.forEach(([path], i) => writeFileSync(path, pngs[ICO_SIZES.length + i]));
   writeFileSync(join(root, 'site', 'public', 'og.png'), pngs.at(-1));
-  console.log('Wrote the Orion desktop icons, app mark, favicon and link preview.');
+  console.log('Wrote the Gizmo desktop icons, app mark, favicon and link preview.');
 }
 
 main().then(() => app.exit(0), (error) => { console.error(error); app.exit(1); });

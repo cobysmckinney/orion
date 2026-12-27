@@ -1,4 +1,4 @@
-// Client certificates in Orion's browser. A site that signs people in with a
+// Client certificates in Gizmo's browser. A site that signs people in with a
 // certificate (a smart card or a certificate
 // installed on this computer) asks for one while the secure connection is
 // made. The operating system's certificate store offers what it holds, a

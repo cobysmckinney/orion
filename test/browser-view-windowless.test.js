@@ -1,4 +1,4 @@
-// Orion's browser after the window closes while chats keep working
+// Gizmo's browser after the window closes while chats keep working
 // (src/desktop/browser-view.js, continueWithoutWindow): nobody can take over
 // a tab any more, so nothing waits for them (#397). The browser manager runs
 // here on a stand-in for Electron, just enough for its tabs to exist; pages
@@ -13,7 +13,7 @@ const { home: fixture } = fixtureHome("browser-windowless");
 
 const { createBrowserManager, contentsOf, app, settle, skip } = await standInBrowser();
 
-// A tab the user opened and Orion worked in (so it stays when the window closes).
+// A tab the user opened and Gizmo worked in (so it stays when the window closes).
 async function workedInTab(browser, url) {
   const id = browser.user.open(url);
   await settle(2);
@@ -34,23 +34,23 @@ test("a hand-off waiting when the window closes ends at once, and nothing waits 
     assert.notEqual(ended, "still waiting", "the hand-off is answered when the window closes, not after its time limit");
     assert.equal(ended.handed_back, false);
     assert.equal(ended.window_closed, true);
-    assert.equal(ended.tab, tab, "the tab Orion worked in stays for the chat");
-    assert.match(ended.note, /portal\.example needed the user to take over this tab, and Orion's window is closed/);
+    assert.equal(ended.tab, tab, "the tab Gizmo worked in stays for the chat");
+    assert.match(ended.note, /portal\.example needed the user to take over this tab, and Gizmo's window is closed/);
     assert.equal(browser.view().tabs.find((each) => each.id === tab).handoff, null);
 
     // A later hand-off is not started: nobody is there to take it.
     const later = await browser.run("show", { tab, wait: true }, {});
     assert.equal(later.not_executed, true);
-    assert.match(later.error, /Orion's window is closed, so nobody can do it now/);
+    assert.match(later.error, /Gizmo's window is closed, so nobody can do it now/);
     assert.equal(browser.view().tabs.find((each) => each.id === tab).handoff, null, "the tab is not handed over");
 
-    // A site that asks for a certificate: Orion is told nobody can choose one now.
+    // A site that asks for a certificate: Gizmo is told nobody can choose one now.
     const contents = contentsOf("https://portal.example/login");
     const answers = [];
     app.emit("select-client-certificate", { preventDefault() {} }, contents, "https://portal.example/login", [], (...chosen) => answers.push(chosen));
     const acted = await browser.run("press", { tab, key: "Tab" }, {});
     assert.equal(acted.certificate_request.site, "portal.example");
-    assert.match(acted.note, /client certificate.*Orion's window is closed, so nobody can do it now/);
+    assert.match(acted.note, /client certificate.*Gizmo's window is closed, so nobody can do it now/);
   } finally { browser.dispose(); }
 });
 

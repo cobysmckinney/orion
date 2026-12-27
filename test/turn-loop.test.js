@@ -51,7 +51,7 @@ test("stored reasoning is stripped from finished turns", async () => {
   assert(!agent.conversation.some((message) => "reasoning_details" in message));
 });
 
-// #791: a provider that refuses Orion's system message gets the
+// #791: a provider that refuses Gizmo's system message gets the
 // instructions as user text: the request is built again and sent once more,
 // and later requests in this process start that way.
 test("a refused system message is sent again as user text, once, and remembered for the endpoint", async () => {
@@ -67,7 +67,7 @@ test("a refused system message is sent again as user text, once, and remembered 
   });
   await agent.submit("hello");
   assert.deepEqual(sent, [["system", "user"], ["user"]]);
-  assert.ok(ui.events.some(([name, text, tone]) => name === "activity" && /refused Orion's system message/.test(text) && tone === "warning"));
+  assert.ok(ui.events.some(([name, text, tone]) => name === "activity" && /refused Gizmo's system message/.test(text) && tone === "warning"));
   assert.equal(agent.conversation.at(-1).content, "Hello.");
   await agent.submit("again");
   assert.deepEqual(sent.at(-1), ["user", "assistant", "user"]);

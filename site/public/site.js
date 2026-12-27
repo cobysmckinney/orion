@@ -1,11 +1,11 @@
 // Keep both copies of the install command and the selected platform in sync.
 const COMMANDS = {
   windows: { prompt: 'PS>', command: 'irm https://agent.ascii.computer/install.ps1 | iex',
-    note: 'Run in PowerShell. Windows asks for administrator access once to install Orion in Program Files.' },
+    note: 'Run in PowerShell. Windows asks for administrator access once to install Gizmo in Program Files.' },
   macos: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the orion command.' },
+    note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
   linux: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the orion command.' },
+    note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
 };
 
 function detectOs() {

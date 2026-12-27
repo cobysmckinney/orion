@@ -62,14 +62,14 @@ export function commandsMarkdown(commands = COMMANDS) {
   ].join("\n\n") + "\n";
 }
 
-// The command line's modes: what `orion --help` prints, and the data
+// The command line's modes: what `gizmo --help` prints, and the data
 // folder's support command.
 export function commandLineMarkdown(usage = USAGE) {
   return [
     "# Command line",
-    "The `orion` command (and `edith`, its name before) runs Orion from a terminal; in a checkout, `node src/main.js` does the same. `orion --help` prints:",
+    "Run `gizmo` in a terminal or `node src/main.js` from a checkout. The older `orion`, `wingman` and `edith` commands still work. `gizmo --help` prints:",
     ["```", usage, "```"].join("\n"),
-    "## `orion data-folder [--revert | --move]`",
+    "## `gizmo data-folder [--revert | --move]`",
     dataFolderHelp(),
   ].join("\n\n");
 }

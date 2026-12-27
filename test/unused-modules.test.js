@@ -30,7 +30,7 @@ test("Claude Code's bundled binaries are removed; the SDK and everything else st
   assert.deepEqual(removeUnusedModules(join(folder, "missing")), []);
 });
 
-// pdfjs-dist asks for @napi-rs/canvas only to draw pages; Orion reads text.
+// pdfjs-dist asks for @napi-rs/canvas only to draw pages; Gizmo reads text.
 test("the canvas packages are removed", t => {
   const folder = nodeModulesWith(t, ["@napi-rs/canvas", "@napi-rs/canvas-win32-x64-msvc", "pdfjs-dist"]);
   const modules = join(folder, "node_modules");
@@ -100,7 +100,7 @@ test("npm ci for an update leaves out Claude Code's bundled binaries", async t =
   assert.ok(!existsSync(join(folder, "node_modules", "@anthropic-ai", "claude-agent-sdk-win32-x64")));
 });
 
-// The SDK is optional: Orion installs and runs without it, and a lockfile
+// The SDK is optional: Gizmo installs and runs without it, and a lockfile
 // that lists it as optional is a new fingerprint, so no archive built before
 // #811 (with the binaries) is reused.
 test("the Claude Agent SDK is an optional dependency", () => {

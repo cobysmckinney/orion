@@ -1,5 +1,5 @@
 // The background scheduler: `node src/main.js scheduler`, the headless
-// process that runs scheduled tasks and bots while no Orion window is open.
+// process that runs scheduled tasks and bots while no Gizmo window is open.
 // On Linux the desktop registers it at sign-in and starts it on close.
 // This module holds what the desktop and background process share:
 //

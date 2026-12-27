@@ -63,13 +63,13 @@ async function drive() {
   if (phase === 'check') {
     await until("!!document.getElementById('unclean-exit')");
     const text = await js("document.getElementById('unclean-exit').textContent");
-    assert.match(text, /^Orion closed unexpectedly at [^.]+\. Your work was restored\.Details×$/);
+    assert.match(text, /^Gizmo closed unexpectedly at [^.]+\. Your work was restored\.Details×$/);
     assert.equal(await js("document.querySelectorAll('#unclean-exit').length"), 1);
     assert.equal(packs().length, 1, 'one previous_run_unclean pack');
-    // Orion reopens, and the command running at the kill is shown with
+    // Gizmo reopens, and the command running at the kill is shown with
     // its outcome unknown, never as not run.
     await until("(document.getElementById('messages')?.textContent ?? '').includes('Run the long task')");
-    await until("(document.getElementById('messages')?.textContent ?? '').includes('Outcome unknown: run_shell was still running when Orion closed.')");
+    await until("(document.getElementById('messages')?.textContent ?? '').includes('Outcome unknown: run_shell was still running when Gizmo closed.')");
     // Details opens that pack in the Activity drawer.
     await js("document.querySelector('#unclean-exit .outline-button').click()");
     await until("(document.querySelector('.pack-contents')?.textContent ?? '').includes('previous_run_unclean')");

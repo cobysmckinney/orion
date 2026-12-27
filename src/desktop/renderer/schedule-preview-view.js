@@ -102,8 +102,8 @@ export function accountText(microsoft, direct = false) {
 }
 
 function browserName(owner) {
-  if (!owner || owner.id === MAIN_BOT) return 'Orion’s browser';
-  return owner.computer?.ownBrowser ? `${text(owner.name) || 'This bot'}’s own browser profile` : 'Orion’s browser, with its sign-ins';
+  if (!owner || owner.id === MAIN_BOT) return 'Gizmo’s browser';
+  return owner.computer?.ownBrowser ? `${text(owner.name) || 'This bot'}’s own browser profile` : 'Gizmo’s browser, with its sign-ins';
 }
 
 // Whether the process running tasks now has no window, so no browser: the
@@ -114,12 +114,12 @@ function headlessHost(scheduler) {
 
 function browserFact(owner, scheduler, direct) {
   if (direct) return { text: 'Runs directly, without a model, browser or desktop apps.' };
-  const apps = 'Orion does not control desktop apps; a step that needs one is reported as not done.';
+  const apps = 'Gizmo does not control desktop apps; a step that needs one is reported as not done.';
   if (headlessHost(scheduler)) {
-    const host = scheduler.role === 'terminal' ? 'Orion in a terminal' : 'the background scheduler';
-    return { tone: 'warning', text: `Websites open in ${browserName(owner)}, which only the Orion app provides. Right now ${host} runs scheduled tasks, so website steps would be reported as not done. ${apps}` };
+    const host = scheduler.role === 'terminal' ? 'Gizmo in a terminal' : 'the background scheduler';
+    return { tone: 'warning', text: `Websites open in ${browserName(owner)}, which only the Gizmo app provides. Right now ${host} runs scheduled tasks, so website steps would be reported as not done. ${apps}` };
   }
-  return { text: `Websites open in ${browserName(owner)} while the Orion app is running. ${apps}` };
+  return { text: `Websites open in ${browserName(owner)} while the Gizmo app is running. ${apps}` };
 }
 
 function approvalFact(mode, direct) {
@@ -133,8 +133,8 @@ function approvalFact(mode, direct) {
 function missedFact(scheduler, background, direct) {
   const once = 'A time missed while the computer was off or asleep runs once when it can, not once for each missed time.';
   const host = background?.enabled && !background.switchedOffElsewhere
-    ? 'Runs while Orion is closed, too: the background scheduler starts when you sign in.'
-    : 'Runs only while Orion is open. A time missed while it was closed runs once when Orion opens.';
+    ? 'Runs while Gizmo is closed, too: the background scheduler starts when you sign in.'
+    : 'Runs only while Gizmo is open. A time missed while it was closed runs once when Gizmo opens.';
   const network = direct ? '' : ` If the model provider can’t be reached, a run waits up to ${NETWORK_WAIT_MINUTES} minutes for the network, then runs and reports what failed.`;
   const tone = scheduler?.blocked && !scheduler.runsDisabled ? 'warning' : undefined;
   return { tone, text: `${host} ${once}${network}` };
@@ -149,7 +149,7 @@ export function previewFacts({ owner = null, item = null, approvalMode = 'auto',
   const missed = missedFact(scheduler, background, direct);
   return [
     { id: 'account', label: 'Account', text: accountText(microsoft, direct) },
-    { id: 'folder', label: 'Working folder', text: folder || 'Orion’s workspace' },
+    { id: 'folder', label: 'Working folder', text: folder || 'Gizmo’s workspace' },
     { id: 'browser', label: 'Browser and apps', text: browser.text, ...(browser.tone ? { tone: browser.tone } : {}) },
     { id: 'approvals', label: 'Approvals', text: approvalFact(approvalMode, direct) },
     { id: 'missed', label: 'Missed times', text: missed.text, ...(missed.tone ? { tone: missed.tone } : {}) },

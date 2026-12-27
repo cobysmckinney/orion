@@ -146,7 +146,7 @@ function ComputerOptions({ settings, onChange, disabled }) {
     <Toggle id="bot-own-browser" label="Separate browser profile" disabled={disabled} checked={settings.ownBrowser}
       onChange={ownBrowser => onChange({ ...settings, ownBrowser })}
       description={settings.ownBrowser ? 'Keep website sign-ins and browsing history separate. Sign in yourself in Browser.'
-        : 'This bot and its tasks can use Orion’s shared website sign-ins and history.'} />
+        : 'This bot and its tasks can use Gizmo’s shared website sign-ins and history.'} />
   </>;
 }
 
@@ -169,11 +169,11 @@ export function Computer({ bot, onSave }) {
       {!bot.folderUnavailable && <Button small icon="folder" iconSize={15} onClick={open}> Open folder</Button>}
     </SettingRow>
     {primary
-      ? <SettingRow label="Orion’s browser" description="Specialists with a shared browser profile also use these sign-ins and browsing history." />
+      ? <SettingRow label="Gizmo’s browser" description="Specialists with a shared browser profile also use these sign-ins and browsing history." />
       : <ComputerOptions settings={settings} onChange={next => { setDraft(next); setSaved(false); setError(''); }} disabled={saving} />}
     <p className="page-note">Scheduled tasks use the same computer as their bot. Bookmarks are shared across bots.</p>
     {bot.folderUnavailable && <p className="page-warning" role="status">
-      This folder is unavailable. Put it back or create an empty folder for this bot. Orion won’t move your files or replace a link.
+      This folder is unavailable. Put it back or create an empty folder for this bot. Gizmo won’t move your files or replace a link.
     </p>}
     {(changed || bot.folderUnavailable) && <div>
       <p className="page-note">Saving closes this bot’s tabs and stops its downloads. Existing files stay where they are.</p>

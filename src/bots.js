@@ -357,7 +357,7 @@ export const NOTEBOOK_VERSIONS_KEPT = 30;
 const NOTEBOOK_AUTHORS = Object.freeze(["run", "chat", "review", "user", "undo", "restore", "earlier"]);
 const VERSION_FILE = /^([1-9][0-9]{0,8})\.md$/;
 // Written as edith-notebook; a later release writes orion-notebook, read alike.
-const VERSION_HEADER = /^<!-- (?:orion|wingman|edith)-notebook (\{.*\}) -->\n/;
+const VERSION_HEADER = /^<!-- (?:gizmo|orion|wingman|edith)-notebook (\{.*\}) -->\n/;
 
 function checkAuthor(author) {
   const by = NOTEBOOK_AUTHORS.includes(author?.by) ? author.by : "chat";
@@ -683,7 +683,7 @@ export function runReportPost(run = {}) {
   const footer = (activity ? `\n\n_${activity}_` : "") + (refused ? `\n\n_${refused}_` : "") + (Number.isSafeInteger(run.notebookVersion) && run.notebookVersion > 0
     ? `\n\n_Notebook changed (version ${run.notebookVersion}). Open Notebook → Versions to see what changed._` : "");
   return {
-    note: `Your unattended run${when ? ` that started ${when}` : ""} ended: ${outcome}. Orion placed the report it left in this chat, ` +
+    note: `Your unattended run${when ? ` that started ${when}` : ""} ended: ${outcome}. Gizmo placed the report it left in this chat, ` +
       "as your next message, for the user to read. Nothing was asked; do not reply to this note.",
     text: `**Unattended run: ${outcome}**${task}${when ? ` · ${when}` : ""}\n\n${body || "The run left no report."}${footer}`,
   };
@@ -817,7 +817,7 @@ function pendingChatSection(pending, readOnly) {
 function botBrowserLine(bot) {
   return bot.computer?.ownBrowser
     ? "You and your scheduled tasks use this bot’s separate browser sign-ins."
-    : "You and your tasks use Orion’s shared browser sign-ins. Signing out affects every bot using that profile.";
+    : "You and your tasks use Gizmo’s shared browser sign-ins. Signing out affects every bot using that profile.";
 }
 
 // The first message of an unattended bot run.
@@ -828,7 +828,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
   const scheduledTask = task.id !== bot.id;
   const readOnly = isDailyBrief(task);
   return [
-    `BOT RUN: "${bot.name}" (bot id ${bot.id}), run ${(task.runs ?? 0) + 1}, started by Orion's scheduler at ${now.toLocaleString()}.`,
+    `BOT RUN: "${bot.name}" (bot id ${bot.id}), run ${(task.runs ?? 0) + 1}, started by Gizmo's scheduler at ${now.toLocaleString()}.`,
     "Nobody is watching. Do not ask questions or wait for replies. Operations requiring approval are denied. Report blocked steps and any sign-in the user needs to complete.",
     botBrowserLine(bot),
     "",
@@ -849,7 +849,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",
     `2. Do the ${scheduledTask ? "scheduled task only" : "mission"}. Check results before reporting. Never report a step you did not observe succeed.`,
-    readOnly ? "3. Leave the notebook unchanged. Orion saves your report." :
+    readOnly ? "3. Leave the notebook unchanged. Gizmo saves your report." :
     `3. Before your final reply, call bot_notebook with id "${bot.id}" and the complete updated notebook. Keep what is still true, ` +
       "correct what turned out wrong, and add what the next run needs: locations, working steps, pitfalls, the user's stated " +
       "preferences, and a progress marker (such as the newest item already handled) so the next run does not repeat work. " +
@@ -897,7 +897,7 @@ function chatRunLines(id) {
   }).join("\n");
 }
 
-// What a turn in the bot's chat is told (ORION TURN CONTEXT).
+// What a turn in the bot's chat is told (GIZMO TURN CONTEXT).
 export function botChatBrief(bot) {
   const tasks = tasksOf(bot.id);
   return [
@@ -918,11 +918,11 @@ export function botChatBrief(bot) {
     chatRunLines(bot.id),
     "",
     "IN THIS CHAT",
-    "- Orion places the report of each unattended run in this chat as a message of yours headed \"Unattended run\". The user may reply to one; it is your own report.",
+    "- Gizmo places the report of each unattended run in this chat as a message of yours headed \"Unattended run\". The user may reply to one; it is your own report.",
     "- Asked what you did or found: answer from the run reports and the notebook (bot_get has older runs). When no run covers it, say so; never invent a result.",
     `- Your unattended runs start from the mission and the notebook, not from this conversation. When the user corrects you, states a preference or ` +
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
-      "updated notebook (keep what is still true). Orion also reviews this chat into the notebook later, but saving it yourself is what makes it " +
+      "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +
       "certain. Change the mission or its schedule with bot_update only when the user asks for that.",
     "- Use schedule_task for a separate task of yours. Use update_scheduled_task to change one, keeping its history.",
     "- Asked to do the task now: do the mission here, with the user watching. Unlike an unattended run you may ask questions and request " +

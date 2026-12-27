@@ -91,7 +91,7 @@ export function installSettings(ctx) {
 
   // Personal subagents in ~/.edith/subagents, with the overrides from
   // Settings applied. A file's problems are reported once, not on every turn.
-  // subagentProfiles: the ones Orion may delegate to; allSubagentProfiles:
+  // subagentProfiles: the ones Gizmo may delegate to; allSubagentProfiles:
   // every one defined, for /subagents. A listed custom tool counts as
   // read-only when its file says so, like a built-in one.
   function refreshSubagents() {
@@ -211,7 +211,7 @@ export function installSettings(ctx) {
       if (key === "TOOL_MODE" && normalizeToolMode(value) !== "bridge") throw new Error("Envision uses the text bridge.");
     }
     if (key === 'TOOL_MODE' && process.env.MODEL_RUNTIME && process.env.MODEL_RUNTIME !== 'api' && normalizeToolMode(value) !== 'bridge') {
-      throw new Error('Local sign-in providers use Orion’s text bridge.');
+      throw new Error('Local sign-in providers use Gizmo’s text bridge.');
     }
     const normalized =
       key === "TOOL_MODE"
@@ -238,7 +238,7 @@ export function installSettings(ctx) {
     const provider = selectedProvider();
     if (provider) {
       // A chat's own provider: its tool mode is a provider setting.
-      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Orion’s text bridge.");
+      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Gizmo’s text bridge.");
       updateActiveProvider({ toolMode: value }, undefined, provider.id);
       ctx.toolMode = normalizeToolMode(value);
       publishMeta();

@@ -99,10 +99,13 @@ test("Back retains non-secret fields and never carries an API key or URL credent
     assert.equal(connectionDraft({ ...values, apiUrl }).apiUrl, "");
   }
   assert.match(KEY_STORAGE_HINT, /plain-text copy.*compatibility/);
+  assert.match(KEY_STORAGE_HINT, /^Gizmo uses the system key store.*your Gizmo data folder/);
   assert.doesNotMatch(KEY_STORAGE_HINT, /readable only by you/);
 });
 
 test("\"I don't have a key\" says what to ask for, and nothing about an employer", () => {
+  assert.match(NO_KEY_REQUEST, /^I'd like to use Gizmo, a general-purpose AI agent/);
+  assert.match(NO_KEY_REQUEST, /Gizmo keeps the key on this computer/);
   for (const words of ["address", "key", "which model", "keeps the key on this computer"]) assert.match(NO_KEY_REQUEST, new RegExp(words));
   assert.doesNotMatch(NO_KEY_REQUEST, /help desk|employer|government|organization/i);
   assert.match(NO_KEY_REQUEST, /opt in.*quota fallback.*load balancing/);

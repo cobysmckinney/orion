@@ -49,7 +49,7 @@ afterEach(async () => {
   }
 });
 
-// One Orion process: a chat manager over the saved list at listPath. Not
+// One Gizmo process: a chat manager over the saved list at listPath. Not
 // started: the renderer's `ready` is manager.start().
 function processOver(listPath, { reply = async () => final("ok"), ...options } = {}) {
   const events = [];
@@ -455,7 +455,7 @@ test("only the shown chat starts at launch; the others open their conversation w
 test("a bot's chat restored at launch is given its owed run reports when it is opened (#261)", async () => {
   const { listPath } = setup();
   const botId = "abcdef12";
-  // The run ends while Orion is closed: only the next window owes its report.
+  // The run ends while Gizmo is closed: only the next window owes its report.
   let runs = [];
   const bots = { find: (id) => (id === botId ? { id, name: "Inbox bot" } : null), session: () => null,
     reports: () => ({ runs, earlier: 0 }), post: (run) => ({ note: "Unattended run", text: run.report }), reported: () => {} };

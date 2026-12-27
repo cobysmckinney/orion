@@ -93,7 +93,7 @@ export const SHELL_TOOL_DEFINITION = toolDefinition(SHELL_TOOL_NAME,
       (process.platform === "win32"
         ? "In the persistent session it sets the session's location, which later calls keep; " +
           "omitted, the command runs in the session's current location (initially the workspace)."
-        : "Defaults to the Orion workspace. Because every call is a new process, pass cwd " +
+        : "Defaults to the Gizmo workspace. Because every call is a new process, pass cwd " +
           "instead of relying on cd from an earlier call.")),
     timeout_ms: param.integer("Optional timeout in milliseconds. Defaults to 60000 and is capped at 300000. " +
       "When it elapses the command is stopped (with the processes it started) and the call " +

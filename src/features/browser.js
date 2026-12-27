@@ -1,7 +1,7 @@
-// Feature module: Orion's own browser. The desktop app embeds a browser the
+// Feature module: Gizmo's own browser. The desktop app embeds a browser the
 // user can open in the Browser panel, sign in to sites in, and watch; the
-// `browser` tool lets Orion work in the same tabs directly (page outline with
-// refs, clicks, typing, reading); Orion never steers the user's own browser.
+// `browser` tool lets Gizmo work in the same tabs directly (page outline with
+// refs, clicks, typing, reading); Gizmo never steers the user's own browser.
 //
 // The browser itself lives in the desktop app (src/desktop/browser-view.js)
 // and registers as the browser host (src/browser/host.js). A scheduled run
@@ -19,7 +19,7 @@ import { uploadEffect, UPLOAD_RISK } from "../browser/upload-approval.js";
 import { toolDefinition, param } from "./tool-definition.js";
 
 export const BROWSER_TOOL_NAME = "browser";
-const UNAVAILABLE = "Orion's browser is only available in the desktop app. Use web_fetch for public pages or tell the user this step needs the desktop app.";
+const UNAVAILABLE = "Gizmo's browser is only available in the desktop app. Use web_fetch for public pages or tell the user this step needs the desktop app.";
 
 // No input, navigation, hand-offs, or saving tables and screenshots in a
 // read-only run. Hover and scroll can also trigger a site's event handlers.
@@ -34,7 +34,7 @@ function readOnlyView(tool) {
 }
 
 const definition = toolDefinition(BROWSER_TOOL_NAME,
-  "Work on sites in Orion's desktop browser. Users can watch or take over in the Browser panel for sign-ins or CAPTCHAs. " +
+  "Work on sites in Gizmo's desktop browser. Users can watch or take over in the Browser panel for sign-ins or CAPTCHAs. " +
     "Bots and scheduled runs have separate tabs. A bot's tasks use its browser profile. Signing out affects everyone using that profile. " +
     "All bots share bookmarks. " +
     "Flow: open a url (returns a tab id); snapshot the tab (an outline in which each control has a ref such as [e12]); act on a ref with " +
@@ -109,7 +109,7 @@ const definition = toolDefinition(BROWSER_TOOL_NAME,
     // Looking (snapshot, read, screenshot, wait_for, ...) changes nothing; every other operation can.
     effect: (args) => browserOperationEffect(args?.operation),
     readOnlyView,
-    // Saving a bookmark is a note in Orion's own list, like saving a memory:
+    // Saving a bookmark is a note in Gizmo's own list, like saving a memory:
     // it never asks. Removing one follows the usual approval rules.
     approval: (args) => (args?.operation === "bookmark" ? "never" : undefined),
   });
@@ -162,9 +162,9 @@ export function formEffect(operation, args, site) {
   if (!sends && operation !== "fill") return null;
   const count = operation === "fill" ? args.fields.length : 1;
   const fields = `${count} field${count === 1 ? "" : "s"}`;
-  const where = site() || "A page in Orion's browser";
+  const where = site() || "A page in Gizmo's browser";
   return sends
-    ? { kind: "submit_form", what: `Fill in ${fields} and send the form`, where, count, undo: "Cannot be undone from Orion: the site receives it", undoable: "no" }
+    ? { kind: "submit_form", what: `Fill in ${fields} and send the form`, where, count, undo: "Cannot be undone from Gizmo: the site receives it", undoable: "no" }
     : { kind: "fill_form", what: `Fill in ${fields} without sending`, where, count, undo: "Can be undone: change the fields back", undoable: "yes" };
 }
 definition.approvalDetail = approvalDetail;
@@ -225,7 +225,7 @@ export default {
   // Websites that need a sign-in or interaction go here, never to the user's
   // own browser; a message about website work has the tools loaded from its
   // first request.
-  webRoute: { tool: BROWSER_TOOL_NAME, label: "the browser tool (Orion's own browser)", group: "browser" },
+  webRoute: { tool: BROWSER_TOOL_NAME, label: "the browser tool (Gizmo's own browser)", group: "browser" },
   requiredGroups: (_state, turn) => (mentionsWebWork(turn?.userText) ? ["browser"] : []),
   // A screenshot is shown to the model with its next request.
   resultImage: { [BROWSER_TOOL_NAME]: (args, result) => (args.operation === "screenshot" && result?.ok ? result.image?.path ?? null : null) },
@@ -233,12 +233,12 @@ export default {
   observation: { [BROWSER_TOOL_NAME]: browserObservation },
   group: {
     id: "browser",
-    title: "Orion's browser",
+    title: "Gizmo's browser",
     summary: "Use this bot's browser in the desktop app. The user can watch and take over in the Browser panel. " +
       "Load it for any website task beyond reading a public page: signed-in sites, web apps, forms, multi-step browsing.",
   },
   guidance:
-    "Browser: work on websites with the browser tool (Orion's own browser), not the user's browser. Snapshot before acting and act on its refs; " +
+    "Browser: work on websites with the browser tool (Gizmo's own browser), not the user's browser. Snapshot before acting and act on its refs; " +
     "an action's result says where the page is now, so snapshot again only for new refs (or pass snapshot: true). Enter a form's fields with one fill, not field by field; " +
     "choose in any dropdown with select, the site's own ones too. Wait for a spinner with wait_for text_gone instead of snapshotting again and again. When a site needs a sign-in, a CAPTCHA or a " +
     "verification code, call show for that tab with a reason and wait: true, then continue from its result; never type a password or code the user did not " +

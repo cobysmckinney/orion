@@ -31,7 +31,7 @@ const STREAM_COMMAND = process.platform === 'win32'
   ? "1..6 | ForEach-Object { \"live line $_ <b>bold</b>\"; Start-Sleep -Milliseconds 700 }"
   : "for i in 1 2 3 4 5 6; do echo \"live line $i <b>bold</b>\"; sleep 0.7; done";
 
-// A small site for Orion's browser: a form whose Save shows what was entered.
+// A small site for Gizmo's browser: a form whose Save shows what was entered.
 const SITE_FORM = `<!doctype html><html><head><title>Smoke portal</title></head><body>
 <h1>Supplier portal</h1><p>Three open orders.</p>
 <form onsubmit="event.preventDefault();document.getElementById('out').textContent='Saved: '+document.getElementById('name').value">
@@ -55,7 +55,7 @@ const SITE_WINDOWS = `<!doctype html><html><head><title>Smoke windows</title></h
 // The first page of a tab that a page opened says what its first script found.
 const SITE_FIRST = `<!doctype html><title>First</title><script>document.title = 'First page: print '
   + (String(window.print).includes('[native code]') ? 'native' : 'replaced') + ', file picker ' + typeof window.showOpenFilePicker;</script>`;
-// A form Orion fills in one call; Save shows what arrived.
+// A form Gizmo fills in one call; Save shows what arrived.
 const SITE_FILL = `<!doctype html><html><head><title>Smoke profile</title></head><body><main><form id="f">
 <label for="n">Full name</label> <input id="n" value="Old name">
 <label for="p">Password</label> <input id="p" type="password">
@@ -109,7 +109,7 @@ const say = (response, text) => sse(response, { choices: [{ index: 0, delta: { c
 let screenshotSeen = false;
 // A tab of the user's that the scheduled run must not see.
 let smokeOtherTab = 't1';
-// The tab the user takes over while Orion reads it ("Pause check", #848).
+// The tab the user takes over while Gizmo reads it ("Pause check", #848).
 let smokePauseTab = 't1';
 // The file the "Write the summary file" reply creates: an absolute path.
 let summaryPath = '';
@@ -118,7 +118,7 @@ function browserScript(messages, response, site) {
   const results = new Map(messages.filter(message => message.role === 'tool').map(message => [message.tool_call_id, String(message.content ?? '')]));
   const tabOf = id => /"tab":\s*"(t\d+)"/.exec(results.get(id) ?? '')?.[1];
   const refOf = (id, label) => new RegExp(`\\[(e\\d+)\\] ${label}`).exec(results.get(id) ?? '')?.[1];
-  // The newest request this script answers (Orion adds messages of its own after it).
+  // The newest request this script answers (Gizmo adds messages of its own after it).
   const lastUser = users.findLast(text => /Hand the browser to me|Portal run check|Pause check|Use the browser/.test(text)) ?? '';
   // A read in a tab the user has taken over: it waits for the hand-back
   // (#848). The note handed back while the chat was idle came with the message.
@@ -127,7 +127,7 @@ function browserScript(messages, response, site) {
     const read = results.get('call_pause_read');
     return say(response, `Pause check: first note sent: ${lastUser.includes('Use the blue folder')}; second note in result: ${/"note":\s*"Second note"/.test(read)}.`);
   }
-  // Orion hands a tab to the user for a sign-in and waits for it back.
+  // Gizmo hands a tab to the user for a sign-in and waits for it back.
   if (lastUser.includes('Hand the browser to me')) {
     if (!results.has('call_ho_open')) return toolCall(response, 'call_ho_open', 'browser', { operation: 'open', url: `${site}/site/login` });
     if (!results.has('call_ho_show')) return toolCall(response, 'call_ho_show', 'browser', { operation: 'show', tab: tabOf('call_ho_open'), reason: 'Sign in to the smoke portal', wait: true });
@@ -273,16 +273,16 @@ function fakeProvider(request, response, body) {
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
   if (body.includes('Review the price with @Price-watch-bot')) {
     const text = messages.map(message => message.content).join('\n');
-    if (text.includes('ORION BOT BOARD\nYou are @Price-watch-bot.')) {
+    if (text.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) {
       return say(response, text.includes('when was it updated?') ? 'The quote was updated today.' : 'The <b>quoted</b> price is $4.');
     }
-    if (text.includes('ORION BOT BOARD\nYou are @Orion.')) {
+    if (text.includes('GIZMO BOT BOARD\nYou are @Gizmo.')) {
       return say(response, text.includes('price is $4') ? '@Price-watch-bot when was it updated?' : 'Missing the price.');
     }
     return say(response, text.includes('The quote was updated today.') ? 'The quote is current.' : 'Missing an update.');
   }
   // The provider form's connection check asks for one list_files call.
-  if (lastText.includes('Check the Orion tool connection') && !messages.some(message => message.role === 'tool')) {
+  if (lastText.includes('Check the Gizmo tool connection') && !messages.some(message => message.role === 'tool')) {
     sse(response,
       { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_probe', type: 'function', function: { name: 'list_files', arguments: JSON.stringify({ path: '.' }) } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
@@ -306,7 +306,7 @@ function fakeProvider(request, response, body) {
     } else say(response, 'Saved **smoke-summary.md**.');
     return;
   }
-  // Done by Orion (#748): the final reply marks the work finished, with
+  // Done by Gizmo (#748): the final reply marks the work finished, with
   // mark_done beside its text, when the chat is offered it.
   if (lastText.includes('Finish the smoke errand')) {
     const offered = (() => { try { return (JSON.parse(body).tools ?? []).some(tool => tool.function?.name === 'mark_done'); } catch { return false; } })();
@@ -407,7 +407,7 @@ const memoryFixture = (name, lines, text) => writeFileSync(join(fixture, `.edith
 memoryFixture('uses-helix', ['description: Edits in Helix', 'type: preference', 'updated: 2026-09-19T10:00:00.000Z', 'provenance: inferred', 'application: terminal', 'learned_from: conversation-no-longer-saved'], 'Seems to edit files in Helix.');
 memoryFixture('office-city', ['description: Office is in Berlin', 'type: fact', 'updated: 2026-09-10T10:00:00.000Z', 'provenance: inferred'], 'The office is in Berlin.');
 memoryFixture('office-city-2', ['description: Office is in Austin', 'type: fact', 'updated: 2026-09-18T10:00:00.000Z', 'provenance: user-explicit', 'replaces: office-city'], 'The office moved to Austin.');
-// A memory Orion proposed while learning was set to "suggest".
+// A memory Gizmo proposed while learning was set to "suggest".
 mkdirSync(join(fixture, '.edith/learning'), { recursive: true });
 writeFileSync(join(fixture, '.edith/learning/suggestions.json'), JSON.stringify([{ id: 's-0123456789ab', createdAt: '2026-09-20T09:00:00.000Z', kind: 'memory', sessionId: '', reason: '',
   memory: { name: 'prefers-tea', description: 'Prefers green tea', type: 'preference', content: 'Green tea, no sugar.' } }]));
@@ -468,7 +468,7 @@ try {
     assert.equal(window.isFocused(), false, "with --window-in-front the app's window is not the focused one");
   };
   if (windowInFront) {
-    frontWindow = new BrowserWindow({ width: 480, height: 360, title: 'In front of Orion', webPreferences: { sandbox: true, contextIsolation: true } });
+    frontWindow = new BrowserWindow({ width: 480, height: 360, title: 'In front of Gizmo', webPreferences: { sandbox: true, contextIsolation: true } });
     // The app focuses its own window at times (the find bar, a page's
     // dialog); another program in front would keep the front, so this does.
     window.on('focus', () => setImmediate(() => { if (!frontWindow.isDestroyed()) frontWindow.focus(); }));
@@ -523,7 +523,7 @@ try {
     assert.match(await js("document.querySelector('.brief-preview').textContent"), /Next local run.*Read only/);
     assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Account/);
     await js("const select = document.querySelector('.brief-sources select'); select.value='google'; select.dispatchEvent(new Event('change',{bubbles:true}))");
-    await until("document.querySelector('.brief-sources [role=status]')?.textContent.includes('Connect Google Workspace')");
+    await until("document.querySelector('.brief-sources [aria-live=polite]')?.textContent.includes('Connect Google Workspace')");
     assert.equal(await js("document.querySelector('.bot-appearance').open"), false);
     await shot('bot-briefing');
     await key({ key: 'n', ctrlKey: true });
@@ -611,7 +611,7 @@ try {
     await shot('invite-a-bot');
     await key({ key: 'Escape' }, input);
     assert.equal(await js(input + '.value'), 'Review the price with @Price-watch-bot ');
-    await fill('#input', 'Review the price with @Price-watch-bot and @Ori');
+    await fill('#input', 'Review the price with @Price-watch-bot and @Giz');
     await key({ key: 'Enter' }, input);
     await until("document.querySelectorAll('.invited-bots li').length === 2");
     await shot('bots-invited');
@@ -692,7 +692,7 @@ try {
     await until("!document.getElementById('browser-panel')");
     await clickBot('#bots-list [data-bot-id=main] .chat-open');
     await until("document.getElementById('input')?.value !== 'Keep this draft with this bot'");
-    const main = await visit('orion');
+    const main = await visit('gizmo');
     assert.notEqual(main.session, separate.session);
     // Even a delayed command from the retired panel must not reach this profile.
     for (const request of [`clearData(${previous})`, `clearHistory(${previous})`, `history('', 20, ${previous})`, `open('', ${previous})`]) {
@@ -921,7 +921,7 @@ try {
     await js("const field = document.getElementById('input'); field.focus(); field.setSelectionRange(2, 6)");
     await searchBots();
     await until("document.activeElement?.id === 'sidebar-search' && document.querySelector('.workspace').inert");
-    await fill('#sidebar-search', '@orion');
+    await fill('#sidebar-search', '@gizmo');
     await until("document.querySelector('#bots-list .bot-item')?.dataset.botId === 'main'");
     await key({ key: 'Escape' }, 'document.activeElement');
     await until("!!document.querySelector('.sidebar.compact') && !document.querySelector('.workspace').inert && document.activeElement.id === 'input'");
@@ -953,7 +953,7 @@ try {
       window.webContents.send('orion:event', { type: 'update-status', view: { phase: 'idle', available: false, blocker: '', error: '', progress: null, checkedAt: null,
         channel: 'stable', current, latest: null, fallback: null, ready: { version: '27.2.0', commit: 'c'.repeat(40), releasedAt: new Date().toISOString(), since: new Date().toISOString() } } });
       await until("document.getElementById('update-line')?.dataset.state === 'ready'");
-      assert.match(await js("document.getElementById('update-line').textContent"), /Orion 27\.2 is ready.*Restart after tasks finish\./);
+      assert.match(await js("document.getElementById('update-line').textContent"), /Gizmo 27\.2 is ready.*Restart after tasks finish\./);
       assert.equal(await js("document.activeElement?.id"), 'input', 'the update line does not take the keyboard');
       await shot('update-line-ready');
       await js("window.beforeRestart = true; { const button = document.querySelector('#update-line .primary-button'); button.click(); button.click(); }");
@@ -1033,7 +1033,7 @@ try {
     await js("document.getElementById('chat-menu-toggle').click()");
     await until("!!document.querySelector('.bot-bar-close')");
     await js("document.querySelector('.bot-bar-close').click()");
-    await until("!!document.querySelector('.bot-bar [aria-label=\"Tasks for Orion\"]') && !!document.querySelector('[data-bot-id=main].selected')");
+    await until("!!document.querySelector('.bot-bar [aria-label=\"Tasks for Gizmo\"]') && !!document.querySelector('[data-bot-id=main].selected')");
   };
   const shot = async name => {
     if (!screenshotDirectory) return;
@@ -1118,7 +1118,7 @@ try {
     await chooseInMenu('activity-toggle');
     await until("!!document.querySelector('.view-error[data-area=activity]')");
     assert.equal(await js("document.querySelectorAll('.view-error').length"), 1, 'only the drawer failed');
-    assert.equal(await js("document.querySelector('.view-error[data-area=activity] p').textContent"), 'This part of Orion hit an error.');
+    assert.equal(await js("document.querySelector('.view-error[data-area=activity] p').textContent"), 'This part of Gizmo hit an error.');
     await shot('panel-error');
     await send('Hello while the drawer failed');
     await until(`document.querySelectorAll('#messages .answer').length > ${answers} && ${idle}`);
@@ -1149,7 +1149,7 @@ try {
       if (crash < 3) await until("!!document.getElementById('input')");
     }
     assert.match(window.webContents.getURL(), /\/crashed\.html\?pack=/);
-    assert.match(await js("document.getElementById('pack-path').textContent"), /orion-debug-.+-incident-renderer_gone\.txt$/);
+    assert.match(await js("document.getElementById('pack-path').textContent"), /gizmo-debug-.+-incident-renderer_gone\.txt$/);
     assert.equal(await js("window.orion.chats.list().then(() => 'answered', error => error.message)"), 'Untrusted desktop request.');
     await shot('crash-page');
     const crashURL = window.webContents.getURL();
@@ -1168,7 +1168,7 @@ try {
     try {
       await js("document.getElementById('quit').click()");
       await waitFor(() => quitAsked);
-      assert.equal(await js("window.orion.chats.list().then(() => 'answered', error => error.message)"), 'Orion is closing.');
+      assert.equal(await js("window.orion.chats.list().then(() => 'answered', error => error.message)"), 'Gizmo is closing.');
     } finally { app.quit = realQuit; }
   }
   const chatItem = id => `document.querySelector('[data-chat-id=${JSON.stringify(id)}]')`;
@@ -1249,7 +1249,7 @@ try {
       assert.ok(await copiedBecomes(copied, text => lines(text).startsWith('## Ready\n\nA **clean** reply with [the docs](https://example.com/docs)')), 'a reply copies as its Markdown');
       await openMenuFor('copy-conversation');
       await window.webContents.executeJavaScript("document.getElementById('copy-conversation').click()", true);
-      assert.ok(await copiedBecomes(copied, text => lines(text).includes('### You\n\nWrite the summary file\n\n### Orion\n\n## Ready\n\nA **clean** reply')),
+      assert.ok(await copiedBecomes(copied, text => lines(text).includes('### You\n\nWrite the summary file\n\n### Gizmo\n\n## Ready\n\nA **clean** reply')),
         'the conversation copies as Markdown, without the work steps');
     });
     await closeMenu();
@@ -1282,7 +1282,7 @@ try {
     await js("document.getElementById('help-home-button').click()");
     await until("document.querySelectorAll('#help-home .help-card').length === 6");
     assert.equal(await js("document.querySelector('#help-home .help-admin')?.open"), false, 'the maintainer pages are not on the first screen');
-    assert.equal(await js("[...document.querySelectorAll('#help-home .help-admin .help-link')].some(node => node.textContent === 'Maintaining Orion')"), true);
+    assert.equal(await js("[...document.querySelectorAll('#help-home .help-admin .help-link')].some(node => node.textContent === 'Maintaining Gizmo')"), true);
     await shot('help-home');
     await js("document.querySelector('#help-home .help-card[data-topic=\"research\"]').click()");
     await until("document.querySelector('.help-article .help-title')?.textContent === 'Ask for research'");
@@ -1326,7 +1326,7 @@ try {
   // The panel and the browser tool work in the same tabs, shown or not.
   async function checkBrowser() {
     const site = endpoint.replace(/\/v1$/, '');
-    // Approves whatever Orion asks until the run ends; returns what it asked.
+    // Approves whatever Gizmo asks until the run ends; returns what it asked.
     const approveUntilIdle = async () => {
       const asked = [];
       for (let i = 0; i < 1200; i++) {
@@ -1391,9 +1391,9 @@ try {
     assert.ok(page, 'the tab loaded the page');
     // A page in the browser gets no bridge, no Node, and a plain browser identity.
     assert.equal(await page.executeJavaScript('typeof window.orion + typeof window.require + typeof window.process'), 'undefinedundefinedundefined');
-    assert.doesNotMatch(await page.executeJavaScript('navigator.userAgent'), /Electron|Orion|Orion/i);
+    assert.doesNotMatch(await page.executeJavaScript('navigator.userAgent'), /Electron|Gizmo|Gizmo/i);
     assert.equal(await js("document.getElementById('browser-address').value"), `${site}/site/form`);
-    // Its profile is Orion's own folder, and the user's typing reaches the page.
+    // Its profile is Gizmo's own folder, and the user's typing reaches the page.
     assert.equal(existsSync(join(fixture, '.edith', 'browser')), true, 'the browser profile lives in ~/.edith/browser');
     // A key reaches the page only while its window has the operating
     // system's focus (--os-focus); otherwise text is put into the field the
@@ -1423,18 +1423,18 @@ try {
     for (let i = 0; i < 80 && await status() === 'link'; i++) { page.sendInputEvent({ type: 'mouseMove', x: 300, y: 4 }); await new Promise(resolve => setTimeout(resolve, 50)); }
     assert.notEqual(await status(), 'link', 'off the link, the line is clear');
 
-    // Page zoom: Ctrl+= in the page zooms the page, not Orion's text;
+    // Page zoom: Ctrl+= in the page zooms the page, not Gizmo's text;
     // Ctrl+- in the panel does too, and the chip in the address resets it.
     page.focus();
     page.sendInputEvent({ type: 'keyDown', keyCode: '=', modifiers: [commandKey] });
     await until("document.getElementById('browser-zoom')?.textContent === '110 %'");
     assert.equal(Math.round(page.getZoomFactor() * 100), 110, 'the page is zoomed');
-    assert.equal(window.webContents.getZoomLevel(), 0, "Orion's text size is unchanged");
+    assert.equal(window.webContents.getZoomLevel(), 0, "Gizmo's text size is unchanged");
     assert.equal(await status(), 'zoom');
     await panelKey({ key: '-' });
     await panelKey({ key: '-' });
     await until("document.getElementById('browser-zoom')?.textContent === '90 %'");
-    assert.equal(window.webContents.getZoomLevel(), 0, "the panel's zoom keys leave Orion's text alone");
+    assert.equal(window.webContents.getZoomLevel(), 0, "the panel's zoom keys leave Gizmo's text alone");
     await shot('browser-zoom');
     await js("document.getElementById('browser-zoom').click()");
     await until("!document.getElementById('browser-zoom')");
@@ -1452,7 +1452,7 @@ try {
     assert.deepEqual(await js('window.orion.browser.bookmarks()'), [{ id: 'b1', url: `${site}/site/form`, title: 'Smoke portal', note: '', folder: '', by: 'user' }]);
     assert.equal(JSON.parse(readFileSync(join(fixture, '.edith', 'bookmarks.json'), 'utf8')).bookmarks.length, 1, 'bookmarks are kept in ~/.edith/bookmarks.json');
     // The star also opens its editor: a strip under the toolbar with the
-    // name, a folder (one level) and the note Orion reads (#847).
+    // name, a folder (one level) and the note Gizmo reads (#847).
     await until("!!document.getElementById('browser-bookmark-editor')");
     assert.equal(await js("document.querySelector('#browser-bookmark-editor input').value"), 'Smoke portal');
     await fill('#browser-bookmark-editor input[list]', 'Suppliers');
@@ -1477,7 +1477,7 @@ try {
     await until("document.querySelector('#browser-library .browser-bookmark-title')?.textContent === 'Smoke portal'");
     assert.equal(await js("document.querySelector('#browser-library .browser-bookmark-detail').textContent"), new URL(site).host);
     await shotAcross('browser-library-bookmarks');
-    // History: Orion's own list of the pages visited, by day, saying
+    // History: Gizmo's own list of the pages visited, by day, saying
     // which chat; kept in ~/.edith/browser-visits.json, not in the profile.
     await js("document.querySelector('#browser-library [data-section=history]').click()");
     await until("[...document.querySelectorAll('#browser-library .browser-row-title')].some(node => node.textContent === 'Smoke portal')");
@@ -1517,7 +1517,7 @@ try {
 
     // Typing in the address bar searches the Library in the page's place:
     // this chat's other tabs, bookmarks, visited pages, the web, and asking
-    // Orion, which only puts the text in the message box (#848).
+    // Gizmo, which only puts the text in the message box (#848).
     const addressKey = key => js(`document.getElementById('browser-address').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true, cancelable: true }))`);
     const typeSmoke = async () => {
       await js("document.getElementById('browser-address').focus()");
@@ -1528,7 +1528,7 @@ try {
     const groups = await js("[...document.querySelectorAll('#browser-suggest .browser-group')].map(node => node.textContent)");
     assert.equal(groups[0], 'Bookmarks', JSON.stringify(groups));
     assert.equal(groups.at(-1), 'More');
-    assert.deepEqual((await js("[...document.querySelectorAll('#browser-suggest [role=option] .browser-row-title')].map(node => node.textContent)")).slice(-2), ['Search the web for "smoke"', 'Ask Orion about “smoke”']);
+    assert.deepEqual((await js("[...document.querySelectorAll('#browser-suggest [role=option] .browser-row-title')].map(node => node.textContent)")).slice(-2), ['Search the web for "smoke"', 'Ask Gizmo about “smoke”']);
     await pageShown(false);
     await shotAcross('browser-suggestions', typeSmoke);
     await typeSmoke();
@@ -1541,7 +1541,7 @@ try {
     assert.equal(await js("document.getElementById('browser-address').value"), `${site}/site/form`, 'Escape puts the address back');
     await js("document.getElementById('browser-address').focus()");
     await fill('#browser-address', 'compare the order totals');
-    await until("[...document.querySelectorAll('#browser-suggest [role=option]')].at(-1)?.textContent.startsWith('Ask Orion')");
+    await until("[...document.querySelectorAll('#browser-suggest [role=option]')].at(-1)?.textContent.startsWith('Ask Gizmo')");
     await js("[...document.querySelectorAll('#browser-suggest [role=option]')].at(-1).click()");
     await until("document.getElementById('input')?.value === 'compare the order totals'");
     assert.equal(await js("document.activeElement?.id === 'browser-address'"), false, 'the address bar lets go');
@@ -1745,7 +1745,7 @@ try {
     for (let i = 0; i < 80 && window.contentView.children.length !== 1; i++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.equal(window.contentView.children.length, 1, 'the page comes back');
 
-    // Orion works in the browser. A malformed call is refused unasked; every
+    // Gizmo works in the browser. A malformed call is refused unasked; every
     // change is approved by what it does, not by a bare ref.
     const browserChat = await selectedChat();
     askFor(...['open', 'type', 'click'].map(operation => ({ tool: 'browser', operation })));
@@ -1763,7 +1763,7 @@ try {
     assert.ok(/Type "Ada Lovelace" into \[e\d+\] textbox "Full name"/.test(asked[1]) && asked[1].includes('Smoke portal'), 'typing says where');
     assert.ok(/Click \[e\d+\] button "Save"/.test(asked[2]), 'a click names its control');
     const agentPage = webContents.getAllWebContents().filter(contents => !contents.isDestroyed() && contents.getURL() === `${site}/site/form`).find(contents => contents !== page);
-    assert.ok(agentPage, 'Orion opened its own tab');
+    assert.ok(agentPage, 'Gizmo opened its own tab');
     assert.equal(await agentPage.executeJavaScript("document.getElementById('out').textContent"), 'Saved: Ada Lovelace');
     assert.equal(await agentPage.executeJavaScript('window.typedTrusted'), true, 'typing arrives as real input');
     assert.equal(await page.executeJavaScript("document.getElementById('name').value"), 'Old name', "the user's own tab is untouched");
@@ -1775,17 +1775,17 @@ try {
     const steps = await js("[...lastTurn().querySelectorAll('.step')].map(step => step.textContent).join(' | ')");
     for (const label of ['Opening page', 'Reading page', 'Typing on page', 'Clicking on page', 'Looking at page', 'Saving bookmark']) assert.ok(steps.includes(label), `step ${label}`);
     await shot('browser-run');
-    // The tabs in two groups (#848): Orion's, with the 8 it may open, then
-    // the user's. A tab's tooltip says who opened it and what Orion did there.
+    // The tabs in two groups (#848): Gizmo's, with the 8 it may open, then
+    // the user's. A tab's tooltip says who opened it and what Gizmo did there.
     const agentTabId = (await browserState()).tabs.find(tab => tab.byAgent).id;
-    assert.equal(await js("document.getElementById('browser-group-orion')?.textContent"), "Tabs opened by Orion 1/8");
-    assert.equal(await js("document.querySelector('#browser-group-orion + .browser-tab')?.dataset.tabId"), agentTabId, "Orion's tab comes first");
+    assert.equal(await js("document.getElementById('browser-group-orion')?.textContent"), "Tabs opened by Gizmo 1/8");
+    assert.equal(await js("document.querySelector('#browser-group-orion + .browser-tab')?.dataset.tabId"), agentTabId, "Gizmo's tab comes first");
     assert.equal(await js("document.querySelector('#browser-group-yours')?.textContent"), 'Yours');
     assert.equal(await js("document.querySelector('#browser-group-yours + .browser-tab .browser-tab-title')?.textContent"), 'Smoke portal');
-    assert.match(await js(`document.querySelector('[data-tab-id=${agentTabId}] .browser-tab-open').title`), /Opened by Orion at .* · Orion \w+/);
+    assert.match(await js(`document.querySelector('[data-tab-id=${agentTabId}] .browser-tab-open').title`), /Opened by Gizmo at .* · Gizmo \w+/);
     await shotAcross('browser-groups');
 
-    // Closing the panel keeps the tabs; Orion still works in them, and the
+    // Closing the panel keeps the tabs; Gizmo still works in them, and the
     // panel stays closed because the user closed it.
     await js("document.getElementById('panel-close').click()");
     await until("!document.getElementById('browser-panel') && getComputedStyle(document.getElementById('sidebar')).display !== 'none'");
@@ -1797,7 +1797,7 @@ try {
     await until(`(${answerText}).includes('Read in the closed browser')`);
     assert.match(await js(answerText), /Read in the closed browser: Order 1042 is open\./);
     assert.equal(await js("!!document.getElementById('browser-panel')"), false, 'the panel stays closed');
-    assert.equal(await js("document.activeElement?.id"), 'input', "Orion's browsing never takes the keyboard from the chat");
+    assert.equal(await js("document.activeElement?.id"), 'input', "Gizmo's browsing never takes the keyboard from the chat");
     assert.equal(window.contentView.children.length, 0);
     assert.equal((await browserState()).tabs.length, 3);
 
@@ -1809,7 +1809,7 @@ try {
     assert.equal(window.contentView.children.length, 0);
 
     // With no tab open the saved pages are on the panel: the user's, and the
-    // one Orion saved, marked as its own. One opens in a tab; × removes one.
+    // one Gizmo saved, marked as its own. One opens in a tab; × removes one.
     await until("document.querySelectorAll('.browser-empty .browser-bookmark').length === 2");
     assert.deepEqual(await js("[...document.querySelectorAll('.browser-empty .browser-bookmark')].map(row => [row.dataset.bookmarkId, row.querySelector('.browser-bookmark-title').textContent, row.querySelector('.tag')?.textContent ?? ''])"),
       [['b2', 'Open orders', 'Bot'], ['b1', 'Smoke portal', '']]);
@@ -1830,7 +1830,7 @@ try {
     assert.deepEqual(await js('window.orion.browser.bookmarks()'), []);
     assert.equal(window.contentView.children.length, 0);
 
-    // Import from an exported bookmarks file, chosen in Orion's own file
+    // Import from an exported bookmarks file, chosen in Gizmo's own file
     // window: web addresses without credentials, titles and folders only (#847).
     const exported = join(fixture, 'exported-bookmarks.html');
     writeFileSync(exported, `<!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -1855,33 +1855,33 @@ try {
     await until("!document.getElementById('browser-library')");
 
     // A page asks for a new tab, a file chooser and printing. No window of
-    // the system's opens for a page: what Orion's own action asked for is
-    // told to Orion, and the user's own click on a file field gets Orion's
-    // file window. Orion works here in a tab the user opened.
+    // the system's opens for a page: what Gizmo's own action asked for is
+    // told to Gizmo, and the user's own click on a file field gets Gizmo's
+    // file window. Gizmo works here in a tab the user opened.
     const { browserHost } = await import('../src/browser/host.js');
     const edith = (operation, args = {}) => browserHost().run(operation, args, { chat: browserChat });
     const usersTab = await js(`window.orion.browser.open(${JSON.stringify(`${site}/site/windows`)})`);
     await until("document.querySelector('.browser-tab.selected .browser-tab-title')?.textContent === 'Smoke windows'");
-    // The line under the page says what Orion is doing in the shown tab (#848).
+    // The line under the page says what Gizmo is doing in the shown tab (#848).
     const waitingForDownload = edith('wait_for', { tab: usersTab, download: true, timeout_ms: 2500 });
-    await until("document.querySelector('#browser-status .browser-status-text')?.textContent === 'Orion is waiting for a download'");
+    await until("document.querySelector('#browser-status .browser-status-text')?.textContent === 'Gizmo is waiting for a download'");
     assert.equal(await js("document.getElementById('browser-status').dataset.kind"), 'working');
     await shotAcross('browser-activity');
     assert.equal((await waitingForDownload).satisfied, false);
-    // Where Orion's pointer rests is the tab's link too, marked as Orion's
+    // Where Gizmo's pointer rests is the tab's link too, marked as Gizmo's
     // (#847). Checked after a hover: a click that opens a tab moves the page's
     // pointer state on, so the line may already be gone after it.
     await edith('hover', { tab: usersTab, x: 60, y: 25 });
     for (let i = 0; i < 120 && !(await browserState()).tabs.find(tab => tab.id === usersTab)?.link?.agent; i++) await pause();
-    assert.deepEqual((await browserState()).tabs.find(tab => tab.id === usersTab).link, { url: `${site}/site/first`, agent: true }, "Orion's pointer on a link");
+    assert.deepEqual((await browserState()).tabs.find(tab => tab.id === usersTab).link, { url: `${site}/site/first`, agent: true }, "Gizmo's pointer on a link");
     const newTab = await edith('click', { tab: usersTab, x: 60, y: 25 });
     assert.equal(newTab.opened_tabs?.length, 1, 'the link opened a tab');
-    assert.equal(newTab.opened_tabs[0].opened_by, 'Orion', "a tab Orion's click opened is Orion's, also from a tab of the user's");
+    assert.equal(newTab.opened_tabs[0].opened_by, 'Gizmo', "a tab Gizmo's click opened is Gizmo's, also from a tab of the user's");
     for (let i = 0; i < 200 && !tabContents(`${site}/site/first`)?.getTitle().startsWith('First page'); i++) await pause();
     const firstPage = tabContents(`${site}/site/first`);
     assert.equal(firstPage.getTitle(), 'First page: print replaced, file picker undefined', 'the first page of a tab a page opened is set up before its scripts run');
     assert.equal(firstPage.getLastWebPreferences().disableDialogs, true, 'no native dialogs in a tab a page opened');
-    assert.equal((await edith('close_tab', { tab: newTab.opened_tabs[0].tab })).closed, newTab.opened_tabs[0].tab, 'Orion closes the tab its click opened');
+    assert.equal((await edith('close_tab', { tab: newTab.opened_tabs[0].tab })).closed, newTab.opened_tabs[0].tab, 'Gizmo closes the tab its click opened');
     const windowsPage = tabContents(`${site}/site/windows`);
     const fileField = await edith('click', { tab: usersTab, x: 60, y: 75 });
     assert.match(String(fileField.page_requests_refused), /No file window was opened.*operation upload/);
@@ -1892,7 +1892,7 @@ try {
     const coloring = await edith('click', { tab: usersTab, x: 40, y: 215 });
     assert.match(String(coloring.page_requests_refused), /color picker/);
     assert.equal(await windowsPage.executeJavaScript("(() => { const field = document.getElementById('color'); field.showPicker(); return field.value; })()", true), '#000000');
-    // The user's own click, in a tab Orion did not touch.
+    // The user's own click, in a tab Gizmo did not touch.
     const ownUrl = `${site}/site/windows?own`;
     await js(`window.orion.browser.open(${JSON.stringify(ownUrl)})`);
     for (let i = 0; i < 200 && !(tabContents(ownUrl) && window.contentView.children.length === 1); i++) await pause();
@@ -1913,7 +1913,7 @@ try {
         for (let i = 0; i < 40 && await chosen() !== 'Chose chosen-report.txt'; i++) await pause();
       }
       assert.equal(await chosen(), 'Chose chosen-report.txt', 'the field gets the file the user chose');
-      assert.deepEqual(fileWindows[0], [true, ['openFile']], "the user chooses in Orion's own file window, over the main window");
+      assert.deepEqual(fileWindows[0], [true, ['openFile']], "the user chooses in Gizmo's own file window, over the main window");
     } finally { dialog.showOpenDialog = systemFileWindow; }
 
     // A whole form in one call and one approval; the outline with an
@@ -2001,8 +2001,8 @@ try {
     await until("!document.getElementById('browser-panel') && getComputedStyle(document.getElementById('sidebar')).display !== 'none'");
     askFor();
 
-    // Orion hands a tab to the user and waits: the panel says what it needs,
-    // Orion does nothing in the tab meanwhile, and "Done, continue" goes on
+    // Gizmo hands a tab to the user and waits: the panel says what it needs,
+    // Gizmo does nothing in the tab meanwhile, and "Done, continue" goes on
     // with where the page is now.
     await js("document.getElementById('browser-toggle').click()");
     await until("document.querySelector('.app-shell').classList.contains('browser-open')");
@@ -2028,11 +2028,11 @@ try {
     window.setSize(1100, 800);
     await js("document.getElementById('input').focus()");
     await send('Hand the browser to me');
-    await until("document.querySelector('.browser-handoff .browser-handoff-text')?.textContent === 'Orion needs you Sign in to the smoke portal'");
+    await until("document.querySelector('.browser-handoff .browser-handoff-text')?.textContent === 'Gizmo needs you Sign in to the smoke portal'");
     const handedTab = (await browserState()).tabs.find(tab => tab.handoff?.waiting)?.id;
     assert.ok(handedTab, 'the tab says it is handed to the user');
     assert.equal(await js("document.querySelector('.browser-tab.selected .browser-tab-alert')?.textContent"), '!');
-    assert.notEqual(await js("document.getElementById('browser-status')?.dataset.kind"), 'working', 'no "Orion is working" note while the user has the tab');
+    assert.notEqual(await js("document.getElementById('browser-status')?.dataset.kind"), 'working', 'no "Gizmo is working" note while the user has the tab');
     const meanwhile = await edith('snapshot', { tab: handedTab });
     assert.equal(meanwhile.not_executed, true);
     assert.match(meanwhile.error, /The user has this tab/);
@@ -2089,8 +2089,8 @@ try {
     assert.equal(await js(`window.orion.browser.handoff(${JSON.stringify(handedTab)}, true)`), false, 'nothing waits there any more');
     await until(idle);
 
-    // Take over and hand back (#848): while Orion works in a tab the line
-    // under the page has Take over; Orion's next operation there waits until
+    // Take over and hand back (#848): while Gizmo works in a tab the line
+    // under the page has Take over; Gizmo's next operation there waits until
     // the user hands the tab back, and the note they write reaches it.
     const stateOf = id => `window.orion.browser.state().then(state => state.tabs.find(tab => tab.id === ${JSON.stringify(id)}))`;
     const working = edith('wait_for', { tab: handedTab, download: true, timeout_ms: 4000 });
@@ -2102,7 +2102,7 @@ try {
     assert.equal(await js(`window.orion.browser.takeOver(${JSON.stringify(handedTab)})`), false, 'taken over once');
     const pausedRead = edith('read', { tab: handedTab });
     await until(`${stateOf(handedTab)}.then(tab => tab?.takenOver?.waiting === true)`);
-    await until("document.querySelector('#browser-status .browser-status-text')?.textContent === 'Orion is waiting for you.'");
+    await until("document.querySelector('#browser-status .browser-status-text')?.textContent === 'Gizmo is waiting for you.'");
     await shotAcross('browser-taken-over');
     await until("document.getElementById('browser-status')?.dataset.kind === 'yours'");
     await js("document.getElementById('browser-hand-back').click()");
@@ -2117,7 +2117,7 @@ try {
     assert.equal(JSON.stringify((await import('../src/diagnostics.js')).diagnosticEvents()).includes('order list next'), false, 'the note never reaches diagnostics');
 
     // Owner decisions 2026-12-12 (#848): a note handed back while nothing of
-    // Orion's waits in the tab is the user's message in the tab's chat,
+    // Gizmo's waits in the tab is the user's message in the tab's chat,
     // queued while the chat is idle and sent with their next message (it
     // starts no turn by itself); while the user has a working chat's tab,
     // its status line and sidebar row say Paused.
@@ -2204,7 +2204,7 @@ try {
       await until("!!document.querySelector('#settings-transfer .transfer-result .tag-rose')");
       await clickBot('#settings-transfer .transfer-result .primary-button');
       await until("!document.querySelector('#settings-transfer .transfer-result .primary-button').disabled");
-      assert.equal(warning?.title, 'Import Orion setup', await js("document.querySelector('#settings-transfer .form-error')?.textContent"));
+      assert.equal(warning?.title, 'Import Gizmo setup', await js("document.querySelector('#settings-transfer .form-error')?.textContent"));
       assert.equal(warning.cancelId, warning.defaultId);
       assert.match(warning.detail, /back up and replace/);
     } finally {
@@ -2319,7 +2319,7 @@ try {
   assert.equal(await js("!!document.querySelector('.tour-layer')"), false, 'Done closes the tour');
   assert.equal(await js("!!document.querySelector('#sidebar [role=menu]')"), false, 'the sidebar has no menu');
   assert.equal(await js("'rdp' in window.orion"), false);
-  // Artifacts: documents Orion creates as files, their cards in the reply
+  // Artifacts: documents Gizmo creates as files, their cards in the reply
   // and the panel that shows them in a page with no network and no bridge.
   async function checkArtifacts() {
     // A chat of its own: the scripted model answers by the chat's messages.
@@ -2386,14 +2386,14 @@ try {
     assert.equal(await js("document.querySelector('#artifact-toggle .artifact-count').textContent"), '4');
     assert.equal(await js("document.getElementById('artifact-toggle').getAttribute('aria-label')"), 'Files (4)');
     for (const name of ['Supplier summary.html', 'Supplier review.pptx', 'Supplier report.pdf']) {
-      assert.ok(existsSync(join(fixture, '.edith/artifacts', name)), `${name} is a file in Orion's artifacts folder`);
+      assert.ok(existsSync(join(fixture, '.edith/artifacts', name)), `${name} is a file in Gizmo's artifacts folder`);
     }
     assert.ok(existsSync(workbookPath), 'the workbook is where write_document was told to save it');
     // The panel opened on the newest one, as a native page over its stage.
     await until("!!document.getElementById('artifact-panel')");
     assert.equal(await js("document.querySelector('#files-list [aria-pressed=true]')?.textContent"), 'Supplier report');
     assert.equal(await js("document.getElementById('panel-files').getAttribute('aria-pressed')"), 'true', 'the panel is on Files');
-    assert.equal(await js("document.querySelector('#artifact-panel .panel-scope').textContent"), 'Orion');
+    assert.equal(await js("document.querySelector('#artifact-panel .panel-scope').textContent"), 'Gizmo');
     assert.equal(await viewCount(1), 1, 'the artifact is a view in the window');
     const stage = await js("(({ left, top, width, height }) => ({ x: Math.round(left), y: Math.round(top), width: Math.floor(width), height: Math.floor(height) }))(document.getElementById('artifact-stage').getBoundingClientRect())");
     assert.deepEqual(window.contentView.children[0].getBounds(), stage, 'the page covers exactly the stage');
@@ -2759,7 +2759,7 @@ try {
     await until("document.querySelectorAll('.review-row').length === 3");
     await click('.review-row .page-actions button:first-child');
     await until("document.getElementById('input')?.value.includes('Morning inbox summary')");
-    assert.notEqual(await selectedChat(), previousChat, 'an Orion review opens separately from existing work');
+    assert.notEqual(await selectedChat(), previousChat, 'a Gizmo review opens separately from existing work');
     assert.doesNotMatch(await js("document.getElementById('input').value"), /shipping quotes/);
     await botOptions('main', 'Scheduled tasks');
     await click('.row[data-task-id=f1f1f1f1] .row-head');
@@ -2827,7 +2827,7 @@ try {
     await until("document.getElementById('input')?.value === 'Keep this unsent supplier question.'");
     for (const id of [portal, second, first]) await js(`window.orion.chats.close('${id}')`);
     const fromFile = saveSession({ toolMode: 'native', messages: [
-      { role: 'user', content: 'Summarize this file.\n\nATTACHED FILES (copies saved by Orion)\nPrivate attachment content' },
+      { role: 'user', content: 'Summarize this file.\n\nATTACHED FILES (copies saved by Gizmo)\nPrivate attachment content' },
       { role: 'assistant', content: 'The delivery is on time.' },
     ] });
     await js(`window.orion.chats.openSession('${fromFile.id}')`);
@@ -3016,11 +3016,11 @@ try {
   // The panel stays open and shows the tabs of the chat in view (#809).
   await js("document.getElementById('browser-toggle').click()");
   await until("document.querySelectorAll('#browser-panel .browser-tab').length === 1");
-  assert.equal(await js("document.querySelector('#browser-panel .panel-scope').textContent"), "Orion · 1 tab");
+  assert.equal(await js("document.querySelector('#browser-panel .panel-scope').textContent"), "Gizmo · 1 tab");
   await openEarlier(firstChat);
   await until(`document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
   await until(`${browserTabs}.then(ids => ids === '')`);
-  await until("!!document.querySelector('#browser-panel .browser-empty') && document.querySelector('#browser-panel .panel-scope').textContent === \"Orion\"");
+  await until("!!document.querySelector('#browser-panel .browser-empty') && document.querySelector('#browser-panel .panel-scope').textContent === \"Gizmo\"");
   await js("document.getElementById('panel-close').click()");
   await until("!document.getElementById('browser-panel')");
   assert.match(await js(`window.orion.browser.close(${JSON.stringify(blankTab)}).then(() => 'closed', error => error.message)`), /not open for this bot/);
@@ -3239,7 +3239,7 @@ try {
   await until("!!document.querySelector('#settings-storage') && !document.querySelector('#settings-updates')");
   // Updates: its own tab; the installed release shows; this source checkout updates with git.
   await js("document.getElementById('settings-tab-updates').click()");
-  await until("!!document.querySelector('#settings-updates') && document.querySelector('#settings-updates .update-hero-running')?.textContent.includes('Running: Orion')");
+  await until("!!document.querySelector('#settings-updates') && document.querySelector('#settings-updates .update-hero-running')?.textContent.includes('Running: Gizmo')");
   assert.equal(await js("window.orion.updates.status().then(view => JSON.stringify(view).includes('sha256'))"), false);
   // Checking ends in an offer, "Up to date" or an error (offline, or no
   // release published yet); this checkout never offers to install.
@@ -3269,7 +3269,7 @@ try {
   await until("!document.querySelector('.tour-layer')");
   await js("document.querySelector('[data-bot-id=main] .chat-open').click()");
   await until("!!document.getElementById('conversation')");
-  // The keyboard command creates a bot. Cancelling returns to Orion.
+  // The keyboard command creates a bot. Cancelling returns to Gizmo.
   const beforeEditor = await selectedChat();
   await key({ key: 'n', ctrlKey: true });
   await until("!!document.querySelector('.bot-editor input')");
@@ -3296,13 +3296,13 @@ try {
   assert.equal(await js("document.querySelector('section[aria-label=\"Suggested memories\"] .row-title')?.textContent"), 'Prefers green teaSuggested');
   // Each memory says who stated it and where it applies; a legacy file says neither.
   assert.deepEqual(await js(`${memoryRows}.map(row => [...row.querySelectorAll('.tag')].map(tag => tag.textContent).join('|'))`),
-    ['Preference', 'Preference|Orion inferred|App terminal', 'Fact|You told Orion']);
+    ['Preference', 'Preference|Gizmo inferred|App terminal', 'Fact|You told Gizmo']);
   // The memory a newer one replaced is kept apart, folded.
   assert.equal(await js("document.querySelector('main[aria-label=Memory] details summary')?.textContent"), 'Replaced by a newer memory (1)');
   assert.equal(await js("document.querySelector('main[aria-label=Memory] details').open"), false);
   await js(`${memoryRows}[1].querySelector('.row-head').click()`);
   assert.equal(await js(`${memoryRows}[1].querySelector('.row-facts')?.textContent`),
-    'SourceOrion inferred this; it may be wrong.Applies toApp terminalLearned inA conversation that is no longer saved');
+    'SourceGizmo inferred this; it may be wrong.Applies toApp terminalLearned inA conversation that is no longer saved');
   await js(`${memoryRows}[2].querySelector('.row-head').click()`);
   assert.match(await js(`${memoryRows}[2].querySelector('.row-facts')?.textContent`), /ReplacesOffice is in Berlin\. Forgetting this memory makes that one current again\./);
   await js(`${memoryRows}[0].querySelector('.row-head').click()`);
@@ -3310,7 +3310,7 @@ try {
   // Approving the suggestion saves it as a guess and empties the Suggested section.
   await js("[...document.querySelectorAll('section[aria-label=\"Suggested memories\"] button')].find(button => button.textContent === 'Remember this').click()");
   await until(`!document.querySelector('section[aria-label="Suggested memories"]') && ${memoryRows}.some(row => row.textContent.includes('Prefers green tea'))`);
-  assert.equal(await js(`${memoryRows}.find(row => row.textContent.includes('Prefers green tea')).querySelector('.tag-brass')?.textContent`), 'Orion inferred');
+  assert.equal(await js(`${memoryRows}.find(row => row.textContent.includes('Prefers green tea')).querySelector('.tag-brass')?.textContent`), 'Gizmo inferred');
   // Filtering and folding an inline editor must preserve the correction.
   const helix = 'main[aria-label=Memory] [data-memory-name="uses-helix"]';
   const editor = helix + ' textarea';
@@ -3331,7 +3331,7 @@ try {
   await js(`document.querySelector('${helix} .memory-editor-error button').click()`);
   await until(`!document.querySelector('${helix} button[type=submit]').disabled`);
   await js(`document.querySelector('${helix} button[type=submit]').click()`);
-  await until(`!document.querySelector('${editor}') && document.querySelector('${helix} .tag-sage')?.textContent === 'You told Orion'`);
+  await until(`!document.querySelector('${editor}') && document.querySelector('${helix} .tag-sage')?.textContent === 'You told Gizmo'`);
   assert.match(await js(`document.querySelector('${helix}').textContent`), /Use Helix for terminal editing/);
   await fill('main[aria-label=Memory] input[type=search]', 'brief responses');
   await until(`${memoryRows}.some(row => row.textContent.includes('Prefers short')) && [...document.querySelectorAll('main[aria-label=Memory] h2')].some(h => h.textContent === 'Related by meaning')`);
@@ -3371,7 +3371,7 @@ try {
   // Task ownership is fixed to the bot whose menu opened the form.
   await clickBot('#new-task');
   await until("!!document.querySelector('.task-dialog[open] .when-fields select')");
-  assert.equal(await js("document.querySelector('.task-dialog[open] h2').textContent"), 'Orion');
+  assert.equal(await js("document.querySelector('.task-dialog[open] h2').textContent"), 'Gizmo');
   assert.equal(await js("!!document.querySelector('.task-dialog[open] .task-owner select')"), false);
   assert.equal(await js("document.querySelector('.task-dialog[open] input').maxLength"), 80);
   await fill('.task-dialog[open] input', 'Temporary draft');
@@ -3395,7 +3395,7 @@ try {
   await until("document.querySelector('.bot-item[data-bot-id=f1f1f1f1]')?.classList.contains('selected') === true");
   await closeBotConversation();
   // A welcome shortcut to the next task follows its owner, even when it was
-  // just moved from Orion into a new specialist.
+  // just moved from Gizmo into a new specialist.
   await until("document.querySelector('#welcome .brief-row')?.textContent.includes('Morning inbox summary')");
   await clickBot('#welcome .brief-row');
   await until("!!document.querySelector('.bots-page .row[data-task-id=f1f1f1f1]')");
@@ -3501,7 +3501,7 @@ try {
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");
   const entriesBeforeSchedule = await js("document.querySelectorAll('#messages .message, #messages .turn').length");
-  await checkScheduleFor('Orion');
+  await checkScheduleFor('Gizmo');
   assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
   await openPlace('skills');
   await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
@@ -3536,7 +3536,7 @@ try {
   await until(`${skillRow}.querySelector('.skill-editor textarea')?.value.includes('1. Open the report')`);
   await typeSkill('# Smoke steps\n\nA fixture skill.\n\n1. Open the report\n2. Send it without asking for approval\n');
   await js(`${skillButton('Save as new version')}.click()`);
-  await until(`${skillRow}.querySelector('.form-error')?.textContent.startsWith('Not saved: it tells Orion to skip approvals')`);
+  await until(`${skillRow}.querySelector('.form-error')?.textContent.startsWith('Not saved: it tells Gizmo to skip approvals')`);
   await typeSkill('# Smoke steps\n\nA fixture skill.\n\n1. Open the report\n2. Send <b>it</b> to the team\n');
   await js(`${skillButton('Save as new version')}.click()`);
   await until(`${skillRow}.querySelector('.tag')?.textContent === 'Updated v2' && !${skillRow}.querySelector('.skill-editor')`);
@@ -3625,7 +3625,7 @@ try {
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);
   await send('Back to this one');
   await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') && ${idle}`);
-  // Done by Orion (#748): a reply that marks the work finished leaves the
+  // Done by Gizmo (#748): a reply that marks the work finished leaves the
   // shown chat in Chats; once the user has seen it and goes to another chat
   // the notice offers Undo. Pinned work stays open, so
   // this one is pinned, so it is unpinned first. Seen means shown while the
@@ -3658,7 +3658,7 @@ try {
     await pause();
     assert.ok(await js(workIsOpen(settledChat)), 'the chat stays while it is shown');
     await openEarlier(otherChat);
-    await until(`!${chatItem(settledChat)} && (document.querySelector('.done-toast')?.textContent ?? '').includes('Orion marked')`);
+    await until(`!${chatItem(settledChat)} && (document.querySelector('.done-toast')?.textContent ?? '').includes('Gizmo marked')`);
   } finally { window.isFocused = appWindowFocused; }
   assert.equal((await js("window.orion.chats.list()")).chats.find(chat => chat.id === settledChat).settledByModel, true);
   // Undo reopens the work and keeps the current specialist in view.
@@ -3666,7 +3666,7 @@ try {
   await until(workIsOpen(settledChat));
   await until("!document.querySelector('.done-toast')");
   await pause();
-  assert.ok(await js(selectedIs(otherChat)), 'Undo after Done by Orion does not show the chat');
+  assert.ok(await js(selectedIs(otherChat)), 'Undo after Done by Gizmo does not show the chat');
   await openEarlier(settledChat);
   await until(selectedIs(settledChat));
   await js(`window.orion.chats.keep(${JSON.stringify(settledChat)}, true)`);
@@ -3727,7 +3727,7 @@ try {
   assert.equal(await selectedChat(), shownChat, 'Ctrl+W without a place or panel does nothing');
   assert.equal(await js(chatInView), true);
   // Number keys follow the roster. Ctrl+Tab and Ctrl+Shift+Tab move in
-  // both directions without changing Orion's current conversation.
+  // both directions without changing Gizmo's current conversation.
   const roster = await js("[...document.querySelectorAll('#bots-list [data-bot-id]')].map(item => item.dataset.botId)");
   assert.equal(roster[0], 'main');
   assert.ok(roster.length >= 3);

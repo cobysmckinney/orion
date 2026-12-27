@@ -239,7 +239,7 @@ test("MemoryDetails, MemoryEditor, MemoryNotice, MemoryFilters and SuggestedMemo
     memory: FIXTURES[3], memories: FIXTURES, inline: true, onSave: NOOP, onCancel: NOOP,
   });
   assert.match(editorHtml, /class="editor memory-inline-editor"/);
-  assert.match(editorHtml, /Orion inferred this memory\. Saving your edit marks it as something you told Orion\./);
+  assert.match(editorHtml, /Gizmo inferred this memory\. Saving your edit marks it as something you told Gizmo\./);
   assert.match(editorHtml, /Replaced by Office is in Austin/);
   assert.match(editorHtml, /Applies to Project ops\. Scope stays unchanged when editing\./);
 

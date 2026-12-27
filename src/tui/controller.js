@@ -392,7 +392,7 @@ export function createTuiController({ now = Date.now } = {}) {
       return;
     }
     if (busy && phase === "Stopping") {
-      out(color.yellow("  Still stopping; quitting Orion."));
+      out(color.yellow("  Still stopping; quitting Gizmo."));
       try { ui.onExit(); } catch {}
       return;
     }
@@ -532,7 +532,7 @@ export function createTuiController({ now = Date.now } = {}) {
         active: !card || card.kind === "question",
         placeholder: card?.kind === "question"
           ? (card.options.length ? "a number, ↑↓ to choose, or your own words · Enter with nothing skips" : "your answer · Enter with nothing skips")
-          : front?.label ? "" : busy ? "Type to queue a message · /update steers the task · Esc stops" : "Ask Orion to do something · / for commands",
+          : front?.label ? "" : busy ? "Type to queue a message · /update steers the task · Esc stops" : "Ask Gizmo to do something · / for commands",
       },
       picker: pickerView(),
       hint: card?.finishingDraft ? "Finish your draft with Enter, then answer the question." : hint,
@@ -659,7 +659,7 @@ export function createTuiController({ now = Date.now } = {}) {
         return entry;
       }
       if (thinking) thinking = null;
-      if (isReplyRole(name)) { // The protocol's role id for Orion's replies (src/ui-roles.js).
+      if (isReplyRole(name)) { // The protocol's role id for Gizmo's replies (src/ui-roles.js).
         sealStream();
         commit({ kind: "role", role: "ORION" });
         startStream(entry, createMarkdownRenderer(color, emitLine, (text) => { partial = text; }));
@@ -797,7 +797,7 @@ export function createTuiController({ now = Date.now } = {}) {
       const card = {
         kind: "question", question: plain(question), options: options.map((option) => String(option)), selected: -1, cancelValue: null,
         onResolve: (value) => {
-          commit({ kind: "role", role: "ORION ASKS", text: plain(question) });
+          commit({ kind: "role", role: "GIZMO ASKS", text: plain(question) });
           out(color.dim(`  → ${value === null ? "(skipped)" : plain(value)}`));
         },
       };

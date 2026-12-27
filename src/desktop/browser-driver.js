@@ -1,4 +1,4 @@
-// Carries out the browser tool's page operations on one tab of Orion's
+// Carries out the browser tool's page operations on one tab of Gizmo's
 // embedded browser, through the tab's own DevTools protocol connection
 // (webContents.debugger): no extra dependency and no port to open.
 //
@@ -1046,7 +1046,7 @@ export function createPageDriver(webContents, { isDisplayed = () => true, saveIm
     catch (error) {
       if (signal?.aborted) throw error;
       if (!tabClosed()) {
-        // Only a refusal returned to Orion counts. A lookup for an activity
+        // Only a refusal returned to Gizmo counts. A lookup for an activity
         // label or an approval can meet the dialog without reporting it.
         if (error instanceof PageRefusal && error.dialogId) reportedDialogId = error.dialogId;
         // A failure once input was on its way (a timeout between a mouse

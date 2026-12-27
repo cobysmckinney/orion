@@ -1,9 +1,9 @@
 // Feature module: write_document saves a Word (.docx) or Excel (.xlsx) file
-// that Orion builds itself (src/documents/), so a report or a sheet reaches
+// that Gizmo builds itself (src/documents/), so a report or a sheet reaches
 // the user as the file they would forward, without Office or a script.
 //
 // It follows the same rules as edit_file: the destination must not be one of
-// Orion's protected paths (also through a link), an existing file is
+// Gizmo's protected paths (also through a link), an existing file is
 // replaced only with overwrite: true, a hard-linked file never, and the call
 // follows the approval rules, with the destination and an outline of
 // the document in the approval. Before anything is written, the document is
@@ -89,7 +89,7 @@ function xlsxOutline(sheets, cellCount) {
   return lines.join("\n");
 }
 
-const NOT_READ_BACK = "Orion's own reader did not read the document back as it was written, so nothing was saved. This is a fault in Orion; " +
+const NOT_READ_BACK = "Gizmo's own reader did not read the document back as it was written, so nothing was saved. This is a fault in Gizmo; " +
   "simplify the content (plain paragraphs and tables) and try again.";
 
 function readBackDocx(bytes, texts, check) {
@@ -172,7 +172,7 @@ function saveEffect(path, format, existing) {
   const name = `"${basename(path)}"`;
   return existing
     ? { kind: "save_document", what: `Replace ${name} with ${FORMAT_NAMES[format]}`, where: dirname(path),
-      undo: "Not by Orion: the file's previous content is replaced", undoable: "no" }
+      undo: "Not by Gizmo: the file's previous content is replaced", undoable: "no" }
     : { kind: "save_document", what: `Create ${FORMAT_NAMES[format]}, ${name}`, where: dirname(path), undo: "Can be undone: delete the file", undoable: "yes" };
 }
 
@@ -213,7 +213,7 @@ async function writeDocument(args = {}, context = {}) {
   const { note, ...preview } = offered ? await previewResult(offered.preview, offered, context) : {};
   return { action: existing ? "document_replaced" : "document_created", path, format, bytes_written: bytes.length, sha256,
     read_back: { ...readBack, same_text: true }, ...preview,
-    note: "Orion's own reader read the file back with the same text. Formatting was not checked in Word or Excel." + (note ? ` ${note}` : "") };
+    note: "Gizmo's own reader read the file back with the same text. Formatting was not checked in Word or Excel." + (note ? ` ${note}` : "") };
 }
 
 const definition = {

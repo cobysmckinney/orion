@@ -28,11 +28,11 @@ import { removeTreeSync } from "../src/core/remove-tree.js";
 const keys = generateReleaseKeyPair();
 const LOCK = JSON.stringify({ name: "edith", version: "1.0.0", packages: { "": { version: "1.0.0" }, "node_modules/dep": { version: "1.0.0" } } });
 // Every release carries this checkout's installer and updater.
-const BASE = { "package.json": "{\"name\":\"Orion\",\"type\":\"module\"}", "package-lock.json": LOCK, ...installerSources() };
+const BASE = { "package.json": "{\"name\":\"Gizmo\",\"type\":\"module\"}", "package-lock.json": LOCK, ...installerSources() };
 
 // The signed files of one release (manifest and source archive).
 function release(version, commit, releasedAt, { channel = "stable", files = {}, archived = null, source = true } = {}) {
-  const all = { ...BASE, "src/main.js": `// Orion ${version}`, ...files };
+  const all = { ...BASE, "src/main.js": `// Gizmo ${version}`, ...files };
   return releaseFiles(all, { keys, channel, version, commit, releasedAt, source, archived: archived?.(all) ?? null });
 }
 
@@ -80,7 +80,7 @@ async function installed(t, options, first = release("5.0.0", ONE, "2026-11-20T1
 
 test("a new install leaves files that appeared during the download and other staging folders alone", async t => {
   const site = await server(t, release("5.0.0", ONE, "2026-11-20T10:00:00.000Z"));
-  const parent = folder(t), target = join(parent, "Orion");
+  const parent = folder(t), target = join(parent, "Gizmo");
   const other = target + ".partial-" + process.pid;
   mkdirSync(other);
   writeFileSync(join(other, "keep"), "unrelated");
@@ -93,7 +93,7 @@ test("a new install leaves files that appeared during the download and other sta
   await assert.rejects(installing, /folder.*changed|no longer empty/i);
   assert.equal(readFileSync(join(target, "keep"), "utf8"), "new");
   assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
-  assert.deepEqual(names(parent), ["Orion", "Orion.partial-" + process.pid]);
+  assert.deepEqual(names(parent), ["Gizmo", "Gizmo.partial-" + process.pid]);
   rmSync(join(target, "keep"));
   assert.equal((await install({ ...options, directory: target, base: site.base })).status, "installed");
   assert.equal(readFileSync(join(other, "keep"), "utf8"), "unrelated");
@@ -127,14 +127,14 @@ test("the installer run again stages the newer release beside the installed copy
   assert.equal(site.requests.filter((path) => path.startsWith("source/")).length, 1, "the release's installer reuses the archive the bootstrap checked");
   assert.deepEqual(result, { status: "updated", directory: target, channel: "stable", version: "5.1.0", commit: TWO, from: "5.0.0", dependencies: "install_folder" });
 
-  // The installed copy itself is untouched: a running Orion may be using it.
-  assert.equal(readFileSync(join(target, "src", "main.js"), "utf8"), "// Orion 5.0.0");
+  // The installed copy itself is untouched: a running Gizmo may be using it.
+  assert.equal(readFileSync(join(target, "src", "main.js"), "utf8"), "// Gizmo 5.0.0");
   assert.equal(existsSync(join(target, "docs")), false);
   assert.equal(JSON.parse(readFileSync(join(target, "release.json"), "utf8")).version, "5.0.0");
   // The app's launcher starts the new release, and its updater sees nothing left to do.
   assert.deepEqual(readActive(target), { channel: "stable", stable: TWO, beta: null, previous: { stable: null, beta: null } });
   assert.equal(activeVersionEntry(target), join(versionPath(target, TWO), "src", "main.js"));
-  assert.equal(readFileSync(activeVersionEntry(target), "utf8"), "// Orion 5.1.0");
+  assert.equal(readFileSync(activeVersionEntry(target), "utf8"), "// Gizmo 5.1.0");
   assert.equal(readFileSync(join(versionPath(target, TWO), "docs", "new.txt"), "utf8"), "new");
   const stamped = currentRelease(activeVersionRoot(target));
   assert.deepEqual([stamped.version, stamped.commit, stamped.checkout], ["5.1.0", TWO, false]);
@@ -184,7 +184,7 @@ test("changed dependencies get a shared set by lockfile, and releases nothing us
   assert.equal(realpathSync(join(versionPath(target, TWO), "node_modules")), realpathSync(join(shared, "node_modules")));
   assert.equal(readFileSync(join(versionPath(target, TWO), "node_modules", "dep", "index.js"), "utf8"), "export default 1;");
 
-  // A terminal Orion still running 5.1.0 (the launcher's record) keeps it on disk.
+  // A terminal Gizmo still running 5.1.0 (the launcher's record) keeps it on disk.
   mkdirSync(join(target, "versions", "running"), { recursive: true });
   writeFileSync(join(target, "versions", "running", `${process.pid}.json`), JSON.stringify({ pid: process.pid, commit: TWO }));
   site.publish(release("5.2.0", THREE, "2026-11-23T10:00:00.000Z", withNewLock));
@@ -287,7 +287,7 @@ test("a failed update leaves the installed copy as it was", async (t) => {
   }
   // An unsigned manifest is refused before anything is touched.
   site.publish({ "channels/stable.json.sig": Buffer.from(signRelease(Buffer.from("something else"), keys.privateKey)) });
-  await assert.rejects(install({ directory: target, base: site.base, ...options }), /not signed by the Orion release key/);
+  await assert.rejects(install({ directory: target, base: site.base, ...options }), /not signed by the Gizmo release key/);
   unchanged();
 });
 
@@ -296,10 +296,10 @@ test("a release published before the shared installer is refused, and nothing ch
   const { site, target } = await installed(t, options);
   const { [ "src/update/install-release.js"]: _, ...withoutInstaller } = BASE;
   for (const [name, files] of [["no source archive", release("5.1.0", TWO, "2026-11-22T10:00:00.000Z", { source: false })],
-    ["no installer", releaseFiles({ ...withoutInstaller, "src/main.js": "// Orion 5.1.0" }, { keys, version: "5.1.0", commit: TWO, releasedAt: "2026-11-22T10:00:00.000Z" })]]) {
+    ["no installer", releaseFiles({ ...withoutInstaller, "src/main.js": "// Gizmo 5.1.0" }, { keys, version: "5.1.0", commit: TWO, releasedAt: "2026-11-22T10:00:00.000Z" })]]) {
     site.publish(files);
     site.requests.length = 0;
-    await assert.rejects(install({ directory: target, base: site.base, ...options }), /Orion 5\.1\.0 \(stable\) was published before this installer/, name);
+    await assert.rejects(install({ directory: target, base: site.base, ...options }), /Gizmo 5\.1\.0 \(stable\) was published before this installer/, name);
     assert.deepEqual(site.requests, ["channels/stable.json", "channels/stable.json.sig"], `${name}: nothing is downloaded`);
     assert.deepEqual(names(join(target, "versions")), ["active.json"]);
     const fresh = folder(t);
@@ -388,6 +388,8 @@ test("--runtime-dir reaches the release's installer, which then works only in th
   const server = env => installOptions(["--dir", target], env).base;
   assert.equal(server(settings), settings.WINGMAN_UPDATE_URL);
   assert.equal(server({ ...settings, ORION_UPDATE_URL: "https://current.test/" }), "https://current.test/");
+  assert.equal(server({ ...settings, ORION_UPDATE_URL: "https://old.test/", GIZMO_UPDATE_URL: "https://new.test/" }), "https://new.test/");
+  assert.throws(() => server({ ...settings, GIZMO_UPDATE_URL: "http://untrusted.test/" }), /HTTPS/);
   assert.throws(() => server({ ...settings, ORION_UPDATE_URL: "http://untrusted.test/" }), /HTTPS/);
 });
 
@@ -397,13 +399,13 @@ test("the installer says what it did: installed, updated, or nothing to do", () 
     const code = reportResult(result, { ...silentReporter, done: (label, detail) => lines.push(`${label} | ${detail}`), note: (text) => lines.push(text) });
     return { code, lines };
   };
-  assert.deepEqual(said({ status: "installed", directory: "/apps/edith", version: "5.1.0" }), { code: 0, lines: ["Installed Orion 5.1.0 | /apps/edith"] });
+  assert.deepEqual(said({ status: "installed", directory: "/apps/edith", version: "5.1.0" }), { code: 0, lines: ["Installed Gizmo 5.1.0 | /apps/edith"] });
   const updated = said({ status: "updated", directory: "/apps/edith", version: "5.1.0", from: "5.0.0" });
   assert.equal(updated.code, 0);
-  assert.equal(updated.lines[0], "Updated Orion 5.0.0 to 5.1.0 | /apps/edith");
-  assert.match(updated.lines[1], /next time you start Orion/);
+  assert.equal(updated.lines[0], "Updated Gizmo 5.0.0 to 5.1.0 | /apps/edith");
+  assert.match(updated.lines[1], /next time you start Gizmo/);
   assert.deepEqual(said({ status: "up-to-date", directory: "/apps/edith", version: "5.1.0", channel: "beta" }),
-    { code: NOTHING_TO_DO, lines: ["Orion 5.1.0 is up to date | beta channel, /apps/edith"] });
+    { code: NOTHING_TO_DO, lines: ["Gizmo 5.1.0 is up to date | beta channel, /apps/edith"] });
   for (const status of ["checkout", "too-old"]) {
     const { code, lines } = said({ status, directory: "/apps/edith" });
     assert.equal(code, NOTHING_TO_DO);
@@ -412,7 +414,7 @@ test("the installer says what it did: installed, updated, or nothing to do", () 
   }
 });
 
-// --- The shell wrappers, run again where Orion is installed --------------------
+// --- The shell wrappers, run again where Gizmo is installed --------------------
 
 // install.sh with stand-ins for node and curl on PATH. The node stand-in
 // records its arguments and exits with STUB_EXIT, as install.mjs would.
@@ -440,20 +442,20 @@ exit \${STUB_EXIT:-0}
 test("install.sh run again updates: it asks for a channel only when one was given, and says what happened", unixOnly, (t) => {
   const updated = runInstallSh(folder(t));
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
-  assert.match(updated.stdout, /Updating Orion/);
+  assert.match(updated.stdout, /Updating Gizmo/);
   assert.deepEqual(updated.passed, ["--dir", join(updated.directory, "edith")], "no --channel: the copy keeps the one it follows");
-  assert.match(updated.stdout, /Orion is updated\./);
+  assert.match(updated.stdout, /Gizmo is updated\./);
   assert.ok(existsSync(join(updated.directory, "bin", "edith")), "the edith command is written again");
 
   const current = runInstallSh(folder(t), { STUB_EXIT: "3", EDITH_CHANNEL: "beta" });
   assert.equal(current.status, 0, current.stdout + current.stderr);
   assert.deepEqual(current.passed, ["--dir", join(current.directory, "edith"), "--channel", "beta"]);
-  assert.match(current.stdout, /Orion is installed\. Nothing needed to change\./);
+  assert.match(current.stdout, /Gizmo is installed\. Nothing needed to change\./);
 
   const failed = runInstallSh(folder(t), { STUB_EXIT: "1" });
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /Nothing was changed\./);
-  assert.doesNotMatch(failed.stdout + failed.stderr, /Nothing was installed|Orion is installed/);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /Nothing was installed|Gizmo is installed/);
 });
 
 test("install.sh writes the edith command with the install folder's real path", unixOnly, (t) => {
@@ -472,9 +474,10 @@ test("install.sh writes the edith command with the install folder's real path", 
 });
 
 test("install.sh honors WINGMAN_ settings and recommends the first available command without replacing other programs", unixOnly, (t) => {
-  const names = ["orion", "wingman", "edith"];
+  const names = ["gizmo", "orion", "wingman", "edith"];
   const other = "#!/bin/sh\necho another program\n";
-  for (const [taken, preferred] of [[[], "orion"], [["wingman"], "orion"], [["orion"], "wingman"], [["orion", "wingman"], "edith"], [names, null]]) {
+  for (const [taken, preferred] of [[[], "gizmo"], [["wingman"], "gizmo"], [["orion"], "gizmo"], [["gizmo"], "orion"],
+    [["gizmo", "orion"], "wingman"], [["gizmo", "orion", "wingman"], "edith"], [names, null]]) {
     const directory = folder(t);
     const bin = join(directory, "wbin");
     mkdirSync(bin);
@@ -483,7 +486,7 @@ test("install.sh honors WINGMAN_ settings and recommends the first available com
       EDITH_INSTALL_DIR: "", EDITH_BIN_DIR: "", WINGMAN_INSTALL_DIR: join(directory, "edith"), WINGMAN_BIN_DIR: bin,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /Updating Orion/);
+    assert.match(result.stdout, /Updating Gizmo/);
     for (const name of names) {
       const path = join(bin, name);
       const command = readFileSync(path, "utf8");
@@ -541,13 +544,13 @@ process.exit(${exitCode});
 for (const host of everyPowerShell()) {
 test(`install.ps1 run again updates: it asks for a channel only when one was given, and says what happened (${host.image})`, windowsOnly, async (t) => {
   const failed = await runInstallPs1(t, host, 1);
-  assert.match(failed, /Updating Orion/);
+  assert.match(failed, /Updating Gizmo/);
   assert.match(failed, /Nothing was changed\./);
   assert.doesNotMatch(failed, /Nothing was installed/);
   // Updated, then the installed copy's own setup is looked for (this stand-in has none).
   const updated = await runInstallPs1(t, host, 0, { EDITH_CHANNEL: "beta" });
-  assert.match(updated, /Orion is updated, but its setup did not finish/);
+  assert.match(updated, /Gizmo is updated, but its setup did not finish/);
   const current = await runInstallPs1(t, host, 3);
-  assert.match(current, /Orion is installed, but its setup did not finish/);
+  assert.match(current, /Gizmo is installed, but its setup did not finish/);
 });
 }

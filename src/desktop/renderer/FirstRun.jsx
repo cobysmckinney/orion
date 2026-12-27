@@ -12,7 +12,7 @@ import {
 
 const api = window.orion;
 
-// First run in three screens (#755, board M5): what Orion is, connecting a
+// First run in three screens (#755, board M5): what Gizmo is, connecting a
 // model, and getting started. It takes the whole window until setup is
 // done; "Set up in Settings instead" leaves it for the full provider form
 // (Settings, Models), the path earlier releases had. Microsoft 365 and
@@ -28,12 +28,12 @@ function Heading({ children }) {
 
 function WelcomeScreen({ onNext, onImport }) {
   return <>
-    <Heading>Welcome to Orion</Heading>
+    <Heading>Welcome to Gizmo</Heading>
     <p className="first-run-lead">Research a question, prepare a document or handle a task on the web.</p>
     <ul className="first-run-list">
       <li><Icon name="folder" />Attach files or choose a folder to work in.</li>
-      <li><Icon name="globe" />Watch Orion browse and take over at any time.</li>
-      <li><Icon name="shield" />Orion handles routine changes and asks before sensitive actions.</li>
+      <li><Icon name="globe" />Watch Gizmo browse and take over at any time.</li>
+      <li><Icon name="shield" />Gizmo handles routine changes and asks before sensitive actions.</li>
     </ul>
     <div className="first-run-actions">
       <Button id="first-run-start" variant="primary" onClick={onNext}>Get started</Button>
@@ -126,7 +126,7 @@ function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onL
     <Heading>Connect a model</Heading>
     <fieldset disabled={saving}>
       <FirstRunService service={values.service} hint={preset?.keyHint} onChoose={chooseService} />
-      {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Orion uses that sign-in. Test lists the available models.</p>}
+      {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Gizmo uses that sign-in. Test lists the available models.</p>}
       {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
       <div className="first-run-fields">
         {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
@@ -151,8 +151,8 @@ function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onL
         <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
           placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
         <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.'
-          : service.kind !== 'api' ? 'Choose a model or enter its ID. Orion checks it with a short test message.'
-          : 'Choose a model or enter its ID. Orion checks its reply and tests tools with a simulated file listing.'}</small></>}
+          : service.kind !== 'api' ? 'Choose a model or enter its ID. Gizmo checks it with a short test message.'
+          : 'Choose a model or enter its ID. Gizmo checks its reply and tests tools with a simulated file listing.'}</small></>}
       </div>
       <FormError>{error}</FormError>
       <div className="first-run-actions">
@@ -169,7 +169,7 @@ function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onL
 function NoKeyScreen({ onBack }) {
   return <>
     <Heading>Ask for access</Heading>
-    <p className="first-run-lead">Orion needs an AI model service. If someone runs one for you, send them this:</p>
+    <p className="first-run-lead">Gizmo needs an AI model service. If someone runs one for you, send them this:</p>
     <pre id="first-run-request" className="first-run-copy">{NO_KEY_REQUEST}</pre>
     <p className="first-run-hint">When you have the address and the key, go back and choose your service, or Other server.</p>
     <div className="first-run-actions">
@@ -188,11 +188,11 @@ function ReadyScreen({ onFinish }) {
   };
   return <>
     <Heading>Ready to start</Heading>
-    <p className="first-run-lead">Orion works on its own and asks before sensitive actions. You can stop a task at any time.</p>
+    <p className="first-run-lead">Gizmo works on its own and asks before sensitive actions. You can stop a task at any time.</p>
     <p className="first-run-hint">Right-click a bot to manage its tasks, skills and memory.</p>
     <FormError>{error}</FormError>
     <div className="first-run-actions">
-      <Button id="first-run-finish" variant="primary" disabled={finishing} onClick={finish}>{finishing ? 'Starting…' : 'Start using Orion'}</Button>
+      <Button id="first-run-finish" variant="primary" disabled={finishing} onClick={finish}>{finishing ? 'Starting…' : 'Start using Gizmo'}</Button>
     </div>
   </>;
 }

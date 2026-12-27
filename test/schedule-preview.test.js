@@ -132,23 +132,23 @@ test('what each run will be like: account, folder, browser, approvals, missed ti
   assert.match(fact(facts, 'browser').text, /does not control desktop apps/);
   assert.equal(fact(facts, 'browser').tone, undefined);
   assert.match(fact(facts, 'approvals').text, /Run now/);
-  assert.match(fact(facts, 'missed').text, /while Orion is closed/);
+  assert.match(fact(facts, 'missed').text, /while Gizmo is closed/);
   assert.match(fact(facts, 'missed').text, new RegExp(`${NETWORK_WAIT_MINUTES} minutes`));
   assert.match(fact(facts, 'clock').text, /daylight saving/);
 
   // A task's own folder wins; the background scheduler has no browser.
-  const headless = previewFacts({ owner: { id: 'main', name: 'Orion' }, item: { workspace: 'D:\\work' }, approvalMode: 'ask',
+  const headless = previewFacts({ owner: { id: 'main', name: 'Gizmo' }, item: { workspace: 'D:\\work' }, approvalMode: 'ask',
     scheduler: { running: true, here: false, role: 'background' }, background: { enabled: false } });
   assert.equal(fact(headless, 'folder').text, 'D:\\work');
   assert.equal(fact(headless, 'browser').tone, 'warning');
-  assert.match(fact(headless, 'browser').text, /Orion’s browser.*background scheduler/);
+  assert.match(fact(headless, 'browser').text, /Gizmo’s browser.*background scheduler/);
   assert.match(fact(headless, 'approvals').text, /skipped and reported/);
-  assert.match(fact(headless, 'missed').text, /only while Orion is open/);
+  assert.match(fact(headless, 'missed').text, /only while Gizmo is open/);
   assert.match(fact(headless, 'account').text, /^Your user account on this computer/);
 
   // A health check runs without a model.
   const direct = previewFacts({ direct: true, microsoft: signedIn });
-  assert.equal(fact(direct, 'folder').text, 'Orion’s workspace');
+  assert.equal(fact(direct, 'folder').text, 'Gizmo’s workspace');
   assert.match(fact(direct, 'browser').text, /without a model/);
   assert.doesNotMatch(fact(direct, 'account').text, /Microsoft/);
   assert.doesNotMatch(fact(direct, 'missed').text, /network/);

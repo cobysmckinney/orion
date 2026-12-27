@@ -1,5 +1,5 @@
 // The fixed-asset GitHub Releases (docs/github-releases-plan.md, section 2.1
-// and phase P1): files that do not change from one Orion release to the
+// and phase P1): files that do not change from one Gizmo release to the
 // next, each kept once in a release of its own.
 //
 //   runtime-electron-v<version>-signed-<sha256:12>   the signed Electron archive
@@ -11,7 +11,7 @@
 // (https://agent.ascii.computer/content/), checked against its pin's size
 // and SHA-256, and only then uploaded. The bytes are never rebuilt, re-signed
 // or repacked (#827). The releases are pre-releases and never "Latest", so
-// nothing takes them for an Orion release.
+// nothing takes them for a Gizmo release.
 //
 // Running it again is safe: a release whose assets all match is left as it
 // is, missing assets are added, and an asset that differs from its pin (or
@@ -70,8 +70,8 @@ export function runtimeRelease(runtime = runtimePin()) {
     tag: `runtime-electron-v${runtime.version}-signed-${short}`,
     title: `Desktop runtime: Electron ${runtime.version} ${runtime.platform}-${runtime.arch}, signed`,
     notes: [
-      `The signed Electron ${runtime.version} archive that Orion's desktop runs on (src/desktop/electron-runtime.json).`,
-      "Desktop runtime only. Orion verifies the file size and SHA-256 before use.",
+      `The signed Electron ${runtime.version} archive that Gizmo's desktop runs on (src/desktop/electron-runtime.json).`,
+      "Desktop runtime only. Gizmo verifies the file size and SHA-256 before use.",
       "",
       `- ${runtime.archive}: ${runtime.size} bytes, SHA-256 ${runtime.sha256}`,
     ].join("\n"),
@@ -88,10 +88,10 @@ export function modelRelease(model = modelPin()) {
     tag: `model-${model.id}`,
     title: `Dictation model: ${model.name}`,
     notes: [
-      `The files of ${model.name} (${model.id}) that Orion's dictation downloads (src/dictation/parakeet-model.json).`,
+      `The files of ${model.name} (${model.id}) that Gizmo's dictation downloads (src/dictation/parakeet-model.json).`,
       `${model.license}: ${model.licenseUrl}`,
       `Taken unchanged from ${model.source}`,
-      "Dictation model only. Orion verifies the size and SHA-256 of each file before use.",
+      "Dictation model only. Gizmo verifies the size and SHA-256 of each file before use.",
       "",
       ...model.files.map((file) => `- ${file.file}: ${file.size} bytes, SHA-256 ${file.sha256}`),
     ].join("\n"),

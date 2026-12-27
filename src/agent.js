@@ -1,4 +1,4 @@
-// Public entry for the Orion agent. createAgent wires the agent modules in
+// Public entry for the Gizmo agent. createAgent wires the agent modules in
 // src/agent/ around one shared context object (src/agent/agent-state.js):
 //   recovery.js         session snapshots and crash-recovery checkpoints
 //   host-posts.js       messages the host places in an idle conversation
@@ -121,7 +121,7 @@ function connectDiagnostics(ctx) {
 //   chatDone.offered()      true while the desktop chat may be marked Done by the
 //                           model: mark_done is offered (src/agent/mark-done.js)
 //   requestExit()           /exit calls this instead of quitting the agent: the
-//                           host decides whether Orion closes (the desktop may
+//                           host decides whether Gizmo closes (the desktop may
 //                           ask first) and quits its agents once it does
 export function createAgent(ui, dependencies = {}) {
   const ctx = createAgentContext(ui, dependencies);
@@ -148,7 +148,7 @@ export function createAgent(ui, dependencies = {}) {
     // This chat's own provider and model (desktop), and the current choice.
     useChatModel: ctx.useChatModel,
     get selection() { return ctx.selection ? { ...ctx.selection } : null; },
-    // The folder this chat works in, or null for the directory Orion was
+    // The folder this chat works in, or null for the directory Gizmo was
     // started from. setDirectory(path | null) throws when the folder cannot
     // be used or the chat is working (src/agent/directory.js).
     get directory() { return ctx.workspace.directory; },

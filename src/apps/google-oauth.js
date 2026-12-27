@@ -88,13 +88,13 @@ async function authorizationCode({ clientId, groups, challenge, openExternal, si
       return answer(response, 400, "This sign-in link is invalid.");
     }
     if (params.has("error")) {
-      answer(response, 400, "Sign-in did not finish. Return to Orion.");
+      answer(response, 400, "Sign-in did not finish. Return to Gizmo.");
       reject(new AppProblem("Google sign-in was declined. Check consent and your organization’s app access settings."));
       return;
     }
     const code = params.get("code");
     if (!code || params.getAll("code").length !== 1) return answer(response, 400, "This sign-in link is incomplete.");
-    answer(response, 200, "Return to Orion to check your Google connection. You can close this tab.");
+    answer(response, 200, "Return to Gizmo to check your Google connection. You can close this tab.");
     resolve({ code, redirectUri });
   });
   server.on("error", () => reject(new AppProblem("Could not start Google sign-in on this computer.")));

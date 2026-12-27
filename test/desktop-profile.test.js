@@ -1,4 +1,4 @@
-// Orion's own Electron profile (#763): src/desktop/profile.js.
+// Gizmo's own Electron profile (#763): src/desktop/profile.js.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";

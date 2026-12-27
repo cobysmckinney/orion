@@ -50,6 +50,6 @@ test("the approval says the site receives the files and keeps the paths in view"
     assert.equal(detail.risk, UPLOAD_RISK);
     const lines = effectLines(detail.effect);
     assert.deepEqual(lines.map((line) => line.text), ["Send 1 file from this computer to the site", "files.example",
-      "Cannot be undone from Orion: the site receives it"]);
+      "Cannot be undone from Gizmo: the site receives it"]);
   } finally { setBrowserHost(null); }
 });

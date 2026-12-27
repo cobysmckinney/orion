@@ -9,7 +9,7 @@ import {
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
 import { ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, ORION_BOT, botRosterHandles, botMentions } from '../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions } from '../bot-mentions.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
@@ -24,7 +24,7 @@ function defaultFolder(bot) {
   const { folder } = botComputer(bot);
   if (folder) return checkBotFolder(folder);
   // An older bot's workspace was only for unattended runs. Its messages
-  // still use the folder the user selected, or Orion's default.
+  // still use the folder the user selected, or Gizmo's default.
   return bot.computer && bot.workspace !== process.cwd() ? bot.workspace : null;
 }
 
@@ -49,7 +49,7 @@ export function invitedBots(text, sender, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
-  const lead = roster.find(bot => bot.id === (sender ?? ORION_BOT.id));
+  const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const peers = roster.filter(member => member !== lead);
   const { invited } = botMentions(text, peers);
   if (!lead || invited.length !== ids.length || invited.some(({ id }, index) => id !== ids[index])) {

@@ -220,7 +220,7 @@ test("unknown saved group ids are dropped on resume", needsHealthGroup, async ()
 for (const mode of ["native", "bridge"]) test(`${mode}: a researcher subagent keeps its own read-only tools, without groups or load_tools`, async () => {
   config(mode);
   const seen = [];
-  const isChild = (messages) => JSON.stringify(messages).includes("ORION SUBAGENT: researcher");
+  const isChild = (messages) => JSON.stringify(messages).includes("GIZMO SUBAGENT: researcher");
   const api = async (messages, _onText, _signal, options) => {
     if (isChild(messages)) {
       seen.push({ messages, options });

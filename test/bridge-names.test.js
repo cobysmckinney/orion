@@ -1,4 +1,4 @@
-// The desktop bridge carries Orion's name (#766): window.orion, the
+// The desktop bridge carries Gizmo's name (#766): window.orion, the
 // orion: IPC channels, the orion-artifact: scheme and the artifact
 // sessions' partitions, with no alias under the old name. Code written
 // against the old names (another branch merged later, say) fails here; run
@@ -26,7 +26,7 @@ test("the check looks at the renderer, the demo, the smoke test and the docs, no
   assert.ok(!files.has("src/legacy-names.js"));
 });
 
-test("the bridge's names are Orion's", () => {
+test("the bridge's names are Gizmo's", () => {
   assert.equal(BRIDGE_NAME, "orion");
   assert.equal(CHANNEL_PREFIX, "orion:");
   assert.equal(EVENT_CHANNEL, "orion:event");

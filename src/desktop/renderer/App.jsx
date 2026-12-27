@@ -56,9 +56,9 @@ function watchWidth(change) {
   };
 }
 
-// Orion's browser: its page tabs and bookmarks, kept current by events
-// from the main process. onShow(requested) when Orion opened a page
-// (requested: Orion asks for the user); the window decides where it shows.
+// Gizmo's browser: its page tabs and bookmarks, kept current by events
+// from the main process. onShow(requested) when Gizmo opened a page
+// (requested: Gizmo asks for the user); the window decides where it shows.
 function useBrowserPanel(onShow) {
   // A live change can arrive before either startup request finishes.
   const { data: view, setData: setView } = useLoader(() => api.browser.state().then(browserViewOf));
@@ -138,7 +138,7 @@ function useUncleanExitNotice(onDetails) {
 function DoneNotice({ notice, onUndo, onDismiss }) {
   if (!notice) return null;
   return <div className="toast done-toast" role="status">
-    <span>{notice.byOrion ? <>Orion marked "{notice.title}" Done.</> : <>"{notice.title}" is Done.</>}</span>
+    <span>{notice.byOrion ? <>Gizmo marked "{notice.title}" Done.</> : <>"{notice.title}" is Done.</>}</span>
     <Button id="done-undo" variant="text" small onClick={onUndo}>Undo</Button>
     <CloseButton label="Dismiss" onClick={onDismiss} />
   </div>;
@@ -304,7 +304,7 @@ export function App() {
       default: break;
     }
   });
-  // Orion marked a chat Done: the notice offers Undo (#748).
+  // Gizmo marked a chat Done: the notice offers Undo (#748).
   useEffect(() => { if (store.doneByOrion) handlers.showDoneByOrion(store.doneByOrion); }, [store.doneByOrion]);
   // Leaving the chat for a page (Settings, Usage, ...) counts as leaving it.
   useEffect(() => { api.chats.inView?.(page === 'chat')?.catch?.(() => {}); }, [page]);
@@ -340,7 +340,7 @@ export function App() {
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
     onKind: switchPanel, onWide: toggleWide, onClose: closeBrowser, onChat: showChatInView }), [botId, botName, ownBrowser, handlers.manageBot, layout.panel.kind, layout.panel.wide, artifactCount, browserSolo, layout.canSplit]);
-  // "Ask Orion" in the browser's suggestions: the text goes to the shown
+  // "Ask Gizmo" in the browser's suggestions: the text goes to the shown
   // chat's message box (nothing is sent), and the chat comes into view.
   const askOrion = useStableCallback(text => {
     requests.compose(text, { append: true });
@@ -401,8 +401,8 @@ export function App() {
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
               {launched
                 ? <><p className="page-note">Choose a bot to get started.</p>
-                  <Button variant="primary" small onClick={openMain}>Open Orion</Button></>
-                : <p className="page-note">Starting Orion…</p>}
+                  <Button variant="primary" small onClick={openMain}>Open Gizmo</Button></>
+                : <p className="page-note">Starting Gizmo…</p>}
             </main>)}
           <ErrorBoundary area="page" resetKey={page}>
           <SectionPage review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
@@ -431,7 +431,7 @@ export function App() {
 }
 
 // The window while first-run setup is shown (#755): only its screens, with no
-// sidebar or chat behind them, and the splash while Orion starts.
+// sidebar or chat behind them, and the splash while Gizmo starts.
 function FirstRunWindow({ firstRun, providers, onProvidersChanged, launched, version, onSplashGone }) {
   return <ErrorBoundary area="setup">
     <FirstRun providers={providers} onProvidersChanged={onProvidersChanged} onFinish={firstRun.finish} onUseSettings={firstRun.openSettings} />

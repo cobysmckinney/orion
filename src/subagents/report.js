@@ -1,5 +1,5 @@
 // A subagent's report: how it finishes (submit_report), which sources it may
-// cite, and the host-checked result Orion receives. The model proposes; the
+// cite, and the host-checked result Gizmo receives. The model proposes; the
 // host decides what stands. A finding may cite only sources this subagent
 // actually read, and the record of what it changed comes from the task
 // evidence, never from the model's own account.
@@ -15,11 +15,11 @@ const MAX_GAPS = 20;
 const MAX_REFS = 8;
 
 export const SUBMIT_REPORT_DEFINITION = toolDefinition(SUBMIT_REPORT_NAME,
-  "Finish the delegated task and hand your report to Orion. Call it exactly once, alone in its reply; nothing runs " +
+  "Finish the delegated task and hand your report to Gizmo. Call it exactly once, alone in its reply; nothing runs " +
     "after it. Report only what successful tool results showed.",
   {
     status: param.string("complete: the task is done (and checked). partial: some of it is done or known. blocked: it needs the user's decision or access.", { enum: REPORT_STATUSES }),
-    summary: param.string("The answer or outcome for Orion, short and specific."),
+    summary: param.string("The answer or outcome for Gizmo, short and specific."),
     findings: {
       type: "array", maxItems: MAX_FINDINGS,
       description: "Facts or results, one per key. refs: the exact file paths or URLs you read that show it.",
@@ -117,7 +117,7 @@ export function changesFrom(evidence, actionIds) {
   }));
 }
 
-// The report Orion receives.
+// The report Gizmo receives.
 //   outcome: { submission } (submit_report args), { prose } (a final reply
 //   without submit_report), or { stopped | failed: reason }.
 //   run: { profile, observed, changes, blockedRetries, stats }; blockedRetries:

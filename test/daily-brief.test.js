@@ -172,7 +172,7 @@ test("successful mail and delegated calendar reads can complete a brief without 
   assert.equal(result.outcome, "Finished", result.reply);
   assert.match(result.reply, /Mail checked · .+Calendar checked · .+\n\nNo urgent items/);
   assert.match(result.notice.message, /^No urgent items/);
-  assert.match(JSON.stringify(sent[2].messages), /ORION SUBAGENT: verifier/);
+  assert.match(JSON.stringify(sent[2].messages), /GIZMO SUBAGENT: verifier/);
   assert.doesNotMatch(sent[0].messages.find(m => m.role === "user").content, /call bot_notebook/);
   assert.ok(result.sessionId && existsSync(result.runRecord));
   assert.deepEqual((await reviewList()).items, []);
