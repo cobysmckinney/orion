@@ -6,7 +6,7 @@ import { allTopics, findTopic, MAX_HELP_QUERY_CHARS } from "../help-topics.js";
 import { DOCS_DIR, CONFIG_PATH, SUBAGENTS_DIR } from "../constants.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { findProfile, profileLine } from "../subagents/profiles.js";
-import { readBuiltInSkills } from "../extensions.js";
+import { readBundledSkills } from "../extensions.js";
 import { createTaskEvidence, openActions, uncheckedActions, describeAction } from "../task-evidence.js";
 import { checkAttachmentFiles, describeAttachments, MAX_ATTACHMENTS } from "../attachments.js";
 import { undoSkillChange } from "../learning/skill-store.js";
@@ -314,7 +314,7 @@ export function installCommands(ctx) {
     if (!LEARNED_NAME.test(skillName)) {
       return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
     }
-    if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
+    if (readBundledSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;

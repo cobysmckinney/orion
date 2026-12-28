@@ -3,7 +3,7 @@
 // or queues it for review (suggest mode).
 import { saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { oneLine } from "../plain-text.js";
-import { readBuiltInSkills } from "../built-in-skills.js";
+import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
 import { saveLearnedSkill, readSkillFile, archiveSkill, skillHasSource, skillMatches, skillSnapshot, SKILL_FILE_NAME } from "./skill-store.js";
 import { reflectedSkillText } from "./digest.js";
@@ -37,7 +37,7 @@ export function mostSimilar(skill, skills) {
   return best;
 }
 
-const builtInNames = () => readBuiltInSkills().map((skill) => skill.name);
+const builtInNames = () => readBundledSkills().map((skill) => skill.name);
 
 // Decides create vs update for a proposal against the current skills.
 // Returns { mode: "create"|"update", skill, unseen? } or { rejected: reason }.

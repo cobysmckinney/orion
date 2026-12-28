@@ -1,38 +1,8 @@
 // Offline interpretation only. The Windows admin pack owns all collection.
 import { param, toolDefinition } from "../features/tool-definition.js";
+import { instantMs } from "../core/instant.js";
 import { validateSchemaValue } from "../tool-schema.js";
-
-const evidencePolicy = "Use only supplied, redacted summaries or existing Windows tool results when available and permitted. host_facts can collect and save facts on first use. event_log_query saves full matches. No new probes, raw logs, secrets, elevation or host changes.";
-
-// Microsoft references for the event and servicing evidence used below.
-// https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-application-service-crashing-behavior
-// https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-unexpected-reboots-system-event-logs
-// https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs
-// https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-troubleshooting
-// https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-quickfixengineering
-// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
-export const WINDOWS_WORKFLOWS = {
-  "windows-client": [
-    "Use for Windows client support, slow or crashing apps, failed rollouts or updates, unexpected restarts and patch readiness.",
-    "Scope one authorized device. Separate one user's symptoms from machine-wide impact. Line up OS build, app version, last good time, first failure and recent changes with UTC offsets.",
-    evidencePolicy,
-    "Compare health_check_run samples for cpu, memory and disk_space during the slowdown and before it. For restarts, compare uptime_reboot last_boot and pending_reasons. Treat skipped, stale or partial checks as unknown.",
-    "Match event_log_query groups by log, provider, ID and time. Flag truncated samples. In Application, pair Application Error 1000 with Windows Error Reporting 1001 for the same app. In System, User32 1074 records a shutdown or restart request. Kernel-Power 41 signals an unclean shutdown without proving why.",
-    "For a rollout, compare user versus system install context, prerequisites, installer result and detection of the expected product and version. Pass only a confirmed decimal MSI result or Windows Update HRESULT to windows_update_code. Grouped messages can mask hex codes.",
-    "For a patch, separate download, installation and restart. Match the target KB and build against deployment evidence. Neither the windows_update last_install date nor a pending file rename identifies a specific patch.",
-    "Use windows_maintenance_review before proposing downtime. Report the earliest confirmed failure, gaps and next owner check. Look for later version detection, any required boot and confirmation that the user's original task works.",
-  ],
-  "windows-server": [
-    "Use to assess Windows Server health, patch and restart readiness, workload dependencies and post-maintenance evidence for each server role.",
-    "Scope one authorized server. Confirm each role with its owner, including clustered workloads. Check observation times and roles_unavailable in host_facts. Missing roles are unknown.",
-    evidencePolicy,
-    "Compare health_check_run disk_space, services, windows_update and uptime_reboot with the last good sample. Align System and Setup summaries by provider, ID and time with the target KB and last boot. Use windows_update_code for an exact supplied result.",
-    "For a cluster node, require evidence of quorum, spare capacity and a one-node drain and return plan. For a domain controller, review ad_replication and alternate DNS and sign-in coverage. A skipped check leaves a gap.",
-    "For file servers, account for SMB sessions and open writes. For app servers, confirm dependent services, traffic handling and a known-good transaction. Agree on stop conditions and recovery with the owner.",
-    "Confirm the approved window and time zone. Give windows_maintenance_review the remaining minutes and work, validation and rollback estimates for each role. Carry every blocker and unknown into the combined assessment. Never authorize a restart.",
-    "Compare later evidence with the expected KB or version, required boot, pending reasons and role-specific service baseline. Flag unresolved regressions before another node or rollout group is considered.",
-  ],
-};
+import { WINDOWS_WORKFLOWS } from "./windows-workflows.js";
 
 const learn = "https://learn.microsoft.com/en-us";
 const updateCodes = `${learn}/windows/deployment/update/windows-update-error-reference`;
@@ -45,18 +15,40 @@ const codes = {
   "0x00240006": ["WU_S_ALREADY_INSTALLED", "The update was already installed.", "Match its identity and build to the deployment target."],
   "0x80240016": ["WU_E_INSTALL_NOT_ALLOWED", "Another install was active or a mandatory restart was pending.", "Separate overlapping install times from pending restart evidence."],
   "0x80240017": ["WU_E_NOT_APPLICABLE", "No applicable update was found.", "Check OS version, architecture, prerequisites and superseding updates."],
+  "0x8024001E": ["WU_E_SERVICE_STOP", "A service or system shutdown interrupted the operation.", "Compare service and shutdown events with the time of the update."],
+  "0x8024001F": ["WU_E_NO_CONNECTION", "Connectivity was unavailable during the update.", "Check the incident timeline and assigned update source for that device."],
+  "0x80240020": ["WU_E_NO_INTERACTIVE_USER", "This operation needed a signed-in user.", "Compare the deployment context with the update's interaction requirements."],
+  "0x80240022": ["WU_E_ALL_UPDATES_FAILED", "All updates in this operation failed.", "Identify the individual results. Look for the first shared failed stage."],
+  "0x80240024": ["WU_E_NO_UPDATE", "The operation found no updates.", "Check the source, scan time and target group before drawing a compliance conclusion."],
+  "0x8024002E": ["WU_E_WU_DISABLED", "The selected unmanaged update source is disallowed.", "Confirm the assigned managed update source with the policy owner."],
+  "0x80240034": ["WU_E_DOWNLOAD_FAILED", "The download failed.", "Locate the first transfer failure and its cause before assessing installation."],
+  "0x8024200D": ["WU_E_UH_NEEDANOTHERDOWNLOAD", "The update handler needs another download.", "Check the content identity, delivery result and subsequent transfer history."],
+  "0x80242016": ["WU_E_UH_POSTREBOOTUNEXPECTEDSTATE", "Post-restart processing ended in an unexpected state.", "Check the final servicing result and build after the observed restart."],
+  "0x80244017": ["WU_E_PT_HTTP_STATUS_DENIED", "The request received HTTP 401.", "Confirm the assigned update source and its authentication requirements with the service owner."],
+  "0x8024401C": ["WU_E_PT_HTTP_STATUS_REQUEST_TIMEOUT", "The service returned HTTP 408.", "Compare the timeout with service health and other clients in that window."],
+  "0x80244022": ["WU_E_PT_HTTP_STATUS_SERVICE_UNAVAIL", "The update service returned HTTP 503.", "Check service availability at the failure time and later results for the same ring."],
   "0x8024402C": ["WU_E_PT_WINHTTP_NAME_NOT_RESOLVED", "The proxy or target name could not be resolved.", "Compare the reported failure with the configured update source and proxy."],
+  "0x80246007": ["WU_E_DM_NOTDOWNLOADED", "The update content has not been downloaded.", "Check whether delivery was assigned, began and completed for the intended revision."],
   "0x80070070": ["ERROR_DISK_FULL", "The update reports insufficient space.", "Check free space on the actual download or installation volume.", `${servicingDocs}/troubleshoot-windows-update-error-0x80070070`],
   "0x800F081F": ["CBS_E_SOURCE_MISSING", "Servicing could not find required source files.", "Identify the affected package and its expected source.", `${servicingDocs}/fix-windows-update-errors`],
   "0x800F0823": ["CBS_E_NEW_SERVICING_STACK_REQUIRED", "The package requires a newer servicing stack.", "Compare the reported stack version with the package prerequisite.", `${servicingDocs}/troubleshoot-windows-update-error-0x800f0823`],
   "0x800F0831": ["CBS_E_STORE_CORRUPTION", "Servicing reported component store corruption.", "Identify the first affected package and the servicing stage.", `${servicingDocs}/fix-windows-update-errors`],
   "0": ["ERROR_SUCCESS", "The installer reported success.", "Verify the expected version in the intended user or system context."],
+  "1601": ["ERROR_INSTALL_SERVICE_FAILURE", "Windows Installer was unavailable.", "Match service status and service events to the attempted installation."],
+  "1602": ["ERROR_INSTALL_USEREXIT", "The installation was canceled.", "Check the deployment context and any recorded prompt or cancellation."],
   "1603": ["ERROR_INSTALL_FAILURE", "The installation failed without a specific cause in this code.", "Look for the first failed installer action in the supplied summary."],
+  "1605": ["ERROR_UNKNOWN_PRODUCT", "The installer did not recognize an installed target product.", "Check the product identity, version and user versus machine installation context."],
+  "1612": ["ERROR_INSTALL_SOURCE_ABSENT", "The required source was unavailable.", "Compare the expected package source with the delivery evidence for the install context."],
   "1618": ["ERROR_INSTALL_ALREADY_RUNNING", "Another installation was in progress.", "Compare the two installation timelines and the earlier result."],
   "1619": ["ERROR_INSTALL_PACKAGE_OPEN_FAILED", "The installer could not open the package.", "Check the package identity and access in the install context."],
+  "1620": ["ERROR_INSTALL_PACKAGE_INVALID", "The installer rejected the package format.", "Verify the package type and delivery integrity with the publisher."],
+  "1622": ["ERROR_INSTALL_LOG_FAILURE", "The installer could not open its log.", "Check the expected log location and whether the installation context could write there."],
   "1625": ["ERROR_INSTALL_PACKAGE_REJECTED", "Policy prevented installation.", "Refer the package and applicable policy to the deployment owner."],
+  "1633": ["ERROR_INSTALL_PLATFORM_UNSUPPORTED", "The package does not support this platform.", "Compare the installer architecture and supported platforms with the targeted operating system."],
   "1638": ["ERROR_PRODUCT_VERSION", "A different version of the product was already installed.", "Compare the detected version with the intended upgrade path."],
+  "1639": ["ERROR_INVALID_COMMAND_LINE", "The installer rejected an argument.", "Review the package owner's documented install options and sanitized deployment settings."],
   "1641": ["ERROR_SUCCESS_REBOOT_INITIATED", "The installer succeeded and initiated a restart.", "Confirm a subsequent boot and product detection."],
+  "1642": ["ERROR_PATCH_TARGET_NOT_FOUND", "The patch could not match its required product version.", "Compare the installed product and version with the patch prerequisites."],
   "3010": ["ERROR_SUCCESS_REBOOT_REQUIRED", "The installer succeeded and a restart is required to finish.", "Check for a later boot and verify product detection before closing."],
 };
 
@@ -95,6 +87,26 @@ const roles = {
     after: "Confirm client access to expected shares and recovery of affected file workflows.",
     source: `${learn}/powershell/module/smbshare/close-smbopenfile?view=windowsserver2025-ps`,
   },
+  hyper_v: {
+    before: "Confirm guest placement, spare host and storage capacity, and a migration or outage plan for every running guest. Review cluster constraints separately.",
+    after: "Verify expected guest states, network and storage availability, and a service check inside each critical guest.",
+    source: `${learn}/windows-server/virtualization/hyper-v/features-terminology`,
+  },
+  iis: {
+    before: "Identify affected sites, application pools, shared dependencies, remaining capacity and the plan for requests in flight.",
+    after: "Compare pool and site state with the baseline and verify an application transaction, including its dependencies.",
+    source: `${learn}/iis/configuration/system.applicationhost/applicationpools/`,
+  },
+  rd_session_host: {
+    before: "Confirm alternate session capacity, active and disconnected sessions, user notice and the plan for new connections.",
+    after: "Verify the intended connection policy after restart, a new sign-in and a representative published application.",
+    source: `${learn}/powershell/module/remotedesktop/set-rdsessionhost?view=windowsserver2022-ps`,
+  },
+  sql_availability_replica: {
+    before: "Have the database owner confirm replica roles, synchronization, backup readiness, quorum and the planned maintenance order.",
+    after: "Verify expected replica roles, data movement and synchronization with the database owner, then check application connectivity.",
+    source: `${learn}/sql/database-engine/availability-groups/windows/upgrading-always-on-availability-group-replica-instances`,
+  },
   app_server: {
     before: "Confirm dependency health, in-flight work, traffic continuity and the rollback plan.",
     after: "Compare a representative transaction, error rate and latency with the previous baseline.",
@@ -131,8 +143,36 @@ function reviewMaintenance({ role, servicing, reboot, workload, window }) {
   };
 }
 
-function windowsTool(name, label, description, properties, required, run) {
-  const definition = toolDefinition(name, description, properties, required, { optionalSkills: Object.keys(WINDOWS_WORKFLOWS) });
+// A later boot is independent of the reason for that boot or whether a
+// package actually became usable. An older sample cannot speak for it.
+function restartTimeline({ installed_at, last_boot, observed_at, detected_at }) {
+  const installed = instantMs(installed_at);
+  const boot = instantMs(last_boot);
+  const sampled = instantMs(observed_at);
+  const detected = detected_at === undefined ? null : instantMs(detected_at);
+  if (![installed, boot, sampled].every(Number.isFinite) || (detected !== null && !Number.isFinite(detected))) {
+    return { error: "Use valid ISO timestamps with seconds and an explicit time zone, such as 2026-03-01T14:30:00Z." };
+  }
+  if (boot > sampled) return { error: "Last boot is later than its observation. Check the device, clocks and time zones." };
+  if (sampled <= installed) {
+    return { boot_after_install: null, detection_after_both: null, check: "Obtain a boot observation taken after the target installation." };
+  }
+  const later = Math.max(boot, installed);
+  const newer = (a, b) => a == null || a === b ? null : a > b;
+  const bootAfter = newer(boot, installed);
+  const detectionAfter = newer(detected, later);
+  const check = bootAfter === null ? "Tied timestamps cannot establish boot order. Confirm the sequence with independent evidence."
+    : !bootAfter ? "No later boot was observed by the sample time. Check whether the installer required one."
+      : !detectionAfter ? "A later boot was observed. Confirm the expected version after that boot."
+        : "Boot and detection follow the installation. Check current restart indications and workload health separately.";
+  return {
+    boot_after_install: bootAfter, detection_after_both: detectionAfter, check,
+    note: "Timing alone cannot establish restart cause, update success or current readiness.",
+  };
+}
+
+function windowsTool(name, label, description, properties, required, run, optionalSkills = Object.keys(WINDOWS_WORKFLOWS)) {
+  const definition = toolDefinition(name, description, properties, required, { optionalSkills });
   return {
     definition, label,
     run(args) {
@@ -143,6 +183,18 @@ function windowsTool(name, label, description, properties, required, run) {
   };
 }
 
+// A reported success without a completed restart and version detection is
+// still pending. An absent report must stay in the denominator.
+function rolloutSummary({ target, verified, failed, pending }) {
+  const unknown = target - verified - failed - pending;
+  if (unknown < 0) return { error: "Counts exceed the target. Use one outcome per device from the same rollout group and time." };
+  return { target, verified, failed, pending, unknown, unverified: target - verified,
+    verified_percent: 100 * verified / target, failed_percent: 100 * failed / target,
+    note: "Percentages use the entire target group. Compare with the agreed rollout criteria." };
+}
+
+const count = (description, minimum = 0) => param.integer(description, { minimum, maximum: 1_000_000_000 });
+const timestamp = description => param.string(description, { minLength: 20, maxLength: 35 });
 const minutes = (description, minimum = 1) => param.integer(description, { minimum, maximum: 7 * 24 * 60 });
 const budget = {
   remaining_minutes: minutes("Time left in the approved window.", 0),
@@ -155,6 +207,14 @@ export const WINDOWS_TOOLS = [
   windowsTool("windows_update_code", "Interpreting Windows update code",
     "Interpret one supplied Windows Update HRESULT or Windows Installer exit code offline. Exclude wrapper codes and logs.",
     { code: param.string("Eight hex digits prefixed with 0x, or one to four decimal MSI digits such as 3010.", { minLength: 1, maxLength: 10 }) }, ["code"], interpretCode),
+  windowsTool("windows_restart_timeline", "Comparing restart evidence",
+    "Compare installation, last boot and optional version detection on one device offline. Use ISO timestamps with seconds and Z or offset. Ties within a millisecond are inconclusive.",
+    {
+      installed_at: timestamp("Completion time of the target installation."),
+      last_boot: timestamp("Last boot recorded in the uptime sample."),
+      observed_at: timestamp("When that boot observation was collected."),
+      detected_at: timestamp("Optional confirmation time for the exact installed version."),
+    }, ["installed_at", "last_boot", "observed_at"], restartTimeline),
   windowsTool("windows_maintenance_review", "Reviewing Windows maintenance",
     "Review supplied Windows patch or reboot evidence for one role offline. Use unknown for stale or conflicting evidence. Never approves or performs work.",
     {
@@ -164,4 +224,12 @@ export const WINDOWS_TOOLS = [
       workload: param.string("Ready requires owner-confirmed role, dependency and recovery checks.", { enum: ["ready", "blocked", "unknown"] }),
       window: { type: "object", description: "Omit if timing is unknown.", properties: budget, required: Object.keys(budget), additionalProperties: false },
     }, ["role", "servicing", "reboot", "workload"], reviewMaintenance),
+  windowsTool("windows_rollout_summary", "Reconciling rollout results",
+    "Reconcile disjoint Windows deployment counts for one group and reporting time. Omitted devices remain unknown.",
+    {
+      target: count("Total targeted devices after exclusions.", 1),
+      verified: count("Devices with verified successful installs and detection."),
+      failed: count("Confirmed failures."),
+      pending: count("Known incomplete installs, restarts or detection checks."),
+    }, ["target", "verified", "failed", "pending"], rolloutSummary, ["windows-rollout"]),
 ];

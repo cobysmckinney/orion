@@ -1,0 +1,215 @@
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, linkSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { approvingUi } from "./helpers/agent-ui.js";
+
+const fixture = agentFixture("optional-skills");
+const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR } = await import("../src/constants.js");
+const { createAgent } = await import("../src/agent.js");
+const { createBot, deleteBot } = await import("../src/bots.js");
+const { botKnowledge, withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { forBot, optionalSkills, changeOptionalSkill, skillsView } = await import("../src/desktop/data.js");
+const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+const { methodForChannel } = await import("../src/desktop/ipc/index.js");
+const { isPrivateConfigFile } = await import("../src/paths.js");
+const { readBuiltInSkills, readBundledSkills } = await import("../src/extensions.js");
+const { TOOL_DEFINITIONS, ALL_TOOL_DEFINITIONS, definitionsForSkills, isReservedToolName, providerToolDefinitions } = await import("../src/tool-definitions.js");
+const { OPTIONAL_SKILLS, OPTIONAL_SKILL_NAMES } = await import("../src/optional-skills/catalog.js");
+const { setOptionalSkill } = await import("../src/optional-skills/library.js");
+const { default: feature } = await import("../src/features/optional-skills.js");
+const { final, recordingProvider, callsWith } = await import("./helpers/model-replies.js");
+const { APP_INFO } = await import("../src/apps/directory.js");
+const { validateToolArguments } = await import("../src/protocol.js");
+const { checkSourceSkill } = await import("../src/learning/from-source.js");
+const { skillSource } = await import("../src/learning/skill-edit.js");
+
+const design = "front-end-design";
+const network = "network-engineering";
+const settings = () => join(botKnowledge().learning, "optional-skills.json");
+const choice = forBot(changeOptionalSkill);
+const view = forBot(optionalSkills);
+const skills = forBot(skillsView);
+const tools = id => definitionsForSkills(skills(id)).filter(definition => definition.optionalSkills).map(definition => definition.function.name).sort();
+const bot = name => createBot({ name, mission: "Organize work." });
+const args = { cidr: "192.0.2.18/24", split_prefix: 26 };
+const dispatch = (allows = () => true) => feature.handlers.network_subnet(args, { allows });
+
+beforeEach(() => {
+  removeTree(CONFIG_DIR);
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  process.env.TOOL_MODE = "native";
+  writeFileSync(CONFIG_PATH, baseConfig + "LEARNING=off\n");
+});
+
+test("all workflows start off, preview only known apps, and cannot be impersonated by a personal skill", async () => {
+  assert.equal(OPTIONAL_SKILLS.length, 13);
+  assert.deepEqual(view(null), { enabled: [], conflicts: [] });
+  assert.equal(skills(null).length, readBuiltInSkills().length);
+  assert.equal(existsSync(settings()), false);
+  assert.equal(new Set(OPTIONAL_SKILL_NAMES).size, OPTIONAL_SKILLS.length);
+  assert.equal(definitionsForSkills([{ name: network }]), TOOL_DEFINITIONS);
+  assert.equal(ALL_TOOL_DEFINITIONS.length - TOOL_DEFINITIONS.length, 9);
+  for (const { name, title, summary, example, apps } of OPTIONAL_SKILLS) {
+    for (const id of apps) assert.ok(APP_INFO[id] || ["microsoft", "github"].includes(id), id);
+    assert.match(name, /^[a-z]+(?:-[a-z]+)*$/);
+    await choice(null, name, true);
+    const [active] = skills(null).filter(entry => entry.optional);
+    assert.equal(active.name, name);
+    assert.ok(active.builtIn && active.description && active.example === example && active.summary === summary);
+    assert.ok(active.content.startsWith("# " + title + "\n") && active.content.length > 400);
+    assert.ok(!active.content.includes("undefined"));
+    await choice(null, name, false);
+    assert.deepEqual(tools(null), []);
+  }
+  for (const { function: fn, effect, optionalSkills: required } of feature.definitions.map(tool =>
+    ALL_TOOL_DEFINITIONS.find(candidate => candidate.function.name === tool.function.name))) {
+    assert.ok(isReservedToolName(fn.name));
+    assert.equal(effect, "read-only");
+    assert.ok(required.every(name => OPTIONAL_SKILL_NAMES.includes(name)));
+  }
+  assert.doesNotMatch(JSON.stringify(providerToolDefinitions(ALL_TOOL_DEFINITIONS)), /"optionalSkills"/);
+});
+
+test("persistent selections stay with the chosen bot, including overlapping helpers, stale editors and private files", async () => {
+  const a = bot("Design"), b = bot("Operations");
+  await Promise.all([choice(a.id, design, true), choice(a.id, "accessibility-review", true),
+    choice(b.id, "windows-server", true), choice(null, network, true)]);
+  assert.deepEqual(tools(a.id), ["design_contrast", "design_grid", "design_type"]);
+  assert.deepEqual(tools(b.id), ["windows_maintenance_review", "windows_restart_timeline", "windows_update_code"]);
+  assert.deepEqual(tools(null), ["network_subnet", "network_transfer"]);
+  await choice(a.id, design, false);
+  assert.deepEqual(tools(a.id), ["design_contrast"]);
+  await choice(b.id, "windows-rollout", true);
+  assert.deepEqual(tools(b.id), ["windows_maintenance_review", "windows_restart_timeline", "windows_rollout_summary", "windows_update_code"]);
+  assert.equal(isPrivateConfigFile(settings()), true);
+  const path = withBotKnowledge(a.id, settings);
+  assert.equal(isPrivateConfigFile(path), true);
+  assert.deepEqual(JSON.parse(readFileSync(path)).enabled, ["accessibility-review"]);
+  assert.throws(() => view("../"), /unavailable/);
+  deleteBot(a.id);
+  assert.throws(() => choice(a.id, design, true), /unavailable/);
+  await assert.rejects(withBotKnowledge(a.id, () => setOptionalSkill(design, true, [])), /unavailable/);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(view(null).enabled, [network]);
+});
+
+test("settings retain future fields, recover a good backup, and keep unknown choices inactive", async () => {
+  await choice(null, design, true);
+  const stored = { enabled: ["future-skill", design], extra: { flag: true } };
+  writeFileSync(settings(), JSON.stringify(stored));
+  assert.deepEqual(view(null).enabled, [design]);
+  await choice(null, network, true);
+  const saved = JSON.parse(readFileSync(settings()));
+  assert.deepEqual(saved, { ...stored, enabled: [...stored.enabled, network] });
+  writeFileSync(settings(), '{"enabled":true}');
+  assert.deepEqual(view(null).enabled, [design, network]);
+  await choice(null, design, false);
+  assert.deepEqual(view(null).enabled, [network]);
+  assert.deepEqual(JSON.parse(readFileSync(settings())), { ...stored, enabled: ["future-skill", network] });
+});
+
+test("pre-existing and later personal files win over optional choices without changing their contents", async () => {
+  mkdirSync(SKILLS_DIR, { recursive: true });
+  const filename = join(SKILLS_DIR, "Front-End-Design.md");
+  const body = "# My own design\n\nUse the personal process.\n";
+  writeFileSync(filename, body);
+  assert.deepEqual(view(null), { enabled: [], conflicts: [design] });
+  await assert.rejects(choice(null, design, true), /personal skill/);
+  unlinkSync(filename);
+  await choice(null, design, true);
+  writeFileSync(filename, body);
+  const matches = skills(null).filter(skill => skill.name.toLowerCase() === design);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].builtIn, false);
+  assert.deepEqual(tools(null), []);
+  assert.deepEqual(view(null), { enabled: [design], conflicts: [design] });
+  await choice(null, design, false);
+  assert.equal(readFileSync(filename, "utf8"), body);
+});
+
+test("learning cannot replace an enabled workflow, and an externally added personal file stays editable", async () => {
+  const proposed = { name: network, content: "# My checklist\n\nReview a submitted set of notes.\n" };
+  await choice(null, network, true);
+  assert.match(checkSourceSkill(proposed).error, /built-in skill/);
+  assert.throws(() => skillSource(network), /built-in skill/);
+  const other = bot("Other");
+  assert.equal(forBot(checkSourceSkill)(other.id, proposed).error, undefined);
+  const file = join(SKILLS_DIR, network + ".md");
+  writeFileSync(file, proposed.content);
+  assert.equal(skillSource(network).text, proposed.content);
+  assert.equal(checkSourceSkill(proposed).existing.path, file);
+  assert.deepEqual(tools(null), []);
+  unlinkSync(file);
+  await choice(null, network, false);
+  assert.equal(checkSourceSkill(proposed).error, undefined);
+});
+
+test("a linked preferences file cannot activate a skill or redirect an edit", async () => {
+  const external = join(CONFIG_DIR, "foreign.json");
+  const content = JSON.stringify({ enabled: [network] });
+  writeFileSync(external, content);
+  mkdirSync(botKnowledge().learning, { recursive: true });
+  linkSync(external, settings());
+  assert.throws(() => view(null));
+  assert.deepEqual(readBundledSkills([]), readBuiltInSkills());
+  assert.equal(dispatch().not_executed, true);
+  await assert.rejects(choice(null, network, false));
+  assert.equal(readFileSync(external, "utf8"), content);
+});
+
+test("only validated bot, skill and boolean arguments can change choices", async () => {
+  const method = methodForChannel("optional-skill-set");
+  assert.deepEqual(checkArguments(method, [null, network, true]), [null, network, true]);
+  for (const values of [[null, network, "true"], [null, "__proto__", true], ["../", design, false], [null, design], [null, {}, true]]) {
+    assert.throws(() => checkArguments(method, values));
+  }
+  await assert.rejects(choice(null, "__proto__", true), /Invalid optional/);
+  await assert.rejects(choice(null, design, "true"), /Invalid optional/);
+  assert.equal(existsSync(settings()), false);
+});
+
+test("one calculation is unavailable outside its scope, after disabling or when host policy refuses it", async () => {
+  assert.equal(dispatch().not_executed, true);
+  assert.throws(() => validateToolArguments("network_subnet", args), /Unknown/);
+  await choice(null, network, true);
+  const definitions = definitionsForSkills(readBundledSkills([]));
+  assert.doesNotThrow(() => validateToolArguments("network_subnet", args, definitions));
+  assert.throws(() => validateToolArguments("network_subnet", { ...args, host: "example.invalid" }, definitions));
+  assert.equal(dispatch().split.total, "4");
+  assert.equal(dispatch(() => false).not_executed, true);
+  assert.equal(feature.handlers.network_subnet(args).not_executed, true);
+  await choice(null, network, false);
+  assert.equal(dispatch().not_executed, true);
+});
+
+const requestText = ({ messages, options }) => JSON.stringify({ messages, tools: options.tools });
+for (const mode of ["native", "bridge"]) {
+  test(`a running ${mode} agent follows bot choices and loads the real workflow and helper only when enabled`, async () => {
+    process.env.TOOL_MODE = mode;
+    const owner = bot("Planning");
+    await choice(null, "windows-rollout", true);
+    const reply = mode === "native" ? callsWith("network_subnet", args) : final("gizmo: network_subnet(" + JSON.stringify(args) + ")");
+    const { api, sent } = recordingProvider(final(), reply, final(), final());
+    const agent = fixture.quitAfter(createAgent(approvingUi(), { processHooks: false,
+      loadCustomTools: async () => [], executeLlmCall: api }));
+    await agent.start();
+    agent.featureAction("bindBotChat", owner.id);
+    await agent.submit("What skills can I use?");
+    assert.equal(sent[0].options.mode, mode);
+    assert.doesNotMatch(requestText(sent[0]), /network_subnet|network-engineering|windows_rollout_summary|windows-rollout/);
+    await choice(owner.id, network, true);
+    await agent.submit("/skills run network-engineering Split a /24 into four blocks.");
+    assert.match(JSON.stringify(sent[1].messages), /Place the largest allocations/);
+    assert.match(requestText(sent[1]), /network_subnet/);
+    assert.doesNotMatch(requestText(sent[1]), /windows_rollout_summary|windows-rollout/);
+    assert.match(JSON.stringify(sent[2].messages), /192\.0\.2\.192\/26/);
+    await choice(owner.id, network, false);
+    await agent.submit("What other tasks can you help with?");
+    const last = sent.at(-1);
+    assert.doesNotMatch(JSON.stringify(last.options.tools), /network_subnet/);
+    assert.doesNotMatch(JSON.stringify(last.messages[0]), /Place the largest allocations|network_subnet/);
+    await agent.quit();
+  });
+}

@@ -11,6 +11,8 @@
 //                desktop app). Checked once, when the process starts.
 //   definitions: tool definitions ({ type: "function", function: {...} }), optional.
 //                Host-only fields beside `function` (never sent to the model):
+//                optionalSkills: offer only for bots with one of the named
+//                                bundled workflows enabled.
 //                alwaysConfirm: true  every call asks, even with an allow rule.
 //                                     Refused when unattended.
 //                elevated: true       the approval prompt says it runs as Administrator.
@@ -232,6 +234,7 @@ import skillEdit from "./skill-edit.js";
 import documents from "./documents.js";
 import artifacts from "./artifacts.js";
 import apps from "./apps.js";
+import optionalSkills from "./optional-skills.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -245,7 +248,7 @@ const admin = await loadWindowsAdminPack();
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
 const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
-  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps].filter(Boolean);
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {

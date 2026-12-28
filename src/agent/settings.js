@@ -6,7 +6,7 @@ import { CONFIG_PATH } from "../constants.js";
 import { TASK_BUSY } from "../message-input.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { parseSetting } from "../settings-registry.js";
-import { TOOL_DEFINITIONS, isReadOnlyTool } from "../tool-definitions.js";
+import { ALL_TOOL_DEFINITIONS, definitionsForSkills, isReadOnlyTool } from "../tool-definitions.js";
 import { readSubagentProfiles, delegateTaskDefinition } from "../subagents/profiles.js";
 import { readSubagentSettings, applySubagentSettings } from "../subagents/settings.js";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../config.js";
 import { apiDialect, checkEnvisionToken } from "../envision.js";
 import { changeModel } from "../api.js";
-import { readBuiltInSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
+import { readBundledSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
 import { TOOL_REGISTRY } from "../tools.js";
 import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage, offeredEnvisionModel } from "../providers.js";
 import { CLIPBOARD_TOOL_NAMES, clipboardAvailable } from "../clipboard.js";
@@ -41,7 +41,7 @@ export function installSettings(ctx) {
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
-    const skills = [...readBuiltInSkills(), ...personal.skills];
+    const skills = [...readBundledSkills(personal.skills), ...personal.skills];
     // An extension's effect is self-declared. A read-only run must not even
     // execute the module to discover its tools.
     const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
@@ -63,7 +63,7 @@ export function installSettings(ctx) {
     const delegate = delegateTaskDefinition(ctx.subagentProfiles);
     if (!ctx.subagentProfiles.length) excluded.add(delegate.function.name);
     const definitions = [
-      ...TOOL_DEFINITIONS.map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
+      ...definitionsForSkills(skills).map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
     ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
     // Mixed tools can offer a narrower schema. Their effect is checked
@@ -83,10 +83,8 @@ export function installSettings(ctx) {
         ctx.combinedToolRegistry[tool.name] = tool.execute;
       }
     }
-    if (dependencies.readOnly) {
-      const offered = new Set(ctx.combinedToolDefinitions.map(tool => tool.function.name));
-      for (const name of Object.keys(ctx.combinedToolRegistry)) if (!offered.has(name)) delete ctx.combinedToolRegistry[name];
-    }
+    const offered = new Set(ctx.combinedToolDefinitions.map(tool => tool.function.name));
+    for (const name of Object.keys(ctx.combinedToolRegistry)) if (!offered.has(name)) delete ctx.combinedToolRegistry[name];
   }
 
   // A file in ~/.edith/skills, ~/.edith/tools or ~/.edith/subagents that
@@ -105,7 +103,7 @@ export function installSettings(ctx) {
   // every one defined, for /subagents. A listed custom tool counts as
   // read-only when its file says so, like a built-in one.
   function refreshSubagents() {
-    const definitions = [...TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
+    const definitions = [...ALL_TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
     const { profiles, warnings } = readSubagentProfiles({ isReadOnlyTool: (name) => isReadOnlyTool(name, definitions) });
     const { settings, warning } = readSubagentSettings();
     if (warning) warnings.push(warning);

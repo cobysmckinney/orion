@@ -4,7 +4,7 @@
 // holds what is specific to it: the standards the model follows while that
 // task runs, and the checks and storage behind save_skill for its skills.
 import { isDeepStrictEqual } from "node:util";
-import { readBuiltInSkills } from "../built-in-skills.js";
+import { readBundledSkills } from "../extensions.js";
 import { oneLine, firstProseParagraph } from "../plain-text.js";
 import { parseSkillMetadata } from "../skill-metadata.js";
 import { LEARNED_NAME, MAX_SKILL_CHARS, skillTextProblems, approvalBypassExcerpt } from "./safety.js";
@@ -80,7 +80,7 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   if (!LEARNED_NAME.test(name)) {
     return refusal("", "the skill name must be 2 to 64 lowercase letters, digits or dashes, starting with a letter or digit (for example new-hire-onboarding)");
   }
-  if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === name)) {
+  if (readBundledSkills().some((skill) => skill.name.toLowerCase() === name)) {
     return refusal(name, "that name belongs to a built-in skill; choose a different name");
   }
   const content = typeof args.content === "string" ? args.content.replace(/\r\n/g, "\n").trim() : "";
