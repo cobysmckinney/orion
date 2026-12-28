@@ -514,76 +514,74 @@ try {
     for (let i = 0; i < tries; i++) { if (await js(code)) return; await new Promise(resolve => setTimeout(resolve, 25)); }
     throw new Error(`Timed out: ${code}`);
   }
-  // A template sets up a profile without starting a job. The appearance
-  // dialog previews changes locally and returns to the same editor.
+  // The creator opens on the name and face. A draft can be resumed,
+  // and previewing expressions never changes an existing profile.
   async function chooseAvatar() {
-    assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"), ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
-    await until("document.querySelector('.bot-starters button[aria-pressed=true]')?.textContent === 'Custom'");
-    assert.equal(await js("document.querySelector('.bot-editor input').value"), '');
+    assert.equal(await js("document.querySelector('.creation-dialog:modal .bot-editor input').value"), '');
+    assert.ok(await js("document.querySelector('.bot-editor button[type=submit]').disabled"));
+    assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
-    await fill('.bot-editor textarea', 'Help me plan.');
-    await clickBot('.bot-starters button:nth-child(4)');
-    await until("document.querySelector('.brief-schedule input[type=time]')?.value === '08:00'");
-    await fill('.brief-schedule input[type=time]', '07:35');
-    await until("document.querySelector('.bot-editor [type=submit]')?.textContent.includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date('2000-01-01T07:35')))");
-    assert.match(await js("document.querySelector('.brief-preview').textContent"), /Next local run.*Read only/);
-    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Account/);
-    await js("const select = document.querySelector('.brief-sources select'); select.value='google'; select.dispatchEvent(new Event('change',{bubbles:true}))");
-    await until("document.querySelector('.brief-sources [aria-live=polite]')?.textContent.includes('Connect Google Workspace')");
-    assert.equal(await js("document.querySelector('.bot-appearance').open"), false);
-    await shot('bot-briefing');
-    await key({ key: 'n', ctrlKey: true });
+    await clickBot('#place-back');
     await clickBot('#settings');
     await until("!!document.querySelector('.settings-tabs')");
     await key({ key: 'n', ctrlKey: true });
-    await until("document.querySelector('.brief-schedule input[type=time]')?.value === '07:35'");
-    assert.equal(await js("document.querySelector('.brief-sources select').value"), 'google');
-    await clickBot('#schedule-brief');
-    await until("!document.querySelector('.brief-schedule input[type=time]')");
-    assert.equal(await js("document.querySelector('.bot-editor [type=submit]').textContent"), 'Create bot');
-    await clickBot('.bot-starters button:nth-child(3)');
-    await until("!document.querySelector('.brief-schedule')");
-    await until("document.querySelector('.bot-editor input')?.value === 'Research'");
-    await clickBot('.bot-appearance summary');
+    await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
+    assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
     await clickBot('.preview-button');
     await key({ key: 'n', ctrlKey: true });
     await key({ key: '1', code: 'Digit1', ctrlKey: true });
-    assert.ok(await js("!!document.querySelector('dialog[open] .avatar-shapes')"), 'a shortcut cannot discard the preview or the draft profile');
-    await clickBot('dialog[open] .avatar-shapes [aria-label=Kite]');
-    await clickBot('dialog[open] .avatar-colors [aria-label=Mint]');
-    await clickBot('dialog[open] .avatar-expressions button:last-child');
-    await until("!!document.querySelector('dialog .avatar-preview .face-done')");
+    assert.ok(await js("!!document.querySelector('.avatar-dialog[open] .avatar-shapes')"), 'a shortcut cannot discard the preview or the draft profile');
+    await clickBot('.avatar-dialog[open] .avatar-shapes [aria-label=Kite]');
+    await clickBot('.avatar-dialog[open] .avatar-colors [aria-label=Green]');
+    await clickBot('.avatar-dialog[open] .avatar-expressions button:last-child');
+    await until("!!document.querySelector('.avatar-dialog .avatar-preview .face-done')");
     assert.ok(await js(`(async () => {
-      const preview = () => document.querySelector('dialog .avatar-preview .face-done');
+      const preview = () => document.querySelector('.avatar-dialog .avatar-preview .face-done');
       const animations = () => preview().getAnimations({ subtree: true });
       const first = animations();
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) return !first.length;
       first.forEach(animation => animation.finish());
-      document.querySelector('dialog .avatar-expressions button:last-child').click();
+      document.querySelector('.avatar-dialog .avatar-expressions button:last-child').click();
       await new Promise(requestAnimationFrame);
       return animations().some(animation => !first.includes(animation) && animation.playState === 'running');
     })()`), 'selecting Done again replays the preview unless motion is reduced');
-    await clickBot('dialog[open] .primary-button');
-    await until("!document.querySelector('dialog[open]') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
-    await clickBot('.bot-starters button:last-child');
-    await until("document.querySelector('.bot-editor input').value === 'My planner' && document.querySelector('.bot-editor textarea').value === 'Help me plan.'");
-    await clickBot('.bot-starters button:nth-child(4)');
-    await until("document.querySelector('#schedule-brief')?.checked === false");
-    await clickBot('#schedule-brief');
-    await until("document.querySelector('.brief-schedule input[type=time]')?.value === '07:35'");
-    await clickBot('.bot-starters button:nth-child(3)');
-    await until("!document.querySelector('.brief-schedule') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
+    await clickBot('.avatar-dialog[open] .primary-button');
+    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
     await clickBot('.preview-button');
-    await clickBot('dialog[open] .avatar-colors [aria-label=Rose]');
-    await clickBot('dialog[open] .text-button');
-    await until("!document.querySelector('dialog[open]') && !!document.querySelector('.avatar-colors [aria-label=Mint][aria-pressed=true]')");
-    assert.equal(await js("document.querySelector('.bot-editor input').value"), 'Research');
-    assert.ok(await js(`(() => {
-      const path = where => document.querySelector(where + ' .bot-avatar path')?.outerHTML;
-      return path('.avatar-preview') === path('.bot-starters [aria-pressed=true]');
-    })()`), 'the starter shows its customized face');
+    await clickBot('.avatar-dialog[open] .avatar-colors [aria-label=Pink]');
+    await clickBot('.avatar-dialog[open] .text-button');
+    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-colors [aria-label=Green][aria-pressed=true]')");
+    assert.equal(await js("document.querySelector('.bot-editor input').value"), 'My planner');
     await shot('bot-new');
+  }
+  async function checkInstructionTemplates() {
+    assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
+      ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
+    await fill('.bot-editor textarea', 'Check the smoke fixture.');
+    const name = await js("document.querySelector('.bot-editor input').value");
+    const face = await js("document.querySelector('.bot-appearance summary path').getAttribute('fill')");
+    await clickBot('.bot-starters button:nth-child(3)');
+    await until("document.querySelector('.bot-editor textarea').value.startsWith('Compare sources')");
+    await fill('.bot-editor textarea', 'Compare these sources.');
+    await clickBot('.bot-starters button:nth-child(4)');
+    await clickBot('.bot-fields .profile-brief');
+    await until("document.querySelector('.task-dialog .when-fields input[type=time]')?.value === '08:00'");
+    await fill('.task-dialog .when-fields input[type=time]', '07:35');
+    await until("document.querySelector('.task-dialog [type=submit]')?.textContent.includes(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date('2000-01-01T07:35')))");
+    assert.match(await js("document.querySelector('.brief-preview').textContent"), /Next local run.*Read only/);
+    assert.match(await js("document.querySelector('.brief-sources').textContent"), /Outlook and Calendar.*Gmail and Calendar.*Account/);
+    await fill('.brief-sources select', 'google');
+    await until("document.querySelector('.brief-sources [aria-live=polite]')?.textContent.includes('Connect Google Workspace')");
+    await shot('bot-briefing');
+    await clickBot('.task-dialog .editor-actions .text-button');
+    await until("!document.querySelector('.task-dialog')");
+    await clickBot('.bot-starters button:nth-child(3)');
+    await until("document.querySelector('.bot-editor textarea').value === 'Compare these sources.'");
+    await clickBot('.bot-starters button:last-child');
+    await until("document.querySelector('.bot-editor textarea').value === 'Check the smoke fixture.'");
+    assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
+    assert.equal(await js("document.querySelector('.bot-appearance summary path').getAttribute('fill')"), face);
   }
   const clickBot = async selector => {
     const node = `document.querySelector(${JSON.stringify(selector)})`;
@@ -753,12 +751,25 @@ try {
     await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
   }
 
+  async function checkSchedulePanel(saved) {
+    const expanded = "document.getElementById('bot-panel-toggle').ariaExpanded === 'true'";
+    const open = await js(expanded);
+    if (!open) await clickBot('#bot-panel-toggle');
+    await until("document.querySelectorAll('.bot-panel .bot-schedule').length === 3");
+    const first = '.bot-panel .bot-schedule:first-child';
+    await clickBot(first + ' [title="Pause schedule"]');
+    await until(`${saved}.then(bot => !bot.enabled)`);
+    await clickBot(first + ' [title="Resume schedule"] input:enabled');
+    await until(`${saved}.then(bot => bot.enabled)`);
+    if (!open) await clickBot('.bot-panel [aria-label="Close bot details"]');
+  }
+
   async function checkBotProfile(id) {
     const row = `#bots-list [data-bot-id="${id}"]`;
     const profile = `JSON.parse(localStorage.getItem('orion.botLooks'))[${JSON.stringify(id)}]`;
-    await until(`${profile}?.shape === 4 && ${profile}.color === 1`);
+    await until(`${profile}?.shape === 4 && ${profile}.color === 7`);
     const colorOf = selector => `document.querySelector('${selector} .bot-avatar path')?.getAttribute('fill')`;
-    await until(`${colorOf(row)} === '#02ae99' && ${colorOf('.chat-heading')} === '#02ae99'`);
+    await until(`${colorOf(row)} === '#0bb973' && ${colorOf('.chat-heading')} === '#0bb973'`);
     await fill('#input', 'Keep this draft with this bot');
     await js("document.getElementById('input').setSelectionRange(5, 15, 'backward')");
     await clickBot('#invite-bot');
@@ -779,29 +790,28 @@ try {
     assert.deepEqual(await js("((f) => [f.selectionStart, f.selectionEnd, f.selectionDirection])(document.getElementById('input'))"),
       [5, 15, 'backward'], 'returning from the bot finder restores the draft selection');
     await clickBot('.bot-identity');
-    await clickBot('.avatar-colors [aria-label=Indigo]');
+    await clickBot('.avatar-colors [aria-label=Blue]');
     await clickBot('.avatar-editor .primary-button');
-    await until(`${profile}.color === 6 && ${colorOf(row)} === '#485de5' && ${colorOf('.chat-heading')} === '#485de5'`);
+    await until(`${profile}.color === 3 && ${colorOf(row)} === '#167ff1' && ${colorOf('.chat-heading')} === '#167ff1'`);
+    const accent = "document.documentElement.style.getPropertyValue('--accent')";
+    const blue = await js(accent);
+    assert.ok(blue);
     await clickBot('.bot-identity');
-    await until("!!document.querySelector('.avatar-colors [aria-label=Indigo][aria-pressed=true]')");
+    await until("!!document.querySelector('.avatar-colors [aria-label=Blue][aria-pressed=true]')");
     await clickBot('.custom-shape');
     await until("!!document.querySelector('.look-controls select')");
     await fill('.look-controls select', '8');
     await fill('.look-controls input[aria-label=Tilt]', '-19');
     await shot('bot-custom-shape');
     await clickBot('.look-dialog .primary-button');
-    await clickBot('.custom-color');
-    await until("!!document.querySelector('.hex-input')");
-    await fill('.hex-input', 'not a color');
-    await until("document.querySelector('.look-dialog .primary-button').disabled");
-    await fill('.hex-input', '#FC8');
-    await until("document.querySelector('.look-dialog .bot-avatar path')?.getAttribute('fill') === '#ffcc88'");
-    await shot('bot-custom-color');
-    await clickBot('.look-dialog .primary-button');
-    assert.equal(await js(`${profile}.color`), 6, 'edits are held until the profile is saved');
+    assert.equal(await js("!!document.querySelector('.custom-color, .color-wheel, .hex-input')"), false);
+    await clickBot('.avatar-colors [aria-label=Orange]');
+    await shot('bot-color');
+    assert.equal(await js(`${profile}.color`), 3, 'edits are held until the profile is saved');
     await clickBot('.avatar-editor .primary-button');
-    await until(`${profile}.shape.base === 8 && ${profile}.shape.tilt === -19 && ${profile}.color === '#ffcc88' &&
-      ${colorOf(row)} === '#ffcc88' && ${colorOf('.chat-heading')} === '#ffcc88'`);
+    await until(`${profile}.shape.base === 8 && ${profile}.shape.tilt === -19 && ${profile}.color === '#ff8116' &&
+      ${colorOf(row)} === '#ff8116' && ${colorOf('.chat-heading')} === '#ff8116'`);
+    assert.notEqual(await js(accent), blue, 'the active bot sets the accent throughout the window');
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
     await botOptions(id, 'Notebook');
@@ -822,6 +832,7 @@ try {
     await until("document.querySelector('.bot-section .report')?.textContent.includes('this bot only')");
     await clickBot('.bot-sections button:first-child');
     await fill('.bot-editor input', 'Updated form bot');
+    await checkInstructionTemplates();
     await clickBot('.bot-sections button:nth-child(2)');
     const task = '.task-dialog[open]';
     for (const [name, kind] of [['Daily research', 'daily'], ['Weekly check', 'weekly']]) {
@@ -888,6 +899,7 @@ try {
     const saved = `window.orion.bots.view().then(view => view.bots.find(bot => bot.id === ${JSON.stringify(id)}))`;
     const bot = await js(saved);
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
+    await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
     await botOptions(id, 'Scheduled tasks');
     const mission = '.row[data-task-id="' + id + '"]';
@@ -909,9 +921,10 @@ try {
     await clickBot('.bot-editor .duplicate');
     await until("document.querySelector('.bot-editor input')?.value === 'Updated form bot copy'");
     assert.equal(await js("!!document.querySelector('.when-fields select')"), false);
-    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Check the smoke fixture.');
+    assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
+    assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
-    assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.custom-color[aria-pressed=true]')"));
+    assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Orange][aria-pressed=true]')"));
     await clickBot('.custom-shape');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '-19'");
     await clickBot('.look-dialog .editor-actions button:first-child');
@@ -1040,7 +1053,7 @@ try {
     await js("document.getElementById('chat-menu-toggle').click()");
     await until("!!document.querySelector('.bot-bar-close')");
     await js("document.querySelector('.bot-bar-close').click()");
-    await until("!!document.querySelector('.bot-bar [aria-label=\"Tasks for Gizmo\"]') && !!document.querySelector('[data-bot-id=main].selected')");
+    await until("document.getElementById('chat-title')?.textContent === 'Gizmo' && !!document.querySelector('[data-bot-id=main].selected')");
   };
   const shot = async name => {
     if (!screenshotDirectory) return;
@@ -2809,7 +2822,7 @@ try {
     await until("document.getElementById('input') && document.body.textContent.includes('Send or clear it before drafting a review')");
     assert.equal(await js("document.getElementById('input').value"), 'Keep this unsent supplier question.');
     await shot('review-existing-draft');
-    await click('.bot-bar .bot-tasks');
+    await chooseInMenu('bot-tasks');
     await click('#new-task');
     await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
     await shot('schedule-preview');
@@ -3423,7 +3436,7 @@ try {
   await js("document.getElementById('bot-learns').click()");
   await until("document.querySelector('.task-dialog[open] button[type=submit]')?.textContent === 'Save as a bot'");
   await clickBot('.task-dialog[open] button[type=submit]');
-  await until("!!document.querySelector('.bot-bar .bot-tasks') && document.getElementById('chat-title')?.textContent === 'Morning inbox summary'");
+  await until("document.getElementById('chat-title')?.textContent === 'Morning inbox summary'");
   await until("document.querySelector('.bot-item[data-bot-id=f1f1f1f1]')?.classList.contains('selected') === true");
   await closeBotConversation();
   // A welcome shortcut to the next task follows its owner, even when it was
@@ -3437,10 +3450,9 @@ try {
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);
   await chooseAvatar();
   await fill(`${botsPage} .editor input`, 'Smoke form bot');
-  await fill(`${botsPage} .editor textarea`, 'Check the smoke fixture.');
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
-  await until("!!document.querySelector('.bot-bar .bot-tasks') && document.getElementById('chat-title')?.textContent === 'Smoke form bot'");
+  await until("document.getElementById('chat-title')?.textContent === 'Smoke form bot'");
   const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
@@ -3474,11 +3486,13 @@ try {
   const botRows = "document.querySelectorAll('#bots-list .bot-item').length";
   const beforeOpen = await js(botRows);
   await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0] .chat-open').click()");
-  await until("!!document.querySelector('.bot-bar .bot-tasks') && document.getElementById('chat-title')?.textContent === 'Supplier portal bot'");
+  await until("document.getElementById('chat-title')?.textContent === 'Supplier portal bot'");
   await until("document.querySelector('.landing .bot-mission')?.textContent.includes('supplier portal')");
   assert.equal(await js(botRows), beforeOpen, "opening a specialist keeps one row per bot");
   assert.equal(await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0]').classList.contains('selected')"), true);
+  await openMenuFor('bot-tasks');
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
+  await closeMenu();
   assert.equal((await js("window.orion.chats.list()")).chats.filter(chat => chat.botId === 'b0b0b0b0').length, 1);
   await js("[...document.querySelectorAll('#welcome .starter')].find(button => button.textContent === 'Work with me').click()");
   await until("document.getElementById('input').value.startsWith('Carry out your mission now')");
@@ -3503,7 +3517,7 @@ try {
   const priceBotSub = "document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-sub')?.textContent";
   await until(`${priceBotSub} === 'New report'`);
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
-  await until(`!!document.querySelector('.bot-bar .bot-tasks') && ${hasRunReport}`);
+  await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   assert.equal(await js("!!document.querySelector('.bot-mission')"), false);
   await until(`${priceBotSub} !== 'New report'`);
   await shot('bot-report');
@@ -3515,10 +3529,10 @@ try {
   await js("document.querySelector('.history-item[data-kind=report] .history-hit').click()");
   await until("document.querySelector('.history-body')?.textContent.includes('Widgets cost $4 today.')");
   await js("document.getElementById('place-back').click()");
-  await until(`!!document.querySelector('.bot-bar .bot-tasks') && ${hasRunReport}`);
+  await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   await closeBotConversation();
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
-  await until(`!!document.querySelector('.bot-bar .bot-tasks') && ${hasRunReport}`);
+  await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
   assert.equal(await js("[...document.querySelectorAll('#conversation .message-notice')].filter(node => node.textContent.includes('Widgets cost $4 today.')).length"), 1, 'the report is placed once');
   // /schedule follows the active bot without adding a message.
   const checkScheduleFor = async name => {
@@ -3562,6 +3576,7 @@ try {
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   await js(`${skillSwitch}.click()`);
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
+  await clickBot('#place-back');
   await openPlace('skills');
   await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
   // Skills are named for people (#753): a title and a plain summary, the id
@@ -3665,14 +3680,14 @@ try {
   await checkPanelFault();
   // Done switches to a fresh conversation. Undo returns to the original.
   const settledChat = await selectedChat();
-  await js("document.getElementById('settle-chat').click()");
+  await chooseInMenu('settle-chat');
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast') && document.querySelector('[data-chat-id].selected')?.dataset.chatId !== ${JSON.stringify(settledChat)}`);
   assert.equal(await js("document.querySelectorAll('#messages .turn, #messages .message-user').length"), 0, 'a new chat is shown');
   assert.equal(await js("!!document.querySelector('.settled-group, #settled-list')"), false, 'there is no Settled group');
   await shot('done');
   await js("document.getElementById('done-undo').click()");
   await until(`!!${chatItem(settledChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(settledChat)} && !document.querySelector('.done-toast')`);
-  await js("document.getElementById('settle-chat').click()");
+  await chooseInMenu('settle-chat');
   await until(`!${chatItem(settledChat)} && !!document.querySelector('.done-toast')`);
   // A finished conversation opens from the current bot's History.
   await js("document.getElementById('history-toggle').click()");
@@ -3680,7 +3695,10 @@ try {
   const finished = `document.querySelector('.history-item[data-history-chat="${settledChat}"] .history-hit')`;
   await until(`${finished}?.textContent.includes('Done')`);
   await js(`${finished}.click()`);
-  await until("!!document.querySelector('.done-banner') && !document.getElementById('settle-chat')");
+  await until("!!document.querySelector('.done-banner')");
+  await openMenuFor('manage-bot');
+  assert.equal(await js("!!document.getElementById('settle-chat')"), false);
+  await closeMenu();
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);
   await send('Back to this one');
   await until(`!!${chatItem(settledChat)} && !document.querySelector('.done-banner') && ${idle}`);

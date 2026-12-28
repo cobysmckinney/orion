@@ -4,7 +4,7 @@ A bot can read your mail each weekday morning and report what needs you. You rea
 
 ## 1. Choose a bot
 
-Use **Gizmo** or choose **New bot → Inbox**. Give the new bot a name, check its instructions and choose **Create bot**. Select the bot you want to use for the morning report.
+Use **Gizmo** or choose **New bot**, enter a name and select **Create bot**. In **Bot settings → Profile**, choose **Inbox**, check its instructions and select **Save changes**. Select the bot you want to use for the morning report.
 
 ## 2. Connect and schedule
 
@@ -25,7 +25,7 @@ Check that the instructions and timing match what you want. To enter them yourse
 
 Select a notification to read the report. A specialist posts its reports in its messages, where you can ask for a draft or correct it. Try “Ignore newsletters in future reports.”
 
-- Choose **Tasks** above the bot’s messages to check when the next report is due. **Run now** lets you test the setup.
+- Choose **⋯ → Scheduled tasks** above the bot’s messages to check when the next report is due. **Run now** lets you test the setup.
 - Keep the desktop app running for web mail. It can run in the notification area on Windows and macOS.
 - A scheduled run skips and reports steps that need approval. Sending Microsoft 365 mail always asks. Review and send any replies yourself.
 

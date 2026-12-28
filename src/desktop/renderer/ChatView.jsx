@@ -6,7 +6,7 @@ import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
 import { Greeting, Welcome } from './Welcome.jsx';
-import { BotBar } from './BotChat.jsx';
+import { BotMenuItems } from './BotChat.jsx';
 import { Message } from './Message.jsx';
 import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
@@ -189,10 +189,9 @@ function ComposerModel({ summary, providers, busy, unknownWindow, onUse, onManag
     onUse={(providerId, model) => onUse(providerId, model, summary?.id)} onError={onError} onManage={onManage} onSetWindow={onSetWindow} />;
 }
 
-// The header's "⋯" menu (board M4): Copy conversation, Pin, Rename,
-// Activity and diagnostics, Usage and Delete. A bot's chat has no Pin,
-// Rename or Delete: it stays with the bot.
-function ChatMenu({ bot, summary, busy, usage, showUsage, activityOpen, conversation, onKeep, onRename, onToggleActivity, onOpenUsage, onDelete, onError }) {
+// Conversation actions first, then bot settings and diagnostics. A
+// specialist's conversation stays with it and has no Pin, Rename or Delete.
+function ChatMenu({ profile, bot, summary, busy, usage, showUsage, activityOpen, conversation, onKeep, onSettle, onRename, onToggleActivity, onOpenUsage, onDelete, onError }) {
   const { open, setOpen, root, trigger, act, close } = useMenu();
   const [copied, setCopied] = useCopied();
   const actions = useChatActions();
@@ -208,17 +207,18 @@ function ChatMenu({ bot, summary, busy, usage, showUsage, activityOpen, conversa
     {open && <div className="header-menu" role="menu" aria-label="Bot actions" onKeyDown={onMenuKeys}>
       <MenuItem id="copy-conversation" autoFocus onClick={copy}>
         <Icon name={copied ? 'check' : 'copy'} size={16} /><span>{copied ? 'Copied' : 'Copy messages'}</span></MenuItem>
-      <MenuItem onClick={act(actions.newBot)}><Icon name="bot" size={16} />New bot</MenuItem>
-      {bot && !bot.runsDisabled && <MenuItem disabled={bot.lastStatus === 'running'} onClick={act(() => actions.runBot(bot.id))}>
-        <Icon name="play" size={16} />Run instructions now</MenuItem>}
-      {bot && <MenuItem onClick={act(() => actions.manageBot(bot.id, 'notebook'))}><Icon name="library" size={16} />Notebook</MenuItem>}
-      <MenuItem onClick={act(() => actions.manageBot((bot ?? orion).id, 'skills'))}><Icon name="layers" size={16} />Skills</MenuItem>
-      <MenuItem onClick={act(() => actions.manageBot((bot ?? orion).id, 'memory'))}><Icon name="memory" size={16} />Memory</MenuItem>
+      {!bot && !summary?.settled && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => onSettle(true))}
+        title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
       {!bot && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
         disabled={busy || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
         <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>Protects these messages from automatic cleanup</small></span></MenuItem>}
       {!bot && <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>}
+      <span className="header-menu-sep" role="separator" />
+      <BotMenuItems bot={profile} onManage={section => { close(); actions.manageBot(profile.id, section); }} />
+      {bot && !bot.runsDisabled && <MenuItem disabled={bot.lastStatus === 'running'} onClick={act(() => actions.runBot(bot.id))}>
+        <Icon name="play" size={16} />Run instructions now</MenuItem>}
+      <MenuItem onClick={act(actions.newBot)}><Icon name="bot" size={16} />New bot</MenuItem>
       <span className="header-menu-sep" role="separator" />
       <MenuItem id="action-history" onClick={act(() => actions.navigate('action-history'))}>
         <Icon name="undo" size={16} /><span>Action history</span></MenuItem>
@@ -237,14 +237,9 @@ function ChatMenu({ bot, summary, busy, usage, showUsage, activityOpen, conversa
   </div>;
 }
 
-// The chat's header (boards M2, M4): its title and state; Done (hidden
-// while it works, and in a bot's chat: it stays with the bot), Browser,
-// Files when the chat has documents, the "⋯" menu, and Stop while it works.
-// Every control has a visible label or an accessible name of its own.
-// bot: the chat is the one with this bot. conversation(): the conversation
-// as Markdown, for Copy conversation. artifacts: how many documents this
-// chat has; artifactOpen: the panel shows one.
-function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activityOpen, browserOpen, artifacts, artifactOpen, conversation,
+// Keep the bot centered between History and the workspace controls.
+// Stop stays directly available throughout a run.
+function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activityOpen, browserOpen, artifacts, artifactOpen, conversation, detailsOpen, onDetails,
   onKeep, onSettle, onRename, onDelete, onToggleActivity, onToggleBrowser, onToggleArtifacts, onOpenUsage, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
@@ -262,13 +257,23 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
     if (value) onRename(value);
   };
   return <header className="chat-header hstack">
-    <SidebarOpener />
+    <div className="chat-leading hstack">
+      <SidebarOpener />
+      <IconButton id="history-toggle" icon="history" size={19} onClick={() => actions.navigate('bot-history')}
+        label={`History for ${profile.name}`} title={withShortcut('History', 'find-history', { mac: IS_MAC })} />
+    </div>
     <div className="chat-heading hstack">
       <button type="button" className="bot-identity" onClick={() => actions.manageBot(profile.id, 'appearance')}
-        title="Change appearance" aria-label={`Change ${profile.name}’s appearance`}><BotAvatar id={profile.id} size={38} state={presence.state} /></button>
+        title="Change appearance" aria-label={`Change ${profile.name}’s appearance`}><BotAvatar id={profile.id} size={25} state={presence.state} /></button>
       {renaming
         ? <RenameField className="chat-rename header-rename" label="Conversation title" title={title} onDone={renamed} />
-        : <div className="bot-title"><h1 id="chat-title" title={profile.qualifiedName ?? profile.name}><BotOwner bot={profile} /></h1>
+        : <div className="bot-title"><h1 id="chat-title" title={profile.qualifiedName ?? profile.name}>
+          {onDetails ? <button type="button" id="bot-panel-toggle" className="hstack" aria-expanded={detailsOpen}
+            aria-label={`${profile.qualifiedName ?? profile.name}, ${detailsOpen ? 'hide' : 'show'} bot details`}
+            title={`${detailsOpen ? 'Hide' : 'Show'} bot details${subtitle ? ' · ' + subtitle : ''}`} onClick={onDetails}>
+            <BotOwner bot={profile} /><Icon name="chevron" size={14} />
+          </button> : <BotOwner bot={profile} />}
+        </h1>
           {!status.label && subtitle && <span title={subtitle}>{subtitle}</span>}</div>}
       {status.label && <span className={`status-pill tone-${status.tone}`}>{status.label}</span>}
       {settled && <span className="status-pill tone-settled" title="Saved. Send a message to continue.">Done</span>}
@@ -278,20 +283,16 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
       </span>}
     </div>
     <div className="chat-tools hstack">
-      {!bot && !settled && canSettle(summary) && <Button id="settle-chat" small className="settle-button inline-row" icon="check" onClick={() => onSettle(true)}
-        title="Finish this task and save the conversation">Mark done</Button>}
-      <button id="history-toggle" type="button" className="header-button" onClick={() => actions.navigate('bot-history')}
-        aria-label={`History for ${profile.name}`} title={withShortcut('Search this bot’s history', 'find-history', { mac: IS_MAC })}>
-        <Icon name="history" size={18} /><span>History</span></button>
-      <button id="browser-toggle" type="button" className="header-button" onClick={onToggleBrowser} aria-pressed={browserOpen === true}
-        aria-label="Browser" title={withShortcut("Watch the bot work on a site or sign in yourself", 'toggle-browser', { mac: IS_MAC })}>
-        <Icon name="globe" size={19} /></button>
-      <button id="artifact-toggle" type="button" className="header-button artifact-toggle" onClick={onToggleArtifacts} aria-pressed={artifactOpen === true}
-        aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
-        <Icon name="folder" size={19} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
-      <BotBar bot={profile} onManage={section => actions.manageBot(profile.id, section)} />
-      <ChatMenu bot={bot} summary={summary} busy={busy} usage={usage} showUsage={showUsage} activityOpen={activityOpen} conversation={conversation}
-        onKeep={onKeep} onRename={() => setRenaming(true)} onToggleActivity={onToggleActivity} onOpenUsage={onOpenUsage} onDelete={onDelete} onError={onError} />
+      <div className="chat-workspace hstack" role="group" aria-label="Workspace">
+        <button id="browser-toggle" type="button" className="header-button" onClick={onToggleBrowser} aria-pressed={browserOpen === true}
+          aria-label="Browser" title={withShortcut('Browser', 'toggle-browser', { mac: IS_MAC })}>
+          <Icon name="globe" size={18} /></button>
+        <button id="artifact-toggle" type="button" className="header-button artifact-toggle" onClick={onToggleArtifacts} aria-pressed={artifactOpen === true}
+          aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
+          <Icon name="folder" size={18} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
+      </div>
+      <ChatMenu profile={profile} bot={bot} summary={summary} busy={busy} usage={usage} showUsage={showUsage} activityOpen={activityOpen} conversation={conversation}
+        onKeep={onKeep} onSettle={onSettle} onRename={() => setRenaming(true)} onToggleActivity={onToggleActivity} onOpenUsage={onOpenUsage} onDelete={onDelete} onError={onError} />
       <button id="stop" type="button" className="stop-button inline-row" onClick={onStop} hidden={!busy} title={withShortcut('Stop the task', 'stop', { mac: IS_MAC })}><Icon name="stop" size={14} /> Stop</button>
     </div>
   </header>;
@@ -299,7 +300,7 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
 
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
-export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll,
+export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
   composeRequest, attachRequest, unfinished, onResumeWork }) {
   const actions = useChatActions();
   const conversation = useRef(null);
@@ -432,7 +433,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   return <main className="chat" aria-labelledby="chat-title">
     <ErrorBoundary area="chat-header">
     <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
-      activityOpen={activityOpen} browserOpen={browserOpen}
+      activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
       onKeep={value => actions.keep(chat.id, value)} onSettle={value => actions.settle(chat.id, value)} onRename={value => actions.rename(chat.id, value)}
       onDelete={() => setDeleting(true)} onToggleActivity={actions.toggleActivity} onToggleBrowser={actions.toggleBrowser} onOpenUsage={() => actions.navigate('usage')}
@@ -484,7 +485,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
       <div className="composer-dock">
-        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
           failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}

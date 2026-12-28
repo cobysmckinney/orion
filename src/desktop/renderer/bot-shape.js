@@ -22,16 +22,16 @@ function preset(name, corners, round, tilt = 0, width = 100, gaze = 0) {
 }
 
 export const SHAPES = [
-  preset('Circle', box, 100, 0, 100, -5),
+  preset('Circle', box, 100, 0, 100, -14),
   preset('Sail', [[-.73,-1,.61], [1,-.22], [.99,1], [-1,1]], 98, -7, 100, 2),
-  preset('Block', box, 52, -12, 100, -3),
+  preset('Block', box, 34, -13, 100, -3),
   preset('Arch', [[-1,-1], [1,-1], [1,1,.32], [-1,1,.32]], 100, 4, 100, 1),
   preset('Kite', polygon(4), 48, -3),
   preset('Peak', polygon(3), 65, -7, 100, 2),
   preset('Hexagon', polygon(6), 39, -4, 112, -1),
-  { ...preset('Oval', box, 100, -15, 128), capsule: true },
-  preset('Bloom', polygon(6, [.68, 1, 1]), 98, 5),
-  preset('Spark', polygon(5, [1, .61]), 59, 10),
+  { ...preset('Oval', box, 100, -8, 140, 1), capsule: true },
+  preset('Bloom', polygon(6, [.62, 1, 1]), 96, 5),
+  preset('Spark', polygon(5, [1, .54]), 48, 10),
   preset('Heart', [[0,-.57,.18],[.42,-1.01],[1,-.83],[1,-.02],[0,1,.42],[-1,-.02],[-1,-.83],[-.42,-1.01]], 100, -8),
 ];
 
@@ -115,7 +115,7 @@ function placeEyes(points) {
   }
   let x = 0, y = 0, sum = 0;
   for (let a = -7; a <= 9; a += 4) for (let b = -5; b <= 11; b += 4) {
-    const weight = room(a, b) ** 14 * Math.exp(-((a - 2.6) ** 2 + (b + 1) ** 2) / 27);
+    const weight = room(a, b) ** 14 * Math.exp(-((a - 5.3) ** 2 + (b + 3) ** 2) / 24);
     sum += weight;
     x += a * weight;
     y += b * weight;

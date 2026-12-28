@@ -1,12 +1,18 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
-import { botNameKey } from '../../bot-mentions.js';
-import { COLORS, SHAPES, colorHex } from './bot-appearance.js';
+import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
 import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
 
-const custom = { label: 'Custom', name: '', instructions: '', look: { shape: 6, color: 6 } };
+// Alternate warm and cool colors for new faces. Black, white and gray
+// stay available in the picker, and Gizmo starts in white.
+const suggestedColors = [
+  BOT_PALETTE.Pink, BOT_PALETTE.Green, BOT_PALETTE.Blue, BOT_PALETTE.Orange, BOT_PALETTE.Purple,
+  BOT_PALETTE.Yellow, BOT_PALETTE.Cyan, BOT_PALETTE.Red, BOT_PALETTE.Brown,
+];
+const oval = 7;
+const suggestedShapes = SHAPES.map((_, index) => (index + oval) % SHAPES.length);
 
 // Live messages show paperclips. A restored HISTORY message can include
 // the saved attachment description and inline file contents.
@@ -31,49 +37,43 @@ export function skillDraft(request) {
 }
 
 export const BOT_STARTERS = [
-  { label: 'Inbox', name: 'Inbox', look: { shape: 2, color: 2 },
+  { label: 'Inbox',
     starter: { icon: 'check', label: 'Prioritize mail', text: 'Which recent messages need a reply today? List them by urgency, with a link to each. Leave my inbox unchanged.' },
     instructions: 'Review new mail, flag important messages and draft replies for me to check.' },
-  { label: 'Writing', name: 'Writing', look: { shape: 7, color: 5 },
+  { label: 'Writing',
     starter: { icon: 'pencil', label: 'Polish a draft', text: 'Make this clearer while keeping my tone. Give me a draft to review.\n\n' },
     instructions: 'Turn rough notes into clear emails and reports. Keep my tone and ask before sharing.' },
-  { label: 'Research', name: 'Research', look: { shape: 1, color: 1 },
+  { label: 'Research',
     starter: { icon: 'search', label: 'Compare sources', text: 'Where do reliable sources agree or disagree on the following topic? Include links.\n\n' },
     instructions: 'Compare sources, summarize the evidence and link to what you found.' },
-  { label: 'Briefing', name: 'Briefing', look: { shape: 9, color: 4 },
+  { label: 'Briefing',
     starter: { icon: 'clock', label: 'Today’s brief', text: BRIEF_REQUEST },
     instructions: 'Give me a short daily brief. Lead with today’s priorities, then meetings, deadlines and messages that need a reply. Link to the sources you used and flag anything you couldn’t check.' },
-  custom,
+  { label: 'Custom', instructions: '' },
 ];
 
-// Suggest a distinct face and @handle without changing any saved bot.
-const faceKey = ({ shape, color }) => `${shape.base ?? shape}:${colorHex(color)}`;
-
-export function starterProfiles(profiles, lookFor) {
-  const names = new Set(profiles.map(bot => botNameKey(bot.name)));
-  const used = new Set(profiles.map(bot => faceKey(lookFor(bot.id))));
-  const reserved = new Set([...used, ...BOT_STARTERS.map(bot => faceKey(bot.look))]);
-  return BOT_STARTERS.map(starter => {
-    let { name, look } = starter;
-    for (let n = 2; name && names.has(botNameKey(name)); n++) name = `${starter.name} ${n}`;
-    if (used.has(faceKey(look))) {
-      look = unusedFace(look, reserved);
-      reserved.add(faceKey(look));
-    }
-    return { ...starter, look, name };
-  });
+function leastUsed(choices, values, key = value => value) {
+  const counts = new Map();
+  for (const value of values) counts.set(key(value), (counts.get(key(value)) ?? 0) + 1);
+  const count = value => counts.get(key(value)) ?? 0;
+  return choices.toSorted((a, b) => count(a) - count(b));
 }
 
-// Rotate both choices together, shifting the palette once per pass so
-// every shape and color combination is reachable.
-function unusedFace({ shape, color }, reserved) {
-  for (let pass = 0; pass < COLORS.length; pass++) {
-    for (let step = 1; step <= SHAPES.length; step++) {
-      const look = { shape: (shape + step) % SHAPES.length, color: (color + step + pass) % COLORS.length };
-      if (!reserved.has(faceKey(look))) return look;
-    }
+// Prefer colors and silhouettes that aren't in the sidebar yet. Compare
+// saved faces by RGB and base shape, including older custom appearances.
+function suggestedFace(profiles, lookFor) {
+  const used = profiles.map(({ id }) => {
+    const { shape, color } = lookFor(id);
+    return { shape: shape.base ?? shape, color };
+  });
+  const colors = leastUsed(suggestedColors, used.map(look => look.color), colorHex);
+  const shapes = leastUsed(suggestedShapes, used.map(look => look.shape));
+  for (const color of colors) {
+    const taken = used.filter(look => colorHex(look.color) === colorHex(color));
+    const shape = shapes.find(value => !taken.some(look => look.shape === value));
+    if (shape !== undefined) return { shape, color };
   }
-  return { shape, color };
+  return { shape: oval, color: BOT_PALETTE.Pink };
 }
 
 export function briefingTask(form) {
@@ -111,10 +111,10 @@ export const DEFAULT_MISSION = 'Help with requests I send here. Ask what I need 
 
 // Duplicate only the profile. The new bot starts on demand, with its own
 // conversation and notebook. It never inherits a schedule or permissions.
-export function editorForm(entry, lookFor, duplicate = false, starters = BOT_STARTERS) {
+export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   const item = entry?.item;
   const base = { ...whenFromSchedule(null), learns: true, approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
-  if (!item) return { ...base, ...starters.find(option => option.label === custom.label) };
+  if (!item) return { ...base, name: '', instructions: '', look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
   if (duplicate) return { ...base, look, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy', instructions: item.mission, approvalMode: 'auto' };
   const bot = entry.type === 'bot';
@@ -126,6 +126,6 @@ export function editorForm(entry, lookFor, duplicate = false, starters = BOT_STA
 
 export function randomLook({ shape, color }) {
   const another = (current, length) => (current + 1 + Math.floor(Math.random() * (length - 1))) % length;
-  const index = typeof color === 'string' ? COLORS.findIndex(([, hex]) => hex === color) : color;
-  return { shape: another(shape.base ?? shape, SHAPES.length), color: index < 0 ? Math.floor(Math.random() * COLORS.length) : another(index, COLORS.length) };
+  const choices = suggestedColors.filter(value => colorHex(value) !== colorHex(color));
+  return { shape: another(shape.base ?? shape, SHAPES.length), color: choices[Math.floor(Math.random() * choices.length)] };
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { Markdown } from './Markdown.jsx';
-import { BRIEF_REQUEST } from './briefing.js';
+import { briefingTask } from './bot-editor.js';
 import { Button, FormError, Empty, whenLabel } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
@@ -11,7 +11,7 @@ import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { SchedulerLine, NotebookDiff, useNotebookVersions, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { OutlookWatch } from './OutlookWatch.jsx';
-import { isHealthJob } from './schedule-view.js';
+import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
 import { notebookAuthorText, diffCountText, orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
@@ -127,7 +127,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
   const target = taskId ? entries.find(row => row.id === taskId)?.owner?.id : focus?.target;
-  const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft, watch: focus.taskDraft.watch } : null);
+  const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft, watch: focus.taskDraft.watch } : null);
   const [removing, setRemoving] = useState(null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
@@ -146,14 +146,17 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
   const review = removing && profiles.find(bot => bot.id === removing);
-  const save = async ({ name, instructions, approvalMode, look, computer, firstTask }) => {
+  const startBrief = () => {
+    const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
+    setDraft({ initial: { brief: true, name, instructions: prompt } });
+  };
+  const save = async ({ name, instructions, approvalMode, look, computer }) => {
     const fields = { name, mission: instructions, approvalMode };
     const creating = target === 'new' || section === 'duplicate';
-    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask }) : await api.bots.action(target, 'profile', fields);
+    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask: null }) : await api.bots.action(target, 'profile', fields);
     bots.setData(next);
     const id = creating ? botChatAfterSave('new', next) : null;
     if (id || !creating) saveLook(id || target, look);
-    if (id && firstTask) tasks.reload();
     if (current.current === focus) {
       if (id) onChat(id);
       else onCancel();
@@ -218,7 +221,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const main = target === orion.id;
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={look => { saveLook(target, look); onCancel(); }} onCancel={onCancel} />
-      : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} host={data} onSave={save} onCancel={onCancel}
+      : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
@@ -228,7 +231,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       notebook={!main && <Notebook bot={profile} limits={limits} onAction={act} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
-        <Button small onClick={() => setDraft({ initial: { brief: true, name: 'Daily brief', instructions: BRIEF_REQUEST } })}>Set up a daily brief</Button>
+        <Button small onClick={startBrief}>Set up a daily brief</Button>
       </div>}
       {taskList()}
       {data && <SchedulerLine scheduler={data.scheduler} background={data.background}

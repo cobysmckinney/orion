@@ -20,7 +20,7 @@ Imagine returning after a meeting. Research is waiting for a website sign-in. In
 2. Briefing’s routine success stays in recent results. If you want the quote checked again, choose **Watch for a reply**, confirm the account and thread, then set a deadline.
 3. When a reply arrives, Gizmo shows one update linked to the thread. If the computer slept, it shows when it last checked. If access failed, it says the check failed. Only a successful check can support “No reply yet.”
 
-**Try it today.** Choose **New bot → Briefing**, create the bot, then use **Tasks → Run now**. Ask it to list promises due this week with links and flag any thread it could not check. The combined list and reply alerts above are proposals.
+**Try it today.** Create a bot, choose **Tasks → Set up a daily brief**, save it, then choose **Run now**. Ask it to list promises due this week with links and flag any thread it could not check. The combined list and reply alerts above are proposals.
 
 ## What to build and how to test it
 

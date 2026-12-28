@@ -132,15 +132,16 @@ function AppContents({ app, directory, run, busy, onError }) {
   </>;
 }
 
-function AppRow({ app, expanded, onSelect, demo, children }) {
+function AppRow({ app, expanded, onSelect, demo, browse, children }) {
   const { id, name, connected, account, problem, waiting } = app;
-  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected' : demo ? '' : 'Set up';
+  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected'
+    : browse ? (demo ? 'Details' : 'Connect') : demo ? '' : 'Set up';
   return <li id={'settings-connection-' + id}>
     <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
       <AppMark id={id} />
       <span className="app-identity"><strong>{name}</strong><small>{account || app.description}</small></span>
       {status && <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>}
-      <Icon name="chevron" size={15} />
+      {(!browse || expanded) && <Icon name="chevron" size={15} />}
     </button>
     {expanded && <div className="app-details">{children}</div>}
   </li>;
@@ -181,14 +182,17 @@ export function AppDirectory({ nativeApps, onError, library }) {
   const categories = [...new Set(catalog.map(app => app.category))].sort();
   const visible = section === 'skills' ? [] : matchingApps(apps, filter, search);
   const matching = section === 'apps' ? [] : matchingApps(skills, filter, search);
-  const placeholder = library ? 'Find an app or skill' : 'Find an app';
-  const choose = id => { setSection(id); setSearch(''); setFilter(''); setOpen(null); };
+  const placeholder = library ? 'Search apps and skills' : 'Find an app';
+  const choose = (id, category = '') => { setSection(id); setSearch(''); setFilter(category); setOpen(null); };
+  // In All, keep both apps and skills near the top without repeating an
+  // account row. Searching and filtering show the complete matches.
+  const browse = Boolean(library);
+  const split = browse && !section && !filter && !search.trim() && visible.length > 6;
+  const rows = items => <ul className="app-list">{items.map(app =>
+    <AppRow key={app.id} app={app} demo={data?.demo} browse={browse} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
+      <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
+    </AppRow>)}</ul>;
   return <div id="settings-apps" className="app-directory">
-    {library && <div role="group" aria-label="Browse" className="directory-tabs segmented">
-      {[['', 'All'], ['skills', 'Skills'], ['apps', 'Apps']].map(([id, label]) =>
-        <button key={id} type="button" aria-pressed={section === id} onClick={() => choose(id)}>{label}
-          {id && <span>{id === 'skills' ? skills.length : apps.length}</span>}</button>)}
-    </div>}
     <div className="app-search wrap-row">
       <SearchField value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />
       <select aria-label={library ? 'Filter directory' : 'Filter apps'} value={filter} onChange={event => { setFilter(event.target.value); setOpen(null); }}>
@@ -197,11 +201,23 @@ export function AppDirectory({ nativeApps, onError, library }) {
         {categories.map(category => <option key={category}>{category}</option>)}
       </select>
     </div>
+    {library && <div role="group" aria-label="Browse" className="directory-tabs wrap-row">
+      {[['', 'All'], ['apps', 'Apps'], ['skills', 'Skills']].map(([id, label]) =>
+        <button key={id} type="button" aria-pressed={section === id && !filter} onClick={() => choose(id)}>{label}
+          {id && <span>{id === 'skills' ? skills.length : apps.length}</span>}</button>)}
+      {['Productivity', 'Communication', 'Design', 'Development'].filter(category => categories.includes(category)).map(category =>
+        <button key={category} type="button" aria-pressed={filter === category} onClick={() => choose(section, filter === category ? '' : category)}>{category}</button>)}
+    </div>}
     <LoadError request={request} label="apps" />
     <FormError>{error}</FormError>
     {data?.demo && <p className="settings-empty">{library ? 'Skill choices reset on reload. Connect accounts in the desktop app.' : 'Browse permissions here. Connect accounts in the desktop app.'}</p>}
     {data && !visible.length && !matching.length && <p role="status" className="settings-empty">{library ? 'No matches.' : 'No matching apps.'}
       <Button small variant="text" onClick={() => choose('')}>Show all</Button></p>}
+    {library && visible.length > 0 && <div className="shared-apps spread">
+      <h2>Apps <span>Shared across bots</span></h2>
+      {split && <Button variant="text" small onClick={() => choose('apps')}>View all {apps.length}</Button>}
+    </div>}
+    {rows(split ? visible.slice(0, 6) : visible)}
     {library && section !== 'apps' && (matching.length > 0 || filter === 'connected') && library.heading}
     {library && matching.length > 0 &&
       <ul className="app-list skill-options">{matching.map(skill =>
@@ -209,10 +225,9 @@ export function AppDirectory({ nativeApps, onError, library }) {
           expanded={open === skill.name} onExpand={() => setOpen(open === skill.name ? null : skill.name)} onOpenApp={showApp} />)}
       </ul>
     }
-    {library && visible.length > 0 && <h2 className="shared-apps">Apps <span>Shared across bots</span></h2>}
-    <ul className="app-list">{visible.map(app =>
-      <AppRow key={app.id} app={app} demo={data?.demo} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
-        <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
-      </AppRow>)}</ul>
+    {split && <>
+      <div className="shared-apps"><h2>More apps <span>Shared across bots</span></h2></div>
+      {rows(visible.slice(6))}
+    </>}
   </div>;
 }

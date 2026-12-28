@@ -3,12 +3,20 @@ import { Button, FormError } from './ui.jsx';
 
 // Each draft owns a dialog. A late native close event from the previous
 // editor must never discard a draft that just opened.
-export function EditorDialog({ label, className, onCancel, children }) {
+export function EditorDialog({ label, className, initialFocus, onCancel, children }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
+    // A disabled field can lose focus to the document. Catch Escape at
+    // keydown too: the native cancel event can arrive after a fast refusal
+    // has already re-enabled the form.
+    const guard = event => {
+      if (event.key === 'Escape' && dialog.querySelector('form[aria-busy=true]')) event.preventDefault();
+    };
     dialog.showModal();
-    return () => dialog.close();
+    if (initialFocus) dialog.querySelector(initialFocus)?.focus({ preventScroll: true });
+    window.addEventListener('keydown', guard, true);
+    return () => { window.removeEventListener('keydown', guard, true); dialog.close(); };
   }, []);
   return <dialog ref={ref} aria-label={label} className={className} onCancel={event => {
     event.preventDefault();

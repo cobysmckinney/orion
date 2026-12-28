@@ -96,7 +96,7 @@ Toggle diagnostic detail and show recent activity. Off by default.
 
 ## `/attach <path> | /attach clear`
 
-Attach a file to your next message. Text files are included directly, images are shown to the model, and every file is copied into ~/.orion/attachments. In the desktop app, use the paperclip, drag files in, or paste an image.
+Attach a file to your next message. Text files are included directly, images are shown to the model, and every file is copied into ~/.orion/attachments. In the desktop app, use + in the message box, drag files in, or paste an image.
 
 *Terminal only: the desktop app has a control for this instead.*
 

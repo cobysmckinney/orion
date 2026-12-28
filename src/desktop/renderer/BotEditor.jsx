@@ -1,46 +1,37 @@
 import React, { useLayoutEffect, useState } from 'react';
-import { Icon } from './Icons.jsx';
 import { Button, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { MAIN_BOT } from './bot-appearance.js';
+import { botAccentStyle, MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
 import { WhenFields } from './ScheduleParts.jsx';
-import { BriefSources, SchedulePreview } from './SchedulePreview.jsx';
+import { BriefSources } from './SchedulePreview.jsx';
 import { briefFields, isDailyBrief } from '../../daily-brief.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { DEFAULT_MISSION, briefingTask, editorForm, starterProfiles } from './bot-editor.js';
+import { BOT_STARTERS, DEFAULT_MISSION, editorForm } from './bot-editor.js';
 
-function Starters({ starters, form, onChoose }) {
-  const { label, name, instructions, look } = form;
-  const selected = label ?? 'Custom';
-  const drafts = { ...form.templates, [selected]: { label, name, instructions, look } };
-  // Trying another template keeps what you typed and the face you made.
-  // Share the computer choices across the whole editor.
+// Templates are instruction drafts. Switching presets must keep the
+// identity the user chose and restore any edits when they switch back.
+function Starters({ form, selected, onChoose }) {
   const choose = starter => {
     if (selected === starter.label) return;
-    const { label, name, instructions, look } = drafts[starter.label] ?? starter;
-    onChoose({ label, name, instructions, look, templates: drafts });
+    const templates = { ...form.templates, [selected]: form.instructions };
+    onChoose({ label: starter.label, instructions: templates[starter.label] ?? starter.instructions, templates });
   };
-  return <div className="bot-starters" role="group" aria-label="Start with">
-    {starters.map(starter => {
-      const look = drafts[starter.label]?.look ?? starter.look;
-      return <button type="button" key={starter.label} aria-pressed={selected === starter.label} onClick={() => choose(starter)}>
-        {starter.name || look !== starter.look ? <BotAvatar look={look} size={30} /> : <Icon name="plus" size={19} />}
-        {starter.label}
-      </button>;
-    })}
+  return <div className="bot-starters" role="group" aria-label="Instruction template">
+    {BOT_STARTERS.map(starter =>
+      <Button key={starter.label} small icon={starter.starter?.icon ?? 'sliders'} aria-pressed={selected === starter.label}
+        onClick={() => choose(starter)}>{starter.label}</Button>)}
   </div>;
 }
 
 // A profile edit never rewrites a task or reschedules the original mission,
 // even when another process changed it.
-export function BotEditor({ entry, draft, duplicate, profiles, limits, host, onSave, onCancel, onDuplicate, onRemove }) {
+export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, onSave, onCancel, onDuplicate, onRemove }) {
   const { lookFor } = useBotProfiles();
-  const [starters] = useState(() => starterProfiles(profiles, lookFor));
-  const [initial] = useState(() => editorForm(entry, lookFor, duplicate, starters));
+  const [initial] = useState(() => editorForm(entry, lookFor, duplicate, profiles));
   const [restored, setRestored] = useState(() => draft?.current?.form);
   const { values: form, setValues: setForm, input } = useFields(restored ?? initial);
   useLayoutEffect(() => {
@@ -48,62 +39,59 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, host, onS
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
   const creating = !entry || duplicate;
-  const firstTask = creating ? briefingTask(form) : null;
-  const createLabel = firstTask && form.time ? `Create bot and schedule · ${describeSchedule(firstTask.schedule)}` : 'Create bot';
+  const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
+  const nameField = <Field label="Bot name">
+    <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
+      autoFocus autoComplete="off" placeholder="Name your bot" />
+  </Field>;
+  const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
+    compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
   const submit = async () => {
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
     const { name, instructions, look, approvalMode, computer } = form;
-    try { await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, firstTask, look, approvalMode, computer }); }
+    try { await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer }); }
     catch (error) {
       if (draft?.current === pending) draft.current = { form };
       throw error;
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit}
-      onCancel={cancel} submitLabel={creating ? createLabel : 'Save changes'}
+    <EditorForm className="bot-editor" onSubmit={submit} style={botAccentStyle(form.look.color)} submitDisabled={!form.name.trim()}
+      onCancel={cancel} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
         <Button variant="text" icon="trash" className="delete-profile" onClick={onRemove}>Delete bot</Button>
       </>}>
-      {creating && <Starters starters={starters} form={form} onChoose={change} />}
       {restored && <div className="page-note spread">
         <span role="status">Draft restored</span>
         <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); }}>Start over</Button>
       </div>}
-      {duplicate && !form.label && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
+      {duplicate && <p className="page-note">The copy starts with a fresh notebook, skills and memory. Messages and scheduled tasks stay with the original bot.</p>}
       <div className="bot-form">
         <div className="bot-fields">
-          <Field label="Bot name">
-            <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
-              autoFocus autoComplete="off" placeholder="Project planner" />
-          </Field>
-          <Field label={creating ? 'Instructions (optional)' : 'What should this bot do?'}>
-            <textarea rows={firstTask ? 3 : 6} {...input('instructions')}
-              maxLength={limits?.mission ?? 8000} required={!creating} placeholder={DEFAULT_MISSION} />
-          </Field>
-          {firstTask && <BriefSources source={form.briefSource} onChange={briefSource => change({ briefSource })} compact />}
-          {form.label === 'Briefing' && <div className="brief-schedule">
-            <Toggle id="schedule-brief" label="Daily brief" checked={Boolean(firstTask)} onChange={daily => change({ daily })}
-              description={firstTask ? 'Every day in your local time' : 'Only when you ask'} />
-            {firstTask && <input aria-label="Daily brief time" type="time" required {...input('time')} />}
-          </div>}
-          {firstTask && form.time && <SchedulePreview spec={firstTask.schedule} brief compact host={host} />}
-          <details className="bot-appearance">
-            <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
-            <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-              onExpand={() => setExpanded(true)} />
-          </details>
-          {creating && <details className="bot-computer-options">
-            <summary>Advanced · Computer settings</summary>
-            <ComputerOptions settings={form.computer} onChange={computer => change({ computer })} />
-          </details>}
+          {creating ? picker : <>
+            {nameField}
+            <div className="profile-templates vstack">
+              <span>Instruction template</span>
+              <Starters form={form} selected={template} onChoose={change} />
+            </div>
+            <Field label="Instructions (optional)">
+              <textarea rows={5} {...input('instructions')} maxLength={limits?.mission ?? 8000} placeholder={DEFAULT_MISSION} />
+            </Field>
+            {onBrief && template === 'Briefing' && <div>
+              <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
+            </div>}
+            <details className="bot-appearance">
+              <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
+              {picker}
+            </details>
+          </>}
         </div>
       </div>
     </EditorForm>

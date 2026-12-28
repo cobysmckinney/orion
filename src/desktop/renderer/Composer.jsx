@@ -122,7 +122,7 @@ function folderName(path) {
   return parts.at(-1) ?? String(path ?? '');
 }
 
-// The paperclip's menu: attach files, or choose the folder Gizmo works in
+// The plus menu: attach files, or choose the folder Gizmo works in
 // (without one it works in its default workspace), or open that folder.
 // The main process shows the dialogs; this only asks for them.
 // folder: { directory, ready, onPick, onClear, onOpen }. locked: a task runs
@@ -131,7 +131,7 @@ function AttachMenu({ folder, locked, onAttach }) {
   const { open, setOpen, root, trigger, act } = useMenu();
   const lockedNote = locked ? 'Finish or stop the current task first' : '';
   return <div className="tool-menu-root" ref={root}>
-    <IconButton ref={trigger} id="attach" icon="clip" size={18} label="Attach files or work in a folder" title="Attach files, or choose a folder to work in"
+    <IconButton ref={trigger} id="attach" icon="plus" size={21} label="Attach files or work in a folder" title="Attach files, or choose a folder to work in"
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
     {open && <div className="tool-menu attach-menu" role="menu" aria-label="Attach" onKeyDown={onMenuKeys}>
       <MenuItem id="attach-files" autoFocus disabled={locked} onClick={act(onAttach)}>
@@ -164,7 +164,7 @@ function FolderChip({ folder, locked }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onUnsent: files finished staging after a chat switch. onFailed: a send
 // was rejected, whether or not this composer is still on screen.
-export function Composer({ chatId, busy, waiting, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
+export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
   failedSends = [], onFailed, onResolve, turn, conversation, onRules,
   done = false, folder = null, model = null }) {
   const [text, setText] = useState(saved?.text ?? '');
@@ -172,6 +172,9 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
   // kept across chat switches and navigation.
   const [preview, setPreview] = useState(null);
   const dictationBase = useRef(null);
+  // The chat stays visible behind a dialog. Stop its microphone as we
+  // would when navigating away, leaving the unsent draft intact.
+  useLayoutEffect(() => { if (covered) dictationBase.current?.discard(); }, [covered]);
   const dictating = preview !== null;
   const displayedText = preview ?? text;
   const [attachments, setAttachments] = useState(saved?.attachments ?? []);
@@ -459,18 +462,19 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
     <Invitations invited={invited} attachments={attachments.length} onRemove={removeBot} />
     <AttachmentChips attachments={attachments} note={busy ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
-    <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
+    <div className="composer-tools">
+      <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
+        data-long={displayedText.includes('\n') || displayedText.length > 48 || undefined}
         onChange={event => { marker.current = null; setText(event.target.value); trackCursor(event.target); recalled.current = null; }} onKeyDown={keyDown} onPaste={pasteFiles}
         onClick={event => trackCursor(event.target)} onBlur={dismissBots} aria-describedby={invited.length ? 'invite-scope' : undefined}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.target); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={waiting} readOnly={dictating} />
-    <div className="composer-tools">
       <AttachMenu folder={folder} locked={waiting || busy} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
       {canInvite && <IconButton id="invite-bot" label="Invite a bot" title="Invite a bot to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={invited.length >= Math.min(MAX_INVITES, peers.length)}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
-      <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={16} />Review rules</button>
+      <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
       <FolderChip folder={folder} locked={waiting || busy} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}

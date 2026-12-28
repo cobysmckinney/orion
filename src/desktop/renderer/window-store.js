@@ -168,7 +168,11 @@ export function useBots(refresh) {
   const members = useMemo(() => botRoster(data, tasks), [data, tasks]);
   const roster = useMemo(() => ({ ...directory, ...members }), [directory, members]);
   const reloadBots = useCallback(() => Promise.all([reload(), reloadSchedule()]), [reload, reloadSchedule]);
-  return { bots: roster.bots, mainBot: roster.mainBot, reloadBots, directory: roster, timetable };
+  const changeSchedule = useCallback(async (bot, id, action) => {
+    if (bot.id === id) directory.setData(await api.bots.action(id, action));
+    else timetable.setData(await api.scheduleAction(id, action));
+  }, [directory, timetable]);
+  return { bots: roster.bots, mainBot: roster.mainBot, reloadBots, changeSchedule, directory: roster, timetable };
 }
 
 // A model change or a finished run can change the active provider.

@@ -14,7 +14,7 @@ Find three reviews of the Fairphone 5 and sum up what they agree on.
 
 Gizmo shows its steps under your message while it works, then folds them into a one-line summary when the reply is done. To stop it, press **Stop** beside the bot's name.
 
-Attach files with the clip below the message box, or drop them on it. To let Gizmo work in a folder of yours, choose **Work in a folder…** under the clip.
+Use **+** in the message box to attach files or choose **Work in a folder…**. You can also drop files on the message box.
 
 ## When Gizmo asks
 
@@ -22,7 +22,7 @@ Gizmo works on its own. When a step requires your approval, a card above the mes
 
 ## Where things are
 
-- Choose **New bot** and enter a name. You can start from Inbox, Writing, Research or Briefing. Pick a face, adjust the instructions and select **Create bot**.
+- Choose **New bot**, enter a name, pick a face and select **Create bot**. Open **Bot settings → Profile** to choose a template or write instructions.
 - Select a bot to return to your messages and draft. To find one quickly, press **Ctrl+Shift+K** (**Command+Shift+K** on Mac), type its name and press Enter. You can message one bot while another works.
 - Type **@** in a message to invite up to four other bots. They share findings on a board for that message. The bot you started with gives you one answer. Open the steps beside it to read the posts.
 - Right-click a bot or choose **⋯** beside it to edit its settings, review its skills and memory or [schedule work](do-a-task-regularly.md). A specialist also has a notebook.

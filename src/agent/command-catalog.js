@@ -129,7 +129,7 @@ export const COMMANDS = [
   { name: "/attach", desktop: false, description: "Attach a file to your next message", usage: "<path>", helpUsage: "/attach <path> | /attach clear", help:
     "Attach a file to your next message. Text files are included directly, images\n" +
     `are shown to the model, and every file is copied into ${DATA_DIR_LABEL}/attachments.\n` +
-    "In the desktop app, use the paperclip, drag files in, or paste an image." },
+    "In the desktop app, use + in the message box, drag files in, or paste an image." },
   { name: "/schedule", description: "Manage scheduled tasks", usage: "[list|pause|resume|run|remove] [id]",
     helpUsage: "/schedule [list | pause <id> | resume <id> | run <id> | remove <id>]", help:
     "Manage scheduled tasks. Ask Gizmo in plain words to schedule one. Tasks run\n" +

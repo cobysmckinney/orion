@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
 import { useLatest } from './ui.jsx';
 import { placeTitle } from './nav-view.js';
-import { IconButton } from './Icons.jsx';
+import { CloseButton, IconButton } from './Icons.jsx';
+import { EditorDialog } from './EditorForm.jsx';
 import { SettingsPanel, SettingsStatus } from './SettingsPanel.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { BotsPage } from './BotsPage.jsx';
@@ -61,7 +62,13 @@ function useEscapeBack(shown, onBack) {
   }, [shown]);
 }
 
-// A place in the main area, in the chat's stead: Settings, Usage, Skills...
+// Creation and the directory open over the current conversation. Native
+// dialogs keep the rail and chat inert and stack with nested previews.
+export function dialogPage(page, focus) {
+  return page === 'apps' || (page === 'bots' && (focus?.target === 'new' || focus?.section === 'duplicate'));
+}
+
+// A place in the main area: Settings, Usage, Skills...
 // It replaces the place shown before it; "Back to bot",
 // Escape or Ctrl+W return to the chat (onBack). The pages are memoized and
 // every handler given to them keeps one identity, so a streamed frame does
@@ -69,17 +76,27 @@ function useEscapeBack(shown, onBack) {
 // handlers: the window's chat handlers (useChatHandlers).
 export function SectionPage(props) {
   const focus = props.page === 'bots' && props.requests.botFocus;
-  const creating = focus?.target === 'new' || focus?.section === 'duplicate';
+  const dialog = dialogPage(props.page, focus);
   const onBack = props.onBack;
   const selected = props.page === 'bot-history' && props.list.find(chat => chat.id === props.chatId);
   const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
   const owner = props.directory.profiles.find(profile => profile.id === target);
   const library = ['skills', 'memory', 'bot-history'].includes(props.page);
-  const title = creating ? 'New bot' : focus?.section === 'appearance' ? 'Bot appearance'
+  const title = dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
     : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
   const content = placeContent({ ...props, owner, onBack });
-  useEscapeBack(Boolean(content), onBack);
+  useEscapeBack(Boolean(content) && !dialog, onBack);
   if (!content) return null;
+  if (dialog) return <EditorDialog label={title} className={`place-dialog ${focus ? 'creation-dialog' : 'directory-dialog'}`}
+    initialFocus={focus ? '.bot-editor input' : '.app-search input'} onCancel={onBack}>
+    <div className="place" data-place={props.page}>
+      <header className="place-nav hstack">
+        <h1>{title}</h1>
+        <CloseButton id="place-back" label="Back to bot" title="Close (Esc)" onClick={onBack} />
+      </header>
+      {content}
+    </div>
+  </EditorDialog>;
   return <div className="place" data-place={props.page}>
     <header className="place-nav hstack">
       <SidebarOpener />
