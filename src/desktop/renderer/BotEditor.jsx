@@ -115,7 +115,7 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
     try { await onDelete({ tasks: tasks.length, taskIds: tasks.map(task => task.id), clearBrowser }); }
     catch (error) { setClear(false); throw error; }
   };
-  const label = `Delete ${bot.name}?`;
+  const label = `Delete ${bot.qualifiedName ?? bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
       onSubmit={remove}>

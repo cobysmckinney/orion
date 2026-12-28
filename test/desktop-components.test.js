@@ -288,6 +288,15 @@ test("an unsent message stays separate from the active text, files and invitees"
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
 
+test("the deletion review identifies the selected specialist even when two bots share a name", async () => {
+  const { BotRemoval } = await import("../src/desktop/renderer/BotsPage.jsx");
+  const directory = botRoster({ bots: [{ id: "aaaaaaaa", name: "Inbox" }, { id: "bbbbbbbb", name: "Inbox" }] }, []);
+  const review = (id) => markup(BotRemoval, { id, directory });
+  assert.match(review("bbbbbbbb"), /aria-label="Delete Inbox \(@Inbox~bbbbbbbb\)\?"/);
+  assert.equal(review("main"), "");
+  assert.equal(review("cccccccc"), "");
+});
+
 test("the sidebar offers only bots, with live status, task results and access to earlier requests", () => {
   const props = { selectedChatId: waiting.chatId, page: "chat", bots: [], featurePacks: { windowsAdmin: false }, collapsed: false,
     onToggle: NOOP, onSearch: NOOP, onNavigate: NOOP, onOpenBot: NOOP, onRunBot: NOOP, onManageBot: NOOP, onNewBot: NOOP };

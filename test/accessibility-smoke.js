@@ -1197,6 +1197,16 @@ async function checkBotProfiles() {
   await checkCreation('bot');
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
+  await openBotMenu(id);
+  await press('End', 35);
+  await until(`document.activeElement.matches('${botMenu(id)} [role=menuitem]') && document.activeElement.textContent.trim() === 'Delete'`,
+    'Delete is the last specialist action');
+  await press(' ', 32);
+  await until(`document.querySelector('dialog[open] .delete-bot h2')?.textContent === ${JSON.stringify(`Delete ${name}?`)} && document.activeElement.id === 'delete-bot-browser'`,
+    'Delete opens a review without focusing the destructive action');
+  await press('Escape', 27);
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
+    'Escape keeps the specialist and returns to its sidebar row');
   await botAction(id, 'Bot settings');
   await until("!!document.querySelector('.bot-sections')", 'a bot opens for editing');
   const profileSize = window.getContentSize();

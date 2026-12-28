@@ -180,7 +180,15 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (problem) setToast(problem);
     else compose(text, { chatId });
   }, [pendingReview, store, savedDraft, layout.page]);
-  const manageBot = useCallback((botId, section) => showBots(botId, section), []);
+  // Review deletion over the current chat or editor, keeping its drafts on Cancel.
+  const [removingBot, setRemovingBot] = useState(null);
+  const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);
+  const manageBot = useCallback((botId, section) => {
+    if (section !== 'delete') return showBots(botId, section);
+    if (botId === MAIN_BOT) return;
+    setRemovingBot(botId);
+    reloadBots();
+  }, []);
   const newBot = useCallback(() => showBots('new'), []);
   const runBot = useCallback(botId => { api.bots.action(botId, 'run').then(reloadBots, report); }, []);
   // A run on the welcome brief or a clicked notification: the bot's chat, or
@@ -311,6 +319,6 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
     resume, openSession,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
-    openBot, composeForBot, reviewRun, manageBot, newBot, openWork, openRun,
+    openBot, composeForBot, reviewRun, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,
   };
 }

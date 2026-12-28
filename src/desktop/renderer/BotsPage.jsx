@@ -120,15 +120,44 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
   </>;
 }
 
+// The sidebar and the profile editor review the same live task list.
+export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
+  const { saveLook } = useBotProfiles();
+  const bot = directory.bots?.find(item => item.id === id);
+  useEffect(() => { if (!bot) onCancel(); }, [bot, onCancel]);
+  // The native dialog can't return focus to a hidden Options button or a deleted row.
+  useEffect(() => () => {
+    if (document.activeElement !== document.body) return;
+    const row = document.querySelector(`#bots-list [data-bot-id="${CSS.escape(id)}"] .chat-open`);
+    (row ?? document.querySelector('#bots-list .selected .chat-open') ??
+      document.getElementById('sidebar-search') ?? document.getElementById('new-bot'))?.focus();
+  }, [id]);
+  if (!bot) return null;
+  const removeBot = async options => {
+    try { directory.setData(await api.bots.action(id, 'remove', options)); }
+    catch (error) {
+      await Promise.all([directory.reload(), tasks.reload()]);
+      throw error;
+    }
+    saveLook(id, null);
+    tasks.reload();
+    onDeleted(id);
+  };
+  return <DeleteBotDialog bot={bot} onDelete={removeBot} onCancel={onCancel} />;
+}
+
+export function botEditorTarget(focus, entries) {
+  return focus?.taskId ? entries.find(row => row.id === focus.taskId)?.owner?.id : focus?.target;
+}
+
 // The directory and the sidebar share their data. A save updates both at once.
 export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   onCancel, onError, onChat, onOpenSession, refresh, onLibraryChanged, onCompose }) {
   const { saveLook, lookFor } = useBotProfiles();
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
-  const target = taskId ? entries.find(row => row.id === taskId)?.owner?.id : focus?.target;
+  const target = botEditorTarget(focus, entries);
   const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft, watch: focus.taskDraft.watch } : null);
-  const [removing, setRemoving] = useState(null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
   const editTask = (entry, owner) => {
@@ -145,7 +174,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const unavailable = (bots.error && !bots.data) || (tasks.error && !tasks.data);
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
-  const review = removing && profiles.find(bot => bot.id === removing);
   const startBrief = () => {
     const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
@@ -200,17 +228,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       throw problem;
     }
   };
-  const removeBot = async options => {
-    try { bots.setData(await api.bots.action(removing, 'remove', options)); }
-    catch (error) {
-      await Promise.all([bots.reload(), tasks.reload()]);
-      throw error;
-    }
-    saveLook(removing, null);
-    tasks.reload();
-    setRemoving(null);
-    if (current.current === focus) onChat(orion.id);
-  };
   const quietAct = (id, action, payload) => act(id, action, payload).catch(() => {});
   const taskAct = async (id, action) => {
     try {
@@ -233,7 +250,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
-          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
+          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
@@ -252,7 +269,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   return <main className="page bots-page" aria-label="Bot settings">
     {data && <ScheduleFileNotice notice={data.scheduler?.fileNotice} />}
     {editor()}
-    {review && <DeleteBotDialog bot={review} onDelete={removeBot} onCancel={() => setRemoving(null)} />}
     {draft?.watch && profile && <OutlookWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft && !draft.watch && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>

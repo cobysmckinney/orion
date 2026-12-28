@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, u
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
+import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
 import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
@@ -377,13 +378,19 @@ export function App() {
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
+  const editing = ['bots', 'skills', 'memory', 'apps'].includes(page) && botEditorTarget(requests.botFocus, directory.entries);
+  const botDeleted = useStableCallback(id => {
+    if (handlers.removingBot !== id) return;
+    handlers.cancelBotRemoval();
+    // The host already closes this bot's chat. Only leave an editor for the deleted bot.
+    if (editing === id) openMain();
+  });
   if (firstRun.shown) {
     return <FirstRunWindow key={store.setupRequest} firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
       launched={launched} version={store.updateStatus?.current?.version} onSplashGone={setSplashGone} />;
   }
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
-  const editing = ['bots', 'skills', 'memory', 'apps'].includes(page) && requests.botFocus?.target;
   const accentId = editing && editing !== 'new' ? editing : profile.id;
   return <BotProfiles activeId={accentId} preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
@@ -397,6 +404,8 @@ export function App() {
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
+    {handlers.removingBot && <BotRemoval key={handlers.removingBot} id={handlers.removingBot} directory={directory} tasks={timetable}
+      onCancel={handlers.cancelBotRemoval} onDeleted={botDeleted} />}
     </ErrorBoundary>
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
