@@ -44,8 +44,7 @@ export function DirectoryPicker({ kind, label, current, options, disabled, onCho
       {options.map(option => {
         const selected = option.id === current.id;
         return <MenuItem key={option.id} value={option.id} role="menuitemradio" aria-checked={selected} autoFocus={selected}
-          aria-label={option.qualifiedName} title={option.qualifiedName ?? option.name}
-          onClick={act(() => { if (!selected) onChoose(option.id); })}>
+          aria-label={option.qualifiedName} onClick={act(() => { if (!selected) onChoose(option.id); })}>
           {renderOption(option)}
           {selected && <Icon name="check" size={18} />}
         </MenuItem>;

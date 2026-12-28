@@ -31,7 +31,9 @@ function SkillBotPicker({ owner, profiles, disabled, onChoose }) {
   return <DirectoryPicker kind="skill-bot" label="Choose bot for skills" current={owner} options={profiles}
     disabled={disabled} onChoose={onChoose} renderOption={bot => <>
       <BotAvatar id={bot.id} size={26} />
-      <span className="roster-name"><span className="truncate">{bot.name}</span> <BotBadge bot={bot} /></span>
+      <span className="roster-name">
+        <span className="truncate" title={bot.qualifiedName ?? bot.name}>{bot.name}</span> <BotBadge bot={bot} />
+      </span>
     </>}>
     <BotAvatar id={owner.id} size={24} />
     <BotOwner bot={owner} />
