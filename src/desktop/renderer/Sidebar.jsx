@@ -44,13 +44,14 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
   const menu = useRef(null);
   const position = useRef(null);
   const moving = useRef(false);
-  // A move can hide the Options button or leave focus outside the scroll
-  // area. Follow only a move the user requested, never a profile refresh.
+  // Follow the move from Options. If a save fails and the row moves back,
+  // keep it in view only while the user is still focused on it.
   useLayoutEffect(() => {
-    if (!moving.current) return;
-    moving.current = false;
     const row = root.current;
-    row.querySelector('.chat-open').focus({ preventScroll: true });
+    const button = row.querySelector('.chat-open');
+    if (!moving.current && document.activeElement !== button) return;
+    moving.current = false;
+    button.focus({ preventScroll: true });
     if (tile) row.closest('.sidebar-scroll').scrollTop = 0;
     else row.scrollIntoView({ block: 'nearest', container: 'nearest' });
   }, [pinned, tile]);
@@ -85,7 +86,8 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
   const age = chat?.sessionId || chat?.customTitle ? relativeTime(chat.lastActivity, now) : '';
   const extra = otherWork?.length ?? 0;
   const label = botRowLabel(bot, chat, presence, age, pinned) + (extra ? ` · ${extra} more in Options` : '');
-  const full = !pinned && pinsFull;
+  const pinHint = !onTogglePin ? 'The bot list and preferences must load first.'
+    : !pinned && pinsFull ? 'All three spots are full. Unpin a bot first.' : '';
   return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}
     data-tile={tile || undefined} data-pinned={pinned || undefined} data-draft={unsent || undefined}>
     <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined}
@@ -122,12 +124,12 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
         <Icon name={icon} size={16} />{text}
       </MenuItem>)}
       <div className="header-menu-sep" role="separator" />
-      <MenuItem disabled={!onTogglePin} aria-disabled={full || undefined} onClick={full ? undefined : act(() => {
+      <MenuItem aria-disabled={pinHint ? true : undefined} onClick={pinHint ? undefined : act(() => {
         moving.current = true;
         onTogglePin(bot.id);
       })}>
         <Icon name="pin" size={16} /><span>{pinned ? 'Unpin bot' : 'Pin bot'}
-          {full && <small>All three spots are full. Unpin a bot first.</small>}
+          {pinHint && <small>{pinHint}</small>}
         </span>
       </MenuItem>
       {extra > 0 && <div className="header-menu-sep" role="separator" />}
@@ -151,7 +153,7 @@ function PlaceRow({ id, label, icon, page, onNavigate, count, dot = '', domId = 
 
 // Search opens the first matching bot on Enter.
 export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
-  pinnedBots, onPreferences, onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
+  pinnedBots, onPreferences, notice, onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
   const hide = useRef(null);
   const search = useRef(null);
   const scroll = useRef(null);
@@ -217,6 +219,7 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
       <IconButton id="new-bot" icon="plus" size={20} label="New bot" title={tip('New bot', 'new-chat')}
         onClick={() => { clear(); onNewBot(); }} />
     </div>
+    {notice}
     <div ref={scroll} className="sidebar-scroll">
       <nav className="bots-group" aria-label="Bots">
         {query && <span className="sr-only" role="status">{entries.length === 1 ? 'One matching bot' : `${entries.length} matching bots`}</span>}

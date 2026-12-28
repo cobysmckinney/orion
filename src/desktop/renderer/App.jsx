@@ -183,6 +183,8 @@ export function App() {
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
   const { navigate } = requests;
   const { pinnedBots } = requests.displayed.preferences;
+  const { appearance } = requests.loads;
+  const canPin = appearance.data && !appearance.error && sidebarBots && !directory.error;
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
@@ -360,10 +362,14 @@ export function App() {
   const covered = dialog || detailsDialog;
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
+  // The sidebar overlay makes the workspace inert. Keep errors such as
+  // a failed pin save visible and dismissible in the active view.
+  const toastInSidebar = sidebarOverlay && !covered;
+  const toastMessage = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+  </div>;
   const notices = (toast || hiddenRequest) && <>
-    {toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
-      <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
-    </div>}
+    {!toastInSidebar && toastMessage}
     {hiddenRequest && <div className="browser-waiting-bar" role="alert">
       <span>{hiddenRequest.text}</span>
       <Button variant="primary" small onClick={event => {
@@ -395,7 +401,7 @@ export function App() {
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
     <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
-      pinnedBots={pinnedBots} onPreferences={requests.loads.appearance.data && sidebarBots && !directory.error ? requests.savePreferences : null}
+      pinnedBots={pinnedBots} onPreferences={canPin ? requests.savePreferences : null} notice={toastInSidebar && toastMessage}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />

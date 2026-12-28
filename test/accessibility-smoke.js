@@ -249,6 +249,17 @@ async function checkBotMenuKeys() {
     if (!await focusVisible()) failures.push(`${label} left the focused bot off screen`);
     if (label === 'Pin bot') await check('pinned bot at 200%', { keys: false });
   }
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await botAction(last, 'Pin bot');
+    await until(`a11yDemo.calls.length === 1 && document.activeElement.matches('${botRow(last)}[data-tile] .chat-open')`, 'the pin save is pending');
+    await js('a11yDemo.calls[0]()');
+    await until(`document.activeElement.matches('${botRow(last)}:not([data-tile]) .chat-open') &&
+      document.querySelector('#sidebar .toast[role=alert]')?.textContent.includes('save pinned bots')`, 'the failed pin returns to the list with an accessible error');
+    if (!await focusVisible()) failures.push('a failed pin left the focused bot off screen');
+    await click('#sidebar .toast [aria-label=Dismiss]');
+    await until("!document.querySelector('.toast')", 'dismiss the error from the sidebar');
+  } finally { await js('a11yDemo.calls.restore()'); }
   await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 
