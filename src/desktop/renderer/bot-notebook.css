@@ -20,7 +20,7 @@
 }
 .notebook-sheet::before {
   content: ''; position: absolute; inset: 0 auto 0 0; width: var(--gutter); pointer-events: none;
-  border-right: 1px solid color-mix(in srgb, var(--notebook-color) 65%, var(--line));
+  border-right: 1px solid color-mix(in srgb, var(--accent) 65%, var(--line));
   background: radial-gradient(circle 8px, var(--rail) 54%, var(--line) 86%, var(--line-strong) 94%, transparent 100%)
     center top / 100% 84px no-repeat round;
 }
@@ -33,7 +33,7 @@
 .notebook-notes ul { padding-left: 28px; }
 .notebook-notes li { padding-left: 4px; margin: 0; }
 .notebook-notes li + li { margin-top: 10px; }
-.notebook-notes ul li::marker { color: var(--notebook-color); font-size: var(--t-page); line-height: 0; }
+.notebook-notes ul li::marker { color: var(--accent); font-size: var(--t-page); line-height: 0; }
 .notebook-notes ol li::marker { font-weight: 600; }
 .notebook-notes > :first-child { margin-top: 0; }
 .notebook-notes > :last-child { margin-bottom: 0; }

@@ -33,7 +33,7 @@ function NotebookTitle({ paint, updated, unsaved }) {
 // expanded independently to compare changes without losing your place.
 function NotebookHistory({ bot, onRestore, saving }) {
   const request = useNotebookVersions(bot);
-  const versions = request.data;
+  const { versions, revision } = request.data ?? {};
   // A change can be saved even if its history entry could not be written.
   const latest = versions?.[0];
   const current = latest?.text === bot.notebook ? latest : null;
@@ -48,7 +48,7 @@ function NotebookHistory({ bot, onRestore, saving }) {
       meta={diffCountText(entry.diff) || undefined}>
       <NotebookDiff diff={entry.diff} label={`Changes in version ${entry.version}`} />
       {!entry.diff && entry.text && <Markdown className="notebook-notes" text={entry.text} />}
-      {entry !== current && <Button small icon="undo" disabled={saving}
+      {entry !== current && <Button small icon="undo" disabled={saving || revision !== bot.notebookRevision}
         onClick={() => onRestore(entry.version)}>Restore version {entry.version}</Button>}
     </ExpandableRow>)}</div>
   </section>;
@@ -93,8 +93,7 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
     if (problem) notice.current?.scrollIntoView({ block: 'nearest' });
   });
 
-  return <section className="bot-notebook" aria-label="Notebook" aria-busy={saving}
-    style={{ '--notebook-color': paint.edge ? 'var(--ink)' : paint.fill }}>
+  return <section className="bot-notebook" aria-label="Notebook" aria-busy={saving}>
     <header className="notebook-header spread">
       <NotebookTitle paint={paint} updated={bot.notebookUpdated} unsaved={draft && draft.text !== bot.notebook} />
       {!draft && bot.notebookHasPrevious && <Button variant="text" icon="undo" iconSize={16} disabled={saving}

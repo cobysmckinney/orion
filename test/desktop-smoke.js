@@ -824,6 +824,9 @@ try {
     await until("document.querySelector('.notebook-sheet li strong')?.textContent === 'Orders'");
     assert.equal(await js("document.querySelector('.notebook-sheet h3').innerText"), 'Where things are');
     assert.equal(await js("document.querySelector('.notebook-sheet li').textContent"), 'Look under Orders. Keep <b>tags</b> as text.');
+    assert.equal(await js("getComputedStyle(document.querySelector('.notebook-sheet li'), '::marker').color"),
+      await js("getComputedStyle(document.querySelector('.bot-notebook .row-actions .primary-button')).backgroundColor"),
+      'bullets use the contrast-adjusted bot accent');
     await clickBot('.notebook-header .segmented button:first-child');
     await until("document.activeElement.matches('.bot-notebook-editor')");
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), sampleNotes);
@@ -844,9 +847,9 @@ try {
     await shot('notebook-review');
     await clickBot('.notebook-review button');
     await until("document.activeElement.matches('.bot-notebook-editor') && !document.querySelector('.bot-notebook .row-actions .primary-button').disabled");
-    await fill('.bot-notebook-editor', 'A preference for this bot only.');
+    await fill('.bot-notebook-editor', 'My revised draft.');
     await clickBot('.bot-notebook .row-actions .primary-button');
-    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent.includes('this bot only')");
+    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent === 'My revised draft.'");
     await until("document.activeElement.matches('.notebook-header .primary-button')");
     await clickBot('.notebook-header [aria-expanded=false]');
     const versions = '.bot-notebook-history';
@@ -854,7 +857,14 @@ try {
     await clickBot(versions + ' .row:nth-child(2) .row-head');
     await until("document.querySelectorAll('.bot-notebook-history .skill-diff').length === 2");
     assert.equal(await js("document.querySelectorAll('.bot-notebook-history .row-body button').length"), 1, 'only older versions can be restored');
-    await clickBot(versions + ' .row-body button');
+    // A fresh run adds a version without closing either open comparison.
+    const saved = `window.orion.bots.view().then(view => view.bots.find(bot => bot.id === ${JSON.stringify(id)}))`;
+    await js(`${saved}.then(bot => window.orion.bots.action(bot.id, 'notebook',
+      { text: 'A preference for this bot only.', revision: bot.notebookRevision }))`);
+    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    await until("document.querySelectorAll('.bot-notebook-history .row').length === 3");
+    assert.equal(await js("document.querySelectorAll('.bot-notebook-history .skill-diff').length"), 2);
+    await clickBot(versions + ' .row:last-child .row-body button');
     await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent === 'Notes from a run'");
     await clickBot('.notebook-header .text-button');
     await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent.includes('this bot only')");
@@ -932,7 +942,6 @@ try {
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'Still editing this note.');
     await clickBot('#place-back');
     await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
-    const saved = `window.orion.bots.view().then(view => view.bots.find(bot => bot.id === ${JSON.stringify(id)}))`;
     const bot = await js(saved);
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
     await checkSchedulePanel(saved);

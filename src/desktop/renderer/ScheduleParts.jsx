@@ -96,16 +96,20 @@ export function NotebookDiff({ diff, label }) {
   return <LineDiff diff={diff} label={label} />;
 }
 
-export function useNotebookVersions(bot) {
-  return useLoader(() => api.bots.notebookHistory(bot.id), null, `${bot.id}:${bot.notebookRevision}`);
+export function useNotebookVersions({ id, notebookRevision }) {
+  // Refresh in place so open comparisons stay mounted. Keep the revision
+  // with the list so an older list can't restore over a newer notebook.
+  return useLoader(async () => ({
+    versions: await api.bots.notebookHistory(id), revision: notebookRevision,
+  }), notebookRevision, id);
 }
 
 // What one run changed in the notebook: the diff of the version it wrote.
 function RunNotebookChange({ bot, version }) {
   const { data, error } = useNotebookVersions(bot);
   if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading…</p>;
-  const entry = data.find(item => item.version === version);
+  if (!data || data.revision !== bot.notebookRevision) return <p className="page-note">Loading…</p>;
+  const entry = data.versions.find(item => item.version === version);
   if (!entry) return <p className="page-note">That version of the notebook is no longer kept.</p>;
   return <NotebookDiff diff={entry.diff} label={`What this run changed in the notebook (version ${version})`} />;
 }
