@@ -24,6 +24,8 @@ const THEME_DEFAULT = THEME_ORDER.map((name) => OFFICE_THEME_COLORS[name]);
 
 class Stop extends Error {}
 
+const enabled = value => value === "1" || value === "true";
+
 function themeColors(zip, check) {
   const part = zip.names.find((name) => /^xl\/theme\/theme\d+\.xml$/.test(name));
   if (!part) return THEME_DEFAULT;
@@ -69,7 +71,7 @@ function stylesOf(zip, check, date1904) {
     const font = fonts[integer(xf.attrs.fontId)] ?? {};
     return { code: formats.get(id) ?? BUILTIN_FORMATS[id] ?? "General", bold: font.bold === true, italic: font.italic === true, color: font.color ?? null,
       fill: fills[integer(xf.attrs.fillId)] ?? null, align: child(xf, "alignment")?.attrs.horizontal ?? null,
-      wrap: child(xf, "alignment")?.attrs.wrapText === "1", date1904 };
+      wrap: enabled(child(xf, "alignment")?.attrs.wrapText), date1904 };
   });
 }
 
@@ -140,6 +142,7 @@ function cellView(cell, styles, shared, warnings) {
 
 function sheetOf(xml, styles, shared, check, warnings) {
   const sheet = { columns: [], rows: [], merges: [], frozenRows: 0, lastRow: 0, lastColumn: 0, truncated: false, defaultWidth: null };
+  const hiddenRows = new Set(), hiddenColumns = new Set();
   let row = null, cell = null, capture = null, rowNumber = 0, phonetic = 0, rowsDone = false;
   try {
     parseXml(xml, {
@@ -151,8 +154,11 @@ function sheetOf(xml, styles, shared, check, warnings) {
           // Columns are numbered from 1; a range the file states outside the preview is skipped, not walked.
           const first = Math.max(Math.trunc(integer(attribute("min"), 1)), 1);
           const last = Math.min(Math.trunc(integer(attribute("max"), first)), MAX_PREVIEW_COLUMNS);
-          if (attribute("hidden") !== "1" && Number.isFinite(width) && first <= last) {
-            for (let at = first; at <= last; at++) { check(); sheet.columns[at - 1] = width; }
+          const hidden = enabled(attribute("hidden"));
+          for (let at = first; at <= last; at++) {
+            check();
+            if (hidden) hiddenColumns.add(at);
+            else if (Number.isFinite(width)) sheet.columns[at - 1] = width;
           }
         } else if (name === "sheetFormatPr") {
           const width = Number(attribute("defaultColWidth"));
@@ -173,7 +179,10 @@ function sheetOf(xml, styles, shared, check, warnings) {
             rowsDone = true;
             return;
           }
-          row = { index: rowNumber, cells: [], next: 1 };
+          if (enabled(attribute("hidden"))) {
+            hiddenRows.add(rowNumber);
+            row = null;
+          } else row = { index: rowNumber, cells: [], next: 1 };
         } else if (name === "c" && row) {
           const reference = parseReference(attribute("r"));
           const column = reference?.column ?? row.next;
@@ -198,10 +207,11 @@ function sheetOf(xml, styles, shared, check, warnings) {
         if (name === "t" && cell && capture === "t") cell.inline = cell.inline.slice(0, cell.textFrom) + decodeCellText(cell.inline.slice(cell.textFrom));
         if (name === "v" || name === "f" || name === "t") capture = null;
         else if (name === "c" && cell) {
-          if (cell.column <= MAX_PREVIEW_COLUMNS) {
+          if (cell.column > MAX_PREVIEW_COLUMNS) sheet.truncated = true;
+          else if (!hiddenColumns.has(cell.column)) {
             const view = cellView(cell, styles, shared, warnings);
             if (view) { row.cells.push(view); sheet.lastColumn = Math.max(sheet.lastColumn, cell.column); }
-          } else sheet.truncated = true;
+          }
           cell = null;
         } else if (name === "row" && row) {
           if (row.cells.length) { sheet.rows.push({ index: row.index, cells: row.cells }); sheet.lastRow = row.index; }
@@ -210,7 +220,7 @@ function sheetOf(xml, styles, shared, check, warnings) {
       },
     }, check);
   } catch (error) { if (!(error instanceof Stop)) throw error; }
-  return sheet;
+  return { ...sheet, hiddenRows, hiddenColumns };
 }
 
 // bytes: the file. Throws when it is not a readable workbook.
@@ -220,7 +230,7 @@ export function parseWorkbook(bytes, { check = () => {} } = {}) {
   if (!zip.names.includes(main)) throw new Error("This is not an Excel workbook.");
   const workbook = xmlTree(zip.read(main), check);
   const relationships = relationshipsOf(zip, main, check);
-  const date1904 = ["1", "true"].includes(child(workbook, "workbookPr")?.attrs.date1904);
+  const date1904 = enabled(child(workbook, "workbookPr")?.attrs.date1904);
   const styles = stylesOf(zip, check, date1904);
   const shared = sharedStringsOf(zip, check);
   const warnings = new Set();

@@ -119,6 +119,17 @@ test("number formats show a value as Excel would", () => {
   assert.equal(isDateFormat("\"day\" 0"), false, "letters in quoted text are not date parts");
 });
 
+test("workbook previews round decimal ties consistently before showing currency, percentages and scaled values", async () => {
+  const cases = [[1.005, "0.00", "1.01"], [-2.675, "0.00;(0.00)", "(2.68)"], [0.145, "0%", "15%"],
+    [1005, "0.00,", "1.01"], [1.45e-7, "0.000000%", "0.000015%"], [12345.015, "#,##0.00", "12,345.02"]];
+  for (const [value, code, shown] of cases) assert.equal(formatNumber(value, code), shown, `${value} as ${code}`);
+  const zip = await JSZip.loadAsync(await styledWorkbook());
+  const part = "xl/worksheets/sheet1.xml";
+  zip.file(part, (await zip.file(part).async("string")).replace(">1200.5<", ">1200.005<"), { createFolders: false });
+  const html = renderWorkbookHtml(parseWorkbook(await zip.generateAsync({ type: "nodebuffer" })));
+  assert.match(html, />\$1,200\.01<\/td>/);
+});
+
 test("unsupported masks keep the original number in the formatter and rendered workbook", async () => {
   const zip = await JSZip.loadAsync(await styledWorkbook());
   const styles = await zip.file("xl/styles.xml").async("string");
@@ -333,6 +344,27 @@ test("a workbook preview shows each cell as Excel would, and never as markup", a
   assert.deepEqual(written.sheets.map((sheet) => [sheet.name, sheet.lastRow, sheet.frozenRows]), [["Data", 3, 1], ["Empty", 0, 0]]);
   assert.deepEqual(written.sheets[0].rows.map((row) => row.cells.map((cell) => cell.text)), [["Item", "Count"], ["00123", "4"], [HOSTILE, "TRUE"]]);
   assert.match(renderWorkbookHtml(written), /This sheet is empty\./);
+});
+
+test("a workbook preview leaves out hidden rows and columns while keeping the visible addresses and spans", async () => {
+  const columns = '<col min="2" max="2" hidden="true"/><col min="5" max="5" hidden="1"/>';
+  const zip = await JSZip.loadAsync(await styledWorkbook({ columns, text: "Filtered row" }));
+  const part = "xl/worksheets/sheet1.xml";
+  const sheet = (await zip.file(part).async("string"))
+    .replace('<row r="2">', '<row r="2" hidden="1">')
+    .replace('<row r="4">', '<row r="3" hidden="true"><c r="D3"><v>987654</v></c></row><row r="4" hidden="false">')
+    .replace('ref="A5:B6"', 'ref="A1:C4"')
+    .replace('ySplit="1"', 'ySplit="4"');
+  zip.file(part, sheet, { createFolders: false });
+  const book = parseWorkbook(await zip.generateAsync({ type: "nodebuffer" }));
+  const [sales] = book.sheets;
+  assert.deepEqual(sales.rows.map(row => row.index), [1, 4]);
+  assert.deepEqual(sales.rows[1].cells.map(cell => cell.column), [1, 3, 4, 6, 7]);
+  const html = renderWorkbookHtml(book);
+  assert.doesNotMatch(html, /Filtered row|987654|>Q1<|>TRUE<|\$2,000\.50|first .* rows and .* columns/);
+  assert.match(html, /<th>A<\/th><th>C<\/th><th>D<\/th><th>F<\/th><th>G<\/th>/);
+  assert.match(html, /colspan="2" rowspan="2">Region<\/td>/);
+  assert.match(html, /--top:46px"><th class="n">4<\/th><td class="f"/);
 });
 
 test("hidden tabs do not crowd visible sheets out of the workbook preview", async () => {
