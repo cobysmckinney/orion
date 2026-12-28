@@ -4,12 +4,13 @@
 // the boot guard, as src/main.js does) in an isolated home with a local fake
 // provider, gives it a long task, and kills the whole Electron process tree
 // while the task's shell command runs, as a crash or a power cut would.
-// Then it starts the app again twice:
+// Then it starts the app again:
 //   check  exactly one "Gizmo closed unexpectedly" notice and one
 //          previous_run_unclean pack; the command pending at the kill shows
 //          its outcome as unknown; Details opens the pack; a renderer
 //          process.crash() leaves a dump in <data>/crashes; a clean quit.
-//   clean  after that clean quit, no notice and no new pack.
+//   clean  after that clean quit, the conversation with no notice or new pack.
+//   moved  the same conversation visible before accepting the new folder.
 // Never touches the user's own data folder or credentials.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -70,7 +71,8 @@ function killTree(pid) {
 // One start of the app in a phase. Lines the driver prints as
 // "KILL-SMOKE {json}" are its messages.
 function startPhase(executable, phase, env) {
-  const child = spawn(executable, [DRIVER, `--phase=${phase}`], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+  const child = spawn(executable, [DRIVER, `--phase=${phase}`], { env, cwd: phase === 'moved' ? env.ORION_KILL_FIXTURE : undefined,
+    stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   const messages = [];
   const waiters = [];
   const output = [];
@@ -144,10 +146,9 @@ async function runKillSmoke() {
     if (incidentPacks(dataDir).length !== 1) throw new Error(`Expected one previous_run_unclean pack, found ${incidentPacks(dataDir).length}.`);
     if (!launchRecord(dataDir).closedAt) throw new Error('A clean quit did not close the launch record.');
 
-    const clean = startPhase(executable, 'clean', env);
-    await finished(clean, 'clean');
+    for (const phase of ['clean', 'moved']) await finished(startPhase(executable, phase, env), phase);
     if (incidentPacks(dataDir).length !== 1) throw new Error('A clean quit was reported as an unclean exit.');
-    console.log('Desktop kill smoke passed: killed mid-task, one notice and one incident after the relaunch, the pending command shown as outcome unknown, a local crash dump, none after a clean quit.');
+    console.log('Desktop kill smoke passed. Crash reported once, pending command shown as outcome unknown, dump saved, chat restored after a clean quit and a change of folder.');
   } finally {
     server.closeAllConnections();
     server.close();

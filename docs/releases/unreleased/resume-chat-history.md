@@ -1,0 +1,1 @@
+Reopening Gizmo shows your chat without a routine resume notice. Large tool results no longer hide earlier messages, and attachments appear by name. If Gizmo opens in a different folder, you can read the chat before choosing Continue here.

@@ -197,6 +197,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
       const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);

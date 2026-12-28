@@ -26,7 +26,9 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
    saved title with `ready: false` and starts when it is first activated, sent to
    (`submit` and the other chat methods wait for it), opened as a bot's chat or
    handed a task another process finished. A chat reopens its conversation with
-   `/resume <sessionId>` when it starts. Calling `ready` again (renderer reload,
+   `/resume <sessionId>` when it starts. If the saved workspace differs or is
+   unknown, the chat shows the saved messages for reading until the user
+   chooses **Continue here**. Calling `ready` again (renderer reload,
    setup finished) is safe and re-sends `chats:status`.
 3. For each chat you show, `orion.chats.snapshot(chatId)` (or `activate`) gives
    its buffered events to rebuild the view (see Replay).
@@ -778,12 +780,17 @@ batched per chat). Events without `chatId` are global.
                   settledByModel, // Gizmo marked it Done (see Done by Gizmo)
                   kept,         // pinned and exempt from automatic conversation pruning
                   background,   // true while another Gizmo process finishes this chat's task
+                  workspaceMismatch?, // true while showing a saved conversation for reading only
                   selection,    // the chat's own { providerId, model }, or null
                   botId }       // the bot this chat is with (see Bot chats), or null
   status: 'idle' | 'working' | 'awaiting_approval' | 'error' | 'done'
   ```
   A `background` chat has `status: 'working'` and `phase: 'Finishing in the
   background'` (see Closing the window).
+  A chat with `workspaceMismatch` keeps its saved `sessionId`. Disable input
+  until the user accepts the new folder with `openSession(sessionId, true)`
+  or `resume(chatId, sessionId, true)`. Opening it again without confirmation
+  still shows the saved messages.
   `admin` is `true` while the chat has an elevated (Administrator) PowerShell
   session (`run_shell_elevated`); the header shows "Admin session" with a close
   button (`closeAdmin`).
@@ -821,7 +828,7 @@ batched per chat). Events without `chatId` are global.
 | `meta` | `{ meta: { toolMode, approvalMode, directory, skillCount? }, model }`. Interactive chats always report `auto` in `approvalMode`. `directory`: the folder the chat works in (a full path), or `null` for the default workspace; show it as plain text. |
 | `state` | `{ phase, busy }` live status line |
 | `run-start` / `finished` | `finished: { outcome, done?, hasActions? }` with an outcome such as `Finished`, `Stopped`, `Needs attention`, `Verified`, `Partial` or `Paused`. The optional `done` flag records the request to mark this chat done. With `hasActions`, offer Action history on the latest reply. Read the records only when requested. |
-| `message` | `{ entry: { id, role, text, retry? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Gizmo's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), then one `SESSION` entry: `Conversation resumed. Nothing from it was run again.`, followed by a line each only when the saved model, workspace or tool mode differs. Show `SESSION` as a quiet divider. |
+| `message` | `{ entry: { id, role, text, retry? } }` (`YOU`, `ORION`, `THINKING`, `ERROR`, `SYSTEM`, `HISTORY`, `RUN REPORT`, ...); `retry: true` on an `ERROR` marks a chat turn that failed (not one that was stopped or paused): while the chat is idle and it is the last message, offer Try again, which submits `/continue` (the ordinary request path, with its own retries). `ORION` is Gizmo's reply; `EDITH`, which releases before 27.1 sent, means the same (src/ui-roles.js). Render as text/safe Markdown, never raw HTML. After a `reset` from `/resume`, the saved conversation arrives as `HISTORY` (the user's messages) and `ORION` (replies, without their host requests) entries outside any run, with host results and notes as `TOOL HISTORY` (diagnostics), and a `SESSION` entry only for interrupted operations or changes to the model, workspace or tool mode. Saved attachments appear by name. Show `SESSION` as a quiet divider. |
 | `follow-up` | `{ status, text }` a follow-up sent while the task runs (`updateTask`). `queued`: show `text` as waiting; a newer `queued` replaces it. `applied`: Gizmo read it; remove the waiting copy (the same text follows as a `YOU` message). `cancelled`: the task stopped first; remove it and put `text` back in the message box if that is empty. A `finished` with one still waiting does the same, except for outcome `Paused` (the task continues by itself and still reads it). Replayed with the chat; a replayed `cancelled` must not refill the message box. `next: true` marks a note the user handed back with a browser tab while the chat was idle (#848): it waits for the user's next message, not a step of a task, so a `finished` leaves it, and its `applied` comes as that message is sent (the message, notes first, follows as a `YOU` message). |
 | `side` | `{ id, phase, question?, text? }` the answer to a side question (`sideQuestion`). `start` (`question`) opens the answer panel, `delta` (`text`, batched like `append`) adds to it, `done` ends it, `error` (`text`) ends it with a message. `id` is unique within the chat; ignore events whose `id` is not the question shown. Render as safe Markdown in a panel over the message box, never in the conversation. Not replayed (see Replay). |
 | `append` | `{ id, text }` streamed text for a message entry |
@@ -849,7 +856,8 @@ batched per chat). Events without `chatId` are global.
 its last `reset`, oldest first, preceded by the chat's `initialize` event (its
 command list is sent once, at start) (consecutive `append`s merged; one-off hints
 `restore-input`, `focus`, `follow`, `activity-visible`, `open-help`, `open-schedule` and `side` answers omitted). Bounded to 5000
-events / ~3M characters; `truncated` means the oldest were dropped. What the
+events / ~3M characters. Saved `TOOL HISTORY` diagnostics are dropped first.
+`truncated` means older events beyond those diagnostics were dropped. What the
 dropped events left in effect still comes first, so a truncated snapshot
 rebuilds the same state: the latest `initialize`, `meta`, `state`, `plan`,
 `usage`, `reasoning-visible` and `continuation`; the `run-start` of a run whose `finished` was

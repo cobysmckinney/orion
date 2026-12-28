@@ -8,6 +8,7 @@ export const REPLAY_LIMITS = Object.freeze({ events: 5000, chars: 3_000_000 });
 // One-off view nudges that must not repeat when a chat is shown again. A side
 // answer (/btw) is not part of the conversation, so it is not replayed either.
 const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-visible", "side", "open-help", "open-schedule"]);
+const isToolHistory = event => event.type === "message" && event.entry.role === "TOOL HISTORY";
 
 // Rough size of an event for the replay budget.
 function eventSize(event) {
@@ -68,10 +69,18 @@ function createCarriedState(live) {
 // bounded tail per step, so a chatty command cannot push the conversation
 // out of the replay budget. It is dropped when the step finishes.
 export function createReplayBuffer(limits = REPLAY_LIMITS) {
-  let events = [], chars = 0, truncated = false;
+  let events = [], chars = 0, truncated = false, toolHistory = 0;
   const live = new Map();
   const carried = createCarriedState(live);
   const dropOldest = () => {
+    // Saved tool results and model notes go to Activity. A single one can
+    // exceed the replay budget. Evict them before any conversation text.
+    if (toolHistory) {
+      const [detail] = events.splice(events.findIndex(isToolHistory), 1);
+      chars -= eventSize(detail);
+      toolHistory--;
+      return;
+    }
     const event = events.shift();
     chars -= eventSize(event);
     carried.trimmed(event);
@@ -93,6 +102,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
         // The command list is sent once, when the chat starts. A /resume
         // right after must not lose it for a view that hydrates later.
         events = events.filter((earlier) => earlier.type === "initialize").slice(-1);
+        toolHistory = 0;
         carried.reset();
         chars = events.reduce((sum, earlier) => sum + eventSize(earlier), 0);
         truncated = false;
@@ -103,6 +113,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       if (event.type === "append" && last?.type === "append" && last.id === event.id) {
         events[events.length - 1] = { ...last, text: last.text + event.text, seq: event.seq };
       } else events.push(event);
+      if (isToolHistory(event)) toolHistory++;
       chars += eventSize(event);
       while (events.length > 1 && (events.length > limits.events || chars > limits.chars)) dropOldest();
     },

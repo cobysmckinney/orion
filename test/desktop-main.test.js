@@ -373,6 +373,200 @@ test("a chat that only shows a picker is not background work when the window clo
 
 // --- A background record whose process is gone (#165) --------------------------
 
+// What actually reaches the conversation after the window reopens.
+function restoredView(manager, id) {
+  return hydrateChat(createViewChat(id), manager.snapshot(id));
+}
+
+test("reopening shows every exchange and no routine resume notice, even after a large tool result", async () => {
+  const { listPath } = setup();
+  const id = "chat-aaaaaaaaaaaa";
+  const saved = sessions.saveSession({ model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "First question" }, { role: "assistant", content: "First answer" },
+    { role: "user", content: "Check the file" },
+    { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "a", content: JSON.stringify({ text: "x".repeat(3_100_000) }) },
+    { role: "assistant", content: "Second answer" },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  let calls = 0;
+  for (let launch = 0; launch < 2; launch++) {
+    const { manager } = await started(listPath, { reply: async () => { calls++; return final("unexpected"); } });
+    await manager.whenStarted(id);
+    const view = restoredView(manager, id);
+    assert.deepEqual(view.entries.map(({ role, text }) => [role, text]), [
+      ["HISTORY", "First question"], ["ORION", "First answer"], ["HISTORY", "Check the file"], ["ORION", "Second answer"],
+    ]);
+    assert.equal(manager.get(id).agent.conversation.length, 6);
+    assert.equal(calls, 0);
+    await manager.quitAll();
+  }
+});
+
+test("a different launch folder shows the saved chat before the user chooses Continue here", async () => {
+  const { listPath } = setup();
+  const id = "chat-bbbbbbbbbbbb";
+  const saved = sessions.saveSession({ workspace: join(fixture, "elsewhere"), model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "Remember the blue folder" }, { role: "assistant", content: "I will." },
+    { role: "user", content: "Which folder?" }, { role: "assistant", content: "Blue." },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, directory: fixture }] });
+  const requests = [];
+  const reply = async messages => { requests.push(messages); return final("done"); };
+  const first = await started(listPath, { reply });
+  await first.manager.whenStarted(id);
+  const expected = ["Remember the blue folder", "I will.", "Which folder?", "Blue."];
+  assert.deepEqual(restoredView(first.manager, id).entries.map(entry => entry.text), expected);
+  assert.equal(summaryOf(first.manager, id).workspaceMismatch, true);
+  assert.equal(first.manager.get(id).agent.conversation.length, 0, "display only until confirmation");
+  await assert.rejects(first.manager.submitDraft(id, "do more"), /Continue here/);
+  assert.throws(() => first.manager.sideQuestion(id, "what next?"), /Continue here/);
+  await assert.rejects(first.manager.handBackNote(id, "save for later"), /Continue here/);
+  assert.throws(() => first.manager.setDirectory(id, null), /Continue here/);
+  await first.manager.quitAll();
+  assert.equal(readList(listPath).chats[0].sessionId, saved.id, "closing the preview preserves the save");
+
+  const { manager } = await started(listPath, { reply });
+  await manager.whenStarted(id);
+  assert.equal((await manager.openSession(saved.id)).id, id);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  await manager.resumeInto(id, saved.id, { here: true });
+  assert.equal(manager.list().chats.length, 1);
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+  assert.equal(manager.get(id).agent.directory, fixture);
+  assert.deepEqual(restoredView(manager, id).entries.filter(entry => entry.role !== "SESSION").map(entry => entry.text), expected);
+  assert.equal(requests.length, 0);
+  await manager.submit(id, "do more").done;
+  assert.equal(requests.length, 1);
+  assert.ok(userSaid(requests[0], "Remember the blue folder"));
+  await manager.quitAll();
+  const next = await started(listPath, { reply });
+  await next.manager.whenStarted(id);
+  assert.deepEqual(restoredView(next.manager, id).entries.map(entry => entry.text), [...expected, "do more", "done"]);
+});
+
+test("reopening with a chat's own model and tool mode does not announce a switch from the defaults", async () => {
+  const { saveProvider } = await import("../src/providers.js");
+  const provider = saveProvider({ name: "Test chat", apiUrl: "https://chat.invalid/v1", apiKey: "fixture-only", model: "chat-model", toolMode: "bridge" });
+  const { listPath } = setup();
+  const id = "chat-cccccccccccc";
+  const saved = sessions.saveSession({ model: "chat-model", toolMode: "bridge", messages: [
+    { role: "user", content: "A question" }, { role: "assistant", content: "An answer" },
+  ] });
+  const selection = { providerId: provider.id, model: "chat-model" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  assert.deepEqual(manager.get(id).agent.selection, selection);
+  assert.equal(manager.get(id).agent.toolMode, "bridge");
+  assert.deepEqual(restoredView(manager, id).entries.map(entry => entry.text), ["A question", "An answer"]);
+});
+
+test("an unknown folder stays read-only after a failed resume and two retries open the same chat once", async () => {
+  const { listPath } = setup();
+  const id = "chat-dddddddddddd", other = "chat-eeeeeeeeeeee";
+  const saved = sessions.saveSession({ workspace: "", model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "A saved question" }, { role: "assistant", content: "A saved answer" },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: other, chats: [{ id: other }, { id, sessionId: saved.id }] });
+  let attempts = 0;
+  const { manager } = await started(listPath, { agentDependencies: {
+    loadCustomTools: async () => [],
+    saveRecovery: (...args) => {
+      if (++attempts === 1) throw new Error("Test checkpoint unavailable");
+      return sessions.saveRecovery(...args);
+    },
+  } });
+  assert.equal(manager.get(id).agent.ready, false);
+  await assert.rejects(manager.resumeInto(other, saved.id, { here: true }), /not resumed/);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  assert.equal(summaryOf(manager, id).sessionId, saved.id);
+  assert.equal(restoredView(manager, id).entries[0].text, "A saved question");
+  await assert.rejects(manager.submitDraft(id, "Try a task"), /Continue here/);
+  const opens = await Promise.all([manager.openSession(saved.id, { here: true }), manager.openSession(saved.id, { here: true })]);
+  assert.deepEqual(opens.map(chat => chat.id), [id, id]);
+  assert.equal(attempts, 2);
+  assert.equal(manager.get(other).agent.conversation.length, 0);
+  assert.equal(manager.get(id).agent.conversation.length, 2);
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+});
+
+test("changing a bot's working folder during a preview takes effect on Continue here", async () => {
+  const { listPath } = setup();
+  const id = "chat-111111111111", botId = "abcdef12";
+  let folder = process.cwd();
+  const bots = { find: () => ({ id: botId, name: "Inbox" }), defaultFolder: () => folder };
+  const saved = sessions.saveSession({ workspace: "", directory: folder, botChat: botId, messages: [{ role: "user", content: "Check my inbox" }] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, botId, sessionId: saved.id, directory: folder }] });
+  const { manager } = await started(listPath, { bots });
+  await manager.whenStarted(id);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  folder = fixture;
+  manager.computerChange(botId).computerChanged(folder);
+  assert.equal(readList(listPath).chats[0].directory, folder);
+  await manager.openSession(saved.id, { here: true });
+  assert.equal(manager.get(id).agent.directory, folder);
+  assert.equal(manager.list().chats.length, 1);
+});
+
+for (const source of ["chat", "process"]) test(`deleting a save from another ${source} clears its preview and unlocks the composer`, async () => {
+  const { listPath } = setup();
+  const id = "chat-222222222222";
+  const saved = sessions.saveSession({ workspace: "", messages: [{ role: "user", content: "Old question" }] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  if (source === "chat") await manager.deleteConversation(manager.create().id, saved.id);
+  else {
+    sessions.deleteSession(saved.id);
+    await assert.rejects(manager.openSession(saved.id, { here: true }), /no longer exists/);
+  }
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+  assert.equal(summaryOf(manager, id).sessionId, null);
+  assert.ok(!restoredView(manager, id).entries.some(entry => entry.text === "Old question"));
+  await manager.submit(id, "New question").done;
+  assert.doesNotMatch(conversationText(manager, id), /Old question/);
+});
+
+test("a missing saved provider still warns in Activity after a preview or restore", async () => {
+  const { listPath } = setup();
+  const id = "chat-333333333333";
+  const saved = sessions.saveSession({ workspace: "", messages: [{ role: "user", content: "A question" }] });
+  const selection = { providerId: "no-such-provider", model: "lost-model" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  const warned = () => manager.snapshot(id).events.some(event => event.type === "activity" && /saved model is unavailable/.test(event.text));
+  assert.ok(warned(), "preview");
+  await manager.openSession(saved.id, { here: true });
+  assert.ok(warned(), "restored");
+});
+
+test("a provider's changed tool mode is reported accurately while old bridge replies still hide commands", async () => {
+  const { saveProvider } = await import("../src/providers.js");
+  const provider = saveProvider({ name: "Native now", apiUrl: "https://native.invalid/v1", apiKey: "fixture-only", model: "fixture", toolMode: "native" });
+  const { listPath } = setup();
+  const id = "chat-444444444444";
+  const saved = sessions.saveSession({ toolMode: "bridge", model: "fixture", messages: [
+    { role: "user", content: "Check my files" }, { role: "assistant", content: "Looking.\n\ngizmo: list_files({})" },
+    { role: "user", content: "GIZMO HOST RESULT\nRequested operation: list_files\nArguments: {}\nResult: {}" },
+    { role: "assistant", content: "An invoice." },
+  ] });
+  const selection = { providerId: provider.id, model: "fixture" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  assert.equal(manager.get(id).agent.toolMode, "native");
+  const expected = ["Check my files", "Looking.", "An invoice."];
+  assert.deepEqual(restoredView(manager, id).entries.map(entry => entry.text), [...expected, "Tool mode for this conversation: native."]);
+  await manager.submit(id, "Thanks").done;
+  await manager.quitAll();
+  // The new save has the current mode. Earlier bridge requests still stay hidden.
+  const next = await started(listPath);
+  await next.manager.whenStarted(id);
+  assert.deepEqual(restoredView(next.manager, id).entries.map(entry => entry.text), [...expected, "Thanks", "ok"]);
+});
+
 // --- Only the shown chat starts at launch (#261) --------------------------------
 
 // createAgent that counts agent.start() and /resume, as a launch would run them.
@@ -573,6 +767,20 @@ function smallBuffer(events = 8) {
 }
 const COMMANDS = [{ name: "/new", description: "Start a new conversation" }];
 const types = (buffer) => buffer.view().events.map((event) => event.type);
+
+test("the replay limit drops saved diagnostics before chat text and resets the count between chats", () => {
+  const { buffer, say, push } = smallBuffer(3);
+  say(1, "HISTORY");
+  say(2, "TOOL HISTORY");
+  assert.deepEqual(buffer.view().events.map(event => event.entry.role), ["HISTORY", "TOOL HISTORY", "TOOL HISTORY"]);
+  say(1, "ORION");
+  assert.deepEqual(buffer.view().events.map(event => event.entry.role), ["HISTORY", "TOOL HISTORY", "ORION"]);
+  assert.equal(buffer.view().truncated, false);
+  push("reset");
+  say(3, "HISTORY");
+  assert.equal(buffer.view().truncated, true);
+  assert.deepEqual(types(buffer), ["message", "message", "message"]);
+});
 
 test("a trimmed snapshot still starts with the command list and the chat's meta (#34)", () => {
   const { buffer, push, say, view } = smallBuffer();

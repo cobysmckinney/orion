@@ -10,7 +10,7 @@ import { canonicalPath } from '../paths.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
 import { groupSessionsByConversation, loadSession, recallCandidates, sessionFileBytes, sessionTitle } from '../sessions.js';
-import { historyEntries } from '../agent/history-view.js';
+import { attachmentName, historyEntries } from '../agent/history-view.js';
 import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
@@ -60,16 +60,7 @@ function savedSession(id, owner, jobs) {
   return session;
 }
 
-const attachmentName = file => plain(file.name).split(/[\\/]/).at(-1).slice(0, 200);
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
-
-// Stored messages include an appendix for the model with paths and inline
-// file contents. Keep the filenames people originally saw in the chat.
-function visibleMessage(message) {
-  if (message.role !== 'user' || !message.attachments?.length) return message;
-  const text = (message.content ?? '').split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
-  return { role: 'user', content: [text, ...message.attachments.map(file => '📎 ' + attachmentName(file))].join('\n') };
-}
 
 function* attachments(session) {
   let left = 100;
@@ -100,7 +91,7 @@ function savedFile(session, id) {
 // Use the same prose as a restored chat. Never index a tool result,
 // reasoning, a hidden host note or a bridge command as conversation text.
 function conversationEntries(session, name) {
-  return historyEntries(session.messages.map(visibleMessage), { bridge: session.toolMode === 'bridge' })
+  return historyEntries(session.messages, { bridge: session.toolMode === 'bridge' })
     .filter(entry => !['TOOL HISTORY', 'SYSTEM'].includes(entry.role))
     .map(({ role, text }) => ({ speaker: role === 'HISTORY' ? 'You' : role === 'ORION' ? name : role, user: role === 'HISTORY', text }));
 }
