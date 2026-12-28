@@ -51,7 +51,7 @@ Open an app to see the permissions and a link to that service’s setup instruct
 | Slack | Catch up on a public channel that the Slack bot has joined. |
 | Storyblok | Look up stories and components in EU spaces. Grant Management API read access for the selected spaces and content. |
 | Superhuman Docs (Coda) | Inspect selected docs, pages, tables and columns with a read-only API token. |
-| [Tanium ARAD](#tanium-arad) | Review a known patch deployment or saved report through Tanium Gateway. |
+| [Tanium ARAD](#tanium-arad) | Summarize an existing question through Tanium Server or review a patch deployment or saved report through Gateway. |
 | Todoist | Review active tasks, including overdue work. |
 | Toggl Track | Check recent time entries or a running timer. |
 | Typeform | Inspect forms and questions with workspace and form read access on `api.typeform.com`. |
@@ -64,16 +64,24 @@ If the check fails, verify the token type and permissions shown in the app’s s
 
 ## Tanium ARAD
 
-This connection requires [Tanium Gateway](https://docs.tanium.com/en/user-guides/shared-services-and-extensions/tanium-gateway/2026h1/overview). Check with the owner of your installation that external Gateway access and sharing the requested results with your model provider are permitted. If your organization exposes a different API, leave the connection off.
+An internal Tanium installation can expose the Server REST API, [Tanium Gateway](https://docs.tanium.com/en/user-guides/shared-services-and-extensions/tanium-gateway/2026h2/overview), or both on the same hostname. The console’s name alone doesn’t identify the API. Confirm that your organization permits the connection and sharing the requested summaries with your model provider.
 
-1. Ask the administrator for the approved API hostname and an API token with only the necessary read permissions. Keep both out of chat.
-2. In **Apps & skills → Tanium ARAD**, enter the **Tanium API host** and **API key**. Use the full DNS hostname or its HTTPS URL ending in `/plugin/products/gateway/graphql`. Cloud hosts use the API address ending in `-api.cloud.tanium.com`. Gizmo requires a trusted HTTPS connection on the standard port.
-3. Verify the address before choosing **Check and connect**. The key goes to that host. Gizmo checks the current user through Gateway, without following redirects or trying other endpoints. If verification fails, check the API address, certificate trust, token and Gateway access with the administrator.
+1. Connect to the network or VPN that can reach the server. Obtain the approved API hostname and a [Tanium API token](https://docs.tanium.com/en/user-guides/core-platform/tanium-console/2026h2/managing-rbac/enabling-long-lived-sessions-through-api-tokens) with only the necessary read permissions. In Tanium Console, find tokens under **Administration → Permissions → API Tokens**. Keep the hostname and token out of chat.
+2. In **Apps & skills → Tanium ARAD**, choose **Tanium Server (REST)** for an existing question or **Tanium Gateway (GraphQL)** for Patch and Reporting. Use the full DNS hostname, such as `tanium.example.org`, for **Tanium API host**. Omit the console path. Tanium Cloud uses the API hostname ending in `-api.cloud.tanium.com`.
+3. Enter the full token, including the `token-` prefix, in **API key**. Verify the address before choosing **Check and connect**. Gizmo sends the key only to the selected host over trusted HTTPS on port 443. It checks `/api/v2/session/current` for Server or `/plugin/products/gateway/graphql` for Gateway. It never follows a redirect or switches APIs after a failed check.
 4. **Remember on this computer** and **Allow scheduled reads** both start off. If enabled, secure storage keeps the key and host together. To change the destination, disconnect and set up a new connection.
 
-The sign-in check verifies identity. The server checks module access when you request data. With Patch Deployment read access, ask about the status, restart setting or maintenance window for a specific numeric deployment ID. With Reporting access, supply a saved report UUID to check its definition dates or summarize its status columns. Only use identifiers approved for the conversation.
+If the check fails, the empty fields and example hostname are expected. Gizmo clears both inputs after submission. A browser sign-in page or redirect can mean the host requires interactive sign-in. Ask the administrator for the approved API address. For certificate errors, have them verify the certificate chain and any client certificate requirement. For denied access, check the token’s expiration, trusted IP addresses and permissions.
 
-Gizmo requests up to 25 grouped rows and checks whether Gateway reports more groups. It counts recognized status and restart values locally. Missing, multiple and unfamiliar values go into **other**. Unrecognized columns, device names and raw rows stay out of the result. If the summary is truncated, the counts describe only that sample. Report rows may include the same device more than once. A report’s modification date records a definition change. Check the observation time separately.
+**Tanium Server (REST)** checks the current session without Gateway. Supply the numeric ID of a question you already ran in Tanium to summarize up to 25 result rows. Gizmo never issues a new question or reruns a saved one. Only use identifiers approved for the conversation.
+
+Gizmo adds up Tanium’s built-in **Count** values when available. Otherwise, each row counts once, even if it groups several devices. The summary explains which method it used. A device can appear in more than one group and more answers may arrive. A full page with an uncertain total is marked `truncated: null`.
+
+**Tanium Gateway (GraphQL)** checks your identity. The server checks module access when you request data. With Patch Deployment read access, ask about the status, restart setting or maintenance window for a specific numeric deployment ID. With Reporting access, supply a saved report UUID to check its definition dates or summarize its status columns.
+
+For saved reports, Gizmo requests up to 25 grouped rows and checks whether Gateway reports more groups. Report rows may include the same device more than once. A report’s modification date records a definition change. Check the observation time separately.
+
+Gizmo counts recognized status and restart values locally for both APIs. Missing, multiple and unfamiliar values go into **other**. Unrecognized columns, device names and raw rows stay out of the result. If the summary is truncated, the counts describe only that sample.
 
 The connector has no commands to deploy patches, restart computers, run custom queries or change the environment. The [Windows skills](skills-and-subagents.md#optional-skills) can also work from redacted information you provide without a Tanium account.
 

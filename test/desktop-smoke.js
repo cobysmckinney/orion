@@ -3267,16 +3267,37 @@ try {
   await js("document.querySelector('#settings-connection-slack .app-row').click()");
   await until("!!document.querySelector('#settings-connection-slack input[type=password]')");
   await js("document.querySelector('#settings-connection-tanium .app-row').click()");
-  const gateway = '#settings-connection-tanium';
-  await until(`!!document.querySelector('${gateway} input[type=password]')`);
-  assert.equal(await js(`document.querySelectorAll('${gateway} input:checked').length`), 0);
+  const tanium = '#settings-connection-tanium';
+  await until(`!!document.querySelector('${tanium} input[type=password]')`);
+  assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
+  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
+  await fill(tanium + ' select', 'server');
   // Invalid before any network call. Neither value should remain after submission.
-  await fill(gateway + ' input[type=text]', 'http://gateway.example.invalid');
-  await fill(gateway + ' input[type=password]', 'fixture-token');
-  await js(`document.querySelector('${gateway} form').requestSubmit()`);
-  await until(`document.querySelector('${gateway}')?.textContent.includes('approved Tanium API hostname')`);
-  assert.deepEqual(await js(`[...document.querySelectorAll('${gateway} .app-secret input')].map(field => field.value)`), ['', '']);
-  assert.doesNotMatch(await js(`document.querySelector('${gateway}').textContent`), /fixture-token|gateway\.example\.invalid/);
+  await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
+  await fill(tanium + ' input[type=password]', 'fixture-token');
+  await js(`document.querySelector('${tanium} form').requestSubmit()`);
+  await until(`document.querySelector('${tanium}')?.textContent.includes('approved Tanium API hostname')`);
+  assert.equal(await js(`document.querySelector('${tanium} select').value`), 'server');
+  assert.deepEqual(await js(`[...document.querySelectorAll('${tanium} .app-secret input')].map(field => field.value)`), ['', '']);
+  assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid/);
+  // The chosen API passes through the real preload and main checks. Only
+  // the HTTPS reply is a stand-in and this account is never remembered.
+  const beforeTanium = globalThis.fetch;
+  const checks = [];
+  try {
+    globalThis.fetch = async (url, options) => {
+      if (!String(url).includes('tanium.example.invalid')) return beforeTanium(url, options);
+      checks.push([url, options.method, options.headers.get('session') === 'fixture-token']);
+      return Response.json({ data: { user: { id: 42 } } });
+    };
+    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
+    await fill(tanium + ' input[type=password]', 'fixture-token');
+    await js(`document.querySelector('${tanium} form').requestSubmit()`);
+    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(checks, [['https://tanium.example.invalid/api/v2/session/current', 'GET', true]]);
+    assert.doesNotMatch(await js(`document.querySelector('${tanium}').textContent`), /fixture-token|tanium\.example\.invalid|Gateway/);
+    await js("window.orion.connections.apps.disconnect('tanium')");
+  } finally { globalThis.fetch = beforeTanium; }
   await js("document.querySelector('#settings-connection-microsoft .app-row').click()");
   await until("!!document.querySelector('#settings-connection-microsoft .connection-sign-in')");
   assert.equal(await js("document.querySelectorAll('#settings-connection-microsoft select[aria-label=Cloud] option').length"), 3);

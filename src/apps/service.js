@@ -38,9 +38,17 @@ function publicLabel(label) {
   return name.slice(0, 120);
 }
 
+// A connection made before an app offered multiple APIs has no saved
+// scopes. Keep exactly the operations that were available when it was made.
+function grantsFor(app, account) {
+  if (!account) return undefined;
+  return account.granted?.length ? account.granted : app.legacyGrants ?? [];
+}
+
 function availableActions(app, record) {
+  const granted = grantsFor(app, record);
   return Object.entries(app.actions)
-    .filter(([, action]) => !action.scope || !record || record.granted?.includes(action.scope))
+    .filter(([, action]) => !action.scope || granted.includes(action.scope))
     .map(([name, { description, required = [], optional = [] }]) => ({ name, description, required, optional }));
 }
 
@@ -68,7 +76,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       apps: catalog.map(app => {
         const record = records.get(app.id);
         return {
-          ...directoryEntry(app, record?.granted), setup: app.setup, help: app.help,
+          ...directoryEntry(app, grantsFor(app, record)), setup: app.setup, help: app.help,
           connection: record ? {
             account: publicLabel(record.account), checkedAt: record.checkedAt, removing: Boolean(record.removing),
             session: Boolean(record.session), scheduled: Boolean(record.scheduled), granted: record.granted ?? [],
@@ -95,7 +103,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     if (app.credential) credential = app.credential(credential);
     else if (id !== "google") credential = { accessToken: appToken(credential) };
     const request = appRequest(app, credential, { signal, fetchImpl });
-    const label = publicLabel(await app.check(request));
+    const label = publicLabel(await app.check(request, grantsFor(app, credential)));
     if (label.includes(credential.accessToken)) throw invalid();
     await accounts.connect(id, credential, label, { remember, scheduled, signal });
   }
@@ -127,7 +135,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       try { credential = await pending; }
       finally { if (refreshing === pending) refreshing = null; }
     } else credential = await accounts.load(record);
-    if (scope && !credential.granted?.includes(scope)) {
+    if (scope && !grantsFor(app, credential).includes(scope)) {
       throw new AppProblem("Review this app’s permissions in Settings, Accounts.", "permissions");
     }
     const request = appRequest(app, credential, { signal, fetchImpl });
@@ -143,7 +151,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
   async function check(id, signal) {
     const app = find(id);
     return withConnection(app, { signal }, async (request, record) => {
-      const label = publicLabel(await app.check(request));
+      const label = publicLabel(await app.check(request, grantsFor(app, record)));
       signal?.throwIfAborted();
       await accounts.checked(record, label);
     });
@@ -157,7 +165,7 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
       const action = app.actions[args.action];
       const input = inputsFor(action, args);
       const record = checkCurrent(app.id, null, unattended);
-      if (action.scope && !record.granted?.includes(action.scope)) {
+      if (action.scope && !grantsFor(app, record).includes(action.scope)) {
         throw new AppProblem("This app does not have the requested access. Review its permissions in Settings, Accounts.", "permissions");
       }
       const data = await withConnection(app, { signal, unattended, scope: action.scope }, request => action.run(input, request));

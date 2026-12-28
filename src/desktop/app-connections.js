@@ -53,9 +53,10 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, signal }));
   }
 
-  function tanium(host, accessToken, remember, scheduled) {
-    if (typeof host !== 'string' || typeof accessToken !== 'string') throw invalid();
-    return start('tanium', 'checking', signal => service.connect('tanium', { host, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
+  function tanium(host, accessToken, remember, scheduled, api = 'gateway') {
+    if (typeof host !== 'string' || typeof accessToken !== 'string' || !['gateway', 'server'].includes(api)) throw invalid();
+    return start('tanium', 'checking', signal => service.connect('tanium',
+      { host, api, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
   }
 
   function google(selected, remember, scheduled) {
