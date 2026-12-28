@@ -57,6 +57,7 @@ const results = `query GizmoReportSummary($id: ID!, $first: Int) {
   reportResultData(id: $id, first: $first, summarize: true) {
     edges { node { count columns { values } } }
     viewDetails { columns { name } }
+    pageInfo { hasNextPage }
   }
 }`;
 
@@ -118,7 +119,7 @@ async function reportInfo({ id }, request) {
 
 async function reportSummary({ id, limit }, request) {
   if (!reportId.test(id)) throw invalidId();
-  const row = (await query(request, results, { id, first: limit + 1 })).reportResultData;
+  const row = (await query(request, results, { id, first: limit })).reportResultData;
   const columns = columnsFor(row);
   if (!Array.isArray(row.edges)) throw invalidResponse();
   const indices = columns.flatMap((name, index) => statusNames.has(name) ? [index] : []);
@@ -137,7 +138,8 @@ async function reportSummary({ id, limit }, request) {
       totals[key] = (totals[key] ?? 0) + node.count;
     }
   }
-  const truncated = row.edges.length > limit;
+  // The server can return a short page even when more groups exist.
+  const truncated = flag(row.pageInfo?.hasNextPage) || row.edges.length > limit;
   const note = [
     truncated && "Partial sample only. More grouped rows exist.",
     "Counts describe report rows, which can include repeated devices.",

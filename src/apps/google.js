@@ -73,6 +73,11 @@ async function message(request, id, full) {
   };
 }
 
+// A provider can return extra rows even if it omits a continuation token.
+function hasMore(result, limit, rows = result.items) {
+  return Boolean(result.nextPageToken || result.incompleteSearch) || list(rows).length > limit;
+}
+
 async function searchMail({ query, limit }, request) {
   const result = await get(request, MAIL, { q: query, maxResults: limit, fields: "messages(id),nextPageToken" });
   // messages.list only returns IDs. Bound both fan-out and total requests.
@@ -81,7 +86,7 @@ async function searchMail({ query, limit }, request) {
   for (let i = 0; i < ids.length; i += 4) {
     items.push(...await Promise.all(ids.slice(i, i + 4).map(id => message(request, id, false))));
   }
-  return { items, more: Boolean(result.nextPageToken) };
+  return { items, more: hasMore(result, limit, result.messages) };
 }
 
 function instant(value) {
@@ -124,7 +129,7 @@ async function events({ query, parent = "primary", limit }, request) {
     start: text(event?.start?.dateTime || event?.start?.date, 48), end: text(event?.end?.dateTime || event?.end?.date, 48),
     allDay: Boolean(event?.start?.date), organizer: text(event?.organizer?.email), url: eventUrl(event?.htmlLink),
   }));
-  return { items, ...range, timeZone: text(result.timeZone, 80), more: Boolean(result.nextPageToken) };
+  return { items, ...range, timeZone: text(result.timeZone, 80), more: hasMore(result, limit) };
 }
 
 async function searchDrive({ query, parent, limit }, request) {
@@ -139,7 +144,7 @@ async function searchDrive({ query, parent, limit }, request) {
     id: file?.id, name: text(file?.name), mimeType: text(file?.mimeType, 128), modifiedTime: text(file?.modifiedTime, 48),
     size: text(file?.size, 24), url: `https://drive.google.com/open?id=${segment(file?.id)}`,
   }));
-  return { items, more: Boolean(result.nextPageToken || result.incompleteSearch) };
+  return { items, more: hasMore(result, limit, result.files) };
 }
 
 async function readDocument({ id }, request) {
@@ -215,7 +220,7 @@ async function readSlides({ id, query = "1", limit }, request) {
 async function taskLists({ limit }, request) {
   const result = await get(request, `${TASKS}/users/@me/lists`, { maxResults: limit, fields: "nextPageToken,items(id,title,updated)" });
   const items = list(result.items).slice(0, limit).map(item => ({ id: text(item?.id), title: text(item?.title), updated: text(item?.updated, 48) }));
-  return { items, more: Boolean(result.nextPageToken) };
+  return { items, more: hasMore(result, limit) };
 }
 
 async function openTasks({ parent, limit }, request) {
@@ -226,7 +231,7 @@ async function openTasks({ parent, limit }, request) {
     id: text(task?.id), title: text(task?.title), notes: text(task?.notes, 512),
     due: text(task?.due, 10), parent: text(task?.parent), updated: text(task?.updated, 48),
   }));
-  return { items, more: Boolean(result.nextPageToken) };
+  return { items, more: hasMore(result, limit) };
 }
 
 export const GOOGLE_APP = {

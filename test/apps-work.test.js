@@ -31,11 +31,48 @@ async function run(app, action, args, ...steps) {
   const fake = fixture(app, ...steps);
   const result = await app.actions[action].run(args, fake.request);
   fake.done();
-  assert.deepEqual(Object.keys(result), ["items"]);
+  if (action.startsWith("get_")) assert.deepEqual(Object.keys(result), ["items"]);
+  else {
+    assert.ok([true, false, null].includes(result.more), action);
+    assert.deepEqual(Object.keys(result), result.note ? ["items", "more", "note"] : ["items", "more"]);
+  }
   assert.ok(result.items.length <= (args.limit ?? 10));
   assert.ok(!JSON.stringify(result).includes(privateText), "unexpected private field");
   return { items: result.items, calls: fake.calls, ...fake.calls.at(-1) };
 }
+
+test("work apps keep short pages partial and omit continuation URLs, IDs and tokens", async () => {
+  for (const [app, name, args, response, more] of [
+    ["slack", "list_channels", {}, { ok: true, channels: [], response_metadata: { next_cursor: privateText } }, true],
+    ["slack", "list_channels", {}, { ok: true, channels: [], response_metadata: { next_cursor: "" } }, false],
+    ["slack", "list_messages", { parent: "C123" }, { ok: true, messages: [], has_more: true }, true],
+    ["notion", "search", {}, { results: [], has_more: true, next_cursor: privateText }, true],
+    ["notion", "list_blocks", { parent: "abc" }, { results: [], has_more: false }, false],
+    ["linear", "my_issues", {}, { data: { viewer: { assignedIssues: { nodes: [], pageInfo: { hasNextPage: true } } } } }, true],
+    ["linear", "search_issues", { query: "a" }, { data: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } }, false],
+    ["asana", "list_tasks", { parent: "123" }, { data: [], next_page: { offset: privateText } }, true],
+    ["asana", "list_projects", { parent: "123" }, { data: [], next_page: null }, false],
+    ["todoist", "due_tasks", {}, { results: [], next_cursor: privateText }, true],
+    ["clickup", "list_tasks", { parent: "123" }, { tasks: [], last_page: false }, true],
+    ["airtable", "list_bases", {}, { bases: [], offset: privateText }, true],
+    ["dropbox", "list_folder", {}, { entries: [], has_more: true, cursor: privateText }, true],
+    ["dropbox", "search", { query: "a" }, { matches: [], has_more: false, cursor: privateText }, false],
+    ["calendly", "list_event_types", {}, { collection: [], pagination: { next_page: privateText } }, true],
+  ]) {
+    let calls = 0;
+    const result = await apps[app].actions[name].run({ limit: 2, ...args }, async request => {
+      calls++;
+      if (app === "calendly" && calls === 1) return calendlyUser;
+      if (app === "linear") assert.match(request.body.query, /pageInfo\s*\{\s*hasNextPage/);
+      return response;
+    });
+    assert.deepEqual(result, { items: [], more }, app + "." + name);
+    assert.equal(calls, app === "calendly" ? 2 : 1);
+  }
+  const list = apps.todoist.actions.list_projects;
+  const result = await list.run({ limit: 1 }, async () => ({ results: [{ id: "1" }, null], next_cursor: null }));
+  assert.deepEqual(result, { items: [{ id: "1" }], more: true });
+});
 
 test("all nine connections validate identity on their fixed hosts and return only short labels", async () => {
   const checks = [

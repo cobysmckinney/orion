@@ -26,6 +26,27 @@ async function run(name, args, respond) {
   return result;
 }
 
+test("Google lists flag locally clipped rows even without a continuation token", async () => {
+  for (const [action, args, field] of [
+    ["calendar_events", {}, "items"], ["drive_search", {}, "files"], ["task_lists", {}, "items"],
+    ["tasks_open", { parent: "tasks" }, "items"], ["slides_read", { id: "demo" }, "slides"],
+  ]) {
+    const data = await run(action, { limit: 1, ...args }, () => ({ [field]: [{ id: "first" }, { id: hidden }] }));
+    assert.equal(data.more, true, action);
+    const only = await run(action, { limit: 1, ...args }, () => ({ [field]: [{ id: "first" }] }));
+    assert.equal(only.more, false, action);
+  }
+  let calls = 0;
+  const mail = await run("gmail_search", { limit: 1, query: "is:unread" }, url => {
+    calls++;
+    if (calls === 1) return { messages: [{ id: "first" }, { id: hidden }] };
+    assert.ok(url.pathname.endsWith("/messages/first"));
+    return { id: "first", payload: {} };
+  });
+  assert.equal(mail.more, true);
+  assert.equal(calls, 2);
+});
+
 test("Google exposes only named, scoped reads and a verified email label", async () => {
   assert.equal(GOOGLE_APP.id, "google");
   assert.equal(GOOGLE_APP.name, "Google Workspace");

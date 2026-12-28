@@ -33,7 +33,7 @@ const report = { id: reportId, viewDetails: columns, name: "private-report", des
 const row = (count, status, reboot = ["Yes"]) => ({
   node: { count, columns: [{ values: ["workstation-01"] }, { values: [status] }, { values: reboot }] },
 });
-const results = { viewDetails: columns, edges: [row(4, "INSTALLED"), row(6, "installed", ["No"]),
+const results = { viewDetails: columns, pageInfo: { hasNextPage: false }, edges: [row(4, "INSTALLED"), row(6, "installed", ["No"]),
   row(3, "private-status", ["192.0.2.40"]), row(2, "FAILED", ["No"]), row(1, "Installing")] };
 const responses = [user, { patchDeployment: patch }, { report }, { reportResultData: results }];
 
@@ -108,7 +108,9 @@ test("identity, saved host binding, patch windows and report summaries use fixed
     { column: "pending reboot", position: 3, totals: { yes: 4, no: 8, other: 3 } },
   ]);
   safe({ status, info, summary, directory: restarted.directory(), tools: restarted.connected() });
-  assert.deepEqual(calls.map(c => c.body.variables), [{}, { id: "17" }, { id: reportId }, { id: reportId, first: 5 }]);
+  assert.deepEqual(calls.map(c => c.body.variables), [{}, { id: "17" }, { id: reportId }, { id: reportId, first: 4 }]);
+  assert.match(calls.at(-1).body.query, /pageInfo\s*\{\s*hasNextPage\s*\}/);
+  assert.doesNotMatch(calls.at(-1).body.query, /cursor/i);
   for (const call of calls) {
     assert.equal(call.url, expected);
     assert.equal(call.method, "POST");
@@ -224,6 +226,7 @@ test("refuse mismatched, malformed and partial reads. Never invent a complete co
     assert.ok((await read(service, "get_report", reportId)).error);
   }
   for (const item of [null, { ...results, edges: {} }, { ...results, edges: [row(-1)] },
+    { ...results, pageInfo: undefined }, { ...results, pageInfo: { hasNextPage: "false" } },
     { ...results, edges: [row(1.3)] }, { ...results, edges: [row(Number.MAX_SAFE_INTEGER), row(1)] },
     { ...results, edges: [{ node: { count: 3, columns: [] } }] }]) {
     data = { data: { reportResultData: item } };
@@ -237,6 +240,13 @@ test("refuse mismatched, malformed and partial reads. Never invent a complete co
   const empty = await read(service, "get_report_summary", reportId);
   assert.equal(empty.data.rows, 0);
   assert.equal(empty.data.truncated, false);
+  data = { data: { reportResultData: { ...results, pageInfo: { hasNextPage: true, endCursor: "private-token" },
+    edges: [row(3, "failed")] } } };
+  const short = await read(service, "get_report_summary", reportId, { limit: 25 });
+  assert.equal(short.data.truncated, true);
+  assert.equal(short.data.rows, 3);
+  assert.match(short.data.note, /Partial sample/);
+  safe(short);
   data = { data: { reportResultData: { ...results, viewDetails: { columns: [{ name: "private-host" }] },
     edges: [{ node: { count: 2, columns: [{ values: ["workstation-01"] }] } }] } } };
   const unlabeled = await read(service, "get_report_summary", reportId);

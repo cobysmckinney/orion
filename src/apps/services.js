@@ -1,6 +1,6 @@
 import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
-import { action, get, item, label, list, link, numeric, one, text } from "./services-common.js";
+import { action, firstPage, get, item, label, link, numeric, one, text } from "./services-common.js";
 import { bitbucket, gitlab } from "./services-development.js";
 import { figma, miro, monday } from "./services-projects.js";
 import { hubspot, toggl, webflow } from "./services-business.js";
@@ -36,7 +36,7 @@ const box = {
     list_folder: action("List files and folders in folder ID parent. Omit parent for the root folder.",
       [], ["parent"], async ({ parent, limit }, request) => {
         const page = await get(request, `${BOX}/folders/${numeric(parent ?? "0")}/items`, { fields: BOX_FIELDS, limit });
-        return list(page?.entries, limit, boxItem);
+        return firstPage(page?.entries, limit, boxItem, { total: page?.total_count, next: page?.next_marker });
       }),
     get_folder: boxDetail("folder"),
     get_file: boxDetail("file"),
@@ -71,12 +71,12 @@ const raindrop = {
   actions: {
     list_collections: action("List top-level bookmark collections.", [], [], async ({ limit }, request) => {
       const page = await raindropRead(request, "collections");
-      return list(page.items, limit, row => item(row._id, { title: row.title, count: row.count }));
+      return firstPage(page.items, limit, row => item(row._id, { title: row.title, count: row.count }));
     }),
     list_bookmarks: action("List recent bookmarks. Optional parent limits them to one collection ID.",
       [], ["parent"], async ({ parent, limit }, request) => {
         const page = await raindropRead(request, `raindrops/${numeric(parent ?? "0")}`, { perpage: limit });
-        return list(page.items, limit, bookmark);
+        return firstPage(page.items, limit, bookmark, { total: page.count });
       }),
     get_bookmark: action("Read one saved bookmark by id.", ["id"], [], async ({ id }, request) =>
       one((await raindropRead(request, `raindrop/${numeric(id)}`)).item, bookmark)),

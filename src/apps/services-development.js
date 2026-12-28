@@ -1,5 +1,5 @@
 import { APP_INFO } from "./directory.js";
-import { action, get, item, label, link, list, numeric, one, segment } from "./services-common.js";
+import { action, firstPage, get, item, label, link, numeric, one, segment } from "./services-common.js";
 
 const GITLAB = "https://gitlab.com/api/v4";
 
@@ -20,7 +20,7 @@ function openWork(resource, name) {
       const rows = await get(request, `${GITLAB}/projects/${numeric(parent)}/${resource}`, {
         state: "opened", order_by: "updated_at", per_page: limit, search: query,
       });
-      return list(rows, limit, row => gitlabWork(row, false));
+      return firstPage(rows, limit, row => gitlabWork(row, false));
     });
 }
 
@@ -46,7 +46,7 @@ export const gitlab = {
         const rows = await get(request, `${GITLAB}/projects`, {
           membership: true, simple: true, order_by: "last_activity_at", per_page: limit, search: query,
         });
-        return list(rows, limit, row => item(row.id, {
+        return firstPage(rows, limit, row => item(row.id, {
           name: row.name, path: row.path_with_namespace, last_activity_at: row.last_activity_at, url: link(row.web_url, "gitlab.com"),
         }));
       }),
@@ -79,11 +79,12 @@ export const bitbucket = {
     // Bitbucket's minimum page size is 10. The returned list still honors a smaller limit.
     list_workspaces: action("List your workspaces. Each id is a workspace slug.", [], [], async ({ limit }, request) => {
       const page = await get(request, `${BITBUCKET}/user/workspaces`, { pagelen: Math.max(10, limit) });
-      return list(page?.values, limit, ({ workspace }) => item(workspace?.slug, { name: workspace?.name }));
+      return firstPage(page?.values, limit, ({ workspace }) => item(workspace?.slug, { name: workspace?.name }),
+        { next: page?.next, total: page?.size });
     }),
     list_repositories: action("List repositories in the workspace with slug parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${BITBUCKET}/repositories/${segment(parent)}`, { pagelen: Math.max(10, limit) });
-      return list(page?.values, limit, repository);
+      return firstPage(page?.values, limit, repository, { next: page?.next, total: page?.size });
     }),
     get_repository: action("Read a repository by workspace slug parent and repository slug id.",
       ["parent", "id"], [], async ({ parent, id }, request) =>

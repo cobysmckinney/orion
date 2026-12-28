@@ -73,7 +73,7 @@ This connection requires [Tanium Gateway](https://docs.tanium.com/en/user-guides
 
 The sign-in check verifies identity. The server checks module access when you request data. With Patch Deployment read access, ask about the status, restart setting or maintenance window for a specific numeric deployment ID. With Reporting access, supply a saved report UUID to check its definition dates or summarize its status columns. Only use identifiers approved for the conversation.
 
-Gizmo reads up to 25 grouped rows for a summary, plus one to detect more results. It counts recognized status and restart values locally. Missing, multiple and unfamiliar values go into **other**. Unrecognized columns, device names and raw rows stay out of the result. If the summary is truncated, the counts describe only that sample. Report rows may include the same device more than once. A report’s modification date records a definition change. Check the observation time separately.
+Gizmo requests up to 25 grouped rows and checks whether Gateway reports more groups. It counts recognized status and restart values locally. Missing, multiple and unfamiliar values go into **other**. Unrecognized columns, device names and raw rows stay out of the result. If the summary is truncated, the counts describe only that sample. Report rows may include the same device more than once. A report’s modification date records a definition change. Check the observation time separately.
 
 The connector has no commands to deploy patches, restart computers, run custom queries or change the environment. The [Windows skills](skills-and-subagents.md#optional-skills) can also work from redacted information you provide without a Tanium account.
 

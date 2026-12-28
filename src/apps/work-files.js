@@ -1,7 +1,7 @@
 import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
 import { isRecord } from "../is-record.js";
-import { account, action, items, key, text, unexpected } from "./work-common.js";
+import { account, action, detail, items, key, text, unexpected } from "./work-common.js";
 
 const airtableApi = "https://api.airtable.com/v0";
 
@@ -44,13 +44,13 @@ export const airtable = {
       const result = await request({ url: airtableApi + "/meta/bases" });
       return items(result?.bases, limit, base => ({
         id: key(base.id), name: text(base.name), url: "https://airtable.com/" + airtablePath(base.id),
-      }));
+      }), { next: result?.offset });
     }),
     list_tables: action("List tables in a base. Set parent to the Airtable base ID starting with app.", ["parent"], [], async ({ parent, limit }, request) => {
       const result = await request({ url: `${airtableApi}/meta/bases/${airtablePath(parent)}/tables` });
       return items(result?.tables, limit, table => ({
         id: key(table.id), name: text(table.name), url: "https://airtable.com/" + airtablePath(parent, table.id),
-      }));
+      }), { more: false });
     }),
     list_records: action("Preview up to six simple cells per record. Set parent to the base ID and id to the table ID starting with tbl.", ["parent", "id"], [], async ({ parent, id, limit }, request) => {
       const path = airtablePath(parent, id);
@@ -58,7 +58,7 @@ export const airtable = {
       const result = await request({ url: `${airtableApi}/${path}?${params}` });
       return items(result?.records, limit, record => ({
         id: key(record.id), fields: cells(record.fields), url: `https://airtable.com/${path}/${encodeURIComponent(record.id)}`,
-      }));
+      }), { next: result?.offset });
     }),
   },
 };
@@ -94,18 +94,18 @@ export const dropbox = {
     list_folder: action("List Dropbox files and folders. Use a folder ID as parent or omit it for the root.", [], ["parent"], async ({ parent, limit }, request) => {
       const body = { path: parent ? dropboxId(parent) : "", limit };
       const result = await request({ url: dropboxApi + "/files/list_folder", method: "POST", body });
-      return items(result?.entries, limit, metadata);
+      return items(result?.entries, limit, metadata, { more: result?.has_more });
     }),
     search: action("Find Dropbox files and folders by name in query. Optionally set parent to a folder ID.", ["query"], ["parent"], async ({ query, parent, limit }, request) => {
       const options = { filename_only: true, max_results: limit };
       if (parent) options.path = dropboxId(parent);
       const result = await request({ url: dropboxApi + "/files/search_v2", method: "POST", body: { query, options } });
-      return items(result?.matches, limit, match => metadata(match.metadata?.metadata));
+      return items(result?.matches, limit, match => metadata(match.metadata?.metadata), { more: result?.has_more });
     }),
     get_metadata: action("Read metadata for one Dropbox file or folder. Use the full ID including the id: prefix.", ["id"], [], async ({ id }, request) => {
       const body = { path: dropboxId(id) };
       const result = await request({ url: dropboxApi + "/files/get_metadata", method: "POST", body });
-      return items([result], 1, metadata);
+      return detail(result, metadata);
     }),
   },
 };

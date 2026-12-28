@@ -33,7 +33,7 @@ const slack = {
       return items(result.channels, limit, channel => ({
         id: key(channel.id), name: text(channel.name),
         url: "https://slack.com/app_redirect?" + new URLSearchParams({ channel: channel.id }),
-      }));
+      }), { next: result.response_metadata?.next_cursor });
     }),
     list_messages: action("Read recent messages in a joined public channel. Use its channel ID as parent.", ["parent"], [], async ({ parent, limit }, request) => {
       if (!/^C[A-Z0-9]+$/.test(parent)) throw new AppProblem("Use a public Slack channel ID.");
@@ -42,7 +42,7 @@ const slack = {
         id: key(message.ts), authorId: text(message.user) || text(message.bot_id), text: text(message.text, 1000),
         sentAt: /^\d{1,10}\.\d+$/.test(message.ts) ? new Date(Number(message.ts) * 1000).toISOString() : undefined,
         replies: Number.isSafeInteger(message.reply_count) ? message.reply_count : undefined,
-      }));
+      }), { more: result.has_more, next: result.response_metadata?.next_cursor });
     }),
   },
 };
@@ -96,17 +96,17 @@ const notion = {
       const body = { page_size: limit, sort: { timestamp: "last_edited_time", direction: "descending" } };
       if (query) body.query = query;
       const result = await request({ url: notionApi + "/search", method: "POST", headers: notionHeaders, body });
-      return items(result?.results, limit, notionPage);
+      return items(result?.results, limit, notionPage, { more: result?.has_more, next: result?.next_cursor });
     }),
     list_pages: action("List pages in a Notion data source. Use the data source ID from search as parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const url = `${notionApi}/data_sources/${encodeURIComponent(parent)}/query`;
       const result = await request({ url, method: "POST", headers: notionHeaders, body: { page_size: limit } });
-      return items(result?.results, limit, notionPage);
+      return items(result?.results, limit, notionPage, { more: result?.has_more, next: result?.next_cursor });
     }),
     list_blocks: action("Read one level of page content. Set parent to a page ID or a block ID with children.", ["parent"], [], async ({ parent, limit }, request) => {
       const url = `${notionApi}/blocks/${encodeURIComponent(parent)}/children?` + new URLSearchParams({ page_size: limit });
       const result = await request({ url, headers: notionHeaders });
-      return items(result?.results, limit, notionBlock);
+      return items(result?.results, limit, notionBlock, { more: result?.has_more, next: result?.next_cursor });
     }),
   },
 };
@@ -129,8 +129,7 @@ async function calendlyUser(request) {
 async function calendlyList(request, type, params) {
   const { id } = await calendlyUser(request);
   const query = new URLSearchParams({ user: `${calendlyApi}/users/${id}`, ...params });
-  const result = await request({ url: `${calendlyApi}/${type}?${query}` });
-  return result?.collection;
+  return request({ url: `${calendlyApi}/${type}?${query}` });
 }
 
 const calendly = {
@@ -147,18 +146,18 @@ const calendly = {
       const events = await calendlyList(request, "scheduled_events", {
         count: limit, min_start_time: new Date().toISOString(), sort: "start_time:asc", status: "active",
       });
-      return items(events, limit, event => ({
+      return items(events?.collection, limit, event => ({
         id: calendlyId(event.uri, "scheduled_events"), name: text(event.name),
         start: text(event.start_time), end: text(event.end_time),
-      }));
+      }), { next: events?.pagination?.next_page });
     }),
     list_event_types: action("List your active event types, durations and public scheduling links.", [], [], async ({ limit }, request) => {
       const types = await calendlyList(request, "event_types", { count: limit, active: true });
-      return items(types, limit, type => ({
+      return items(types?.collection, limit, type => ({
         id: calendlyId(type.uri, "event_types"), name: text(type.name),
         minutes: Number.isSafeInteger(type.duration) ? type.duration : undefined,
         url: type.secret === false ? link(type.scheduling_url, "calendly.com", "www.calendly.com") : undefined,
-      }));
+      }), { next: types?.pagination?.next_page });
     }),
   },
 };

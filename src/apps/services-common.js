@@ -48,7 +48,7 @@ export function firstPage(rows, limit, project, { more, total, next } = {}) {
   if (rows.length > limit || more === true || (counted && total > items.length) || (typeof next === "string" && next)) {
     return { items, more: true };
   }
-  if (more === false || counted || next === null) return { items, more: false };
+  if (more === false || counted || next === null || next === "") return { items, more: false };
   return { items, more: null, ...(items.length === limit ? { note: "Result limit reached. More items may exist." } : {}) };
 }
 

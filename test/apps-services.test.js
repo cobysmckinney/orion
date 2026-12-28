@@ -83,9 +83,35 @@ async function read(id, name, args, reply, path, params = {}, body) {
   else if (body) assert.deepEqual(sent, { method: "POST", url: url.href, body });
   else assert.deepEqual(sent, expectedGet(id, url.href));
   assert.ok(Array.isArray(result.items) && result.items.length <= (args.limit ?? 1));
+  if (name.startsWith("list_")) assert.ok([true, false, null].includes(result.more), name);
   assert.ok(!JSON.stringify(result).includes(hidden), name);
   return result.items;
 }
+
+test("service lists reduce provider paging data to a flag, including partial pages shorter than requested", async () => {
+  for (const [id, name, args, reply, more] of [
+    ["box", "list_folder", {}, { entries: [], total_count: 2 }, true],
+    ["hubspot", "list_contacts", {}, { results: [], paging: { next: { after: hidden } } }, true],
+    ["bitbucket", "list_workspaces", {}, { values: [], next: hidden }, true],
+    ["bitbucket", "list_repositories", { parent: "abc" }, { values: [], size: 0 }, false],
+    ["miro", "list_boards", {}, { data: [], links: { next: hidden } }, true],
+    ["webflow", "list_sites", {}, { sites: [], pagination: { total: 0 } }, false],
+    ["monday", "list_items", { parent: "17" }, { data: { boards: [{ items_page: { items: [], cursor: hidden } }] } }, true],
+    ["gitlab", "list_projects", {}, [{ id: 1, name: "A" }], null],
+    ["gitlab", "list_projects", {}, [{ id: 1, name: "A" }, null], true],
+  ]) {
+    let calls = 0;
+    const data = await apps[id].actions[name].run({ limit: 1, ...args }, async request => {
+      calls++;
+      if (id === "monday") assert.match(request.body.query, /\bcursor\b/);
+      return reply;
+    });
+    assert.equal(calls, 1);
+    assert.equal(data.more, more, id);
+    if (more === null) assert.match(data.note, /limit reached/i);
+    assert.ok(!JSON.stringify(data).includes(hidden));
+  }
+});
 
 test("GitLab project searches are literal query values and project-local numbers work for both detail reads", async () => {
   const [project] = await read("gitlab", "list_projects", { query }, [
@@ -189,6 +215,7 @@ test("monday.com uses fixed queries with variables and bounds the text columns o
   const column_values = [{ text: null }, { column: { title: "Status" }, text: "Pending", value: hidden }, { text: hidden }];
   const [detail] = await read("monday", "get_item", { id: task.id }, { data: { items: [{ ...row, column_values }] } }, "/v2", {}, { id: task.id });
   assert.deepEqual(detail.columns, [{ name: "Status", text: "Pending" }]);
+  assert.equal(detail.more_columns, true);
 });
 
 test("Webflow site IDs lead to pages and only page metadata is read", async () => {

@@ -1,6 +1,6 @@
 import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
-import { account, action, items, key, link, text, unexpected } from "./work-common.js";
+import { account, action, detail, items, key, link, text, unexpected } from "./work-common.js";
 
 // GraphQL documents are fixed. User-supplied text only goes in variables.
 const issueFields = "id identifier title state { name } assignee { name } priorityLabel dueDate url";
@@ -8,11 +8,12 @@ const assignedIssues = `query Assigned($limit: Int!) {
   viewer {
     assignedIssues(first: $limit, orderBy: updatedAt, filter: { state: { type: { nin: ["completed", "canceled"] } } }) {
       nodes { ${issueFields} }
+      pageInfo { hasNextPage }
     }
   }
 }`;
 const matchingIssues = `query Matching($query: String!, $limit: Int!) {
-  issues(first: $limit, filter: { title: { containsIgnoreCase: $query } }) { nodes { ${issueFields} } }
+  issues(first: $limit, filter: { title: { containsIgnoreCase: $query } }) { nodes { ${issueFields} } pageInfo { hasNextPage } }
 }`;
 const oneIssue = `query Detail($id: String!) { issue(id: $id) { ${issueFields} description } }`;
 
@@ -45,15 +46,16 @@ export const linear = {
   actions: {
     my_issues: action("List your open Linear issues, most recently updated first.", [], [], async ({ limit }, request) => {
       const { viewer } = await linearQuery(request, assignedIssues, { limit });
-      return items(viewer?.assignedIssues?.nodes, limit, issue);
+      const page = viewer?.assignedIssues;
+      return items(page?.nodes, limit, issue, { more: page?.pageInfo?.hasNextPage });
     }),
     search_issues: action("Find Linear issues whose titles contain the text in query.", ["query"], [], async ({ query, limit }, request) => {
       const { issues } = await linearQuery(request, matchingIssues, { query, limit });
-      return items(issues?.nodes, limit, issue);
+      return items(issues?.nodes, limit, issue, { more: issues?.pageInfo?.hasNextPage });
     }),
     get_issue: action("Read one issue and its description. Use the issue ID or an identifier such as ENG-42 as id.", ["id"], [], async ({ id }, request) => {
       const result = await linearQuery(request, oneIssue, { id });
-      return items([result.issue], 1, row => ({ ...issue(row), description: text(row.description, 2000) }));
+      return detail(result.issue, row => ({ ...issue(row), description: text(row.description, 2000) }));
     }),
   },
 };
@@ -61,9 +63,13 @@ export const linear = {
 const asanaApi = "https://app.asana.com/api/1.0";
 const taskFields = "name,completed,due_at,due_on,assignee.name,permalink_url";
 
-async function asanaData(request, path, params) {
-  const result = await request({ url: asanaApi + path + "?" + new URLSearchParams(params) });
-  return result?.data;
+function asanaRead(request, path, params) {
+  return request({ url: asanaApi + path + "?" + new URLSearchParams(params) });
+}
+
+function asanaPage(result, limit, project) {
+  const next = result?.next_page;
+  return items(result?.data, limit, project, { more: next === undefined ? undefined : next !== null });
 }
 
 function asanaTask(task) {
@@ -75,10 +81,10 @@ function asanaTask(task) {
 }
 
 async function asanaTasks(request, limit, filter) {
-  const tasks = await asanaData(request, "/tasks", {
+  const tasks = await asanaRead(request, "/tasks", {
     ...filter, completed_since: new Date().toISOString(), opt_fields: taskFields, limit,
   });
-  return items(tasks, limit, asanaTask);
+  return asanaPage(tasks, limit, asanaTask);
 }
 
 export const asana = {
@@ -87,27 +93,27 @@ export const asana = {
   help: "https://developers.asana.com/docs/personal-access-token",
   hosts: ["app.asana.com"], auth: "bearer",
   async check(request) {
-    const user = await asanaData(request, "/users/me", { opt_fields: "name" });
+    const user = (await asanaRead(request, "/users/me", { opt_fields: "name" }))?.data;
     return account(user?.gid, user?.name);
   },
   actions: {
     list_workspaces: action("List Asana workspaces and their IDs.", [], [], async ({ limit }, request) => {
-      const rows = await asanaData(request, "/workspaces", { limit });
-      return items(rows, limit, row => ({ id: key(row.gid), name: text(row.name) }));
+      const page = await asanaRead(request, "/workspaces", { limit });
+      return asanaPage(page, limit, row => ({ id: key(row.gid), name: text(row.name) }));
     }),
     list_projects: action("List active projects. Set parent to an Asana workspace ID.", ["parent"], [], async ({ parent, limit }, request) => {
-      const rows = await asanaData(request, `/workspaces/${encodeURIComponent(parent)}/projects`, {
+      const page = await asanaRead(request, `/workspaces/${encodeURIComponent(parent)}/projects`, {
         archived: false, opt_fields: "name,permalink_url", limit,
       });
-      return items(rows, limit, row => ({ id: key(row.gid), name: text(row.name), url: link(row.permalink_url, "app.asana.com") }));
+      return asanaPage(page, limit, row => ({ id: key(row.gid), name: text(row.name), url: link(row.permalink_url, "app.asana.com") }));
     }),
     my_tasks: action("List your open tasks. Set parent to an Asana workspace ID.", ["parent"], [], ({ parent, limit }, request) =>
       asanaTasks(request, limit, { workspace: parent, assignee: "me" })),
     list_tasks: action("List open tasks in one project. Set parent to an Asana project ID.", ["parent"], [], ({ parent, limit }, request) =>
       asanaTasks(request, limit, { project: parent })),
     get_task: action("Read a task and its notes by Asana task ID.", ["id"], [], async ({ id }, request) => {
-      const task = await asanaData(request, `/tasks/${encodeURIComponent(id)}`, { opt_fields: taskFields + ",notes" });
-      return items([task], 1, row => ({ ...asanaTask(row), notes: text(row.notes, 2000) }));
+      const result = await asanaRead(request, `/tasks/${encodeURIComponent(id)}`, { opt_fields: taskFields + ",notes" });
+      return detail(result?.data, row => ({ ...asanaTask(row), notes: text(row.notes, 2000) }));
     }),
   },
 };
@@ -138,22 +144,22 @@ export const todoist = {
   actions: {
     list_projects: action("List Todoist projects and their IDs.", [], [], async ({ limit }, request) => {
       const result = await request({ url: todoistApi + "/projects?" + new URLSearchParams({ limit }) });
-      return items(result?.results, limit, row => ({ id: key(row.id), name: text(row.name) }));
+      return items(result?.results, limit, row => ({ id: key(row.id), name: text(row.name) }), { next: result?.next_cursor });
     }),
     list_tasks: action("List active Todoist tasks. Set parent to a project ID to narrow the list.", [], ["parent"], async ({ parent, limit }, request) => {
       const params = new URLSearchParams({ limit });
       if (parent) params.set("project_id", parent);
       const result = await request({ url: todoistApi + "/tasks?" + params });
-      return items(result?.results, limit, todoistTask);
+      return items(result?.results, limit, todoistTask, { next: result?.next_cursor });
     }),
     due_tasks: action("List active Todoist tasks due today or overdue.", [], [], async ({ limit }, request) => {
       const params = new URLSearchParams({ query: "today | overdue", limit });
       const result = await request({ url: todoistApi + "/tasks/filter?" + params });
-      return items(result?.results, limit, todoistTask);
+      return items(result?.results, limit, todoistTask, { next: result?.next_cursor });
     }),
     get_task: action("Read a Todoist task and its description by task ID.", ["id"], [], async ({ id }, request) => {
       const task = await request({ url: `${todoistApi}/tasks/${encodeURIComponent(id)}` });
-      return items([task], 1, row => ({ ...todoistTask(row), description: text(row.description, 2000) }));
+      return detail(task, row => ({ ...todoistTask(row), description: text(row.description, 2000) }));
     }),
   },
 };
@@ -182,7 +188,7 @@ async function clickupTasks(request, parent, limit, assignee) {
   if (assignee !== undefined) params.set("assignees[]", assignee);
   const result = await request({ url: `${clickupApi}/team/${encodeURIComponent(parent)}/task?${params}` });
   // This endpoint has a fixed page size of 100.
-  return items(result?.tasks, limit, clickupTask);
+  return items(result?.tasks, limit, clickupTask, { more: typeof result?.last_page === "boolean" ? !result.last_page : undefined });
 }
 
 export const clickup = {
@@ -197,7 +203,7 @@ export const clickup = {
   actions: {
     list_workspaces: action("List ClickUp workspaces and their IDs.", [], [], async ({ limit }, request) => {
       const result = await request({ url: clickupApi + "/team" });
-      return items(result?.teams, limit, team => ({ id: key(team.id), name: text(team.name) }));
+      return items(result?.teams, limit, team => ({ id: key(team.id), name: text(team.name) }), { more: false });
     }),
     list_tasks: action("List open tasks in a ClickUp workspace. Use its workspace ID as parent.", ["parent"], [], ({ parent, limit }, request) =>
       clickupTasks(request, parent, limit)),
@@ -205,7 +211,7 @@ export const clickup = {
       clickupTasks(request, parent, limit, (await clickupUser(request)).id)),
     get_task: action("Read a ClickUp task and its description by task ID.", ["id"], [], async ({ id }, request) => {
       const task = await request({ url: `${clickupApi}/task/${encodeURIComponent(id)}` });
-      return items([task], 1, row => ({ ...clickupTask(row), description: text(row.text_content, 2000) || text(row.description, 2000) }));
+      return detail(task, row => ({ ...clickupTask(row), description: text(row.text_content, 2000) || text(row.description, 2000) }));
     }),
   },
 };

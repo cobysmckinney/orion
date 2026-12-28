@@ -1,5 +1,5 @@
 import { APP_INFO } from "./directory.js";
-import { action, array, get, item, label, link, list, numeric, one, segment } from "./services-common.js";
+import { action, array, firstPage, get, item, label, link, list, numeric, one, segment } from "./services-common.js";
 
 const HUBSPOT = "https://api.hubapi.com/crm/objects/2026-09";
 
@@ -18,7 +18,7 @@ function crmRecords(resource, name, properties) {
         const page = query
           ? await request({ method: "POST", url: `${url}/search`, body: { query, limit, properties } })
           : await get(request, url, { limit, properties: fields });
-        return list(page?.results, limit, project);
+        return firstPage(page?.results, limit, project, { total: page?.total, next: page?.paging?.next?.after });
       }),
     [`get_${name}`]: action(`Read a ${name} by record id.`, ["id"], [], async ({ id }, request) =>
       one(await get(request, `${url}/${numeric(id)}`, { properties: fields }), project)),
@@ -68,7 +68,7 @@ export const toggl = {
   },
   actions: {
     list_time_entries: action("List your latest time entries with project and duration.", [], [], async ({ limit }, request) =>
-      list(await togglRead(request, "time_entries", { meta: true }), limit, timeEntry)),
+      firstPage(await togglRead(request, "time_entries", { meta: true }), limit, timeEntry)),
     get_time_entry: action("Read a time entry by id.", ["id"], [], async ({ id }, request) =>
       one(await togglRead(request, `time_entries/${numeric(id)}`, { meta: true }), timeEntry)),
     get_current_entry: action("Read the current time entry if a timer is running.", [], [], async (_, request) => {
@@ -100,13 +100,13 @@ export const webflow = {
   actions: {
     list_sites: action("List accessible sites and their IDs.", [], [], async ({ limit }, request) => {
       const page = await get(request, `${WEBFLOW}/sites`);
-      return list(page?.sites, limit, site => item(site.id, {
+      return firstPage(page?.sites, limit, site => item(site.id, {
         name: site.displayName, short_name: site.shortName, last_published: site.lastPublished,
-      }));
+      }), { total: page?.pagination?.total });
     }),
     list_pages: action("List pages for site ID parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${WEBFLOW}/sites/${webflowId(parent)}/pages`, { limit });
-      return list(page?.pages, limit, webflowPage);
+      return firstPage(page?.pages, limit, webflowPage, { total: page?.pagination?.total });
     }),
     get_page: action("Read page metadata by page id.", ["id"], [], async ({ id }, request) =>
       one(await get(request, `${WEBFLOW}/pages/${webflowId(id)}`), webflowPage)),

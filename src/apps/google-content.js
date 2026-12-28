@@ -96,5 +96,5 @@ export function presentationText(presentation, first, limit) {
   const items = page.map((slide, index) => ({
     number: first + index, ...collect(slideElements(slide?.pageElements), Math.floor(TEXT_LIMIT / page.length)),
   }));
-  return { items, slideCount: slides.length };
+  return { items, slideCount: slides.length, more: first - 1 + page.length < slides.length };
 }

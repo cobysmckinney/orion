@@ -1,6 +1,6 @@
 import { APP_INFO } from "./directory.js";
 import { AppProblem } from "./request.js";
-import { action, array, get, item, label, link, list, numeric, one, segment, text } from "./services-common.js";
+import { action, array, firstPage, get, item, label, link, list, numeric, one, segment, text } from "./services-common.js";
 
 const FIGMA = "https://api.figma.com";
 const fileUrl = key => `https://www.figma.com/file/${segment(key)}`;
@@ -8,7 +8,7 @@ const fileUrl = key => `https://www.figma.com/file/${segment(key)}`;
 function folders(resource, description) {
   return action(description, ["parent"], [], async ({ parent, limit }, request) => {
     const page = await get(request, `${FIGMA}/v2/${resource}/${segment(parent)}/folders`);
-    return list(page?.folders, limit, folder => item(folder.id, { name: folder.name }));
+    return firstPage(page?.folders, limit, folder => item(folder.id, { name: folder.name }));
   });
 }
 
@@ -25,7 +25,7 @@ export const figma = {
     list_subfolders: folders("folders", "List direct subfolders for folder ID parent."),
     list_files: action("List files in folder ID parent. Each id is a file key.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${FIGMA}/v2/folders/${segment(parent)}/files`);
-      return list(page?.files, limit, file => item(file.key, {
+      return firstPage(page?.files, limit, file => item(file.key, {
         name: file.name, updated_at: file.last_modified, url: fileUrl(file.key),
       }));
     }),
@@ -34,11 +34,11 @@ export const figma = {
         const file = await get(request, `${FIGMA}/v1/files/${segment(id)}`, { depth: 1 });
         const pages = list(file?.document?.children, limit, page => item(page.id, { name: page.name }));
         const details = item(id, { name: file.name, updated_at: file.lastModified, editor: file.editorType, url: fileUrl(id) });
-        return { items: [{ ...details, pages: pages.items }] };
+        return { items: [{ ...details, pages: pages.items }], more_pages: file.document.children.length > limit };
       }),
     list_comments: action("Read comments on the file with key parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${FIGMA}/v1/files/${segment(parent)}/comments`);
-      return list(page?.comments, limit, row => item(row.id, {
+      return firstPage(page?.comments, limit, row => item(row.id, {
         author: row.user?.handle, message: row.message, created_at: row.created_at, resolved_at: row.resolved_at,
         reply_to: row.parent_id,
       }));
@@ -83,13 +83,13 @@ export const miro = {
   actions: {
     list_boards: action("List boards. Optional query searches names and descriptions.", [], ["query"], async ({ query, limit }, request) => {
       const page = await get(request, MIRO, { query, limit });
-      return list(page?.data, limit, miroBoard);
+      return firstPage(page?.data, limit, miroBoard, { next: page?.links?.next, total: page?.total });
     }),
     get_board: action("Read board details by board id.", ["id"], [], async ({ id }, request) =>
       one(await get(request, `${MIRO}/${miroKey(id)}`), miroBoard)),
     list_items: action("Read items on board ID parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await get(request, `${MIRO}/${miroKey(parent)}/items`, { limit: Math.max(10, limit) });
-      return list(page?.data, limit, miroItem);
+      return firstPage(page?.data, limit, miroItem, { next: page?.links?.next, total: page?.total });
     }),
     get_item: action("Read an item by board ID parent and item id.", ["parent", "id"], [], async ({ parent, id }, request) =>
       one(await get(request, `${MIRO}/${miroKey(parent)}/items/${miroKey(id)}`), miroItem)),
@@ -126,26 +126,26 @@ export const monday = {
     list_boards: action("List accessible boards and their IDs.", [], [], async ({ limit }, request) => {
       const data = await mondayQuery(request,
         "query ($limit: Int!) { boards(limit: $limit) { id name board_kind updated_at url } }", { limit });
-      return list(data.boards, limit, row => item(row.id, {
+      return firstPage(data.boards, limit, row => item(row.id, {
         name: row.name, kind: row.board_kind, updated_at: row.updated_at, url: link(row.url, "monday.com"),
       }));
     }),
     list_items: action("List items and groups on board ID parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const data = await mondayQuery(request, `query ($board: ID!, $limit: Int!) {
-        boards(ids: [$board]) { items_page(limit: $limit) { items { id name group { title } state updated_at url } } }
+        boards(ids: [$board]) { items_page(limit: $limit) { cursor items { id name group { title } state updated_at url } } }
       }`, { board: numeric(parent), limit });
       const board = array(data.boards)[0];
       if (!board) throw new AppProblem("monday.com could not find that board.");
-      return list(board.items_page?.items, limit, mondayItem);
+      return firstPage(board.items_page?.items, limit, mondayItem, { next: board.items_page?.cursor });
     }),
     get_item: action("Read an item and its column values by item id.", ["id"], [], async ({ id, limit }, request) => {
       const data = await mondayQuery(request, `query ($id: ID!) {
         items(ids: [$id]) { id name group { title } state updated_at url column_values { column { title } text } }
       }`, { id: numeric(id) });
       return list(data.items, 1, row => {
-        const columns = array(row.column_values).filter(value => value?.text).slice(0, limit)
-          .map(value => ({ name: text(value.column?.title), text: text(value.text) }));
-        return { ...mondayItem(row), columns };
+        const values = array(row.column_values).filter(value => value?.text);
+        const columns = values.slice(0, limit).map(value => ({ name: text(value.column?.title), text: text(value.text) }));
+        return { ...mondayItem(row), columns, more_columns: values.length > limit };
       });
     }),
   },

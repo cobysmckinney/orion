@@ -1,5 +1,5 @@
 import { AppProblem } from "./request.js";
-import { isRecord } from "../is-record.js";
+import { firstPage, one } from "./services-common.js";
 
 // The host checks the tool arguments and handles credentials. Keep the app
 // boundary narrow in the other direction too, including for HTTP 200 errors.
@@ -38,14 +38,10 @@ export function link(value, ...hosts) {
   return url.origin + url.pathname;
 }
 
-export function items(rows, limit, project) {
-  if (!Array.isArray(rows)) unexpected();
-  return { items: rows.slice(0, limit).map(row => {
-    if (!isRecord(row)) unexpected();
-    const entry = project(row);
-    return Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined));
-  }) };
-}
+const compact = project => row => Object.fromEntries(Object.entries(project(row)).filter(([, value]) => value !== undefined));
+
+export const items = (rows, limit, project, pagination) => firstPage(rows, limit, compact(project), pagination);
+export const detail = (row, project) => one(row, compact(project));
 
 export function action(description, required, optional, run) {
   return { description, required, optional, async run(args, request) {
