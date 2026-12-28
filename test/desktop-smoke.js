@@ -857,14 +857,18 @@ try {
     await clickBot(versions + ' .row:nth-child(2) .row-head');
     await until("document.querySelectorAll('.bot-notebook-history .skill-diff').length === 2");
     assert.equal(await js("document.querySelectorAll('.bot-notebook-history .row-body button').length"), 1, 'only older versions can be restored');
-    // A fresh run adds a version without closing either open comparison.
+    // A fresh run makes the displayed Restore stale. Its warning takes
+    // focus, and refreshing keeps both comparisons open for another look.
     const saved = `window.orion.bots.view().then(view => view.bots.find(bot => bot.id === ${JSON.stringify(id)}))`;
     await js(`${saved}.then(bot => window.orion.bots.action(bot.id, 'notebook',
       { text: 'A preference for this bot only.', revision: bot.notebookRevision }))`);
-    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    const restore = versions + ' .row:last-child .row-body button';
+    await js(`document.querySelector('${restore}').focus()`);
+    await clickBot(restore);
+    await until("document.activeElement.matches('.notebook-notice') && !!document.activeElement.querySelector('[role=alert]')");
     await until("document.querySelectorAll('.bot-notebook-history .row').length === 3");
     assert.equal(await js("document.querySelectorAll('.bot-notebook-history .skill-diff').length"), 2);
-    await clickBot(versions + ' .row:last-child .row-body button');
+    await clickBot(restore);
     await until("document.querySelector('.notebook-content .notebook-notes')?.textContent === 'Notes from a run'");
     await clickBot('.notebook-footer .text-button');
     await until("document.querySelector('.notebook-content .notebook-notes')?.textContent.includes('this bot only')");

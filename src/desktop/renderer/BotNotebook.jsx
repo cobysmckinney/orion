@@ -71,12 +71,15 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
   }
   useChange(Boolean(draft && !preview && !changed), writing => { if (writing) editor.current?.focus(); });
   // Save can clear the draft before useSubmission enables the button again.
-  useChange(!draft && !saving, ready => {
+  useChange(!draft && !saving && !error, ready => {
     if (ready && document.activeElement === document.body) editButton.current?.focus();
   });
-  // Save can be a long way below a preview or an expanded version.
+  // A disabled action can drop focus. Show its error even from the end of
+  // a long preview, without taking focus if the user has moved elsewhere.
   useChange(!saving && (changed || error), problem => {
-    if (problem) notice.current?.scrollIntoView({ block: 'nearest' });
+    if (!problem) return;
+    if (document.activeElement === document.body) notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView({ block: 'nearest' });
   });
 
   return <section className="bot-notebook" aria-label="Notebook" aria-busy={saving}>
@@ -93,7 +96,7 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
             onClick={() => edit(bot.notebook)}>Edit notebook</Button>
         </>}
     </PageHeader>
-    {(changed || error) && <div ref={notice} className="notebook-notice">
+    {(changed || error) && <div ref={notice} tabIndex={-1} className="notebook-notice">
       {changed ? <NotebookReview text={bot.notebook} onReviewed={() => edit(draft.text)} /> : <FormError>{error}</FormError>}
     </div>}
     {!draft && history && <>
