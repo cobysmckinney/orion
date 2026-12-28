@@ -1,12 +1,12 @@
 import {
   readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync,
-  lstatSync, chmodSync, openSync, closeSync, fsyncSync, renameSync,
+  lstatSync, chmodSync, openSync, closeSync, fsyncSync, renameSync, fstatSync, constants,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { retryWhileBusy, withStoreLock } from "./store-file.js";
-import { writeExclusiveFile } from "./file-writes.js";
+import { fileRevision, readFileRevision, writeExclusiveFile } from "./file-writes.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { DATA_DIR_LABEL } from "./data-dir.js";
 import { Worker } from "node:worker_threads";
@@ -328,20 +328,36 @@ function syncDirectory(path) {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-function requireUnchanged(file, expected) {
-  if (expected !== undefined && fileKey(file) !== expected) {
-    throw Object.assign(new Error("The saved conversation changed or was removed. It was left alone."), { code: "ESTALE" });
-  }
+// A timestamp can change without an edit. Only a checkpoint we wrote can
+// prove that the same file still holds exactly the bytes we put there.
+// Recheck the path after reading, and on every retry of a busy rename.
+function unchangedCheckpoint(file, current, { stats, revision }) {
+  if (!current?.isFile() || current.nlink !== 1n || !current.ino || current.dev !== stats.dev ||
+      current.ino !== stats.ino || current.size !== stats.size || current.size > MAX_SESSION_BYTES) return false;
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    return opened.dev === current.dev && keyOf(opened) === keyOf(current) &&
+      readFileRevision(fd, Number(current.size)) === revision && fileKey(file) === keyOf(current);
+  } finally { closeSync(fd); }
+}
+
+function requireUnchanged(file, expected, checkpoint) {
+  if (expected === undefined) return;
+  const current = fileStats(file);
+  if (keyOf(current) === expected || (checkpoint?.revision && unchangedCheckpoint(file, current, checkpoint))) return;
+  throw Object.assign(new Error("The saved conversation changed or was removed. It was left alone."), { code: "ESTALE" });
 }
 
 // Puts a completely written temporary file in place as the file of session id.
-function placeSession(id, temporary, payload, { serial, ownerToken, expectedKey, metadata = writtenMetadata(id, payload) } = {}) {
+function placeSession(id, temporary, payload, { serial, ownerToken, revision, expectedKey, metadata = writtenMetadata(id, payload) } = {}) {
   const file = sessionPath(id);
   // A checkpoint may spend considerable time in the worker. The file we
   // owned at dispatch may have been replaced or removed in the meantime.
-  const expected = ownerToken ? ownedRecoveries.get(id)?.key ?? null : expectedKey;
+  const checkpoint = ownerToken && ownedRecoveries.get(id);
+  const expected = ownerToken ? checkpoint?.key ?? null : expectedKey;
   const place = () => retryWhileBusy(() => {
-    requireUnchanged(file, expected);
+    requireUnchanged(file, expected, checkpoint);
     renameSync(temporary, file);
   });
   // Serialize a first claim or a History edit with other Gizmo writers.
@@ -356,20 +372,21 @@ function placeSession(id, temporary, payload, { serial, ownerToken, expectedKey,
   // (some network and FUSE mounts; Windows, where the request-budget
   // scenario stands in for Linux) does not make the save fail.
   if (process.platform !== "win32") syncDirectory(SESSION_DIR);
-  const key = rememberWritten(id, file, metadata);
-  if (ownerToken && key) ownedRecoveries.set(id, { ownerToken, key });
+  const written = rememberWritten(id, file, metadata);
+  if (ownerToken && written) ownedRecoveries.set(id, { ownerToken, revision, ...written });
   return { id, file, payload };
 }
 
 function writeSession(id, payload, options) {
   const text = sessionText(payload);
+  const revision = options?.ownerToken ? fileRevision(text) : undefined;
   ensureSessionDir();
   const temporary = temporaryPath();
   writeExclusiveFile(temporary, fd => {
     writeFileSync(fd, text, "utf8");
     fsyncSync(fd);
   });
-  try { return placeSession(id, temporary, payload, options); }
+  try { return placeSession(id, temporary, payload, { ...options, revision }); }
   catch (error) { removeTemporary(temporary); throw error; }
 }
 
@@ -405,14 +422,14 @@ function failWriterJobs(error) {
 function sessionWriter() {
   if (writer) return writer;
   const worker = new Worker(new URL("./session-writer.js", import.meta.url));
-  worker.on("message", ({ job, error, code }) => {
+  worker.on("message", ({ job, error, code, revision }) => {
     const waiting = writerJobs.get(job);
     writerJobs.delete(job);
     // The worker keeps the process alive only while a write is waiting.
     if (!writerJobs.size) worker.unref();
     if (!waiting) return;
     if (error) waiting.reject(Object.assign(new Error(error), code ? { code } : {}));
-    else waiting.resolve();
+    else waiting.resolve(revision);
   });
   worker.on("error", (error) => { if (writer === worker) failWriterJobs(error); });
   worker.on("exit", () => { if (writer === worker) failWriterJobs(new Error("The session writer stopped.")); });
@@ -442,6 +459,7 @@ function writeInWorker(temporary, payload) {
 
 async function writeOnThisThread(temporary, payload) {
   const text = sessionText(payload);
+  const revision = fileRevision(text);
   const handle = await open(temporary, "wx", 0o600);
   try {
     try {
@@ -449,13 +467,14 @@ async function writeOnThisThread(temporary, payload) {
       await handle.sync();
     } finally { await handle.close(); }
   } catch (error) { removeTemporary(temporary); throw error; }
+  return revision;
 }
 
-// Writes the payload to a new temporary file and resolves its path.
+// Digest the serialized bytes on the thread that writes them.
 async function writeTemporary(payload) {
   if (!writerUnavailable && conversationChars(payload.messages) >= WORKER_MIN_CHARS) {
     const temporary = temporaryPath();
-    try { await writeInWorker(temporary, payload); return temporary; }
+    try { return { temporary, revision: await writeInWorker(temporary, payload) }; }
     catch (error) {
       if (!error.writerFailed) throw error;
       removeTemporary(temporary);
@@ -463,8 +482,7 @@ async function writeTemporary(payload) {
     }
   }
   const temporary = temporaryPath();
-  await writeOnThisThread(temporary, payload);
-  return temporary;
+  return { temporary, revision: await writeOnThisThread(temporary, payload) };
 }
 
 function sessionFileNames() {
@@ -729,13 +747,11 @@ export function sessionFileBytes(id) {
 }
 
 function keyOf(stats) {
-  return `${stats.mtimeNs}:${stats.size}:${stats.ino}:${stats.isFile()}:${stats.ctimeNs}`;
+  return stats ? `${stats.mtimeNs}:${stats.size}:${stats.ino}:${stats.isFile()}:${stats.ctimeNs}` : null;
 }
 
-function fileKey(file) {
-  const stats = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  return stats ? keyOf(stats) : null;
-}
+const fileStats = file => lstatSync(file, { bigint: true, throwIfNoEntry: false });
+const fileKey = file => keyOf(fileStats(file));
 
 // A file this process just wrote is listed from what was written, so the
 // next listing does not read a possibly large conversation back to show its
@@ -745,10 +761,11 @@ function rememberWritten(id, file, metadata) {
   const stored = storedInListing(metadata);
   if (stored || metadataCache.get(name)?.stored) storedListingStale = true;
   try {
-    const key = fileKey(file);
-    if (!key) return forgetCached(name);
+    const stats = fileStats(file);
+    if (!stats) return forgetCached(name);
+    const key = keyOf(stats);
     metadataCache.set(name, { key, metadata, stored });
-    return key;
+    return { key, stats };
   }
   catch { forgetCached(name); }
 }
@@ -1065,16 +1082,17 @@ export function updateSavedConversation(ids, changes = {}) {
 // Recovery ids this process wrote, with their owner token and file identity.
 // A checkpoint to one of these skips re-reading its own (possibly large) file.
 const ownedRecoveries = new Map();
+const RECOVERY_IN_USE = "Recovery belongs to another instance (possibly a running Gizmo process). Use a fresh checkpoint ID; old files are never reclaimed.";
 
 function assertRecoveryWritable(id, ownerToken) {
-  const pending = saveOrder.get(id);
-  if (pending && pending.ownerToken !== ownerToken) throw new Error("Recovery belongs to another instance. Use a fresh checkpoint ID.");
-  if (ownedRecoveries.get(id)?.ownerToken === ownerToken || !existsSync(sessionPath(id))) return;
+  // A missing path does not free an id that this process is still using.
+  const owned = ownedRecoveries.get(id);
+  const claim = owned ?? saveOrder.get(id);
+  if (claim && claim.ownerToken !== ownerToken) throw new Error(RECOVERY_IN_USE);
+  if (owned || !existsSync(sessionPath(id))) return;
   const { session: existing, key } = readStoredSession(id);
   if (!existing.recovery) throw new Error("Refusing to replace a manual save with recovery data.");
-  if (existing.owner?.pid !== process.pid || existing.owner?.token !== ownerToken) {
-    throw new Error("Recovery belongs to another instance (possibly a running Gizmo process). Use a fresh checkpoint ID; old files are never reclaimed.");
-  }
+  if (existing.owner?.pid !== process.pid || existing.owner?.token !== ownerToken) throw new Error(RECOVERY_IN_USE);
   ownedRecoveries.set(id, { ownerToken, key });
 }
 
@@ -1106,12 +1124,12 @@ export async function saveRecoveryAsync(state, id, ownerToken) {
   const metadata = writtenMetadata(id, payload);
   ensureSessionDir();
   const serial = beginSave(id, ownerToken);
-  let temporary;
+  let temporary, revision;
   try {
-    temporary = await writeTemporary(payload);
+    ({ temporary, revision } = await writeTemporary(payload));
     if (overtaken(id, serial)) return { id, file: sessionPath(id), payload, superseded: true };
     checkSessionDir();
-    const saved = placeSession(id, temporary, payload, { serial, metadata, ownerToken });
+    const saved = placeSession(id, temporary, payload, { serial, metadata, ownerToken, revision });
     temporary = null;
     return saved;
   } finally {
