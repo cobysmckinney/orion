@@ -570,6 +570,15 @@ async function checkDictation() {
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording before a sidebar action');
+  const specialist = await js("window.orion.bots.view().then(data => data.bots[0].id)");
+  await botAction(specialist, 'Delete');
+  await until(`!!document.querySelector('dialog[open] .delete-bot') && ${mic}.stops === 6 && !${input}.readOnly && ${input}.value === ${expected}`,
+    'the deletion review stops the microphone and keeps the draft');
+  await press('Escape', 27);
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
+    'one Escape cancels deletion after dictation');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');

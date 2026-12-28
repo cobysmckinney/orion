@@ -31,7 +31,7 @@
     "src/desktop/markdown.js": "9beedd7c73d410ca4cd29f0a339e096dadf0c8bca8039ef8e19ffd5b98f8b6a9",
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
-    "src/desktop/renderer/App.jsx": "db37832303334f27340daa0010312b7e68ee5030c6028055ebbc94585e7fa0cf",
+    "src/desktop/renderer/App.jsx": "ed5964541dcc6be860407575497cec2ff2479138aa34fdcf802be9dc32df2a59",
     "src/desktop/renderer/AppDirectory.jsx": "ab7801d918c3df15acb4368df29332b03840d5f182039197ae994bd94c4b6ff2",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "2f475e6218668ece390b17930d932e2dc426d1d0f2762c41d26605aabcd7c100",
@@ -188,8 +188,8 @@
   },
   "outputs": {
     "assets/index-2tSDYYEw.css": "701fae588948b8936dc96407bdeea817e043cad6067ba75a6854b92c6e8a6c9f",
-    "assets/index-byndIUzK.js": "ecbe722aa29b22a20168d5a5714e41e7f9ab800409baa906c1d91e5a3065a60b",
+    "assets/index-3c54OwqA.js": "13eb9cf9cb499225d3598543c3cb2d87a5a8321f5afb599ffbbfd27155a87ea2",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "940bacdb6137a1cf1259b6041e255a145b0248f5d55939b97123622c086094a8"
+    "index.html": "2c760b2a2f5c8c810641f7cfc5542692b7b66510999dabe12ae7e11a407ec39b"
   }
 }
