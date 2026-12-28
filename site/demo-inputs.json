@@ -20,8 +20,8 @@
     "src/apps/directory.js": "12e32f9e982b0c3cc9feb7e40c37121865918d64e315cba7597f626f51bafb4b",
     "src/apps/hosting-directory.js": "446fc85df5efaee872c07f9ada57d8878f3c7385131c41d510255842f10fcec8",
     "src/apps/operations-directory.js": "d8b4aec35c2c81e33b37c71a404bb2d61cd10fccb983b43277eef2769f08a2a4",
-    "src/bot-groups.js": "ca9935cdb8503145cad0852d0f8f85589bb6344cb807b9bbaa9b3acb8c9c15c7",
-    "src/bot-mentions.js": "6daae16b42e035c797b9d725c41b06b7e66f52d8e8a88e787682a76f65e7bfe3",
+    "src/bot-groups.js": "0a3e0c964562717a954f2c59b7486830252a27a7b6a54e21fa21b6feb7522de0",
+    "src/bot-mentions.js": "fe9785136b017a65e47cdbafadaf6b878436a707bd9bafdc29e0750b4b35a226",
     "src/bot-tasks.js": "04786f8aed07c35c6c159d3fe588624d813be1c4f4789da171d73b00e1812fb2",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
     "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
@@ -191,9 +191,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-BKIZV-Lq.js": "02c425054c9f1dee25bb1bcaf3f79c9ed31dbc56597a6147b91b3cc3abffcf7a",
+    "assets/index-C9POaf_C.js": "2c1a083857da43738eee71b4bbd09cfa3e8a75cb3fee8a01a2636b422f7ad52c",
     "assets/index-Dt25MMzN.css": "2a224eebf95390b302e31061d493178510a5729cba9db80df6080f48ef7c5243",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "ddcc4b7afaa068f980b2f11f496f11d2c165f09707142ee5dbfdaf41d4897e60"
+    "index.html": "e7e2b48d780fd5b05ecb18b524aa84ee5edfd42aaa1e011b188e3fb98bb0b4e4"
   }
 }

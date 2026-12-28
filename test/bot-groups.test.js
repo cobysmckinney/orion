@@ -67,6 +67,19 @@ test("members follow bot ids through renames and a new bot with the old name nev
   assert.deepEqual(ids(group.members), [inbox.id]);
 });
 
+test("an edit preserves other groups' saved members while the directory is incomplete", () => {
+  const partial = roster.filter(bot => bot.id !== research.id);
+  const groups = groupRoster([admin, ops], partial);
+  assert.deepEqual(ids(groups[0].members), [inbox.id]);
+  const renamed = editGroup(groups, { ...ops, name: "Projects" });
+  assert.deepEqual(renamed[0], admin);
+  assert.deepEqual(ids(resolved(renamed)[0].members), admin.botIds);
+  const moved = moveToGroup(groups, inbox.id, groups[1]);
+  assert.deepEqual(moved[0].botIds, [research.id]);
+  assert.deepEqual(moved[1].botIds, [sales.id, inbox.id]);
+  assert.deepEqual(moveToGroup(groups, inbox.id, null)[0].botIds, [research.id]);
+});
+
 test("a group cannot take a bot's handle, including the lead and duplicate bot names", () => {
   const people = botRosterHandles([inbox, { ...sales, name: "INBOX" }, research]);
   for (const name of ["Gizmo", "Inbox", "Research"]) {
@@ -117,6 +130,18 @@ test("typing a group's full name respects word boundaries, shared prefixes and t
   assert.deepEqual(ids(botMentions("@Admin Team", invitationPeers(people, groups)).recipients), [sales.id]);
   assert.deepEqual(botMentions("@Admin Team", invitationPeers(people, groups, sales.id)).recipients, []);
   assert.deepEqual(ids(botMentions("@Admin-Team", invitationPeers(people, groups, sales.id)).recipients), admin.botIds);
+});
+
+test("the full group name wins over a shorter group, even when the shorter one is empty", () => {
+  for (const botIds of [[], [sales.id]]) {
+    const groups = resolved([{ ...ops, name: "Admin", botIds }, admin]);
+    const peers = invitationPeers(roster, groups);
+    const mentions = botMentions("Ask @Admin Team, please.", peers);
+    assert.deepEqual(ids(mentions.invited), [admin.id]);
+    assert.deepEqual(ids(mentions.recipients), admin.botIds);
+    assert.equal(invitationProblem(mentions), "");
+    assert.deepEqual(ids(botMentions("Ask @Admin for a summary.", peers).invited), [ops.id]);
+  }
 });
 
 test("the current bot leads once and a message cannot silently skip a group or exceed the board size", () => {

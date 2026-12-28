@@ -47,12 +47,13 @@ export function groupHandle(name, botHandles) {
 
 // Resolve stable ids against today's roster on both sides of the bridge.
 // Renames follow the bot. A replacement with the same name never joins.
+// Retain the saved ids for edits, but only resolved members can be invited.
 export function groupRoster(groups, profiles) {
   if (!groups?.length) return [];
   const byId = new Map(profiles.map(bot => [bot.id, bot]));
   const handles = new Set(profiles.map(bot => botNameKey(bot.name)));
   return groups.map(({ id, name, botIds }) => ({
-    id, name, handle: groupHandle(name, handles),
+    id, name, botIds, handle: groupHandle(name, handles),
     members: botIds.map(botId => byId.get(botId)).filter(Boolean)
       .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN)),
   }));
@@ -66,8 +67,8 @@ export function editGroup(groups, { id, name, botIds = [] }) {
     if (group.id === id) {
       if (name !== undefined) next.push({ id, name, botIds });
     } else {
-      next.push({ id: group.id, name: group.name,
-        botIds: group.members.map(bot => bot.id).filter(bot => !botIds.includes(bot)) });
+      // An incomplete directory must not erase another group's assignments.
+      next.push({ id: group.id, name: group.name, botIds: group.botIds.filter(bot => !botIds.includes(bot)) });
     }
   }
   if (name !== undefined && !next.some(group => group.id === id)) next.push({ id, name, botIds });
@@ -75,11 +76,10 @@ export function editGroup(groups, { id, name, botIds = [] }) {
 }
 
 export function moveToGroup(groups, botId, target) {
-  const source = groups.find(group => group.members.some(bot => bot.id === botId));
-  if (source === target) return null;
+  const source = groups.find(group => group.botIds.includes(botId));
+  if (source?.id === target?.id) return null;
   if (!target) {
-    if (!source) return null;
-    return editGroup(groups, { ...source, botIds: source.members.map(bot => bot.id).filter(id => id !== botId) });
+    return editGroup(groups, { ...source, botIds: source.botIds.filter(id => id !== botId) });
   }
   if (target.members.length >= MAX_INVITES) throw new Error(`A group can have up to ${MAX_INVITES} bots.`);
   return editGroup(groups, { ...target, botIds: [...target.members.map(bot => bot.id), botId] });

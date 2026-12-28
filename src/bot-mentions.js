@@ -95,7 +95,9 @@ export function botMentions(text, peers, caret = -1) {
     const names = Map.groupBy(peers.filter(bot => bot.firstWord).sort((a, b) => b.name.length - a.name.length), bot => bot.firstWord);
     for (const token of tokens(text)) {
       const key = keyOf(token.word);
-      const bot = byHandle.get(key) ?? spelledGroup(text, token, names.get(key));
+      // A full group name beats a shorter group handle. Bot handles
+      // already took priority when invitationPeers reserved their names.
+      const bot = spelledGroup(text, token, names.get(key)) ?? byHandle.get(key);
       if (caret > token.start && caret <= token.end) active = token;
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
