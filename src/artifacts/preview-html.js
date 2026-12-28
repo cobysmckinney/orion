@@ -75,15 +75,24 @@ function mergeMaps(sheet) {
   const spans = new Map(), covered = new Set();
   let free = sheet.lastRow * sheet.lastColumn;
   for (const merge of sheet.merges) {
-    if (merge.row > sheet.lastRow || merge.column > sheet.lastColumn) continue;
+    if (merge.row > sheet.lastRow || merge.column > sheet.lastColumn ||
+        sheet.hiddenRows?.has(merge.row) || sheet.hiddenColumns?.has(merge.column)) continue;
     const lastRow = Math.min(merge.lastRow, sheet.lastRow), lastColumn = Math.min(merge.lastColumn, sheet.lastColumn);
     const area = (lastRow - merge.row + 1) * (lastColumn - merge.column + 1);
     if (lastRow < merge.row || lastColumn < merge.column || area > free) continue;
     free -= area;
-    spans.set(`${merge.row},${merge.column}`, { rows: lastRow - merge.row + 1, columns: lastColumn - merge.column + 1 });
-    for (let row = merge.row; row <= lastRow; row++) for (let column = merge.column; column <= lastColumn; column++) {
-      if (row !== merge.row || column !== merge.column) covered.add(`${row},${column}`);
+    // Span only the cells the table draws, retaining the file's addresses.
+    const span = { rows: 0, columns: 0 };
+    for (let row = merge.row; row <= lastRow; row++) {
+      if (sheet.hiddenRows?.has(row)) continue;
+      span.rows++;
+      for (let column = merge.column; column <= lastColumn; column++) {
+        if (sheet.hiddenColumns?.has(column)) continue;
+        if (row === merge.row) span.columns++;
+        if (row !== merge.row || column !== merge.column) covered.add(`${row},${column}`);
+      }
     }
+    spans.set(`${merge.row},${merge.column}`, span);
   }
   return { spans, covered };
 }
@@ -123,6 +132,7 @@ function shownExtent(sheet, cells) {
 }
 
 const NOT_DRAWN = "<p class=\"sheet-note\">This sheet is too large for the preview. Open the file to see it.</p>";
+const visibleIndices = (count, hidden) => Array.from({ length: count }, (_, index) => index + 1).filter(index => !hidden?.has(index));
 
 // A sheet's panel within its share of the budget: { html, cells, chars } of
 // what it used.
@@ -133,23 +143,25 @@ function sheetHtml(sheet, share) {
   const { rows, columns } = shownExtent(sheet, share.cells);
   if (!rows) return message(NOT_DRAWN);
   const widthOf = (at) => Math.round(Math.max(3, Math.min(sheet.columns[at] ?? sheet.defaultWidth ?? 9, 80)) * 7 + 12);
-  const cols = `<col style="width:44px">${Array.from({ length: columns }, (_unused, at) => `<col style="width:${widthOf(at)}px">`).join("")}`;
-  const head = `<tr><th class="n"></th>${Array.from({ length: columns }, (_unused, at) => `<th>${columnLetters(at + 1)}</th>`).join("")}</tr>`;
-  const { spans, covered } = mergeMaps({ merges: sheet.merges, lastRow: rows, lastColumn: columns });
+  const visibleRows = visibleIndices(rows, sheet.hiddenRows);
+  const visibleColumns = visibleIndices(columns, sheet.hiddenColumns);
+  const cols = `<col style="width:44px">${visibleColumns.map(column => `<col style="width:${widthOf(column - 1)}px">`).join("")}`;
+  const head = `<tr><th class="n"></th>${visibleColumns.map(column => `<th>${columnLetters(column)}</th>`).join("")}</tr>`;
+  const { spans, covered } = mergeMaps({ ...sheet, lastRow: rows, lastColumn: columns });
   const byIndex = new Map(sheet.rows.map((row) => [row.index, row]));
   const lines = [];
   let chars = 0;
-  for (let index = 1; index <= rows; index++) {
+  for (const index of visibleRows) {
     const cells = new Map((byIndex.get(index)?.cells ?? []).map((cell) => [cell.column, cell]));
     let line = "";
-    for (let column = 1; column <= columns; column++) {
+    for (const column of visibleColumns) {
       const key = `${index},${column}`;
       if (covered.has(key)) continue;
       const cell = cells.get(column);
       line += cell ? cellHtml(cell, spans.get(key)) : spans.has(key) ? cellHtml({ text: "", align: "left" }, spans.get(key)) : "<td></td>";
     }
     // Frozen rows stay in view below the column letters (each row is 23px high).
-    const frozen = index <= sheet.frozenRows ? ` class="z" style="--top:${23 + (index - 1) * 23}px"` : "";
+    const frozen = index <= sheet.frozenRows ? ` class="z" style="--top:${23 + lines.length * 23}px"` : "";
     const drawn = `<tr${frozen}><th class="n">${index}</th>${line}</tr>`;
     if (chars + drawn.length > share.chars) break;
     chars += drawn.length;
@@ -157,10 +169,10 @@ function sheetHtml(sheet, share) {
   }
   if (!lines.length) return message(NOT_DRAWN);
   const many = (count, word) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
-  const cut = lines.length < sheet.lastRow || columns < sheet.lastColumn
-    ? `<p class="notice">This preview shows the first ${many(lines.length, "row")} and ${many(columns, "column")} of this sheet. Open the file to see the rest.</p>` : "";
+  const cut = lines.length < visibleRows.length || rows < sheet.lastRow || columns < sheet.lastColumn
+    ? `<p class="notice">This preview shows the first ${many(lines.length, "row")} and ${many(visibleColumns.length, "column")} of this sheet. Open the file to see the rest.</p>` : "";
   return { html: `${cut}<table><colgroup>${cols}</colgroup><thead>${head}</thead><tbody>${lines.join("")}</tbody></table>`,
-    cells: lines.length * columns, chars };
+    cells: lines.length * visibleColumns.length, chars };
 }
 
 // Every sheet's panel, within the preview's one budget: the smallest first,

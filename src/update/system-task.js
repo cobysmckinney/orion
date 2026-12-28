@@ -23,10 +23,11 @@
 // shows that progress, then the restart.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
 import { knownMachineFolders, windowsSystemTool } from "../windows-system.js";
-import { versionsDir } from "./versions.js";
+import { renameWithRetry } from "../store-file.js";
+import { versionsDir, writeLauncherJson } from "./versions.js";
 
 export const UPDATE_TASK_NAME = "\\Wingman\\Update";
 // In the task's description: a definition of an older format is registered again.
@@ -289,14 +290,8 @@ export function readTaskStatus(root) {
 
 // Writes the status whole (a temporary file, then renamed over the old one).
 export function writeTaskStatus(root, status) {
-  const path = taskStatusPath(root);
-  const temporary = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify({ format: 1, ...status, updatedAt: new Date().toISOString() }, null, 2)}\n`);
-    renameSync(temporary, path);
+    writeLauncherJson(taskStatusPath(root), { format: 1, ...status, updatedAt: new Date().toISOString() }, renameWithRetry);
     return true;
-  } catch {
-    rmSync(temporary, { force: true });
-    return false;
-  }
+  } catch { return false; }
 }

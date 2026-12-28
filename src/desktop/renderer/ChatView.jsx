@@ -267,7 +267,7 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
         title="Change appearance" aria-label={`Change ${profile.name}’s appearance`}><BotAvatar id={profile.id} size={25} state={presence.state} /></button>
       {renaming
         ? <RenameField className="chat-rename header-rename" label="Conversation title" title={title} onDone={renamed} />
-        : <div className="bot-title"><h1 id="chat-title" title={profile.qualifiedName ?? profile.name}>
+        : <div className="bot-title"><h1 id="chat-title" aria-label={profile.qualifiedName ?? profile.name} title={profile.qualifiedName ?? profile.name}>
           {onDetails ? <button type="button" id="bot-panel-toggle" className="hstack" aria-expanded={detailsOpen}
             aria-label={`${profile.qualifiedName ?? profile.name}, ${detailsOpen ? 'hide' : 'show'} bot details`}
             title={`${detailsOpen ? 'Hide' : 'Show'} bot details${subtitle ? ' · ' + subtitle : ''}`} onClick={onDetails}>
@@ -430,7 +430,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const profile = bot ?? mainBot;
   const presence = botPresence(profile, summary);
 
-  return <main className="chat" aria-labelledby="chat-title">
+  return <main className="chat" aria-label={profile.qualifiedName ?? profile.name}>
     <ErrorBoundary area="chat-header">
     <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}

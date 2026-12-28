@@ -120,6 +120,20 @@ export function formatGeneral(value) {
 
 const withThousands = (digits) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
+// Keep decimal ties intact through percentage and thousands scaling.
+// For example, multiplying 0.145 by 100 in binary gives less than 14.5.
+// Reuse the formatter for every cell with the same number of places.
+const fixedFormats = [];
+function fixedDigits(value, places, shift) {
+  const formatter = fixedFormats[places] ??= new Intl.NumberFormat("en-US", {
+    useGrouping: false, minimumFractionDigits: places, maximumFractionDigits: places,
+  });
+  if (!shift) return formatter.format(value);
+  const [digits, exponent = "0"] = String(value).split("e");
+  const scaled = `${digits}e${Number(exponent) + shift}`;
+  return Number.isFinite(Number(scaled)) ? formatter.format(scaled) : null;
+}
+
 // One section of a numeric format applied to a non-negative number.
 // Return null to fall back to the original signed value.
 function formatSection(value, section) {
@@ -142,11 +156,13 @@ function formatSection(value, section) {
   if (/[0#?]/.test(pattern.slice(core.index + core[0].length))) return null;
   // Each comma after the last digit place scales the number by a thousand.
   const scaling = /,+$/.exec(core[0])?.[0].length ?? 0;
-  const number = (pattern.includes("%") ? value * 100 : value) / 1000 ** scaling;
+  const shift = (pattern.includes("%") ? 2 : 0) - 3 * scaling;
   const [integerPart, decimalPart = ""] = core[0].slice(0, core[0].length - scaling).split(".");
   const decimals = decimalPart.length;
   const required = (decimalPart.match(/0/g) ?? []).length;
-  let [whole, fraction = ""] = Math.abs(number).toFixed(Math.min(decimals, 20)).split(".");
+  const rounded = fixedDigits(value, Math.min(decimals, 20), shift);
+  if (rounded === null) return null;
+  let [whole, fraction = ""] = rounded.split(".");
   while (fraction.length > required && fraction.endsWith("0")) fraction = fraction.slice(0, -1);
   const minimumDigits = (integerPart.match(/0/g) ?? []).length;
   if (whole === "0" && minimumDigits === 0) whole = "";

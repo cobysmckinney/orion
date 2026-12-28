@@ -44,13 +44,13 @@ export function BotProfiles({ preferences, saved, onPreferences, activeId, child
     return {
       animate, setAnimate: value => onPreferences({ animateBots: value }),
       lookFor: (id = MAIN_BOT) => chosen.get(id) ?? botLook(id),
-      saveLook(id, look) {
+      saveLook(id, look, editor) {
         // Two profile completions may land before the next render.
         const next = { ...latest.current };
         if (look) next[id] = botLook(id, look);
         else delete next[id];
         latest.current = next;
-        return onPreferences({ botLooks: next });
+        return onPreferences({ botLooks: next }, editor);
       },
     };
   }, [looks, animate, onPreferences]);

@@ -66,11 +66,11 @@
 // versions/ is written, so it works under Program Files too. A release up to
 // 6.4 throws on `update` options it does not know, so an `update` handed
 // over gets only the options every release knows (EVERY_RELEASE_UPDATE_OPTIONS).
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { dataDir } from "../data-dir.js";
-import { channelCommit, installRoot, isCompleteVersion, readActive, registerRunningVersion, releaseCommitOf, validCommit, versionPath, versionsDir } from "./versions.js";
+import { channelCommit, installRoot, isCompleteVersion, readActive, registerRunningVersion, releaseCommitOf, validCommit, versionPath, versionsDir, writeLauncherJson } from "./versions.js";
 
 export const UNHEALTHY_STARTS = 2;
 export const HEALTHY_AFTER_MS = 30_000;
@@ -123,9 +123,7 @@ const readJson = (path) => {
 function writeJson(path, value) {
   try {
     mkdirSync(join(path, ".."), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
-    renameSync(temporary, path);
+    writeLauncherJson(path, value);
     return true;
   } catch { return false; }
 }

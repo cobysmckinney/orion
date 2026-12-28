@@ -91,8 +91,11 @@ export const botChatDirectory = Object.freeze({
   // The chat remembers delivery in memory and with its saved conversation.
   // A restored chat can retry a failed marker without repeating the report.
   async reported(id, started) {
-    if (!validBotId(id) || !findBot(id)) return false;
-    try { await markRunsReportedAsync(id, started); return true; } catch { return false; }
+    try {
+      if (!validBotId(id) || !findBot(id)) return false;
+      await markRunsReportedAsync(id, started);
+      return true;
+    } catch { return false; }
   },
 });
 

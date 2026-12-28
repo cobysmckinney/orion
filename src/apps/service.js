@@ -33,8 +33,9 @@ function inputsFor(action, args) {
 }
 
 function publicLabel(label) {
-  if (typeof label !== "string" || !label.trim()) throw new AppProblem("The app didn’t confirm this account. Check the token and permissions.", "permissions");
-  return label.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 120);
+  const name = typeof label === "string" ? label.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : "";
+  if (!name) throw new AppProblem("The app didn’t confirm this account. Check the token and permissions.", "permissions");
+  return name.slice(0, 120);
 }
 
 function availableActions(app, record) {

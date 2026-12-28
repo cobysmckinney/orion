@@ -155,12 +155,23 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const creating = target === 'new' || section === 'duplicate';
     const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask: null }) : await api.bots.action(target, 'profile', fields);
     bots.setData(next);
-    const id = creating ? botChatAfterSave('new', next) : null;
-    if (id || !creating) saveLook(id || target, look);
+    if (!creating) {
+      // Keep the other tabs' drafts in place. The profile and its look
+      // have separate stores, so the second write can still fail.
+      if (!await saveLook(target, look, focus)) throw new Error('Name and instructions saved. Try saving the appearance again.');
+      return;
+    }
+    // Once created, never offer to retry creation for a failed look.
+    const id = botChatAfterSave('new', next);
+    if (id) saveLook(id, look);
     if (current.current === focus) {
       if (id) onChat(id);
       else onCancel();
     }
+  };
+  const saveAppearance = async look => {
+    if (!await saveLook(target, look, focus)) throw new Error('Could not save the appearance. Try again.');
+    if (section === 'appearance' && current.current === focus) onCancel();
   };
   const saveTask = async (fields, convert) => {
     const { entry: edited, owner = profile } = draft;
@@ -220,7 +231,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (!profile && target !== 'new') return bots.error ? null : <Empty title={bots.data ? 'This bot is no longer available.' : 'Loading…'} />;
     const main = target === orion.id;
     const form = main || section === 'appearance'
-      ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={look => { saveLook(target, look); onCancel(); }} onCancel={onCancel} />
+      ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;

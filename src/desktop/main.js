@@ -1320,8 +1320,12 @@ app.whenReady().then(async () => {
   window.on('focus', () => { window.flashFrame(false); attention.focused(); chats?.windowShown(); });
   // Back on screen: the shown chat's finished reply is seen (Done by Gizmo).
   for (const name of ['show', 'restore']) window.on(name, () => chats?.windowShown());
-  windowState.track(window);
-  window.on('close', () => windowState.saveNow(window));
+  // A sign-in start can quit from the tray without ever restoring the
+  // saved placement. Don't replace it with the hidden window's bounds.
+  window.once('show', () => {
+    windowState.track(window);
+    window.on('close', () => windowState.saveNow(window));
+  });
   // Windows is ending the session: nothing can finish in the background.
   // Windows may end the process before it quits: a shutdown or sign-out is
   // not an unexpected close, so the launch record says closed now.

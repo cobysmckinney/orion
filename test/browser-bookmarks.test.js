@@ -116,6 +116,13 @@ test("the list has a limit, and a file that is not the list is kept aside", () =
   recovering.save({ url: "https://fresh.example/" });
   assert.equal(JSON.parse(readFileSync(damaged, "utf8")).bookmarks.length, 1);
 
+  // A truncated list that is still valid JSON must not replace its backup
+  // with an empty list the next time a bookmark is added.
+  writeFileSync(damaged, JSON.stringify({ bookmarks: null }));
+  const restored = createBookmarkStore({ path: damaged });
+  restored.save({ url: "https://second.example/" });
+  assert.deepEqual(restored.list().map(item => item.url), ["https://second.example/", "https://fresh.example/"]);
+
   // A field of a newer release is kept by every write.
   writeFileSync(mixed, JSON.stringify({ version: 1, nextId: 9, folders: ["work"], bookmarks: [] }));
   createBookmarkStore({ path: mixed }).save({ url: "https://f.example/" });

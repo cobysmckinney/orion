@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync,
   writeFileSync } from "node:fs";
-import { temporaryFolder, removeTree } from "./helpers/fixture-home.js";
+import { temporaryFolder, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { dirname, join, win32 } from "node:path";
 import { EVERY_RELEASE_UPDATE_OPTIONS } from "../src/update/boot-guard.js";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
@@ -206,6 +206,31 @@ test("the task's status file is written whole and read field by field", (t) => {
   writeFileSync(taskStatusPath(root), JSON.stringify({ state: "done", startedAt: "2026-12-12T03:00:00Z", result: "pwned", message: "x".repeat(1000), version: 7 }));
   assert.deepEqual([readTaskStatus(root).result, readTaskStatus(root).message.length, readTaskStatus(root).version], [null, 400, null]);
   assert.equal(writeTaskStatus(join(root, "missing"), { state: "running" }), false, "a status that cannot be written is not an error");
+});
+
+test("a desktop reader briefly holding the status file cannot leave an update showing as running", t => {
+  const { root } = machine(t);
+  const status = { state: "running", startedAt: new Date().toISOString() };
+  assert.ok(writeTaskStatus(root, status));
+  const rename = renameSync;
+  const { spy, restore } = spyOnFs(t, "renameSync");
+  let busy = true;
+  try {
+    spy.mock.mockImplementation((from, to) => {
+      if (to === taskStatusPath(root) && busy) {
+        busy = false;
+        throw Object.assign(new Error("Sharing violation"), { code: "EPERM" });
+      }
+      return rename(from, to);
+    });
+    assert.ok(writeTaskStatus(root, { ...status, state: "done" }));
+    assert.equal(busy, false);
+    assert.equal(readTaskStatus(root).state, "done");
+    spy.mock.mockImplementation(() => { throw Object.assign(new Error("Disk full"), { code: "ENOSPC" }); });
+    assert.equal(writeTaskStatus(root, status), false);
+    assert.equal(readTaskStatus(root).state, "done");
+    assert.deepEqual(readdirSync(join(root, "versions")), ["update-task.json"]);
+  } finally { restore(); }
 });
 
 // --- The inbox ------------------------------------------------------------------

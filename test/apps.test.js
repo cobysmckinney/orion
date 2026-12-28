@@ -125,6 +125,23 @@ test("app credentials are restricted to exact HTTPS hosts and a bounded, non-red
   await assert.rejects(appRequest(app, { accessToken: secret }, { signal: cancel.signal })({ url }), { name: "AbortError" });
 });
 
+test("an account name that cleans up to nothing cannot strand a sign-in or replace a working one", async () => {
+  let name = "\u0001\u202e\u2069";
+  const { service, secrets, makeAccounts } = sample({ fetchImpl: async () => Response.json({ name }) });
+  for (const options of [remember, session]) {
+    await assert.rejects(service.connect(app.id, secret, options), { reason: "permissions" });
+    assert.equal(secrets.size, 0);
+    assert.deepEqual(service.connected(), []);
+  }
+  name = "Pat";
+  await service.connect(app.id, secret, remember);
+  name = "\u007f";
+  await assert.rejects(service.check(app.id), { reason: "permissions" });
+  assert.equal(makeAccounts().current(app.id).account, "Pat");
+  await service.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+});
+
 test("provider failure, echoed auth, malformed or oversized responses never escape to the caller or persist", async () => {
   for (const fetchImpl of [
     async () => { throw new Error(secret); }, async () => Response.json({ name: secret }),

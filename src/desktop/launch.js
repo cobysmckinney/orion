@@ -354,7 +354,11 @@ async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories 
         'A running Gizmo may be using that folder. Close every Gizmo window and start Gizmo again.', { cause: error });
     }
     return executable;
-  } finally { await removeTree(staging, TREE_RETRIES); }
+  } finally {
+    // A scanner can still hold the archive after the runtime is ready.
+    // Leave it for staleStaging without masking an unpacking error either.
+    try { await removeTree(staging, TREE_RETRIES); } catch { /* retry on a later launch */ }
+  }
 }
 
 // Prepares the runtime a staged release names (its electron-runtime.json),

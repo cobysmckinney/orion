@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { USAGE_PATH } from "./constants.js";
 import { defineStore } from "./core/store.js";
+import { parseLedger } from "./store-formats.js";
 import { isRecord as isBucketMap } from "./is-record.js";
 import { cachedPercent, formatCost, formatTokens } from "./usage-format.js";
 export { formatTokens };
@@ -89,12 +90,6 @@ const emptyLedger = () => ({ days: {}, hours: {} });
 // usage.json.unreadable-<time>, reported, and a new ledger starts. Any other
 // read failure stops a write, so the file is never replaced by one holding
 // only the newest replies. Top-level fields this release does not know are kept.
-function parseLedger(text) {
-  const ledger = JSON.parse(text);
-  if (!ledger || !isBucketMap(ledger.days)) throw new Error("Not a usage ledger.");
-  return { ...ledger, hours: isBucketMap(ledger.hours) ? ledger.hours : {} };
-}
-
 const ledgerStore = (path) => defineStore({ name: "usage", path, kind: "record", parse: parseLedger,
   format: (ledger) => JSON.stringify(ledger), empty: emptyLedger });
 

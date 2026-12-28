@@ -116,6 +116,8 @@ test("the tray host restarts into an update only by Restart to update's own path
   assert.match(mainSource, /hidden: \(\) => inTray && !closing && !stopEverything && !confirmingQuit,/);
   // A hidden start shows the window only when the user opens it.
   assert.match(mainSource, /if \(inTray\) \{ restoreMaximized = maximized; return; \}/);
+  // Until then a resize or a tray quit must not overwrite the deferred maximized state.
+  assert.match(mainSource, /window\.once\('show', \(\) => \{\s+windowState\.track\(window\);\s+window\.on\('close', \(\) => windowState\.saveNow\(window\)\);/);
   // Closing decides with closeOutcome before anything is torn down.
   assert.match(mainSource, /const outcome = closeOutcome\([\s\S]*?\n\s+if \(outcome === 'tray'\) \{ enterTray\(\{ explain: true \}\); return; \}\n\s+closing = true;/);
 });

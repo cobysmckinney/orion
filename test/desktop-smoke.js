@@ -891,10 +891,18 @@ try {
     const ownsMemory = owner => js(`window.orion.memories(${JSON.stringify(owner)}).then(items => items.some(item => item.description === 'Library smoke preference'))`);
     assert.equal(await ownsMemory(id), true);
     assert.equal(await ownsMemory(null), false);
+    // Saving Profile must not close the other editors or submit their drafts.
+    await clickBot('.bot-sections button:nth-child(3)');
+    await clickBot('.bot-section .row-actions button');
+    await fill('.bot-notebook-editor', 'Still editing this note.');
     await clickBot('.bot-sections button:first-child');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
     assert.equal(await js("document.querySelector('.bot-editor input').value"), 'Updated form bot');
     await clickBot('.bot-editor [type=submit]');
+    await until("document.querySelector('.bot-editor [role=status]')?.textContent === 'Profile saved.'");
+    await clickBot('.bot-sections button:nth-child(3)');
+    assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'Still editing this note.');
+    await clickBot('#place-back');
     await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
     const saved = `window.orion.bots.view().then(view => view.bots.find(bot => bot.id === ${JSON.stringify(id)}))`;
     const bot = await js(saved);

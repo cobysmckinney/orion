@@ -9,7 +9,8 @@
 // Folders are one level: a bookmark's `folder` is a name, "" for none. The
 // file stays version 1, and `folder` is written only when a bookmark has
 // one, so 6.4 (which ignores fields it does not know) still reads it (#826).
-import { defineStore, jsonObjectParser } from "../core/store.js";
+import { defineStore } from "../core/store.js";
+import { parseBookmarks } from "../store-formats.js";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
 import { isWebUrl, MAX_URL_CHARS, MAX_BOOKMARK_TITLE_CHARS, MAX_BOOKMARK_NOTE_CHARS, BOOKMARK_ID } from "./operations.js";
@@ -73,10 +74,6 @@ function listOf(saved) {
   const highest = Math.max(0, ...bookmarks.map((bookmark) => Number(bookmark.id.slice(1))));
   return { bookmarks, nextId: Math.max(highest + 1, Number.isSafeInteger(saved.nextId) ? saved.nextId : 1) };
 }
-
-// A file that is not a JSON object is damaged (src/core/store.js): it is set
-// aside as bookmarks.json.unreadable-<time> and its last good copy put back.
-const parseBookmarks = jsonObjectParser("Not a bookmark list.");
 
 // path: the bookmarks file. now(): the time a bookmark is saved at.
 export function createBookmarkStore({ path = BOOKMARKS_PATH, now = Date.now } = {}) {

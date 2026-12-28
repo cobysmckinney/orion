@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { hostname } from "node:os";
 import { CONFIG_DIR } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
-import { isRecord } from "./is-record.js";
+import { parseInventory } from "./store-formats.js";
 
 export const HOSTS_PATH = join(CONFIG_DIR, "hosts.json");
 export const HOST_FACTS_DIR = join(CONFIG_DIR, "hosts");
@@ -124,14 +124,6 @@ function readEntry(raw, index) {
   if (index >= MAX_HOSTS) return { raw, reason: `The inventory holds more than ${MAX_HOSTS} hosts.` };
   try { return { raw, host: normalizeHost(raw) }; }
   catch (error) { return { raw, reason: error.message }; }
-}
-
-// hosts.json: { "hosts": [...] }. A file that is not that is damaged
-// (src/core/store.js): set aside and restored from its last good copy.
-function parseInventory(text) {
-  const data = JSON.parse(text);
-  if (!isRecord(data) || (data.hosts !== undefined && !Array.isArray(data.hosts))) throw new Error("Not a host inventory.");
-  return data;
 }
 
 const inventoryStore = (path) => defineStore({ name: "hosts", path, parse: parseInventory, empty: () => ({ hosts: [] }) });

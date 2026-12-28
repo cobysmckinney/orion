@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { launcherEnv, removeTree } from './helpers/fixture-home.js';
 import { homedir, tmpdir } from 'node:os';
@@ -101,6 +103,29 @@ test('a launch whose download ends after another launch prepared the runtime use
   assert.deepEqual(calls, { download: 2, unpack: 1 }, 'the second launch does not unpack over a finished runtime');
   assert.deepEqual(readdirSync(dirname(first)).sort(), [...RUNTIME_FILES, 'written-while-running'].sort());
   assert.deepEqual(readdirSync(cacheDirectory), [basename(dirname(first))], 'no staging folder is left');
+});
+
+test('a busy archive during cleanup cannot hide the result of preparing the runtime', async t => {
+  const { options, download, calls } = runtimeFixture(t);
+  const unlink = fsPromises.unlink;
+  let blocked = 0;
+  const mock = t.mock.method(fsPromises, 'unlink', async path => {
+    if (path.endsWith('.zip')) {
+      blocked++;
+      throw Object.assign(new Error('Archive still in use'), { code: 'EACCES' });
+    }
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(resolveElectronExecutable({ ...options, download: download(),
+      unpack() { throw new Error('Unpack failed'); } }), /Unpack failed/);
+    const executable = await resolveElectronExecutable({ ...options, download: download() });
+    assert.equal(readFileSync(executable, 'utf8'), 'electron fixture');
+    assert.equal(blocked, 2);
+    assert.equal(await resolveElectronExecutable({ ...options, download: download() }), executable);
+    assert.equal(calls.download, 2);
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('two launches that unpack at the same moment both end with the one complete runtime', async t => {

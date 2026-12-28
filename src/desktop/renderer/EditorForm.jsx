@@ -59,7 +59,7 @@ export function useSubmission(save, onError) {
   return { submit, run, saving, error, setError };
 }
 
-export function EditorForm({ children, className, onSubmit, onCancel, submitLabel, submitDisabled = false, submitVariant = 'primary', savingLabel, actions, ...props }) {
+export function EditorForm({ children, className, onSubmit, onCancel, cancelLabel = 'Cancel', submitLabel, submitDisabled = false, submitVariant = 'primary', savingLabel, actions, ...props }) {
   const { submit, saving, error } = useSubmission(onSubmit);
   return <form className={className ? `editor ${className}` : 'editor'} onSubmit={submit} aria-busy={saving} {...props}>
     <fieldset disabled={saving}>
@@ -67,7 +67,7 @@ export function EditorForm({ children, className, onSubmit, onCancel, submitLabe
       <FormError>{error}</FormError>
       <div className="editor-actions">
         {actions}
-        {onCancel && <Button variant="text" onClick={onCancel}>Cancel</Button>}
+        {onCancel && <Button variant="text" onClick={onCancel}>{cancelLabel}</Button>}
         <Button type="submit" variant={submitVariant} disabled={saving || submitDisabled}>{saving && savingLabel ? savingLabel : submitLabel}</Button>
       </div>
     </fieldset>

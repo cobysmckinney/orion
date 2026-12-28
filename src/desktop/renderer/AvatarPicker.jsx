@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button } from './ui.jsx';
+import { EditorForm } from './EditorForm.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { AvatarCustomizer, PreviewActivity } from './AvatarCustomizer.jsx';
 import { botAccentStyle, BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
@@ -104,12 +105,16 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
 
 export function AvatarEditor({ name, initial, onSave, onCancel, children }) {
   const [look, setLook] = useState(initial);
-  return <section className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}>
+  const [saved, setSaved] = useState(null);
+  const submit = async () => {
+    setSaved(null);
+    await onSave(look);
+    setSaved(look);
+  };
+  return <EditorForm className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}
+    onSubmit={submit} submitLabel="Use this look" onCancel={onCancel} cancelLabel={saved === look ? 'Done' : 'Cancel'}>
     <AvatarPicker name={name} look={look} onChange={setLook} />
     {children}
-    <div className="editor-actions">
-      <Button variant="text" onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" onClick={() => onSave(look)}>Use this look</Button>
-    </div>
-  </section>;
+    {saved === look && <p role="status" className="page-note">Appearance saved.</p>}
+  </EditorForm>;
 }

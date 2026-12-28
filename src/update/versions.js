@@ -30,7 +30,7 @@
 // must stay readable by older launchers.
 import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, uptime } from "node:os";
 import { basename, dirname, join, resolve, win32 } from "node:path";
 
 export const CHANNELS = Object.freeze(["stable", "beta"]);
@@ -116,7 +116,7 @@ export function readActive(root, { forUpdate = false } = {}) {
 // Fields active.json holds that this release does not know are kept as they
 // are, so a newer release's record survives this one's writes. previous
 // comes from `active` when it has one, else from the file.
-export function writeActive(root, active, rename = renameSync) {
+export function writeActive(root, active, rename) {
   const saved = readSaved(root, true) ?? {};
   const value = { channel: CHANNELS.includes(active.channel) ? active.channel : "stable",
     stable: validCommit(active.stable), beta: validCommit(active.beta),
@@ -128,12 +128,15 @@ export function writeActive(root, active, rename = renameSync) {
       previous.stable !== value.previous.stable || previous.beta !== value.previous.beta) {
     mkdirSync(versionsDir(root), { recursive: true });
     const extra = saved.previous && typeof saved.previous === "object" && !Array.isArray(saved.previous) ? saved.previous : {};
-    replaceActive(activePath(root), { ...saved, ...value, previous: { ...extra, ...value.previous } }, rename);
+    writeLauncherJson(activePath(root), { ...saved, ...value, previous: { ...extra, ...value.previous } }, rename);
   }
   return value;
 }
 
-function replaceActive(path, value, rename) {
+// The boot guard has only built-ins. Give it short retries for a reader
+// holding the old file open. The installer can afford the longer retries
+// of renameWithRetry and passes it in.
+export function writeLauncherJson(path, value, rename) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, "wx");
   try {
@@ -141,7 +144,8 @@ function replaceActive(path, value, rename) {
       writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    rename(temporary, path);
+    if (rename) rename(temporary, path);
+    else retryBusy(() => renameSync(temporary, path));
   } catch (error) {
     try { unlinkSync(temporary); } catch { /* the original failure matters */ }
     throw error;
@@ -481,11 +485,14 @@ function removeLock(path, lock) {
 // belongs to a writer. Allow for coarse timestamps when comparing our PID.
 const UNWRITTEN_LOCK_MS = 30_000;
 const BEFORE_THIS_PROCESS = Date.now() - process.uptime() * 1000 - 1000;
+// As in process-owner.js, allow a minute for clock drift and coarse uptime.
+// Older launchers keep only the PID, so use the lock's last write time.
+const BEFORE_THIS_BOOT = Date.now() - uptime() * 1000 - 60_000;
 function staleLock({ text, file }, isAlive) {
   const owner = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
   // A second call in this process may overlap an unfinished download.
   // Our PID only proves an earlier owner if the lock predates this process.
   if (owner === process.pid) return Number(file.mtimeMs) < BEFORE_THIS_PROCESS;
-  if (Number.isSafeInteger(owner) && owner > 0) return !isAlive(owner);
+  if (Number.isSafeInteger(owner) && owner > 0) return Number(file.mtimeMs) < BEFORE_THIS_BOOT || !isAlive(owner);
   return Date.now() - Number(file.mtimeMs) > UNWRITTEN_LOCK_MS;
 }

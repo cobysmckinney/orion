@@ -242,12 +242,17 @@ test("unrelated files cannot suppress a crash report or displace a retained run"
   mkdirSync(directory, { recursive: true });
   const notes = join(directory, "notes.md");
   writeFileSync(notes, "Private notes.");
+  const invalid = "2026-02-30T08:00:00.000Z";
+  writeLegacy(job.id, invalid, OLDER_RECORD);
+  assert.equal(records.runStartedOf(stem(invalid)), null);
+  assert.throws(() => records.writeRunRecord(job, { started: invalid, outcome: "Finished" }), /start time/);
   assert.equal(records.runRecordSince(job.id, "2026-01-01T00:00:00.000Z"), null);
   for (let index = 0; index < records.RUNS_KEPT_PER_JOB; index++) {
     const started = new Date(Date.UTC(2026, 1, 1, 0, index)).toISOString();
     records.writeRunRecord(job, { started, finished: started, outcome: "Finished", reply: `Run ${index}` });
   }
   assert.equal(readFileSync(notes, "utf8"), "Private notes.");
+  assert.equal(readFileSync(join(directory, stem(invalid) + ".md"), "utf8"), OLDER_RECORD);
   assert.equal(records.listRuns(job.id).at(-1).report, "Run 0");
 });
 

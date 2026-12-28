@@ -242,6 +242,22 @@ async function checkBotPanel() {
   const toggle = "document.getElementById('bot-panel-toggle')";
   const docked = "!!document.querySelector('aside.bot-panel')";
   await until(docked, 'bot details sit beside a wide chat');
+  const names = await js(`(() => {
+    axe.setup(document);
+    try { return ['#chat-title', 'main.chat'].map(selector => axe.commons.text.accessibleText(document.querySelector(selector))); }
+    finally { axe.teardown(); }
+  })()`);
+  assert.deepEqual(names, ['Gizmo', 'Gizmo'], 'the heading and landmark name the bot independently of the details toggle');
+  for (const kind of ['browser', 'files']) {
+    if (kind === 'files') await click('.bot-panel-tabs button:last-child');
+    const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind}'))`;
+    await until(`!!${button}`, `the ${kind} shortcut`);
+    await js(`${button}.focus()`);
+    await press(' ', 32);
+    await until(`document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
+    await click('#panel-close');
+    await until(docked, 'bot details return after closing the panel');
+  }
   await click('.bot-panel-tabs button:last-child');
   await until("!!document.querySelector('.bot-panel .bot-destination') && !document.querySelector('.bot-panel-heading')", 'the bot library opens');
   await click('.bot-panel [aria-label="Close bot details"]');
@@ -258,6 +274,10 @@ async function checkBotPanel() {
     await check('compact bot details', { keys: false });
     await press('Escape', 27);
     await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
+    await press(' ', 32);
+    await until("!!document.querySelector('dialog.bot-panel[open]')", 'compact details reopen');
+    await js("orion.chats.list().then(({ activeChatId }) => a11yDemo.deliver({ type: 'show-chat', id: activeChatId }))");
+    await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'input'", 'a notification uncovers and focuses the same chat');
   } finally { window.setContentSize(...size); }
   await until(docked, 'viewing details in a small window preserves the wide layout');
 }
@@ -1030,6 +1050,45 @@ async function selectBotTab(label) {
     `${label} stays selected in bot settings`);
 }
 
+// A creation draft may still belong to the window. It must not offer
+// Start over on an existing profile, even after switching tabs and saving.
+async function checkProfileSave() {
+  const calls = 'window.a11yDemo.calls';
+  const form = "document.querySelector('.bot-editor')";
+  await js("window.a11yDemo.holdRequests('profile')");
+  try {
+    await click('.bot-editor [type=submit]');
+    await until(`${calls}.length === 1`, 'save the profile');
+    await js(`window.orion.bots.view().then(view => ${calls}[0](view))`);
+    await until(`${form}.querySelector('[role=status]')?.textContent === 'Profile saved.'`, 'the profile save is confirmed');
+    assert.equal(await js(`${form}.textContent.includes('Start over')`), false);
+    assert.ok(await js(`${form}.querySelector('[role=status]').getBoundingClientRect().top >=
+      ${form}.querySelector('.bot-appearance').getBoundingClientRect().bottom`), 'the confirmation clears the appearance controls');
+    await click('.bot-editor [type=submit]');
+    await until(`${calls}.length === 2`, 'save the same profile again');
+    await js(`${calls}[1]()`);
+    await until(`${form}.querySelector('[role=alert]')?.textContent === 'Sample refusal'`, 'the next save was refused');
+    assert.equal(await js(`!!${form}.querySelector('[role=status]')`), false, 'a refusal replaces the earlier success');
+  } finally { await js(`${calls}.restore()`); }
+}
+
+async function checkAppearanceSave() {
+  const calls = 'window.a11yDemo.calls';
+  await js("window.a11yDemo.holdRequests('preferences')");
+  try {
+    await click('.avatar-editor [aria-label=Blue]');
+    await click('.avatar-editor .primary-button');
+    await until(`${calls}.length === 1`, 'the appearance write is pending');
+    assert.equal(await js("!!document.querySelector('.avatar-editor [role=status]')"), false, 'wait for the write to succeed');
+    await js(`${calls}[0]()`);
+    await until("!!document.querySelector('.avatar-editor [role=alert]')", 'a failed appearance save is reported in the editor');
+    assert.equal(await js("!!document.querySelector('.toast[role=alert]')"), false, 'only the editor reports its failed save');
+    assert.ok(await js("!!document.querySelector('.avatar-editor [aria-label=Blue][aria-pressed=true]')"), 'keep the unsaved choice');
+  } finally { await js(`${calls}.restore()`); }
+  await click('.avatar-editor .primary-button');
+  await until("document.querySelector('.avatar-editor [role=status]')?.textContent === 'Appearance saved.'", 'retry the appearance save');
+}
+
 async function checkLibraryTabs(id) {
   const main = id === 'main';
   const owner = JSON.stringify(main ? null : id);
@@ -1057,6 +1116,7 @@ async function checkLibraryTabs(id) {
   await window.webContents.insertText('Unsaved memory');
   await selectBotTab('Profile');
   assert.equal(await js(`${profileName}.value`), 'Unsaved bot name');
+  await checkProfileSave();
   await selectBotTab('Memory');
   assert.equal(await js(`${summary}.value`), 'Unsaved memory');
 }
@@ -1190,6 +1250,7 @@ async function checkBotProfiles() {
     await until(`window.orion.preferences().then(value => JSON.stringify(value.botLooks) === JSON.stringify(${looks}))`,
       'both appearances are saved in transferable preferences');
   } finally { await js(`${saves}.restore()`); }
+  await checkAppearanceSave();
   await botAction('main', 'Scheduled tasks');
   await until("!!document.getElementById('new-task')", 'Gizmo’s scheduled tasks');
   await check('Gizmo tasks', { from: 'place-back', required: ['#new-task'] });
@@ -1601,7 +1662,8 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
-        await click('.directory-tabs button:nth-child(2)');
+        await click('.shared-apps button');
+        await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
         await click('.directory-tabs button:nth-child(3)');
         await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');

@@ -733,6 +733,23 @@ test("a crash during staging recovery and a reused process ID still allow a late
   assert.deepEqual(readdirSync(directory), []);
 });
 
+test("a PID reused by another process after reboot cannot block staging", t => {
+  const root = temporaryFolder("stage-reboot-", t);
+  const directory = join(root, "versions");
+  const path = join(directory, ".staging.lock");
+  mkdirSync(directory);
+  const owner = process.pid + 1;
+  const options = { isAlive: pid => pid === owner };
+  writeFileSync(path, String(owner));
+  assert.equal(lockStaging(root, options), null, "this boot's owner keeps the lock");
+  utimesSync(path, new Date(1), new Date(1));
+  const release = lockStaging(root, options);
+  assert.equal(typeof release, "function");
+  assert.equal(readFileSync(path, "utf8"), String(process.pid));
+  release();
+  assert.deepEqual(readdirSync(directory), []);
+});
+
 test("another updater recovering a stale staging lock keeps its turn", t => {
   const root = temporaryFolder("orion-stage-reclaim-", t);
   const path = join(root, "versions", ".staging.lock");
