@@ -7,6 +7,9 @@
 // A prefix of restored rows can be grouped into blocks. The anchor always
 // names a row, even when the grouping changes between visits.
 const blockSize = item => Number(item?.dataset?.messageCount) || 0;
+// A CSS zoom changes client rectangles but leaves scrollTop in the
+// scroller's own units. Store offsets in those same units across zooms.
+const scrollUnits = (scroller, distance) => distance / (scroller.currentCSSZoom || 1);
 
 function firstVisible(items, top) {
   let low = 0, high = items.length - 1;
@@ -33,7 +36,7 @@ export function findAnchor(scroller, list) {
     index += row;
     item = item.children[row];
   }
-  return { index, offset: Math.round(top - item.getBoundingClientRect().top) };
+  return { index, offset: Math.round(scrollUnits(scroller, top - item.getBoundingClientRect().top)) };
 }
 
 // Scrolls so the anchored item sits where it did. The item is laid out at its
@@ -53,7 +56,7 @@ export function scrollToAnchor(scroller, list, anchor) {
   if (!item) return null;
   const target = blockSize(block) ? block : item;
   target.style.contentVisibility = "visible";
-  scroller.scrollTop += item.getBoundingClientRect().top - scroller.getBoundingClientRect().top + anchor.offset;
+  scroller.scrollTop += scrollUnits(scroller, item.getBoundingClientRect().top - scroller.getBoundingClientRect().top) + anchor.offset;
   return () => { target.style.contentVisibility = ""; };
 }
 

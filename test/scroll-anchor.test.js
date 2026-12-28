@@ -59,6 +59,24 @@ test("an anchor that names no item of the list is refused", () => {
   assert.equal(scroller.scrollTop, 50);
 });
 
+test("CSS zoom leaves the anchor in the scroll container's units", () => {
+  const { scroller, list } = view([100, 100, 100], 140);
+  scroller.currentCSSZoom = 1.25;
+  for (const row of list.children) {
+    const read = row.getBoundingClientRect.bind(row);
+    row.getBoundingClientRect = () => {
+      const { top, bottom } = read();
+      return { top: top * scroller.currentCSSZoom, bottom: bottom * scroller.currentCSSZoom };
+    };
+  }
+  const anchor = findAnchor(scroller, list);
+  assert.deepEqual(anchor, { index: 1, offset: 40 });
+  scroller.scrollTop = 0;
+  scroller.currentCSSZoom = 1.5;
+  scrollToAnchor(scroller, list, anchor)();
+  assert.equal(scroller.scrollTop, 140);
+});
+
 test("anchors name the same row in a restored block, at a block boundary and after the last block", () => {
   const heights = [90, 80, 110, 130, 160, 70];
   const { scroller, list } = view(heights);
