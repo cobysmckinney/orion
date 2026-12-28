@@ -3271,6 +3271,37 @@ try {
   await until(`!!document.querySelector('${tanium} input[type=password]')`);
   assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
+  assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
+  // Exercise the session-only form even on Linux. Stand in for the native
+  // picker and card, keeping the actual renderer, IPC, validation and check.
+  const { TANIUM_APP } = await import('../src/apps/tanium.js');
+  const originalCredential = TANIUM_APP.credential;
+  const certificateCalls = [];
+  try {
+    TANIUM_APP.credential = (input, options) => originalCredential(input, options, async destination => async (address, init) => {
+      certificateCalls.push([address === destination, init.headers.get('session') === 'fixture-token', JSON.parse(init.body)]);
+      return Response.json({ data: { currentUser: { name: 'private-fixture-user' } } });
+    });
+    await fill(tanium + ' select', 'gateway-cac');
+    await until(`document.querySelector('${tanium} button[type=submit]')?.textContent === 'Choose certificate and connect'`);
+    assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]').length`), 1);
+    assert.equal(await js(`document.querySelector('${tanium} input[type=checkbox]').checked`), false);
+    assert.doesNotMatch(await js(`document.querySelector('${tanium} form').textContent`), /Remember on this computer|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} input[type=checkbox]').click()`);
+    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
+    await fill(tanium + ' input[type=password]', 'fixture-token');
+    await js(`document.querySelector('${tanium} form').requestSubmit()`);
+    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(certificateCalls, [[true, true, { query: 'query { currentUser { name } }' }]]);
+    const connected = await js(`document.querySelector('${tanium}').textContent`);
+    assert.match(connected, /Tanium Gateway \(CAC\)/);
+    assert.match(connected, /cached C2C/i);
+    assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
+    await until(`!!document.querySelector('${tanium} button.armed')`);
+    await js(`document.querySelector('${tanium} button.armed').click()`);
+    await until(`!!document.querySelector('${tanium} form')`);
+  } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
   // Invalid before any network call. Neither value should remain after submission.
   await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');

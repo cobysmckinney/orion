@@ -4,20 +4,20 @@
   "output": "site/public/demo",
   "sources": {
     "scripts/build-inputs.js": "f602dad4e8006004646e8a0ec5c7f679f3eb1a9223f2930c9e6669865b4dec7c",
-    "site/demo/backend.js": "5a398a9203884aa98a770edd99575031a53748061ffa18e0ff3c4f25815ea4b0",
+    "site/demo/backend.js": "2db89b6d3f40a8647e0277ab3d1e49c1228c749c5a66752b92224cf2f7d411ad",
     "site/demo/demo.css": "8aaf102275e3dcdeb802fa075c8d18accdf1fcc57fee1bf46581256059df8369",
     "site/demo/driver.js": "73d8551125a923cebd2864882daf3f0607275638dfbdd5a0481d4065027a1e82",
     "site/demo/focus-gate.js": "fd533c789a61c35eb6e7a4297225c40d4cb0aec7ace7ec3118cf2855437a87d3",
     "site/demo/index.html": "e5e59cdfc16b3155c87ca9dbf1cefcfdca0b3f07374e258507ff02c8ed19b352",
     "site/demo/install.js": "b4ee16c7b1926b1946c1d0a47b2134d2364090ac5f3e515546df3ea90955823e",
     "site/demo/main.jsx": "002df50238db068683cd43c41fed5b4b5be6e4e2cb4fb32d3062628df6e2ca66",
-    "site/demo/recorded.json": "da049856ba5d4bbd053e7b48cd4f99336cb1e048ed65f0858f5f544ac19ecea1",
+    "site/demo/recorded.json": "777015ebcc30b0e4cc57d8d94c7ded4bc19534fa07c68569dc1cf8af8920c02b",
     "site/demo/scenarios.js": "38e9e705f121da942e6771e772532097e25c05c8c784c72e3794f29cccf1b5b9",
     "site/vite.config.js": "513145f8e26380d3af83f73b47e2770471caba1c73c25d3471d191d6b3fcbcb3",
     "src/approval-wording.js": "356a0255bf52d45b9d6ca3cfe4facb7cf8d7f20293688f54b44872f18e1d65d3",
     "src/apps/collaboration-directory.js": "02992ffc30019dcce6349ae05f56b6e416a77086bd6d643850f05a0e4a18a840",
     "src/apps/design-directory.js": "04c745a6163f39f67ae010011c37709a0267e4c5690a18311116c60ac25c89e1",
-    "src/apps/directory.js": "12e32f9e982b0c3cc9feb7e40c37121865918d64e315cba7597f626f51bafb4b",
+    "src/apps/directory.js": "b5b8a54e12a3d70ee6923b2f40efae85eadf7bf4dd3fff47311ce1368331b301",
     "src/apps/hosting-directory.js": "446fc85df5efaee872c07f9ada57d8878f3c7385131c41d510255842f10fcec8",
     "src/apps/operations-directory.js": "d8b4aec35c2c81e33b37c71a404bb2d61cd10fccb983b43277eef2769f08a2a4",
     "src/bot-mentions.js": "052bd121bfbb87c9fd06498977d9f8a5ec6c02e9fd3600061c98c6d5c2d9b7a0",
@@ -32,7 +32,7 @@
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
     "src/desktop/renderer/App.jsx": "09c07a2798efaa41feb6659915af0aa75b7bacdc0efb46a5d8a70c1fc78adb36",
-    "src/desktop/renderer/AppDirectory.jsx": "ab7801d918c3df15acb4368df29332b03840d5f182039197ae994bd94c4b6ff2",
+    "src/desktop/renderer/AppDirectory.jsx": "eb0b928149c3a79218945b4baced869e712b860915be38a600c9aebb051f8d93",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "2f475e6218668ece390b17930d932e2dc426d1d0f2762c41d26605aabcd7c100",
     "src/desktop/renderer/AppsPage.jsx": "0b48b550dff04590d6c0918a24ef909060f5ea41692513a2fba93bb1b0ef34d5",
@@ -188,8 +188,8 @@
   },
   "outputs": {
     "assets/index-2tSDYYEw.css": "701fae588948b8936dc96407bdeea817e043cad6067ba75a6854b92c6e8a6c9f",
-    "assets/index-CDiRrH66.js": "29052691845b4a15be60d546537609a69039830153c90ae78f2cb9e0a658472d",
+    "assets/index-DPhCnm--.js": "304822c9e4eebca770cd5b3ca3046a7af85510b246723f3af54df443ef7ce20b",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "c0b7d86061eaa9ce3921129f3b3df80ceb212ee31fcb50946809309db9e55ea5"
+    "index.html": "732f69b855fce7e74d8a9b98dc370cd5ffa1dc009b4fe7d9b8d0525e72d77d90"
   }
 }
