@@ -177,6 +177,27 @@ test("PagerDuty keeps repeated open statuses and a single service filter, with n
     "/incidents/" + summary.id), [summary]);
 });
 
+test("operational lists report partial results without exposing provider tokens or claiming unknown totals", async () => {
+  for (const [app, action, reply, more, args = {}] of [
+    ["pagerduty", "list_open_incidents", { incidents: [pagerIncident], more: true }, true],
+    ["pagerduty", "list_incidents", { incidents: [pagerIncident], more: false }, false],
+    ["pagerduty", "list_services", { services: [pagerService, null], more: false }, true],
+    ["pagerduty", "list_services", { services: [pagerService], more: signed }, null],
+    ["betterstack", "list_incidents", { data: [incident], pagination: { next: signed } }, true],
+    ["betterstack", "list_incidents", { data: [incident], pagination: { next: null } }, false],
+    ["cloudflare", "list_pages_projects", { ...success([{ name: "news" }]), result_info: { total_count: 3 } }, true, { parent: cloud }],
+    ["sentry", "list_projects", [{ id: "5", name: "Shop" }], null, { parent: "shop" }],
+  ]) {
+    const { service, calls } = fixture(app, reply);
+    const { data } = await service.read({ app, action, limit: 1, ...args });
+    assert.equal(data.more, more);
+    if (more === null) assert.match(data.note, /more items may exist/i);
+    assert.equal(data.items.length, 1);
+    assert.equal(calls.length, 1);
+    assert.ok(!JSON.stringify(data).includes(hidden));
+  }
+});
+
 test("Sentry scopes reads to a known organization and returns issue counts without exception text or event data", async () => {
   const path = "/api/0/organizations/acme-labs";
   const parent = "acme-labs";

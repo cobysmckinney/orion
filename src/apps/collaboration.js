@@ -1,7 +1,7 @@
 import { isRecord } from "../is-record.js";
 import { COLLABORATION_DIRECTORY } from "./collaboration-directory.js";
 import { AppProblem } from "./request.js";
-import { action, array, get, item, label, link, list, one, segment, text } from "./services-common.js";
+import { action, array, firstPage, get, item, label, link, list, one, segment, text } from "./services-common.js";
 
 const info = Object.fromEntries(COLLABORATION_DIRECTORY.map(app => [app.id, app]));
 const identifier = value => segment(value, /^[a-zA-Z0-9_-]+$/);
@@ -18,6 +18,10 @@ const CODA = "https://docs.superhuman.com/apis/v1";
 const doc = id => `${CODA}/docs/${identifier(id)}`;
 const docLink = url => link(url, "coda.io") || link(url, "docs.superhuman.com");
 
+function docPage(page, limit, project) {
+  return firstPage(page.items, limit, project, { next: page.nextPageToken ?? page.nextPageLink });
+}
+
 const coda = {
   ...info.coda,
   setup: "In API connections, generate a read-only token. Choose Selected content and grant access to the docs you need.",
@@ -29,20 +33,20 @@ const coda = {
   actions: {
     list_docs: action("List docs you have opened. Optional query filters the list.", [], ["query"], async ({ query, limit }, request) => {
       const page = await read(request, `${CODA}/docs`, { query, limit });
-      return list(page.items, limit, row => item(row.id, {
+      return docPage(page, limit, row => item(row.id, {
         name: row.name, updated_at: row.updatedAt, page_count: row.docSize?.pageCount, url: docLink(row.browserLink),
       }));
     }),
     list_pages: action("List pages in doc ID parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await read(request, `${doc(parent)}/pages`, { limit });
-      return list(page.items, limit, row => item(row.id, {
+      return docPage(page, limit, row => item(row.id, {
         name: row.name, type: row.contentType, parent_page_id: row.parent?.id, updated_at: row.updatedAt, url: docLink(row.browserLink),
       }));
     }),
     list_page_content: action("Read the first content blocks of page id in doc ID parent as plain text.",
       ["parent", "id"], [], async ({ parent, id, limit }, request) => {
         const page = await read(request, `${doc(parent)}/pages/${identifier(id)}/content`, { contentFormat: "plainText", limit });
-        return list(page.items, limit, row => {
+        return docPage(page, limit, row => {
           const content = row.itemContent;
           const plain = content?.format === "plainText" && typeof content.content === "string";
           return item(row.id, { type: row.type, text: plain ? content.content : undefined, text_unavailable: plain ? undefined : true });
@@ -50,11 +54,11 @@ const coda = {
       }),
     list_tables: action("List tables and views in doc ID parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const page = await read(request, `${doc(parent)}/tables`, { limit });
-      return list(page.items, limit, row => item(row.id, { name: row.name, type: row.tableType, page_id: row.parent?.id }));
+      return docPage(page, limit, row => item(row.id, { name: row.name, type: row.tableType, page_id: row.parent?.id }));
     }),
     list_columns: action("List columns of table id in doc ID parent.", ["parent", "id"], [], async ({ parent, id, limit }, request) => {
       const page = await read(request, `${doc(parent)}/tables/${identifier(id)}/columns`, { limit });
-      return list(page.items, limit, row => item(row.id, { name: row.name, type: row.format?.type, calculated: row.calculated }));
+      return docPage(page, limit, row => item(row.id, { name: row.name, type: row.format?.type, calculated: row.calculated }));
     }),
   },
 };
@@ -84,14 +88,14 @@ const typeform = {
     list_workspaces: action("List workspaces and form counts. Optional query searches names.",
       [], ["query"], async ({ limit, query }, request) => {
         const page = await read(request, `${TYPEFORM}/workspaces`, { page_size: limit, search: query });
-        return list(page.items, limit, workspace);
+        return firstPage(page.items, limit, workspace, { total: page.total_items });
       }),
     list_forms: action("List forms. Optional parent is a workspace ID and query searches titles.",
       [], ["parent", "query"], async ({ parent, query, limit }, request) => {
         const page = await read(request, `${TYPEFORM}/forms`, {
           page_size: limit, workspace_id: parent === undefined ? undefined : identifier(parent), search: query,
         });
-        return list(page.items, limit, form);
+        return firstPage(page.items, limit, form, { total: page.total_items });
       }),
     get_form: action("Read a form and its first top-level fields by form id. Excludes responses.",
       ["id"], [], async ({ id, limit }, request) => {
@@ -100,7 +104,7 @@ const typeform = {
         const fields = list(row.fields, limit, field => item(field.id, {
           type: field.type, title: field.title, required: field.validations?.required,
         }));
-        return { items: [{ ...form(row), fields: fields.items }] };
+        return { items: [{ ...form(row), fields: fields.items }], more_fields: row.fields.length > fields.items.length };
       }),
   },
 };
@@ -141,13 +145,13 @@ const workflowy = {
   },
   actions: {
     list_targets: action("List shortcuts and system locations. Use their IDs as parent in list_nodes.",
-      [], [], async ({ limit }, request) => list((await read(request, `${WORKFLOWY}/targets`)).targets, limit, target)),
+      [], [], async ({ limit }, request) => firstPage((await read(request, `${WORKFLOWY}/targets`)).targets, limit, target, { more: false })),
     list_nodes: action("List direct children in outline order. Optional parent is a node ID, shortcut or location such as inbox or today.",
       [], ["parent"], async ({ parent, limit }, request) => {
         const page = await read(request, `${WORKFLOWY}/nodes`, { parent_id: parent === undefined ? undefined : segment(parent) });
         // Workflowy returns one unordered level. Sort before applying the limit.
         const rows = array(page.nodes).toSorted((a, b) => a?.priority - b?.priority);
-        return list(rows, limit, outlineNode);
+        return firstPage(rows, limit, outlineNode, { more: false });
       }),
     get_node: action("Read a bullet and its note by full node id or the 12-character ID from its URL.",
       ["id"], [], async ({ id }, request) => {
@@ -173,7 +177,7 @@ function readerDocument(row, detail = false) {
 function readingList(description, location) {
   return action(description + " Optional query is an exact tag key from list_tags.", [], ["query"], async ({ query, limit }, request) => {
     const page = await read(request, `${READER}/list/`, { location, tag: query, limit });
-    return list(page.results, limit, readerDocument);
+    return firstPage(page.results, limit, readerDocument, { next: page.nextPageCursor });
   });
 }
 
@@ -193,11 +197,11 @@ const readwise = {
     list_tags: action("List Reader tags and their keys.", [], [], async ({ limit }, request) => {
       const page = await read(request, `${READER}/tags/`);
       // Tag keys are free text used in query, not document IDs.
-      return list(page.results, limit, row => {
+      return firstPage(page.results, limit, row => {
         const key = text(row.key, 500);
         if (!key || key !== row.key) throw new AppProblem("Reader returned an unusable tag key.");
         return { key, name: text(row.name) };
-      });
+      }, { next: page.nextPageCursor });
     }),
     list_documents: readingList("List Reader documents and reading progress."),
     list_later: readingList("List documents saved for later.", "later"),

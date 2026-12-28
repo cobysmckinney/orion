@@ -126,6 +126,8 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 - `apps_list(app?)` lists [connected apps](connected-apps.md) and their read operations. Give an app ID to see each operation’s accepted inputs. Scheduled runs only see apps you have allowed for scheduled reads.
 - `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Apps & skills** or **Settings → Accounts**. [Tanium ARAD](connected-apps.md#tanium-arad) accepts `get_patch_deployment`, `get_report` and `get_report_summary` with the relevant ID.
 
+For lists that include `more`, a value of `true` means the result is partial. A value of `null` means the app did not confirm whether another page exists. Narrow the query or raise the limit before drawing conclusions about the whole list.
+
 ## Optional skill tools
 
 These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.

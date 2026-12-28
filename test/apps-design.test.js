@@ -236,11 +236,29 @@ for (const [id, operations] of Object.entries(cases)) {
       const result = await read({ action, ...inputs, limit: 1 });
       assert.equal(calls.length, 1, action);
       checkCall(id, calls[0], path, parameters);
-      assert.deepEqual(result.data, { items: [expected] }, action);
+      const partial = action.startsWith("list_") ? { more: true } : {};
+      assert.deepEqual(result.data, { items: [expected], ...partial }, action);
       assert.doesNotMatch(JSON.stringify(result), /offline-fixture|private-fixture|https?:/);
     }
   });
 }
+
+test("design lists distinguish known totals and unknown page boundaries without exposing navigation", async () => {
+  for (const [id, action, reply, more] of [
+    ["contentful", "list_spaces", { items: [space], total: 1 }, false],
+    ["contentful", "list_spaces", { items: [space], total: 2 }, true],
+    ["datocms", "list_records", { data: [record], links: { next: cdn } }, true],
+    ["datocms", "list_records", { data: [record], meta: { total_count: 1 } }, false],
+    ["zeplin", "list_projects", [{ id: project, name: "Shop" }], null],
+  ]) {
+    const { read, calls } = fixture(id, reply);
+    const { data } = await read({ action, limit: 1 });
+    assert.equal(data.more, more);
+    if (more === null) assert.match(data.note, /limit reached/i);
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(data), /private-fixture|https?:/);
+  }
+});
 
 test("every action rejects extra request controls, invalid parameters and disallowed scheduled access before fetch", async () => {
   for (const [id, actions] of Object.entries(cases)) {
@@ -387,7 +405,7 @@ test("maximum search length, provider and local limits, empty collections and op
     ["datocms", "list_records", { data: [] }, "/items", { "page[limit]": 10 }],
   ]) {
     const { calls, read } = fixture(id, reply);
-    assert.deepEqual((await read({ action })).data, { items: [] });
+    assert.deepEqual((await read({ action })).data, { items: [], more: null });
     checkCall(id, calls[0], path, params);
   }
 });

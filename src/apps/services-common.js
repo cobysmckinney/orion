@@ -40,6 +40,18 @@ export function list(rows, limit, project) {
 
 export const one = (row, project) => list([row], 1, project);
 
+// A capped page is never proof that the list ends there. Project only
+// requested rows and never expose or follow a provider's next-page URL.
+export function firstPage(rows, limit, project, { more, total, next } = {}) {
+  const { items } = list(rows, limit, project);
+  const counted = Number.isSafeInteger(total) && total >= items.length;
+  if (rows.length > limit || more === true || (counted && total > items.length) || (typeof next === "string" && next)) {
+    return { items, more: true };
+  }
+  if (more === false || counted || next === null) return { items, more: false };
+  return { items, more: null, ...(items.length === limit ? { note: "Result limit reached. More items may exist." } : {}) };
+}
+
 export function text(value, max = 240) {
   if (typeof value !== "string") return undefined;
   const clean = value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ").trim();

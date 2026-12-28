@@ -1,6 +1,6 @@
 import { OPERATIONS_DIRECTORY } from "./operations-directory.js";
 import { AppProblem } from "./request.js";
-import { action, get, item, list, one, segment } from "./services-common.js";
+import { action, firstPage, get, item, list, one, segment } from "./services-common.js";
 
 const info = Object.fromEntries(OPERATIONS_DIRECTORY.map(app => [app.id, app]));
 const numberId = /^[1-9]\d{0,19}$/;
@@ -50,7 +50,7 @@ const pagesName = /^[a-z0-9][a-z0-9-]{0,62}$/;
 async function cloudflareRead(request, path, parameters) {
   const page = await read(request, `https://api.cloudflare.com/client/v4/${path}`, parameters);
   if (page.success !== true) unexpected();
-  return page.result;
+  return page;
 }
 
 function pagesProjects(parent) {
@@ -73,7 +73,7 @@ const cloudflare = {
   help: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/",
   hosts: ["api.cloudflare.com"], auth: "bearer",
   async check(request) {
-    const token = await cloudflareRead(request, "user/tokens/verify");
+    const { result: token } = await cloudflareRead(request, "user/tokens/verify");
     if (token?.status !== "active" || typeof token.id !== "string" || !cloudId.test(token.id)) {
       throw new AppProblem("Use an active Cloudflare user API token.", "permissions");
     }
@@ -82,7 +82,7 @@ const cloudflare = {
   actions: {
     get_zone: action("Read zone status by Cloudflare zone id.", ["id"], [], async ({ id }, request) => {
       const zoneId = segment(id, cloudId).toLowerCase();
-      const zone = await cloudflareRead(request, `zones/${zoneId}`);
+      const { result: zone } = await cloudflareRead(request, `zones/${zoneId}`);
       return detail(zone, zoneId, row => summary(row.id, cloudId, {
         status: checkedStatus(row.status), paused: row.paused, activated_at: row.activated_on, updated_at: row.modified_on,
       }));
@@ -90,22 +90,22 @@ const cloudflare = {
     list_pages_projects: action("List up to 10 Pages projects for account ID parent. Each id is a project name.",
       ["parent"], [], async ({ parent, limit }, request) => {
         const count = Math.min(limit, 10);
-        const projects = await cloudflareRead(request, pagesProjects(parent), { per_page: count });
-        return list(projects, count, pagesProject);
+        const page = await cloudflareRead(request, pagesProjects(parent), { per_page: count });
+        return firstPage(page.result, count, pagesProject, { total: page.result_info?.total_count });
       }),
     get_pages_project: action("Read the latest deployment status by account ID parent and Pages project name id.",
       ["parent", "id"], [], async ({ parent, id }, request) => {
-        const project = await cloudflareRead(request, `${pagesProjects(parent)}/${segment(id, pagesName)}`);
+        const { result: project } = await cloudflareRead(request, `${pagesProjects(parent)}/${segment(id, pagesName)}`);
         return detail(project, id, pagesProject);
       }),
     list_pages_deployments: action("List deployments by account ID parent and Pages project name id.",
       ["parent", "id"], [], async ({ parent, id, limit }, request) => {
         const path = `${pagesProjects(parent)}/${segment(id, pagesName)}/deployments`;
-        const rows = await cloudflareRead(request, path, { per_page: limit });
-        return list(rows, limit, row => summary(row.id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{9,12}$/i, {
+        const page = await cloudflareRead(request, path, { per_page: limit });
+        return firstPage(page.result, limit, row => summary(row.id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{9,12}$/i, {
           environment: row.environment, stage: row.latest_stage?.name, status: row.latest_stage?.status,
           created_at: row.created_on, updated_at: row.modified_on,
-        }));
+        }), { total: page.result_info?.total_count });
       }),
   },
 };
@@ -151,7 +151,7 @@ const betterstack = {
         const page = await read(request, INCIDENTS, {
           per_page: limit, monitor_id: parent === undefined ? undefined : segment(parent, numberId),
         });
-        return list(page.data, limit, incident);
+        return firstPage(page.data, limit, incident, { next: page.pagination?.next });
       }),
     get_incident: action("Read incident status and times by incident id.", ["id"], [], async ({ id }, request) => {
       const page = await read(request, `${INCIDENTS}/${segment(id, numberId)}`);
@@ -194,8 +194,10 @@ const pagerduty = {
     return "PagerDuty services";
   },
   actions: {
-    list_services: action("List services and their current status.", [], [], async ({ limit }, request) =>
-      list((await pagerRead(request, "services", { limit })).services, limit, pagerService)),
+    list_services: action("List services and their current status.", [], [], async ({ limit }, request) => {
+      const page = await pagerRead(request, "services", { limit });
+      return firstPage(page.services, limit, pagerService, page);
+    }),
     get_service: action("Read service status by service id.", ["id"], [], async ({ id }, request) => {
       const page = await pagerRead(request, `services/${segment(id, pagerId)}`);
       return detail(page.service, id, pagerService);
@@ -205,7 +207,7 @@ const pagerduty = {
         const page = await pagerRead(request, "incidents", {
           limit, sort_by: "created_at:desc", "service_ids[]": parent === undefined ? undefined : segment(parent, pagerId),
         });
-        return list(page.incidents, limit, pagerIncident);
+        return firstPage(page.incidents, limit, pagerIncident, page);
       }),
     list_open_incidents: action("List triggered and acknowledged incidents, newest first. Optional parent filters by service ID.",
       [], ["parent"], async ({ parent, limit }, request) => {
@@ -214,7 +216,8 @@ const pagerduty = {
         params.append("statuses[]", "triggered");
         params.append("statuses[]", "acknowledged");
         if (parent !== undefined) params.set("service_ids[]", segment(parent, pagerId));
-        return list((await pagerRead(request, `incidents?${params}`)).incidents, limit, pagerIncident);
+        const page = await pagerRead(request, `incidents?${params}`);
+        return firstPage(page.incidents, limit, pagerIncident, page);
       }),
     get_incident: action("Read an incident by id.", ["id"], [], async ({ id }, request) => {
       const page = await pagerRead(request, `incidents/${segment(id, pagerId)}`);
@@ -256,7 +259,7 @@ const sentry = {
   actions: {
     list_projects: action("List projects for organization slug parent.", ["parent"], [], async ({ parent, limit }, request) => {
       const rows = await read(request, `${organization(parent)}/projects/`, { per_page: limit });
-      return list(rows, limit, row => summary(row.id, numberId, {
+      return firstPage(rows, limit, row => summary(row.id, numberId, {
         name: row.name, slug: row.slug, platform: row.platform, created_at: row.dateCreated,
       }));
     }),
@@ -265,7 +268,7 @@ const sentry = {
         const rows = await read(request, `${organization(parent)}/issues/`, {
           query: "is:unresolved", sort: "date", limit, collapse: "stats", project: id === undefined ? undefined : segment(id, numberId),
         });
-        return list(rows, limit, sentryIssue);
+        return firstPage(rows, limit, sentryIssue);
       }),
     get_issue: action("Read issue metadata and counts by organization slug parent and numeric issue id.",
       ["parent", "id"], [], async ({ parent, id }, request) => {

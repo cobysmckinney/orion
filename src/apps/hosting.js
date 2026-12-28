@@ -2,7 +2,7 @@ import { isRecord } from "../is-record.js";
 import { instantMs } from "../core/instant.js";
 import { HOSTING_DIRECTORY } from "./hosting-directory.js";
 import { AppProblem } from "./request.js";
-import { action, get, item, label, list, one } from "./services-common.js";
+import { action, firstPage, get, item, label, one } from "./services-common.js";
 import { unexpected } from "./work-common.js";
 
 const info = Object.fromEntries(HOSTING_DIRECTORY.map(app => [app.id, app]));
@@ -57,8 +57,7 @@ function time(value) {
 // Netlify advertises links in headers and Render gives even the last row a
 // cursor. No provider-supplied link or cursor is returned or followed.
 function page(rows, limit, project, next = false) {
-  const result = list(rows, limit, row => project(record(row)));
-  return { ...result, more: rows.length > limit || next };
+  return firstPage(rows, limit, row => project(record(row)), { more: next });
 }
 
 function detail(row, id, project) {

@@ -1,6 +1,6 @@
 import { DESIGN_DIRECTORY } from "./design-directory.js";
 import { AppProblem } from "./request.js";
-import { action, array, get, item, label, list, one, segment, text as cleanText } from "./services-common.js";
+import { action, array, firstPage, get, item, label, list, one, segment, text as cleanText } from "./services-common.js";
 
 const info = Object.fromEntries(DESIGN_DIRECTORY.map(app => [app.id, app]));
 const number = value => Number.isFinite(value) ? value : undefined;
@@ -90,7 +90,7 @@ function contentfulReads(resource, type, select) {
     [`list_${resource}`]: action(`List ${resource} in space ID parent (master environment). Optional query searches text.`,
       ["parent"], ["query"], async ({ parent, query, limit }, request) => {
         const page = await read(request, path(parent), { limit, query, select });
-        return list(page.items, limit, row => contentfulItem(row, type, false));
+        return firstPage(page.items, limit, row => contentfulItem(row, type, false), { total: page.total, next: page.pages?.next });
       }),
     [`get_${type.toLowerCase()}`]: action(`Read ${type.toLowerCase()} details by space ID parent and item id (master environment).`,
       ["parent", "id"], [], async ({ parent, id }, request) => {
@@ -114,7 +114,7 @@ const contentful = {
   actions: {
     list_spaces: action("List accessible spaces. Optional query matches space ID or name.", [], ["query"], async ({ query, limit }, request) => {
       const page = await read(request, `${CONTENTFUL}/spaces`, { limit, query });
-      return list(page.items, limit, contentfulSpace);
+      return firstPage(page.items, limit, contentfulSpace, { total: page.total, next: page.pages?.next });
     }),
     ...contentfulReads("entries", "Entry", "sys,fields._displayField"),
     ...contentfulReads("assets", "Asset", "sys,fields.title,fields.file"),
@@ -160,11 +160,11 @@ const storyblok = {
   },
   actions: {
     list_spaces: action("List spaces available to this token on the EU endpoint.", [], [], async ({ limit }, request) =>
-      list((await read(request, STORYBLOK)).spaces, limit, storySpace)),
+      firstPage((await read(request, STORYBLOK)).spaces, limit, storySpace)),
     list_stories: action("List stories in space ID parent. Optional query searches names and slugs.",
       ["parent"], ["query"], async ({ parent, query, limit }, request) => {
         const page = await read(request, `${STORYBLOK}/${storyKey(parent)}/stories`, { story_only: true, per_page: limit, search: query });
-        return list(page.stories, limit, story);
+        return firstPage(page.stories, limit, story);
       }),
     get_story: action("Read story details by space ID parent and story id.", ["parent", "id"], [], async ({ parent, id }, request) => {
       const page = await read(request, `${STORYBLOK}/${storyKey(parent)}/stories/${storyKey(id)}`);
@@ -173,7 +173,7 @@ const storyblok = {
     list_components: action("List components in space ID parent. Optional query searches names and display names.",
       ["parent"], ["query"], async ({ parent, query, limit }, request) => {
         const page = await read(request, `${STORYBLOK}/${storyKey(parent)}/components`, { search: query });
-        return list(page.components, limit, row => item(storyId(row.id), {
+        return firstPage(page.components, limit, row => item(storyId(row.id), {
           name: text(row.name), display_name: text(row.display_name), is_root: flag(row.is_root),
           is_nestable: flag(row.is_nestable), updated_at: text(row.updated_at),
         }));
@@ -200,7 +200,7 @@ function cssColor({ r, g, b, a }) {
 function projectList(resource, description, project) {
   return action(description, ["parent"], [], async ({ parent, limit }, request) => {
     const rows = await read(request, `${ZEPLIN}/projects/${zeplinKey(parent)}/${resource}`, { limit });
-    return list(rows, limit, project);
+    return firstPage(rows, limit, project);
   });
 }
 
@@ -216,7 +216,7 @@ const zeplin = {
   },
   actions: {
     list_projects: action("List your projects with platform, status and design counts.", [], [], async ({ limit }, request) =>
-      list(await read(request, `${ZEPLIN}/projects`, { limit }), limit, row => item(zeplinKey(row.id), {
+      firstPage(await read(request, `${ZEPLIN}/projects`, { limit }), limit, row => item(zeplinKey(row.id), {
         name: text(row.name), platform: text(row.platform), status: text(row.status), screens: count(row.number_of_screens),
         colors: count(row.number_of_colors), text_styles: count(row.number_of_text_styles),
       }))),
@@ -240,9 +240,8 @@ const zeplin = {
 // DatoCMS IDs are unpadded URL-safe UUIDs or legacy decimal strings.
 const datoKey = value => segment(value, /^(?:[a-zA-Z0-9_-]{22}|[1-9]\d{0,19})$/);
 
-async function datoRead(request, path, parameters) {
-  const page = await read(request, `https://site-api.datocms.com/${path}`, parameters, { "X-Api-Version": "3" });
-  return page.data;
+function datoRead(request, path, parameters) {
+  return read(request, `https://site-api.datocms.com/${path}`, parameters, { "X-Api-Version": "3" });
 }
 
 function attributes(row, type) {
@@ -279,13 +278,13 @@ function datoReads(name, path, project, byModel = false) {
   return {
     [`list_${name}s`]: action(`List ${name}s. Optional query searches text.${byModelHint}`,
       [], byModel ? ["query", "parent"] : ["query"], async ({ parent, query, limit }, request) => {
-        const rows = await datoRead(request, path, {
+        const page = await datoRead(request, path, {
           "page[limit]": limit, "filter[query]": query, "filter[type]": byModel && parent ? datoKey(parent) : undefined,
         });
-        return list(rows, limit, row => project(row, false));
+        return firstPage(page.data, limit, row => project(row, false), { total: page.meta?.total_count, next: page.links?.next });
       }),
     [`get_${name}`]: action(`Read ${name} details by id.`, ["id"], [], async ({ id }, request) => {
-      const row = await datoRead(request, `${path}/${datoKey(id)}`);
+      const { data: row } = await datoRead(request, `${path}/${datoKey(id)}`);
       return detail(row, id, value => project(value, true));
     }),
   };
@@ -297,17 +296,19 @@ const datocms = {
   help: "https://www.datocms.com/docs/content-management-api/authentication",
   hosts: ["site-api.datocms.com"], auth: "bearer",
   async check(request) {
-    const site = await datoRead(request, "site");
+    const { data: site } = await datoRead(request, "site");
     const fields = attributes(site, "site");
     datoKey(site.id);
     return label(text(fields.name));
   },
   actions: {
-    list_models: action("List models and block models with their IDs.", [], [], async ({ limit }, request) =>
-      list(await datoRead(request, "item-types"), limit, row => {
+    list_models: action("List models and block models with their IDs.", [], [], async ({ limit }, request) => {
+      const page = await datoRead(request, "item-types");
+      return firstPage(page.data, limit, row => {
         const fields = attributes(row, "item_type");
         return item(datoKey(row.id), { name: text(fields.name), block: flag(fields.modular_block), singleton: flag(fields.singleton) });
-      })),
+      }, { total: page.meta?.total_count, next: page.links?.next });
+    }),
     ...datoReads("record", "items", datoRecord, true),
     ...datoReads("upload", "uploads", datoUpload),
   },

@@ -199,6 +199,28 @@ test("Reader uses tag keys as literal filters and withholds notes, summaries, or
     [{ ...summary, summary: "Findings", notes: "Follow up" }]);
 });
 
+test("collaboration reads expose partial results without returning or following opaque next-page values", async () => {
+  const row = { id: "abc", title: "Pilot" };
+  for (const [app, action, reply, more] of [
+    ["coda", "list_docs", { items: [row], nextPageToken: hidden }, true],
+    ["coda", "list_docs", { items: [row], nextPageLink: hidden }, true],
+    ["typeform", "list_forms", { items: [row], total_items: 1 }, false],
+    ["typeform", "list_forms", { items: [row], total_items: 2 }, true],
+    ["readwise", "list_documents", { results: [row], nextPageCursor: hidden }, true],
+    ["readwise", "list_documents", { results: [row], nextPageCursor: null }, false],
+    ["workflowy", "list_targets", { targets: [{ key: "inbox", type: "system" }, null] }, true],
+  ]) {
+    const { service, calls } = await connected(app, reply);
+    const { data } = await service.read({ app, action, limit: 1 });
+    assert.equal(data.more, more);
+    assert.equal(calls.length, 1);
+    assert.ok(!JSON.stringify(data).includes(hidden));
+  }
+  const { service } = await connected("typeform", { ...row, fields: [row, null] });
+  const { data } = await service.read({ app: "typeform", action: "get_form", id: row.id, limit: 1 });
+  assert.equal(data.more_fields, true);
+});
+
 test("no operation accepts extra request settings, unbounded limits or unsafe IDs", async () => {
   for (const { id: app, actions } of COLLABORATION_APPS) {
     const { service, calls } = await connected(app, {});
