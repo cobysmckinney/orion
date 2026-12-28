@@ -292,9 +292,14 @@ export function installCommands(ctx) {
     } catch (err) { return display("Tools", err.message); }
   }
 
-  function toolsCommand(argument, { raw }) {
+  async function toolsCommand(argument, { raw }) {
     const arg = argument.toLowerCase();
-    if (!argument || arg === "status") return display("Tools", ctx.toolsStatusText());
+    if (!argument || arg === "status") {
+      const generation = ctx.generation;
+      if (!ctx.operation) await ctx.refreshExtensions();
+      if (!ctx.closed && generation === ctx.generation) return display("Tools", ctx.toolsStatusText());
+      return;
+    }
     if (arg === "new" || arg.startsWith("new ")) return newToolCommand(argument.slice(3).trim());
     if (!["native", "bridge", "text", "test"].includes(arg)) {
       return display("Tools", "Usage: /tools [bridge|native|test|status|new <name>]");

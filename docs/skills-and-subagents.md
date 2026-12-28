@@ -116,6 +116,8 @@ What Gizmo enforces for every subagent:
 
 ### Personal subagents
 
+A personal subagent can list an optional helper such as `network_subnet`. It can use that helper only when the bot delegating the task has the corresponding skill enabled. Use `/tools` in that bot’s chat to check.
+
 Personal subagents are Markdown files in `~/.orion/subagents/<name>.md` (lowercase name, at most 24 files):
 
 ```

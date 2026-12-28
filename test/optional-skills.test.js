@@ -6,11 +6,13 @@ import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js"
 import { approvingUi } from "./helpers/agent-ui.js";
 
 const fixture = agentFixture("optional-skills");
-const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR } = await import("../src/constants.js");
+const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR, SUBAGENTS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { subagentDefinitions } = await import("../src/agent/subagents.js");
 const { createBot, deleteBot } = await import("../src/bots.js");
 const { botKnowledge, withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { forBot, optionalSkills, changeOptionalSkill, skillsView } = await import("../src/desktop/data.js");
+const { createSubagentFromDesktop, subagentsView } = await import("../src/desktop/subagents-data.js");
 const { checkArguments } = await import("../src/desktop/ipc/contract.js");
 const { methodForChannel } = await import("../src/desktop/ipc/index.js");
 const { isPrivateConfigFile } = await import("../src/paths.js");
@@ -182,6 +184,50 @@ test("one calculation is unavailable outside its scope, after disabling or when 
   assert.equal(feature.handlers.network_subnet(args).not_executed, true);
   await choice(null, network, false);
   assert.equal(dispatch().not_executed, true);
+});
+
+test("a personal subagent can name optional helpers without enabling them for its bot", async () => {
+  for (const access of ["read-only", "act"]) {
+    const name = "planner-" + access;
+    createSubagentFromDesktop({ name, description: "Compute subnets", access, tools: "list",
+      toolList: "network_subnet", instructions: "Compare the supplied prefixes." });
+    const profile = subagentsView().profiles.find(row => row.name === name);
+    assert.equal(profile.tools, "network_subnet");
+    assert.equal(profile.readOnly, access === "read-only");
+  }
+  writeFileSync(join(SUBAGENTS_DIR, "planner.md"),
+    "---\ndescription: Compute subnets\ntools: network_subnet\n---\nCompare the supplied prefixes.\n");
+  assert.equal(subagentsView().profiles.find(row => row.name === "planner").readOnly, true);
+  const available = () => subagentDefinitions({ tools: ["network_subnet"] }, definitionsForSkills(skills(null)));
+  assert.deepEqual(view(null).enabled, []);
+  assert.deepEqual(available().missing, ["network_subnet"]);
+  assert.equal(dispatch().not_executed, true);
+  await choice(null, network, true);
+  assert.deepEqual(available().definitions.map(tool => tool.function.name), ["network_subnet", "submit_report"]);
+  await choice(null, network, false);
+  assert.deepEqual(available().missing, ["network_subnet"]);
+});
+
+test("/tools shows enabled helpers for the current bot and respects the host's exclusions", async () => {
+  const ui = approvingUi();
+  const agent = fixture.quitAfter(createAgent(ui, { processHooks: false, excludeTools: ["network_transfer"],
+    loadCustomTools: async () => [] }));
+  await agent.start();
+  const owner = bot("Planning");
+  agent.featureAction("bindBotChat", owner.id);
+  const report = async () => {
+    ui.events.length = 0;
+    await agent.submit("/tools status");
+    return ui.events.filter(([kind]) => kind === "notice" || kind === "message").map(row => row.slice(1).join(" ")).join("\n");
+  };
+  await choice(null, "windows-client", true);
+  assert.doesNotMatch(await report(), /network_subnet|windows_update_code/);
+  await choice(owner.id, network, true);
+  const enabled = await report();
+  assert.match(enabled, /network_subnet/);
+  assert.doesNotMatch(enabled, /network_transfer|windows_update_code/);
+  await choice(owner.id, network, false);
+  assert.doesNotMatch(await report(), /network_subnet/);
 });
 
 const requestText = ({ messages, options }) => JSON.stringify({ messages, tools: options.tools });

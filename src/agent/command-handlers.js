@@ -11,7 +11,7 @@ import {
   CONFIG_PATH, DEFAULT_MAX_TOOL_ROUNDS, HARD_MAX_TOOL_ROUNDS,
   SHELL_TOOL_NAME, SHELL_DESCRIPTION, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL_TIMEOUT_MS, LOG_DIR, DEBUG_DIR,
 } from "../constants.js";
-import { TOOL_DEFINITIONS } from "../tool-definitions.js";
+import { isReservedToolName } from "../tool-definitions.js";
 import { probeToolCalls, probeRequestOptions, probeDefinitions } from "../tool-probe.js";
 import { toolGroupOf, toolGroupStatusLines } from "../toolsets.js";
 import { readTunables } from "../config.js";
@@ -297,7 +297,8 @@ export function installCommandHandlers(ctx) {
   }
 
   function toolsStatusText() {
-    const builtInNames = TOOL_DEFINITIONS.filter((tool) => !toolGroupOf(tool.function.name)).map((tool) => tool.function.name).join(", ");
+    const builtInNames = ctx.combinedToolDefinitions.map(tool => tool.function.name)
+      .filter(name => isReservedToolName(name) && !toolGroupOf(name)).join(", ");
     const groups = toolGroupStatusLines(ctx.activeToolGroups).map((line) => `  ${line}`).join("\n");
     const customActive = ctx.userTools.filter((t) => !t.error).map((t) => t.name);
     const customErrors = ctx.userTools.filter((t) => t.error).map((t) => `${t.filename} (${t.error})`);
