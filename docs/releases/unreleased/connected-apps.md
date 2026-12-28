@@ -1,1 +1,0 @@
-Connect Google Workspace, Slack, Notion, Dropbox, Linear and other services in **Apps & skills** or **Settings → Accounts**. Choose the Google services you want, check access and allow scheduled reads per account. Daily briefs can now check Gmail and Google Calendar. Preview app permissions in the website demo.

@@ -1,1 +1,0 @@
-Chats keep recent messages, the working folder and task state across restarts. Finished background tasks stay available if the window closes again during restore. You can edit or discard returned follow-ups without them reappearing on the next turn.

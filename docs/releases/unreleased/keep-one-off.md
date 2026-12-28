@@ -1,1 +1,0 @@
-Run now keeps future one-time reminders and avoids duplicate work. Pausing holds tasks waiting for a connection. Automatic cleanup protects open and pinned conversations and can reclaim space from deleted tasks.

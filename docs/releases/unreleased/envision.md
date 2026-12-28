@@ -1,1 +1,0 @@
-Saved Envision connections keep working with their query URL and bearer token. They support text bridge tools and an adjustable timeout. Test capabilities checks instruction handling and tools with a simulated file listing.

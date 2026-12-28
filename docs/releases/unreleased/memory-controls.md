@@ -1,1 +1,0 @@
-Filter memories by source or scope, review what Gizmo inferred and correct it in place. You can see when forgetting a fact restores an older one. If a memory changes while you’re reviewing it, Gizmo asks you to review the latest copy before saving or deleting it.

@@ -1,1 +1,0 @@
-Press Ctrl+, (Command+, on Mac) to search Settings. Try “dark mode” or “notifications”. Search can take you directly to a matching switch. You can correct a value while it’s saving. Usage marks missing estimates with a dash. Updates includes a Feature guide.

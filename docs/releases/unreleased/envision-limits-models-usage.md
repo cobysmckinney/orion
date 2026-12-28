@@ -1,1 +1,0 @@
-For saved Envision providers, Gizmo fits long conversations to the query’s 256 KiB limit and explains any omissions in Activity. Use Add model to test another model name that your query serves. Usage in the sidebar shows estimated token counts for these replies.

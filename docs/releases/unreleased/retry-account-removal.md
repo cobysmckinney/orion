@@ -1,1 +1,0 @@
-If secure storage is locked during disconnect, Gizmo disables the connection and lets you retry. A retry also removes older Google credentials left by an interrupted refresh and finishes removing a macOS sign-in stored in several parts.
