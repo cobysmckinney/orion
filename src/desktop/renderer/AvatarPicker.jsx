@@ -76,7 +76,7 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
   return <div className={large ? 'avatar-picker expanded' : compact ? 'avatar-picker compact' : 'avatar-picker'}>
     <div className="avatar-preview vstack">
       {large ? avatar : <>
-        <button type="button" className="preview-button" onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
+        <button type="button" className="preview-button" autoFocus={!compact} onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
         {!compact && <PreviewActivity pose={pose} onChange={preview} />}
       </>}
     </div>

@@ -560,7 +560,9 @@ try {
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
     const name = await js("document.querySelector('.bot-editor input').value");
-    const face = await js("document.querySelector('.bot-appearance summary path').getAttribute('fill')");
+    await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
+    const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
+    await until(`${selectedColor} === 'Pink'`);
     await clickBot('.bot-starters button:nth-child(3)');
     await until("document.querySelector('.bot-editor textarea').value.startsWith('Compare sources')");
     await fill('.bot-editor textarea', 'Compare these sources.');
@@ -581,7 +583,7 @@ try {
     await clickBot('.bot-starters button:last-child');
     await until("document.querySelector('.bot-editor textarea').value === 'Check the smoke fixture.'");
     assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
-    assert.equal(await js("document.querySelector('.bot-appearance summary path').getAttribute('fill')"), face);
+    assert.equal(await js(selectedColor), 'Pink', 'switching templates keeps the chosen appearance');
   }
   const clickBot = async selector => {
     const node = `document.querySelector(${JSON.stringify(selector)})`;
@@ -900,6 +902,7 @@ try {
     assert.equal(await js("document.querySelector('.bot-editor input').value"), 'Updated form bot');
     await clickBot('.bot-editor [type=submit]');
     await until("document.querySelector('.bot-editor [role=status]')?.textContent === 'Profile saved.'");
+    assert.equal(await js(`${profile}.color`), '#ff369c', 'saving the profile also saves its new color');
     await clickBot('.bot-sections button:nth-child(3)');
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'Still editing this note.');
     await clickBot('#place-back');
@@ -932,7 +935,7 @@ try {
     assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
-    assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Orange][aria-pressed=true]')"));
+    assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Pink][aria-pressed=true]')"));
     await clickBot('.custom-shape');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '-19'");
     await clickBot('.look-dialog .editor-actions button:first-child');
