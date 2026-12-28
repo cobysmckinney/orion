@@ -22,7 +22,7 @@ function GooglePermissions({ scopes, selected, onChange }) {
 
 // The token only lives in the password input until submission. Never put
 // it in React state, preferences, error text, a task or the chat draft.
-function ConnectApp({ app, directory, run, busy, onError }) {
+function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi }) {
   const token = useRef(null);
   const host = useRef(null);
   const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
@@ -39,7 +39,7 @@ function ConnectApp({ app, directory, run, busy, onError }) {
     if (tanium) {
       const address = host.current.value.trim();
       host.current.value = '';
-      return run(() => api.connections.apps.tanium(address, value, remember, scheduled));
+      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi));
     }
     run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
   }
@@ -47,14 +47,25 @@ function ConnectApp({ app, directory, run, busy, onError }) {
     <div>
       <p>{app.setup}</p>
       <Button small variant="text" icon="external" onClick={() => api.openExternal(app.help).catch(onError)}>
-        {google ? 'Set up a Google desktop client' : tanium ? 'Tanium Gateway setup' : 'Get a token for ' + app.name}
+        {google ? 'Set up a Google desktop client' : tanium ? 'Tanium API token setup' : 'Get a token for ' + app.name}
       </Button>
     </div>
-    {tanium && <label className="app-secret">Tanium API host
-      <input ref={host} type="text" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={4} maxLength={320}
-        placeholder="gateway.example.org" required />
-      <small>Verify the host before connecting. Gizmo sends the key there over HTTPS.</small>
-    </label>}
+    {tanium && <>
+      <label className="app-secret">Tanium API
+        <select value={taniumApi} onChange={event => onTaniumApi(event.target.value)}>
+          <option value="gateway">Tanium Gateway (GraphQL)</option>
+          <option value="server">Tanium Server (REST)</option>
+        </select>
+        <small>{taniumApi === 'server'
+          ? 'Summarize an existing question by ID without Gateway. Patch deployments and saved reports require Gateway.'
+          : 'Read patch deployments and saved reports. If your site has no Gateway, choose Tanium Server (REST).'}</small>
+      </label>
+      <label className="app-secret">Tanium API host
+        <input ref={host} type="text" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={4} maxLength={320}
+          placeholder="e.g. tanium.example.org" required />
+        <small>Enter the approved hostname only. Gizmo sends the key there over HTTPS.</small>
+      </label>
+    </>}
     {google
       ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={setSelected} />
       : <label className="app-secret">{tanium ? 'API key' : 'Access token'}
@@ -104,7 +115,7 @@ function AppPreview({ app }) {
   if (app.id === 'microsoft') return <p>Sign in with Microsoft. Your organization controls which permissions are available.</p>;
   if (app.id === 'github') return <p>Gizmo uses GitHub CLI on your computer. You can switch accounts and review their permissions.</p>;
   return <div className="connection-options">
-    <p>{app.id === 'tanium' ? 'Use your approved Tanium Gateway host and a read-only API key in the desktop app.'
+    <p>{app.id === 'tanium' ? 'Choose Tanium Server (REST) or Gateway in the desktop app. Use your approved host and a read-only API token.'
       : app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
       : 'Read-only access with a token'}</p>
     <AppAccess app={app} />
@@ -112,6 +123,8 @@ function AppPreview({ app }) {
 }
 
 function AppContents({ app, directory, run, busy, onError }) {
+  // Keep the selected API across a failed check. The host and token are cleared.
+  const [taniumApi, setTaniumApi] = useState('gateway');
   if (directory?.demo) return <AppPreview app={app} />;
   if (app.panel) return app.panel;
   const pending = directory.pending?.app === app.id && directory.pending.phase;
@@ -124,10 +137,12 @@ function AppContents({ app, directory, run, busy, onError }) {
       {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
     </div> : app.connection
       ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
-      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
+      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError}
+          taniumApi={taniumApi} onTaniumApi={setTaniumApi} />}
     {!app.connection?.removing && (app.id !== 'google' || app.connection) && <details className="connection-options">
       <summary>What Gizmo can read</summary>
       <AppAccess app={app} />
+      {app.id === 'tanium' && <p>Device names and raw rows stay out of the results sent to the model.</p>}
     </details>}
   </>;
 }

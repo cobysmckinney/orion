@@ -17,6 +17,10 @@ const host = "gateway.example.invalid";
 const accessToken = "token-application-fixture";
 const credential = { host, accessToken };
 const expected = "https://" + host + "/plugin/products/gateway/graphql";
+const serverHost = "private-console.corp.example";
+const server = { host: serverHost, accessToken, api: "server" };
+const origin = "https://" + serverHost;
+const session = { user: { id: 12, name: "private-user" }, permissions: ["private-role"] };
 const reportId = "12345678-90ab-cdef-1234-567890abcdef";
 const user = { currentUserContext: { user: { id: "123", username: "private-user" } } };
 const privateText = /gateway\.example\.invalid|token-application-fixture|private-|workstation-|192\.0\.2\./i;
@@ -47,7 +51,7 @@ function setup(reply = (_, i) => Response.json({ data: responses[i] ?? user })) 
   };
   const calls = [];
   const fetchImpl = async (url, init) => {
-    const body = JSON.parse(init.body);
+    const body = init.body === undefined ? undefined : JSON.parse(init.body);
     calls.push({ url, ...init, body });
     return reply(body, calls.length - 1, init.signal);
   };
@@ -75,6 +79,193 @@ test("Tanium setup accepts a DNS host or exact HTTPS Gateway URL, with no hidden
   for (const values of [[null, accessToken, true, false], [host, {}, true, false], [host, accessToken, 1, false], [host, accessToken, false]]) {
     assert.throws(() => checkArguments(method, values));
   }
+});
+
+test("Server and Gateway are explicit setup choices. A path cannot switch the API", async () => {
+  const method = methodForChannel("apps-tanium");
+  for (const api of ["server", "gateway"]) {
+    const args = [serverHost, accessToken, false, false, api];
+    assert.deepEqual(checkArguments(method, args), args);
+  }
+  for (const value of [serverHost, origin, origin + "/", origin + "/api/v2", origin + "/api/v2/session/current/"]) {
+    assert.equal(taniumHost(value, "server"), serverHost);
+  }
+  const { controller, calls, service } = setup();
+  for (const api of [null, "arbitrary", "server/other", false, {}]) {
+    assert.throws(() => checkArguments(method, [serverHost, accessToken, false, false, api]));
+    assert.throws(() => controller.tanium(serverHost, accessToken, false, false, api));
+    await assert.rejects(service.connect("tanium", { ...server, api }, { remember: false, scheduled: false }));
+  }
+  for (const value of [expected, origin + "/api/v2?next=elsewhere", origin + "/api/v2/session/logout", origin + "/console",
+    origin + "/api/v2/../session", origin + "/api/v2%2f", origin + ":443", "http://" + serverHost, "127.0.0.1",
+    "https://user@" + serverHost, "tenant.cloud.tanium.com", origin + "#", origin + "//"]) {
+    assert.throws(() => taniumHost(value, "server"));
+  }
+  assert.throws(() => taniumHost(origin + "/api/v2", "gateway"));
+  assert.equal(calls.length, 0);
+});
+
+const answer = (...values) => values.map(text => ({ text }));
+const question = {
+  question_id: 42, columns: columns.columns, row_count: 11, error_count: 0,
+  rows: [
+    { cid: 88, data: [answer("workstation-01"), answer("INSTALLED"), answer("yes")] },
+    { cid: 89, data: [answer("private-name"), answer("private-detail"), answer("yes", "no")] },
+    { cid: 90, data: [answer("192.0.2.1"), answer("failed"), []] },
+  ],
+};
+
+test("a Server sign-in survives restart, checks the same host, and offers only existing question counts", async () => {
+  const { controller, create, directory, calls, secrets } = setup((_, i) =>
+    Response.json({ data: i < 2 ? session : { result_sets: [question] } }));
+  safe(controller.tanium(origin + "/api/v2", " " + accessToken + " ", true, false, "server"));
+  while (controller.view().pending) await setImmediate();
+  const app = controller.view().apps[0];
+  assert.equal(app.connection?.account, "Tanium Server");
+  assert.deepEqual(app.connection.granted, ["server"]);
+  assert.equal(app.actions.length, 1);
+  assert.match(app.actions[0], /question/);
+  assert.doesNotMatch(app.actions[0], /Gateway/);
+  safe(controller.view());
+  safe(readFileSync(join(directory, "accounts.json"), "utf8"));
+  assert.deepEqual(JSON.parse([...secrets.values()][0]), { serverHost, accessToken, granted: ["server"] });
+  const restarted = create();
+  assert.deepEqual(restarted.connected({ unattended: true }), []);
+  assert.deepEqual(restarted.connected()[0].actions.map(item => item.name), ["get_question_summary"]);
+  await restarted.check("tanium");
+  for (const action of ["get_patch_deployment", "get_report", "get_report_summary"]) {
+    assert.equal((await read(restarted, action, "42")).reason, "permissions");
+  }
+  for (const id of ["0", "-1", "1.2", "42/saved_question", "current", reportId, "123456789012345678901"]) {
+    assert.ok((await read(restarted, "get_question_summary", id)).error);
+  }
+  for (const extra of [{ host }, { url: origin }, { api: "gateway" }, { query: "private-query" }, { operation: "session" }, { limit: 26 }]) {
+    assert.ok((await read(restarted, "get_question_summary", "42", extra)).error);
+  }
+  assert.equal(calls.length, 2);
+  const summary = await read(restarted, "get_question_summary", "42", { limit: 3 });
+  assert.equal(summary.data.rows, 3);
+  assert.equal(summary.data.count_basis, "result_rows");
+  assert.equal(summary.data.total, 3);
+  assert.match(summary.data.note, /Each result row counts once/);
+  assert.equal(summary.data.truncated, true);
+  assert.match(summary.data.note, /Partial sample/);
+  assert.deepEqual(summary.data.counts, [
+    { column: "installation status", position: 2, totals: { installed: 1, other: 1, failed: 1 } },
+    { column: "pending reboot", position: 3, totals: { yes: 1, other: 2 } },
+  ]);
+  safe({ summary, directory: restarted.directory(), tools: restarted.connected() });
+  assert.deepEqual(calls.map(call => call.url), [origin + "/api/v2/session/current", origin + "/api/v2/session/current",
+    origin + "/api/v2/result_data/question/42?row_start=0&row_count=3"]);
+  for (const call of calls) {
+    assert.equal(call.method, "GET");
+    assert.equal(call.body, undefined);
+    assert.equal(call.headers.get("session"), accessToken);
+    assert.equal(call.headers.has("authorization"), false);
+    assert.equal(call.redirect, "error");
+    assert.equal(call.credentials, "omit");
+  }
+  await restarted.disconnect("tanium");
+  assert.equal(secrets.size, 0);
+});
+
+test("Server requests reject unbound routes, changed grant types and tampered hosts before sending the key", async () => {
+  const { calls, secrets, service, create } = setup(() => Response.json({ data: { user_id: "12" } }));
+  await service.connect("tanium", server, { remember: true, scheduled: false });
+  const [key, text] = [...secrets][0];
+  const saved = JSON.parse(text);
+  const request = appRequest(TANIUM_APP, saved, { fetchImpl: () => assert.fail("must not make a request") });
+  for (const input of [{}, { operation: "session", url: origin }, { operation: "session", method: "POST" },
+    { operation: "session", body: {} }, { operation: "question", id: "42/other", limit: 2 },
+    { operation: "question", id: "42", limit: 26 }, { operation: "arbitrary" }]) {
+    await assert.rejects(request(input), /outside/);
+  }
+  for (const bad of [{ ...saved, serverHost: "http://" + host }, { ...saved, host }, { ...saved, granted: [] },
+    { ...saved, granted: ["gateway", "server"] }, credential]) {
+    secrets.set(key, JSON.stringify(bad));
+    const restarted = create();
+    assert.ok((await read(restarted, "get_question_summary", "42")).error);
+    await assert.rejects(restarted.check("tanium"));
+  }
+  assert.equal(calls.length, 1);
+});
+
+test("Server rejects mismatched, erroneous and incomplete results and reports short pages honestly", async () => {
+  let reply;
+  const { service } = setup((_, index) => Response.json(index ? reply : { data: session }));
+  await service.connect("tanium", server, { remember: false, scheduled: false });
+  const summarize = () => read(service, "get_question_summary", "42");
+  for (const set of [null, { ...question, question_id: 41 }, { ...question, question_id: undefined },
+    { ...question, error_count: 1 }, { ...question, row_count: -1 },
+    { ...question, error: "private-error" }, { ...question, errors: [{ message: "private-error" }] },
+    { ...question, row_count: 2 }, { ...question, row_count: undefined }, { ...question, rows: null },
+    { ...question, rows: [{ data: [] }] }, { ...question, columns: [] }, { ...question, columns: [{ name: 3 }] }]) {
+    reply = { data: { result_sets: [set] } };
+    assert.ok((await summarize()).error);
+  }
+  for (const data of [{ result_sets: [] }, { result_sets: [question, question] }, { result_sets: [question], error: "private-error" }]) {
+    reply = { data };
+    const failure = await summarize();
+    assert.ok(failure.error);
+    safe(failure);
+  }
+  reply = { data: { result_sets: [{ ...question, row_count: 0, rows: [] }] } };
+  assert.equal((await summarize()).data.truncated, false);
+  reply = { data: { result_sets: [{ ...question, question_id: "42", row_count: 3 }] } };
+  const capped = await read(service, "get_question_summary", "42", { limit: 1 });
+  assert.equal(capped.data.rows, 1);
+  assert.equal(capped.data.truncated, true);
+  const full = await read(service, "get_question_summary", "42", { limit: 3 });
+  assert.equal(full.data.truncated, null);
+  assert.match(full.data.note, /More result rows may exist/);
+  assert.equal((await summarize()).data.truncated, false);
+});
+
+test("Server summaries use Tanium's built-in Count, not a sensor with the same name", async () => {
+  const count = { name: "Count", hash: 0, type: 3 };
+  const grouped = {
+    ...question,
+    columns: [count, { name: "Patch Status" }, { name: "private-name" }],
+    row_count: 2,
+    rows: [{ data: [answer("950"), answer("Installed"), answer("workstation-01")] },
+      { data: [answer("3"), answer("Failed"), answer("private-name")] }],
+  };
+  const { service } = setup((_, index) => Response.json({ data: index ? { result_sets: [grouped] } : session }));
+  await service.connect("tanium", server, { remember: false, scheduled: false });
+  const summarize = (limit = 10) => read(service, "get_question_summary", "42", { limit });
+  const summary = (await summarize()).data;
+  assert.equal(summary.rows, 2);
+  assert.equal(summary.count_basis, "tanium_count");
+  assert.equal(summary.total, 953);
+  assert.deepEqual(summary.counts[0].totals, { installed: 950, failed: 3 });
+  assert.equal(summary.truncated, false);
+  assert.match(summary.note, /Count column/);
+  safe(summary);
+  const partial = (await summarize(1)).data;
+  assert.equal(partial.truncated, true);
+  assert.equal(partial.rows, 1);
+  assert.equal(partial.total, 950);
+  assert.deepEqual(partial.counts[0].totals, { installed: 950 });
+  for (const sensor of [{ ...count, hash: 125 }, { ...count, type: 1 }, { name: "Count" }]) {
+    grouped.columns[0] = sensor;
+    const fallback = (await summarize()).data;
+    assert.equal(fallback.count_basis, "result_rows");
+    assert.equal(fallback.total, 2);
+    assert.deepEqual(fallback.counts[0].totals, { installed: 1, failed: 1 });
+  }
+  grouped.columns[0] = count;
+  for (const cell of [null, [], answer("3", "4"), answer("0"), answer("-1"), answer("1.5"), answer("private-name"),
+    answer("9007199254740992"), answer(String(Number.MAX_SAFE_INTEGER))]) {
+    grouped.rows[0].data[0] = cell;
+    const invalid = await summarize();
+    assert.ok(invalid.error);
+    safe(invalid);
+  }
+  grouped.rows[0].data[0] = answer("1");
+  grouped.columns[2] = count;
+  grouped.rows[0].data[2] = answer("1");
+  grouped.rows[1].data[2] = answer("1");
+  assert.ok((await summarize()).error);
 });
 
 test("identity, saved host binding, patch windows and report summaries use fixed Gateway queries and bounded output", async () => {
@@ -162,6 +353,66 @@ test("failed authentication, expired tokens and partial GraphQL results disclose
   }
 });
 
+test("a failed check names the likely cause without exposing the server, trying another API or saving a key", async () => {
+  const network = code => () => { throw new TypeError("private-error", { cause: Object.assign(new Error(serverHost + accessToken), { code }) }); };
+  const status = code => () => new Response("private-error", { status: code });
+  for (const [reply, hint] of [
+    [network("ENOTFOUND"), /resolve.*network or VPN/],
+    [network("UNABLE_TO_VERIFY_LEAF_SIGNATURE"), /trusted HTTPS.*certificate/],
+    [network("ERR_TLS_CERT_ALTNAME_INVALID"), /trusted HTTPS/],
+    [network("ECONNREFUSED"), /port 443/],
+    [() => Response.redirect("https://private-portal.invalid/"), /redirect/],
+    [() => new Response("<html>private-login</html>"), /browser sign-in/],
+    [() => Response.json({ error: "private-error" }), /signed-in user.*API selection/],
+    [status(400), /signed-in user.*API selection/], [status(405), /support this Tanium API/],
+    [status(401), /token.*trusted IP/], [status(403), /permissions/], [status(429), /limiting requests/],
+    [status(404), /Tanium Server.*not found/],
+  ]) {
+    const { calls, controller, service, secrets } = setup(reply);
+    controller.tanium(serverHost, accessToken, true, false, "server");
+    while (controller.view().pending) await setImmediate();
+    assert.match(controller.view().apps[0].problem, hint);
+    safe(controller.view());
+    assert.deepEqual(service.connected(), []);
+    assert.equal(secrets.size, 0);
+    assert.deepEqual(calls.map(call => call.url), [origin + "/api/v2/session/current"]);
+  }
+  const { calls, service } = setup(status(404));
+  await assert.rejects(connect(service), /Gateway.*Tanium Server \(REST\)/);
+  assert.deepEqual(calls.map(call => call.url), [expected]);
+  const graphql = setup(() => Response.json({ errors: [{ message: "private-schema" }] }));
+  await assert.rejects(connect(graphql.service), error => {
+    assert.match(error.message, /Gateway availability/);
+    assert.doesNotMatch(error.message, /denied access/);
+    safe(error.message);
+    return true;
+  });
+  assert.equal(graphql.secrets.size, 0);
+});
+
+test("Server needs a verified session, including after cancellation or a late reply", async () => {
+  for (const bad of [{}, { data: {} }, { data: user }, { data: { user: { id: 0 } } }, { data: { user_id: "private-user" } },
+    { data: session, errors: [{ message: "private-error" }] }, { data: session, error: "private-failure" },
+    { data: { ...session, echo: accessToken } }, { data: { ...session, user: { id: 2 ** 55 } } }]) {
+    const { calls, secrets, service } = setup(() => Response.json(bad));
+    await assert.rejects(service.connect("tanium", server, { remember: true, scheduled: false }), error => { safe(error.message); return true; });
+    assert.equal(secrets.size, 0);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(service.connected(), []);
+  }
+  const delayed = Promise.withResolvers();
+  const { controller, calls, secrets, service } = setup(() => delayed.promise);
+  controller.tanium(serverHost, accessToken, true, false, "server");
+  await setImmediate();
+  controller.cancel();
+  assert.equal(calls[0].signal.aborted, true);
+  delayed.resolve(Response.json({ data: session }));
+  while (controller.view().pending) await setImmediate();
+  assert.deepEqual(service.connected(), []);
+  assert.equal(secrets.size, 0);
+  safe(controller.view());
+});
+
 test("cancel during the Gateway check leaves no credential, even after a late success", async () => {
   const delayed = Promise.withResolvers();
   const { controller, calls, secrets, service } = setup(() => delayed.promise);
@@ -196,7 +447,7 @@ test("a revoked scheduled grant also discards a late report and leaves interacti
   safe(refused);
 });
 
-test("an invalid address in the vault fails before any key is sent", async () => {
+test("an invalid Gateway address or malformed permissions in the vault fail before any key is sent", async () => {
   const { calls, service, secrets, create } = setup();
   await connect(service);
   const [name] = secrets.keys();
@@ -206,6 +457,11 @@ test("an invalid address in the vault fails before any key is sent", async () =>
     const result = await read(restarted, "get_report", reportId);
     assert.equal(result.reason, "invalid");
     safe(result);
+  }
+  for (const granted of [null, {}, 0, "", ["server"]]) {
+    secrets.set(name, JSON.stringify({ ...credential, granted }));
+    await assert.rejects(restarted.check("tanium"));
+    assert.ok((await read(restarted, "get_report", reportId)).error);
   }
   assert.equal(calls.length, 1);
 });

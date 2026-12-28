@@ -122,9 +122,11 @@ const apps = [
   ...COLLABORATION_DIRECTORY, ...DESIGN_DIRECTORY, ...HOSTING_DIRECTORY, ...OPERATIONS_DIRECTORY,
   {
     id: "tanium", name: "Tanium ARAD", category: "Windows",
-    description: "Patch deployments and saved report summaries",
-    reads: ["Tanium Gateway sign-in status", "Status, restart settings and timing for a patch deployment you identify",
-      "Definition dates and grouped status counts for a saved report you identify. No device names or raw rows are sent to the model."],
+    description: "Question results, patch deployments and saved reports",
+    permissions: [
+      { id: "gateway", name: "Gateway", description: "Sign-in status, patch deployment timing and restart settings, and saved report dates and status counts." },
+      { id: "server", name: "Server (REST)", description: "Sign-in status and status counts from a question you already ran. Gizmo never submits a question." },
+    ],
   },
 ];
 
