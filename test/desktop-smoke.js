@@ -793,9 +793,13 @@ try {
     await clickBot('.avatar-colors [aria-label=Blue]');
     await clickBot('.avatar-editor .primary-button');
     await until(`${profile}.color === 3 && ${colorOf(row)} === '#167ff1' && ${colorOf('.chat-heading')} === '#167ff1'`);
-    const accent = "document.documentElement.style.getPropertyValue('--accent')";
-    const blue = await js(accent);
-    assert.ok(blue);
+    const background = selector => js(`getComputedStyle(document.querySelector('${selector}')).backgroundColor`);
+    const neutral = await js("getComputedStyle(document.body).accentColor");
+    const blue = await background('#send');
+    assert.notEqual(blue, neutral, 'the saved bot color accents the chat');
+    assert.equal(await js("getComputedStyle(document.querySelector('.chat')).accentColor"), blue);
+    assert.equal(await js(`getComputedStyle(document.querySelector('${row} .chat-title')).color`),
+      await js("getComputedStyle(document.body).color"), 'the selected sidebar label stays neutral');
     await clickBot('.bot-identity');
     await until("!!document.querySelector('.avatar-colors [aria-label=Blue][aria-pressed=true]')");
     await clickBot('.custom-shape');
@@ -808,10 +812,12 @@ try {
     await clickBot('.avatar-colors [aria-label=Orange]');
     await shot('bot-color');
     assert.equal(await js(`${profile}.color`), 3, 'edits are held until the profile is saved');
+    assert.equal(await background('.avatar-editor .primary-button'), neutral, 'the appearance editor stays neutral');
     await clickBot('.avatar-editor .primary-button');
     await until(`${profile}.shape.base === 8 && ${profile}.shape.tilt === -19 && ${profile}.color === '#ff8116' &&
       ${colorOf(row)} === '#ff8116' && ${colorOf('.chat-heading')} === '#ff8116'`);
-    assert.notEqual(await js(accent), blue, 'the active bot sets the accent throughout the window');
+    assert.notEqual(await background('#send'), blue, 'saving a new color updates the chat');
+    assert.equal(await js("getComputedStyle(document.querySelector('#sidebar')).accentColor"), neutral);
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
     await botOptions(id, 'Notebook');
@@ -832,6 +838,7 @@ try {
     await until("document.querySelector('.bot-section .report')?.textContent.includes('this bot only')");
     await clickBot('.bot-sections button:first-child');
     await fill('.bot-editor input', 'Updated form bot');
+    assert.equal(await background('.bot-editor .primary-button'), neutral, 'bot settings stay neutral');
     await checkInstructionTemplates();
     await clickBot('.bot-sections button:nth-child(2)');
     const task = '.task-dialog[open]';

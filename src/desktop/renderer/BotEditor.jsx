@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useState } from 'react';
 import { Button, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { botAccentStyle, MAIN_BOT } from './bot-appearance.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
@@ -67,7 +67,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} style={botAccentStyle(form.look.color)} submitDisabled={!form.name.trim()}
+    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim()}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>

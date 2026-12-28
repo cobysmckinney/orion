@@ -1,6 +1,7 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
-import { BotAvatar, BotOwner, SpeakingBot } from './BotAvatar.jsx';
+import { BotAvatar, BotOwner, SpeakingBot, useBotProfiles } from './BotAvatar.jsx';
+import { botAccentStyle } from './bot-appearance.js';
 import { botPresence, orion } from './bots-view.js';
 import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
@@ -429,8 +430,10 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const settled = summary?.settled === true;
   const profile = bot ?? mainBot;
   const presence = botPresence(profile, summary);
+  const { color } = useBotProfiles().lookFor(profile.id);
+  const accent = useMemo(() => botAccentStyle(color), [color]);
 
-  return <main className="chat" aria-label={profile.qualifiedName ?? profile.name}>
+  return <main className="chat" aria-label={profile.qualifiedName ?? profile.name} style={accent}>
     <ErrorBoundary area="chat-header">
     <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}

@@ -3,7 +3,7 @@ import { Button } from './ui.jsx';
 import { EditorForm } from './EditorForm.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { AvatarCustomizer, PreviewActivity } from './AvatarCustomizer.jsx';
-import { botAccentStyle, BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
+import { BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
 import { randomLook } from './bot-editor.js';
 import { Icon, IconButton } from './Icons.jsx';
 
@@ -111,7 +111,7 @@ export function AvatarEditor({ name, initial, onSave, onCancel, children }) {
     await onSave(look);
     setSaved(look);
   };
-  return <EditorForm className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}
+  return <EditorForm className="avatar-editor" aria-label="Bot appearance"
     onSubmit={submit} submitLabel="Use this look" onCancel={onCancel} cancelLabel={saved === look ? 'Done' : 'Cancel'}>
     <AvatarPicker name={name} look={look} onChange={setLook} />
     {children}
