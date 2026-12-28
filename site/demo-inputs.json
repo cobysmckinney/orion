@@ -38,12 +38,12 @@
     "src/desktop/renderer/AppsPage.jsx": "0b48b550dff04590d6c0918a24ef909060f5ea41692513a2fba93bb1b0ef34d5",
     "src/desktop/renderer/ArtifactPanel.jsx": "f55fb63b19fc18a58480c4f364e9199f26cfda3e80b0e8ad5436b2b3a86a75d2",
     "src/desktop/renderer/AvatarCustomizer.jsx": "2ef2b11a2786e164098ca20a8f8e6137966bb20636aeda537f5299f70502f540",
-    "src/desktop/renderer/AvatarPicker.jsx": "7e5a90558a44758c9d9f5217f2484c81c257960b972233fe51158d536cc45720",
-    "src/desktop/renderer/BotAvatar.jsx": "16123c8f1982418885c2bdf9a34fb763b75025b47d7e22fffb9a5999b6de8805",
+    "src/desktop/renderer/AvatarPicker.jsx": "a07876c3757891a3f3bdda6f732a6c30c06715f8c0b5939ae89deed8cfbcc0e7",
+    "src/desktop/renderer/BotAvatar.jsx": "8c8ce8f1220c9cf6068d3cdc4ea95be5300a85c71b0b1a488475316cb7a75859",
     "src/desktop/renderer/BotChat.jsx": "1a41ffa3f71fc3e990e3de9e6f111dd04a27e98598f028c3cac1cadfe94fc760",
-    "src/desktop/renderer/BotEditor.jsx": "76c98ee0169c132442622227a11e528e1a52a8be48f20e9f6731f13c09a13269",
+    "src/desktop/renderer/BotEditor.jsx": "9243fff9f1864a2d8a6c19933e907cb2e70c7e831028c7d988b88deb6db43764",
     "src/desktop/renderer/BotPanel.jsx": "63691e88a06056289c000ed618208c0095400c72ec39339cdad4638aa59ab335",
-    "src/desktop/renderer/BotsPage.jsx": "a29e6a081649d65c9d9e37da2f6d869426994aa16e435b465d2cf960ee426fe6",
+    "src/desktop/renderer/BotsPage.jsx": "60e69eca454a28eb6247f1c023f1d05ba964178a27e29f5db4d6845893ec0b80",
     "src/desktop/renderer/Briefing.jsx": "09ce3ed8b18c0206b77c2e41bdd35731e7d5bdac05ab3426694b299450649613",
     "src/desktop/renderer/BrowserPanel.jsx": "555166bf4b8d232a575335204273e86f9aafef1ce35235043caa8f67851e80ce",
     "src/desktop/renderer/ChatView.jsx": "2a2885d1c03d07e7f78cd9cf3de0c87b11591cbf7b46587c29ff48a282b86d46",
@@ -127,7 +127,7 @@
     "src/desktop/renderer/model-picker-view.js": "4c0a7db892f4e7a3bf05a078f9e3a6ed050eb2a8950a413d6797ed506dd7fcdb",
     "src/desktop/renderer/nav-view.js": "673b722ecd6d5b5f794ffb625d8f6179db2b53fa46c544050a23bcc8350d9f8a",
     "src/desktop/renderer/outcome-tags.js": "24bea28b79837ecfaaa8886fdd5c6f6a94d35f5324ade819b2bde05047b61649",
-    "src/desktop/renderer/page-requests.js": "4a64e7094d6ecabe5989cad7a3de7f999dcfa6f68b25329359984e794ac6ea46",
+    "src/desktop/renderer/page-requests.js": "042b7d69096c61bc4aa9d8813deab32aa89fe4f84e1bc566eebbe756b784ec68",
     "src/desktop/renderer/panel-view.js": "1fad8a55dd7d55a529a954b7dc1cbb29585d654acd38ac6b7242e47242005a82",
     "src/desktop/renderer/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "src/desktop/renderer/place-dialog.css": "9795fec57947324fde3d621e7a98b8962ab2789ec38768277f589ec82e2382b2",
@@ -157,7 +157,7 @@
     "src/desktop/renderer/workspace-view.js": "e0b95fc3110622d180a5c3e28be2b509d68916feeb92d759109d185fd875fabd",
     "src/desktop/shortcuts.js": "c13b7a56da7b94b2bdefc440b0e69c01eb7b731af97624c59b3446f18ab87c1b",
     "src/desktop/step-progress.js": "875215f80c44d33b3a70f24b6d18dda3071d31002bf4b099981ee8535adcd4b7",
-    "src/desktop/style.css": "402a5b27c29b6d7938b293576f3ad36cd9db6e93eb8eeb9fb2dbfeb4ca370d7b",
+    "src/desktop/style.css": "1632d506c66598e5672d054f738e1a2ef6c24058b565ece091fc4ac247195e74",
     "src/graph/permissions.js": "ee4b8e82903bc687f50876380a39b329dd1d4af96817a12f96f285cecfed2796",
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
@@ -187,9 +187,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-DUjcz0am.js": "15a9826279f0ce7d1f2aeb6d86b48e864f73ccc61daf417a654cf3ad30ae82ac",
-    "assets/index-OZihDGPL.css": "458257e6928a8e9bd6a8f8f4cba2f6b2b63567a646cec2ca0b4fd4f9e48f9136",
+    "assets/index-2tSDYYEw.css": "701fae588948b8936dc96407bdeea817e043cad6067ba75a6854b92c6e8a6c9f",
+    "assets/index-CcjOJa1o.js": "8980469d429b7683845ee9ca6f3cdffdf141dc8725a3d935011f872c6298747e",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "c7da314956a37c094217c49e6aede44ba0c586f14f8b0ac405b420b637fc5393"
+    "index.html": "d6ce1009b85a0a1da12387a1314e4c1eacc8c1e4b8d17b116ebe4e2c13024d41"
   }
 }

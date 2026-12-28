@@ -1050,6 +1050,45 @@ async function selectBotTab(label) {
     `${label} stays selected in bot settings`);
 }
 
+// A creation draft may still belong to the window. It must not offer
+// Start over on an existing profile, even after switching tabs and saving.
+async function checkProfileSave() {
+  const calls = 'window.a11yDemo.calls';
+  const form = "document.querySelector('.bot-editor')";
+  await js("window.a11yDemo.holdRequests('profile')");
+  try {
+    await click('.bot-editor [type=submit]');
+    await until(`${calls}.length === 1`, 'save the profile');
+    await js(`window.orion.bots.view().then(view => ${calls}[0](view))`);
+    await until(`${form}.querySelector('[role=status]')?.textContent === 'Profile saved.'`, 'the profile save is confirmed');
+    assert.equal(await js(`${form}.textContent.includes('Start over')`), false);
+    assert.ok(await js(`${form}.querySelector('[role=status]').getBoundingClientRect().top >=
+      ${form}.querySelector('.bot-appearance').getBoundingClientRect().bottom`), 'the confirmation clears the appearance controls');
+    await click('.bot-editor [type=submit]');
+    await until(`${calls}.length === 2`, 'save the same profile again');
+    await js(`${calls}[1]()`);
+    await until(`${form}.querySelector('[role=alert]')?.textContent === 'Sample refusal'`, 'the next save was refused');
+    assert.equal(await js(`!!${form}.querySelector('[role=status]')`), false, 'a refusal replaces the earlier success');
+  } finally { await js(`${calls}.restore()`); }
+}
+
+async function checkAppearanceSave() {
+  const calls = 'window.a11yDemo.calls';
+  await js("window.a11yDemo.holdRequests('preferences')");
+  try {
+    await click('.avatar-editor [aria-label=Blue]');
+    await click('.avatar-editor .primary-button');
+    await until(`${calls}.length === 1`, 'the appearance write is pending');
+    assert.equal(await js("!!document.querySelector('.avatar-editor [role=status]')"), false, 'wait for the write to succeed');
+    await js(`${calls}[0]()`);
+    await until("!!document.querySelector('.avatar-editor [role=alert]')", 'a failed appearance save is reported in the editor');
+    assert.equal(await js("!!document.querySelector('.toast[role=alert]')"), false, 'only the editor reports its failed save');
+    assert.ok(await js("!!document.querySelector('.avatar-editor [aria-label=Blue][aria-pressed=true]')"), 'keep the unsaved choice');
+  } finally { await js(`${calls}.restore()`); }
+  await click('.avatar-editor .primary-button');
+  await until("document.querySelector('.avatar-editor [role=status]')?.textContent === 'Appearance saved.'", 'retry the appearance save');
+}
+
 async function checkLibraryTabs(id) {
   const main = id === 'main';
   const owner = JSON.stringify(main ? null : id);
@@ -1077,6 +1116,7 @@ async function checkLibraryTabs(id) {
   await window.webContents.insertText('Unsaved memory');
   await selectBotTab('Profile');
   assert.equal(await js(`${profileName}.value`), 'Unsaved bot name');
+  await checkProfileSave();
   await selectBotTab('Memory');
   assert.equal(await js(`${summary}.value`), 'Unsaved memory');
 }
@@ -1210,6 +1250,7 @@ async function checkBotProfiles() {
     await until(`window.orion.preferences().then(value => JSON.stringify(value.botLooks) === JSON.stringify(${looks}))`,
       'both appearances are saved in transferable preferences');
   } finally { await js(`${saves}.restore()`); }
+  await checkAppearanceSave();
   await botAction('main', 'Scheduled tasks');
   await until("!!document.getElementById('new-task')", 'Gizmo’s scheduled tasks');
   await check('Gizmo tasks', { from: 'place-back', required: ['#new-task'] });

@@ -1029,7 +1029,8 @@ dialog .toast { max-height: 20dvh; }
 .bots-page h2:not(.section-title), .avatar-editor h2 { font-size: var(--t-title); overflow-wrap: anywhere; }
 .bot-sections { flex-wrap: wrap; margin: 18px 0 20px; }
 .bot-sections button { height: 32px; font-size: var(--t-ui); padding-inline: 16px; }
-.editor.bot-editor, .editor.delete-bot { background: transparent; padding: 0; margin: 0; }
+.editor.bot-editor, .editor.avatar-editor, .editor.delete-bot { background: transparent; padding: 0; margin: 0; }
+.avatar-editor h2 { margin-bottom: 0; }
 .profile-templates { gap: 6px; }
 .profile-templates > span { font-size: var(--t-ui); font-weight: 600; }
 .bot-starters { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -1045,7 +1046,7 @@ dialog .toast { max-height: 20dvh; }
 .bot-form { display: flex; align-items: flex-start; gap: clamp(28px, 5cqi, 54px); }
 .bot-fields { flex: 1; min-width: 0; display: grid; gap: 16px; }
 .bot-fields .page-note, .bot-fields .page-warning { margin-top: -8px; }
-.bot-editor > fieldset > .page-note { margin: -10px 0 20px; }
+.bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }
 .bot-fields details > :not(summary) { margin-top: 16px; }
 .bot-appearance summary .bot-avatar { display: inline-block; vertical-align: middle; margin-left: 4px; }

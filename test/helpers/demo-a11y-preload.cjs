@@ -57,7 +57,7 @@ window.a11yDemo = {
   },
   holdRequests(kind) {
     const [host, method] = {
-      bot: [api.bots, 'create'], task: [api, 'createScheduledTask'], memory: [api, 'saveMemory'], rules: [api, 'permissions'],
+      bot: [api.bots, 'create'], profile: [api.bots, 'action'], task: [api, 'createScheduledTask'], memory: [api, 'saveMemory'], rules: [api, 'permissions'],
       history: [api.browser, 'history'], provider: [api, 'checkProvider'], preferences: [api, 'setPreferences'], storage: [api, 'diagnostics'],
       side: [api.chats, 'sideQuestion'], ready: [api, 'ready'],
       export: [api, 'dataExport'], preview: [api, 'dataImportPreview'], import: [api, 'dataImport'],

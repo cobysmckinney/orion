@@ -51,6 +51,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
     compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
   const submit = async () => {
+    setSaved(null);
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
@@ -58,6 +59,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     const { name, instructions, look, approvalMode, computer } = form;
     try {
       await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
+      setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
       if (draft?.current === pending) draft.current = { form };

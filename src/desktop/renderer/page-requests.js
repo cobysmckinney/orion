@@ -66,16 +66,22 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     const index = pendingSettings.indexOf(edit);
     if (index >= 0 && pendingSettings.slice(index + 1).some(next =>
       next.group === edit.group && edit.fields.every(key => Object.hasOwn(next.preview, key)))) return;
+    if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botLooks')) {
+      // A mounted editor reports its own failure beside the unsaved look.
+      if (page === 'bots' && edit.editor && edit.editor === botFocus) return;
+      report(new Error('A bot’s appearance didn’t save. Try again in Bot settings.'));
+      return;
+    }
     const label = settingsTab(tab)?.[1];
     if (page !== 'settings') report(new Error(`A change didn’t save. Try again in Settings${label ? ' → ' + label : ''}.`));
     else setSettingsError(`${label && tab !== settingsTarget.tab ? label + ' · ' : ''}${error?.message || 'Unable to save this change.'}`);
   });
   // Overlay edits in submission order until their own replies arrive.
   // A rejected edit then reveals only that field's last saved value.
-  const commit = useStableCallback(async (group, values) => {
+  const commit = useStableCallback(async (group, values, editor) => {
     const preview = { ...values };
     delete preview.searchKey; // Never keep credentials with the pending edits.
-    const edit = { group, preview, fields: Object.keys(values) };
+    const edit = { group, preview, fields: Object.keys(values), editor };
     setPendingSettings(pending => [...pending, edit]);
     setSettingsError('');
     try {
@@ -88,7 +94,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     finally { setPendingSettings(pending => pending.filter(item => item !== edit)); }
   });
   const saveSettings = useCallback(values => commit('settings', values), [commit]);
-  const savePreferences = useCallback(values => commit('preferences', values), [commit]);
+  const savePreferences = useCallback((values, editor) => commit('preferences', values, editor), [commit]);
   const chooseTextSize = useCallback(size => commit('textSize', { size }), [commit]);
   const displayed = useMemo(() => {
     const views = { settings, preferences: preferences ?? DEFAULT_PREFERENCES, textSize };
