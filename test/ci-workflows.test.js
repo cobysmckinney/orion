@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { classifyChanges, mergeChanges, FULL_LABEL } from "../scripts/ci-changes.js";
+import { classifyChanges, mergeChanges, windowsJobs, FULL_LABEL } from "../scripts/ci-changes.js";
 import { flakyText, readReports, summaryText, verdict } from "../scripts/nightly-verdict.js";
 import { nightlyGate } from "../scripts/nightly-gate.js";
 import { POWERSHELL_LANE } from "./helpers/lanes.js";
@@ -20,15 +20,15 @@ test("Markdown alone checks the manual and release notes without installing depe
   assert.deepEqual(classifyChanges([...files, ""]), { linux: false, windows: false, powershell: false });
   assert.deepEqual(classifyChanges(files, [FULL_LABEL]), { linux: true, windows: true, powershell: true });
   assert.deepEqual(classifyChanges([...files, "src/index.js"]), { linux: true, windows: true, powershell: false });
-  const ci = read("ci.yml").split("  test-windows:")[0];
+  const ci = read("ci.yml").split("\n  windows:\n")[0];
   assert.doesNotMatch(ci, /paths(?:-ignore)?:/);
-  assert.match(ci, /if: steps\.classify\.outputs\.linux == 'false'\n\s+run: npm run docs:check/);
+  assert.match(ci, /if: needs\.changes\.outputs\.linux == 'false'\n\s+run: npm run docs:check/);
   const scripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
   assert.match(scripts["docs:check"], /--test test\/docs\.test\.js test\/deployment\.test\.js test\/bridge-names\.test\.js && node scripts\/release-notes\.js check/);
   const heavySteps = ci.split(/\n      - /).filter((step) => /run: npm (?:ci|test|run build)|git diff --quiet/.test(step));
   assert.equal(heavySteps.length, 4);
   for (const step of heavySteps) {
-    assert.match(step, /if: steps\.classify\.outputs\.linux != 'false'/);
+    assert.match(step, /if: needs\.changes\.outputs\.linux != 'false'/);
   }
 });
 
@@ -159,15 +159,71 @@ test("the nightly beta waits for a green scheduled nightly of the last day, and 
   }
 });
 
-test("ci.yml: Windows runs on the desktop runtime's Node, and only what the Linux job asks for", () => {
+test("Windows jobs cover every shard of each selected lane and isolate the two focus tests", () => {
+  const jobs = (files, labels) => windowsJobs(classifyChanges(files, labels));
+  assert.deepEqual(jobs(["README.md"]), []);
+  assert.deepEqual(jobs(["site/public/index.html"]), []);
+  const regular = jobs(["src/agent/turn-loop.js"]);
+  const full = jobs(["src/shell.js"]);
+  assert.deepEqual(jobs(null), full);
+  assert.deepEqual(jobs(["README.md"], [FULL_LABEL]), full);
+  assert.deepEqual(regular, full.filter(({ lane }) => lane !== "powershell"));
+  for (const lane of ["main", "process", "powershell"]) {
+    const shards = full.filter((job) => job.lane === lane).map((job) => job.shard);
+    assert.ok(shards.length > 1, lane);
+    assert.deepEqual(shards, shards.map((_, i) => (i + 1) + "/" + shards.length), lane);
+  }
+  assert.deepEqual(full.filter(({ shard }) => !shard).map(({ lane }) => lane), ["desktop", "setup", "review"]);
+});
+
+test("ci.yml: Linux and the selected Windows jobs start together after the merge diff", () => {
   const ci = read("ci.yml");
-  assert.match(ci, /needs: test-linux\n\s+if: needs\.test-linux\.outputs\.windows != 'false'/);
-  assert.equal((ci.match(/runs-on: ubuntu-latest/g) ?? []).length, 1);
+  assert.match(ci, /test-linux:\n    name: Tests \(ubuntu-latest\)\n    needs: changes\n/);
+  assert.match(ci, /\n  windows:\n    name: .*\n    needs: changes\n    if: needs\.changes\.outputs\.windows != 'false'/);
+  assert.match(ci, /jobs: \$\{\{ steps\.classify\.outputs\.jobs \}\}/);
+  assert.match(ci, /fail-fast: false\n\s+matrix:\n\s+include: \$\{\{ fromJSON\(needs\.changes\.outputs\.jobs\) \}\}/);
   assert.match(ci, /fetch-depth: 2[\s\S]*gh api --paginate [^\n]*windows-full[\s\S]*unset GH_TOKEN\n\s+node scripts\/ci-changes\.js --merge --labels "\$labels"/);
   assert.doesNotMatch(ci, /pulls\/\$PR\/files/);
-  assert.match(ci, /ELECTRON_RUN_AS_NODE: '1'\n\s+run: \|\n\s+& \$env:ORION_TEST_ELECTRON scripts\/run-tests\.js \| Out-Host\n\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
-  assert.match(ci, /if: needs\.test-linux\.outputs\.powershell != 'false'\n\s+env:\n\s+ELECTRON_RUN_AS_NODE: '1'\n\s+ProgramW6432: .*\n\s+run: \|\n.*\n\s+& \$env:ORION_TEST_ELECTRON scripts\/run-tests\.js --lane powershell \| Out-Host\n\s+if \(\$LASTEXITCODE -ne 0\)/);
-  assert.doesNotMatch(ci.slice(ci.indexOf("  test-windows:")), /- run: npm test\n/, "Windows does not run the tests on setup-node's Node");
+});
+
+test("ci.yml: every Windows shard runs on the desktop runtime's Node and propagates failures", () => {
+  const windows = read("ci.yml").split("\n  windows:\n")[1].split("\n  test-windows:\n")[0];
+  assert.doesNotMatch(windows, /run: npm test|continue-on-error/);
+  const steps = windows.split("\n      - ").filter((step) => step.includes("scripts/run-tests.js"));
+  assert.equal(steps.length, 2);
+  for (const step of steps) {
+    assert.match(step, /ELECTRON_RUN_AS_NODE: '1'/);
+    assert.match(step, /SHARD: \$\{\{ matrix\.shard \}\}/);
+    assert.match(step, /& \$env:ORION_TEST_ELECTRON scripts\/run-tests\.js --lane \S+ "--test-shard=\$env:SHARD" \| Out-Host\n\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/);
+  }
+  assert.match(steps[0], /if: matrix\.lane == 'main' \|\| matrix\.lane == 'process'/);
+  assert.match(steps[0], /LANE: \$\{\{ matrix\.lane \}\}[\s\S]*--lane \$env:LANE/);
+  assert.doesNotMatch(steps[0], /ProgramW6432:/);
+  assert.match(steps[1], /if: matrix\.lane == 'powershell'[\s\S]*ProgramW6432: .*no-powershell-7[\s\S]*New-Item .* -Path \$env:ProgramW6432[\s\S]*--lane powershell/);
+});
+
+test("ci.yml: each desktop check runs once and failures upload separate screenshots", () => {
+  const steps = read("ci.yml").split("\n      - ");
+  for (const [lane, command] of [
+    ["desktop", "test:desktop -- --os-focus"], ["setup", "test:desktop -- --setup --os-focus"],
+    ["review", "test:desktop -- --review"], ["review", "test:a11y"],
+    ["review", "design:review -- --check"], ["review", "test:desktop:kill"],
+  ]) {
+    const matches = steps.filter((step) => step.split("\n").some((line) => line.trim() === "run: npm run " + command));
+    assert.equal(matches.length, 1, command);
+    assert.ok(matches[0].includes("if: matrix.lane == '" + lane + "'"), command);
+  }
+  assert.match(read("ci.yml"), /if: failure\(\) && !matrix\.shard[\s\S]*name: desktop-smoke-screenshots-\$\{\{ matrix\.lane \}\}/);
+});
+
+test("the required Windows check runs after failure and only accepts an intentional skip", () => {
+  const gate = read("ci.yml").split("\n  test-windows:\n")[1];
+  assert.match(gate, /name: Tests and desktop smoke test \(windows-latest\)\n    needs: \[changes, windows\]/);
+  assert.match(gate, /if: \$\{\{ always\(\) && !github\.event\.pull_request\.draft \}\}/);
+  assert.match(gate, /SELECTION: \$\{\{ needs\.changes\.result \}\}/);
+  assert.match(gate, /EXPECTED: \$\{\{ needs\.changes\.outputs\.windows == 'false' && 'skipped' \|\| 'success' \}\}/);
+  assert.match(gate, /WINDOWS: \$\{\{ needs\.windows\.result \}\}/);
+  assert.ok(gate.includes('[[ "$SELECTION" == success && "$WINDOWS" == "$EXPECTED" ]]'));
 });
 
 // electron.exe is a Windows GUI program: PowerShell starts one without waiting

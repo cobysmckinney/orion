@@ -3,7 +3,7 @@
 //               Markdown alone, which check the manual and release notes
 //               without npm ci. Markdown the app, the tests or the evals
 //               read (skills, PROTOCOL.md, fixtures) runs them;
-//   windows     the Windows job (tests on the desktop runtime's Node and the
+//   windows     the Windows jobs (tests on the desktop runtime's Node and the
 //               desktop smoke tests): any change but documentation, artwork
 //               and the website's static pages;
 //   powershell  the Windows PowerShell 5.1 lane (npm test -- --lane
@@ -14,10 +14,10 @@
 // read run all suites. The nightly runs everything (.github/workflows/nightly.yml).
 //
 //   node scripts/ci-changes.js --merge [--labels <a,b>]
-// uses the existing Linux checkout. For local checks,
+// uses the merge checkout. For local checks,
 //   node scripts/ci-changes.js --files <list> [--labels <a,b>]
 // reads the changed paths, one a line, and writes linux=..., windows=... and
-// powershell=... to $GITHUB_OUTPUT (else to stdout).
+// powershell=... to stdout. GitHub also gets the selected Windows jobs.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { isEntryPoint } from "../src/entry-point.js";
@@ -67,6 +67,19 @@ export function classifyChanges(files, labels = []) {
   return { linux, windows, powershell };
 }
 
+// Node splits each lane by file (--test-shard). Keep the process concurrency
+// limit on each runner and give each focus-sensitive desktop run its own VM.
+export function windowsJobs({ windows, powershell }) {
+  if (!windows) return [];
+  const shards = (lane, count) => Array.from({ length: count }, (_, i) => ({ lane, shard: `${i + 1}/${count}` }));
+  return [
+    ...shards("main", 2),
+    ...shards("process", 3),
+    ...(powershell ? shards("powershell", 2) : []),
+    { lane: "desktop" }, { lane: "setup" }, { lane: "review" },
+  ];
+}
+
 // The PR checkout has its merge commit and the base parent (fetch-depth: 2).
 // Report both sides of renames, so moving a file out of a protected path
 // still runs its tests. Missing, partial or ambiguous output runs both lanes.
@@ -92,7 +105,7 @@ function main(args) {
   const labels = (argument(args, "--labels") ?? "").split(",").map((label) => label.trim()).filter(Boolean);
   const result = classifyChanges(files, labels);
   const lines = `linux=${result.linux}\nwindows=${result.windows}\npowershell=${result.powershell}\n`;
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, lines);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, lines + `jobs=${JSON.stringify(windowsJobs(result))}\n`);
   process.stdout.write(lines);
 }
 
