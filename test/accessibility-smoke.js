@@ -1247,8 +1247,8 @@ async function checkProviderEdit() {
 
 async function checkSignedInAccounts() {
   const rows = '#settings-apps .app-row';
-  await until(`document.querySelectorAll('${rows}').length === 22`, 'the demo loads the app directory');
-  for (const id of ['microsoft', 'github', 'slack', 'google']) {
+  await until(`document.querySelectorAll('${rows}').length === 39`, 'the demo loads the app directory');
+  for (const id of ['microsoft', 'github', 'slack', 'tanium', 'google']) {
     await click('#settings-connection-' + id + ' .app-row');
     await until(`!!document.querySelector('#settings-connection-${id} .app-details')`, id + ' preview');
     assert.ok(await js("!document.querySelector('.app-details :is(input, select, button, form, textarea)')"),
@@ -1544,13 +1544,20 @@ async function run() {
   await checkBotProfiles();
   // Only app-wide destinations belong in the sidebar's navigation.
   const places = await js("[...document.querySelectorAll('#places > .place-row, .sidebar-foot .place-row')].map(row => row.id)");
-  if (places.join() !== 'nav-review,nav-usage,nav-help,settings') failures.push(`Unexpected sidebar: ${places.join()}`);
+  if (places.join() !== 'nav-review,nav-apps,nav-usage,nav-help,settings') failures.push(`Unexpected sidebar: ${places.join()}`);
   for (const id of places) {
     await js(`document.getElementById(${JSON.stringify(id)}).click()`);
     const place = id.replace(/^nav-/, '');
     await until(`document.querySelector('.place')?.dataset.place === '${place}'`, `${id} opens`);
     if (id !== 'settings') {
-      await check(place);
+      if (id === 'nav-apps') {
+        const choice = '[data-optional-skill=windows-client]';
+        await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await click(choice + ' .app-row');
+        await check('apps and optional skills', { from: 'place-back', required: [
+          '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+        ] });
+      } else await check(place);
       if (id === 'nav-usage') await checkUsageKeys();
       continue;
     }

@@ -6,6 +6,7 @@ import { SettingsPanel, SettingsStatus } from './SettingsPanel.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { BotsPage } from './BotsPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
+import { AppsPage } from './AppsPage.jsx';
 import { ReviewPage, ChangesPage } from './ReviewPage.jsx';
 import { HistoryPage } from './HistoryPage.jsx';
 import { UsageSettings } from './UsageSettings.jsx';
@@ -19,6 +20,8 @@ function placeContent({ page, review, chatId, list, owner, refresh, requests, ha
   providers, onProvidersChanged, update, onStartTour, unknownWindows }) {
   if (['memory', 'skills', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
   switch (page) {
+    case 'apps': return <AppsPage owner={owner} profiles={directory.profiles} onSelect={requests.showBots}
+      onCompose={handlers.composeForBot} onError={onError} onChanged={onLibraryChanged} />;
     case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
       refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}

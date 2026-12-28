@@ -1,9 +1,9 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useContext, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
-import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, filterSkills, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
@@ -203,6 +203,7 @@ function PstackDialog({ botId, onClose, onChanged }) {
 }
 
 export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded }) {
+  const navigate = useContext(NavigationContext);
   const [pstack, setPstack] = useState(false);
   const [version, setVersion] = useState(0);
   const revision = `${refresh}:${version}`;
@@ -219,7 +220,8 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
   const compose = text => onCompose(botId ?? MAIN_BOT, text);
   const use = skill => compose(`/skills run ${skill.name} `);
   return <LibraryPanel label="Skills" embedded={embedded}>
-    <PageHeader description="Gizmo can pick a matching skill. Start pstack skills here or ask for one by name.">
+    <PageHeader description="Ask for a skill by name or let the bot choose one that fits the task.">
+      <Button icon="apps" iconSize={15} onClick={() => navigate('apps', botId ?? MAIN_BOT)}> Optional skills</Button>
       <Button icon="download" iconSize={15} onClick={() => setPstack(true)}> Add from pstack</Button>
       <Button icon="folder" iconSize={15} onClick={() => api.openFolder('skills', botId).catch(onError)}> Open folder</Button>
       <Button icon="layers" iconSize={15} title="Point Gizmo at a folder of SOPs, a document or a web page and it saves a skill for each procedure"

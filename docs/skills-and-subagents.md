@@ -33,6 +33,32 @@ Name a workflow in your message or use `/skills run` to select it. The model can
 
 Choose a different name for a personal variant of a built-in skill. If a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block, Activity explains why the file was skipped. The `/skills` command lists it under Skipped files.
 
+## Optional skills
+
+Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** adds it to the bot’s draft for you to edit and send. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
+
+All 13 optional skills start off for each bot. They are bundled with Gizmo. There is no download or account sign-in when you enable one. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
+
+| Skill | Try it with |
+| --- | --- |
+| Front-end design | A grid width, gutter and type range. Ask for responsive CSS and contrast checks. |
+| Accessibility review | A form or component. Ask about keyboard access, focus, labels and color contrast. |
+| Network engineering | Two IPv4 or IPv6 prefixes to compare, or a file size and link speed. Calculations run locally without contacting devices. |
+| Windows client support | An update code, an app failure timeline or evidence of an unexpected restart. |
+| Windows Server administration | A server role, workload dependencies, restart evidence and time left for validation and recovery. |
+| Windows app rollouts | Pilot size and distinct counts of verified, failed and pending installs. Missing results stay unknown. |
+| Release readiness | A build, acceptance checks and rollback criteria. |
+| Incident review | A timeline, impact and outstanding questions. |
+| Spreadsheet audit | A workbook and the total you want to reconcile. |
+| Data visualization | A series of measurements and the question the chart should answer. |
+| User research | Interview or survey notes, including conflicting feedback. |
+| Project planning | A deadline, deliverables and team availability. |
+| Technical writing | The steps of a task, the expected outcome and common errors. |
+
+For a Windows review, start with a redacted summary and when each observation was made. Include the original installer or update code. For example, ask “A pilot targets 100 devices. We verified 78, 5 failed and 10 await a restart. What remains unknown?” The answer should account for seven devices with no reported outcome.
+
+The [local helpers](tools.md#optional-skill-tools) work on every platform. On Windows, a bot can also use the existing [Windows admin pack](tools.md#windows-admin-pack) subject to its normal permissions. Enabling a skill grants no new account access or administrative privileges. A maintenance assessment is advice. The operator still decides whether to proceed.
+
 ## Learning skills from your work
 
 After a finished task with at least five tool calls, a correction from you, a skill whose steps failed and were then fixed, or “remember how to do this”, one background model call reviews a redacted record of the task. It uses the same provider and model with up to 2,000 output tokens and may create or update a personal skill or save a memory for that bot.

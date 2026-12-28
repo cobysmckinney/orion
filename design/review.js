@@ -178,6 +178,8 @@ runDemo(async window => {
   await capture('approval', 'Approval', 'Check the affected files, whether deletion can be undone and the exact command.', '#approval-effect');
   await click('#nav-review');
   await capture('review', 'Needs review', 'Return to the request waiting for your decision.', '.review-wait button');
+  await click('#nav-apps');
+  await capture('apps', 'Apps & skills', 'Choose a bot before turning on a skill. Connected apps are shared.', '.optional-skill input:enabled');
 
   const style = source('../src/desktop/style.css').match(/\/\* Bot expressions\.[\s\S]*?(?=\.avatar-error \{)/)?.[0];
   if (!style) throw new Error('The bot expressions could not be found.');

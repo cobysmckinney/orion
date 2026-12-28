@@ -2,7 +2,9 @@
 
 Message Gizmo for everyday work or create a specialist for a recurring activity. Each bot has its own instructions, personal skills, memory and optional scheduled tasks. Right-click the bot in the sidebar to manage it. New specialists start with a separate working folder and browser profile. Choose **Computer** to change either one.
 
-Gizmo can check your inbox and calendar, research a question in its own browser, edit files, create documents, run shell commands and learn reusable skills. In **Settings → Accounts**, [connect apps](docs/connected-apps.md) such as Google Workspace, Microsoft 365, Slack and Notion. Choose a cloud or local model, or use a Codex or Claude Code sign-in. The desktop runs from source in Electron. On Windows it uses the Node.js inside the approved runtime. On macOS and Linux it uses Node.js.
+Gizmo can check your inbox and calendar, research a question in its own browser, edit files, create documents, run shell commands and learn reusable skills. Open **Apps & skills** to [connect accounts](docs/connected-apps.md) or [turn on skills for one bot](docs/skills-and-subagents.md#optional-skills). Try a layout review, a subnet calculation or a Windows rollout assessment without connecting an account.
+
+Choose a cloud or local model, or use a Codex or Claude Code sign-in. The desktop runs from source in Electron. On Windows it uses the Node.js inside the approved runtime. On macOS and Linux it uses Node.js.
 
 ## Install
 

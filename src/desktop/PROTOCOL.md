@@ -668,6 +668,7 @@ the user's terminal. The window receives no access token, code verifier or refre
 | `apps.status()` | `{ apps, storage, googleScopes, pending }` | Local app directory and account labels. Poll until pending is null. No tokens or client credentials. |
 | `apps.connect(app, token, remember, scheduled)` | `connections.apps.status()` result | Checks the supplied token with a built-in app before saving. Scheduled reads require secure storage. |
 | `apps.google(scopes, remember, scheduled)` | `connections.apps.status()` result | Starts the main-process client file chooser and Google consent for the selected app IDs. |
+| `apps.tanium(host, key, remember, scheduled)` | `connections.apps.status()` result | Verifies Tanium Gateway and binds its approved HTTPS host to this key. Neither value returns to the renderer. |
 | `apps.cancel()` | `connections.apps.status()` result | Cancels a sign-in or a connection check. |
 | `apps.refresh(app)` | `connections.apps.status()` result | Checks the saved sign-in. |
 | `apps.disconnect(app)` | `connections.apps.status()` result | Removes access locally. |
@@ -1103,6 +1104,8 @@ in main.
 | `deleteMemory(botId, name, revision?)` | `memory-delete` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters (optional) | Invalid memory. |
 | `undoMemory(botId, name, version)` | `memory-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid memory. |
 | `skills(botId)` | `skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `optionalSkills(botId)` | `optional-skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `setOptionalSkill(botId, name, enabled)` | `optional-skill-set` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: `'front-end-design'`, `'network-engineering'`, `'windows-client'`, `'windows-server'`, `'windows-rollout'`, `'accessibility-review'`, `'release-readiness'`, `'incident-review'`, `'spreadsheet-audit'`, `'data-visualization'`, `'user-research'`, `'project-planning'` or `'technical-writing'`; `enabled`: a boolean | Invalid optional skill. |
 | `learning.pstackCatalog()` | `pstack-catalog` | none | |
 | `learning.pstackPreview(botId, name)` | `pstack-preview` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 57 characters | Invalid pstack skill. |
 | `learning.pstackInstall(botId, id)` | `pstack-install` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: text of 36 to 36 characters | Invalid pstack review. |
@@ -1162,6 +1165,7 @@ in main.
 | `connections.apps.status()` | `apps-status` | none | |
 | `connections.apps.connect(app, token, remember, scheduled)` | `apps-connect` | `app`: text of 1 to 26 characters, not blank; `token`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid app connection. |
 | `connections.apps.google(scopes, remember, scheduled)` | `apps-google` | `scopes`: a list of 1 to 20 distinct app permission IDs; `remember`: a boolean; `scheduled`: a boolean | Invalid Google access request. |
+| `connections.apps.tanium(host, key, remember, scheduled)` | `apps-tanium` | `host`: text of 4 to 320 characters, not blank; `key`: text of 6 to 8192 characters, not blank; `remember`: a boolean; `scheduled`: a boolean | Invalid Tanium connection. |
 | `connections.apps.cancel()` | `apps-cancel` | none | |
 | `connections.apps.refresh(app)` | `apps-refresh` | `app`: text of 1 to 26 characters, not blank | Invalid app. |
 | `connections.apps.disconnect(app)` | `apps-disconnect` | `app`: text of 1 to 26 characters, not blank | Invalid app. |

@@ -204,8 +204,8 @@ function useGitHubApp(onError) {
 }
 
 // Settings, Accounts: the services bots act on for you.
-export function ConnectionsSettings({ onError }) {
+export function ConnectionsSettings({ onError, library }) {
   const microsoft = useMicrosoftApp(onError);
   const github = useGitHubApp(onError);
-  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} />;
+  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} library={library} />;
 }

@@ -17,10 +17,11 @@ import { reportHistory, seenPath } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
-import { readBuiltInSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
+import { readBundledSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
+import { optionalSkillsView, setOptionalSkill } from '../optional-skills/library.js';
 import { skillDisplay } from '../skill-display.js';
 import { readApprovalRules, addApprovalRuleAsync, removeApprovalRuleAsync, moveApprovalRuleAsync, parseRules, ruleNote } from '../approvals.js';
-import { TOOL_DEFINITIONS } from '../tool-definitions.js';
+import { ALL_TOOL_DEFINITIONS } from '../tool-definitions.js';
 import { usageReport, readUsageLedger, USAGE_PERIODS } from '../usage.js';
 import { listDebugPacks } from '../debug.js';
 import { eventLogSummary } from '../event-log.js';
@@ -273,12 +274,17 @@ export async function jobActionFromDesktop(id, action, payload = null) {
   return scheduleViewAsync();
 }
 
+export const optionalSkills = () => optionalSkillsView(readUserSkills());
+export const changeOptionalSkill = (name, enabled) => setOptionalSkill(name, enabled, readUserSkills());
+
 // title and summary are for people (#753, src/skill-display.js); the model
 // reads the name, description and content.
 export function skillsView() {
   const counts = skillUseCounts();
-  return [...readBuiltInSkills(), ...readUserSkills()].map(skill => ({
+  const personal = readUserSkills();
+  return [...readBundledSkills(personal), ...personal].map(skill => ({
     name: skill.name, description: skill.description || '', ...skillDisplay(skill),
+    ...(skill.optional && { optional: true }),
     builtIn: Boolean(skill.builtIn), example: skill.example || '', content: skill.content,
     // Learned (or learning-updated) skills: origin, version and usage counts,
     // and for a /learn skill the document or page it was learned from.
@@ -299,7 +305,7 @@ export function knownToolNames() {
     personal = readdirSync(TOOLS_DIR, { withFileTypes: true }).filter(entry => entry.isFile() && /\.m?js$/i.test(entry.name))
       .map(entry => entry.name.replace(/\.m?js$/i, ''));
   } catch {}
-  return [...new Set([...TOOL_DEFINITIONS.map(definition => definition.function.name), ...personal])].sort();
+  return [...new Set([...ALL_TOOL_DEFINITIONS.map(definition => definition.function.name), ...personal])].sort();
 }
 
 export function permissionsView() {

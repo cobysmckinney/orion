@@ -4,7 +4,7 @@ export function matchingApps(apps, filter = '', search = '') {
   const words = search.trim().toLowerCase().split(/\s+/);
   return apps.filter(app => {
     if (filter === 'connected' ? !app.connected : filter && filter !== app.category) return false;
-    const text = [app.name, app.id, app.category, app.description, app.account, app.aliases,
+    const text = [app.name, app.id, app.category, app.description, app.title, app.summary, app.account, app.aliases,
       ...(app.actions ?? [])].filter(Boolean).join(' ').toLowerCase();
     return words.every(word => text.includes(word));
   });

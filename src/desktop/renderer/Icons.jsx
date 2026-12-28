@@ -1,6 +1,12 @@
 import React from 'react';
 
 const paths = {
+  monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3M8 20h8"/></>,
+  server: <><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M6.5 7h.1M6.5 17h.1M15 7h2.5M15 17h2.5"/></>,
+  apps: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></>,
+  layout: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></>,
+  network: <><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4H5v4m7-4h7v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></>,
+  accessibility: <><circle cx="12" cy="4.5" r="2"/><path d="M4 8l8 1.5L20 8M12 10v5m-4 6 4-6 4 6"/></>,
   sliders: <><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></>,
   dice: <><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 8h.01M16 8h.01M8 16h.01M16 16h.01M12 12h.01" strokeWidth="3"/></>,
   plus: <path d="M12 5v14M5 12h14" />,

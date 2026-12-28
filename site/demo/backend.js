@@ -6,6 +6,8 @@
 // the renderer shows like any other refused request.
 import { matchScenario, SCENARIOS } from './scenarios.js';
 import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/directory.js';
+import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
+import { activeWorkflows } from '../../src/optional-skills/workflows.js';
 import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -137,6 +139,34 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   const version = data.tour?.version ?? '';
   const listeners = new Set();
   const chats = new Map();
+  // Let visitors explore the directory. Choices are local to this page,
+  // do not connect accounts, and never change the recorded chat replies.
+  const selections = new Map();
+  function optionalSkills(botId) {
+    if (botId !== null && !data.bots?.bots.some(bot => bot.id === botId)) throw new Error('That bot is unavailable.');
+    const enabled = [...(selections.get(botId) ?? [])];
+    const conflicts = botId ? [] : (data.skills ?? []).filter(skill => !skill.builtIn).map(skill => skill.name.toLowerCase());
+    return { enabled, conflicts: OPTIONAL_SKILL_NAMES.filter(name => conflicts.includes(name)), demo: true };
+  }
+
+  function setOptionalSkill(botId, name, enabled) {
+    const current = optionalSkills(botId);
+    if (!OPTIONAL_SKILL_NAMES.includes(name) || typeof enabled !== 'boolean' || current.conflicts.includes(name)) {
+      throw new Error('Invalid optional skill.');
+    }
+    const names = new Set(current.enabled);
+    if (enabled) names.add(name);
+    else names.delete(name);
+    selections.set(botId, names);
+    return optionalSkills(botId);
+  }
+
+  function skills(botId) {
+    const personal = (data.skills ?? []).filter(skill => !botId || skill.builtIn);
+    const added = activeWorkflows(optionalSkills(botId).enabled, personal)
+      .map(({ display, ...skill }) => ({ ...skill, ...display, learned: null, stats: null }));
+    return [...personal, ...added];
+  }
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
@@ -442,7 +472,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),
     bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse, chat: guarded(openBotChat), notebookHistory: value(() => []) },
-    skills: guarded(botId => botId ? data.skills.filter(skill => skill.builtIn) : data.skills),
+    skills: guarded(skills),
+    optionalSkills: guarded(optionalSkills),
+    setOptionalSkill: guarded(setOptionalSkill),
     learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning), history: value(() => []) },
     usageReport: guarded(period => data[`usage-${period}`] ?? data['usage-7d']),
     tour: { status: value(() => ({ version, seenVersion: version, notes: '' })), markSeen: value(() => ({ version, seenVersion: version, notes: '' })) },
@@ -515,7 +547,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
-  ...['connect', 'google', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
+  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
   ...['download', 'cancel', 'remove', 'prepare', 'transcribe'].map(name => `dictation.${name}`),
 ]);
 

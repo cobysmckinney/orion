@@ -44,9 +44,10 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   // navigate('settings', tab, anchor) opens a Settings section; without one, the last
   // tab shown. Until setup is done Settings opens on Models (providers).
   const navigate = useStableCallback(async (target, tab, anchor) => {
-    if (['schedule', 'bots', 'skills', 'memory'].includes(target)) {
+    if (['schedule', 'bots', 'skills', 'memory', 'apps'].includes(target)) {
       const selected = storeRef.current.list.find(item => item.id === storeRef.current.selectedChatId);
-      showBots(selected?.botId ?? orion.id, target === 'schedule' ? 'tasks' : target === 'bots' ? 'profile' : target);
+      const owner = target === 'apps' && tab ? tab : selected?.botId ?? orion.id;
+      showBots(owner, target === 'schedule' ? 'tasks' : target === 'bots' ? 'profile' : target);
       return;
     }
     openPage(target);
@@ -109,7 +110,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     if (target === 'new' && page === 'bots' && botFocus?.target === target) return;
     const draft = target === 'new' ? newBotDraft : null;
     setBotFocus({ target, section, taskId, draft, taskDraft, nonce: Date.now() });
-    openPage(['skills', 'memory'].includes(section) ? section : 'bots');
+    openPage(['skills', 'memory', 'apps'].includes(section) ? section : 'bots');
   });
   const showMemory = useCallback((botId, name) => {
     setMemoryFocus({ name, nonce: Date.now() });
@@ -118,7 +119,7 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   // The Help page, on a topic (an id from its list) or searching for words.
   const showHelp = useCallback((topic = null, query = '') => { setHelpRequest({ topic, query, nonce: Date.now() }); navigate('help'); }, []);
   // A focus request applies to one visit of its page.
-  useEffect(() => { if (!['bots', 'skills', 'memory'].includes(page)) setBotFocus(null); }, [page]);
+  useEffect(() => { if (!['bots', 'skills', 'memory', 'apps'].includes(page)) setBotFocus(null); }, [page]);
   useEffect(() => { if (page !== 'help') setHelpRequest(null); }, [page]);
   useEffect(() => { if (page !== 'memory') setMemoryFocus(null); }, [page]);
   // /help and /docs in the shown chat open Help instead of filling the

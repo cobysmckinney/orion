@@ -3245,6 +3245,17 @@ try {
   assert.equal(await js("document.querySelector('#settings-connection-google button[type=submit]').disabled"), true);
   await js("document.querySelector('#settings-connection-slack .app-row').click()");
   await until("!!document.querySelector('#settings-connection-slack input[type=password]')");
+  await js("document.querySelector('#settings-connection-tanium .app-row').click()");
+  const gateway = '#settings-connection-tanium';
+  await until(`!!document.querySelector('${gateway} input[type=password]')`);
+  assert.equal(await js(`document.querySelectorAll('${gateway} input:checked').length`), 0);
+  // Invalid before any network call. Neither value should remain after submission.
+  await fill(gateway + ' input[type=text]', 'http://gateway.example.invalid');
+  await fill(gateway + ' input[type=password]', 'fixture-token');
+  await js(`document.querySelector('${gateway} form').requestSubmit()`);
+  await until(`document.querySelector('${gateway}')?.textContent.includes('approved Tanium API hostname')`);
+  assert.deepEqual(await js(`[...document.querySelectorAll('${gateway} .app-secret input')].map(field => field.value)`), ['', '']);
+  assert.doesNotMatch(await js(`document.querySelector('${gateway}').textContent`), /fixture-token|gateway\.example\.invalid/);
   await js("document.querySelector('#settings-connection-microsoft .app-row').click()");
   await until("!!document.querySelector('#settings-connection-microsoft .connection-sign-in')");
   assert.equal(await js("document.querySelectorAll('#settings-connection-microsoft select[aria-label=Cloud] option').length"), 3);
@@ -3299,8 +3310,8 @@ try {
   await seedOpenWork();
   await until("document.querySelector('.brief')?.textContent.includes('Morning inbox summary')");
   await shot('welcome');
-  // Needs review and Usage cover every bot. The other work pages belong to a bot.
-  assert.equal(await js("[...document.querySelectorAll('#places .place-row')].map(row => row.id).join('|')"), 'nav-review|nav-usage');
+  // The directory, review queue and usage totals are shared across bots.
+  assert.equal(await js("[...document.querySelectorAll('#places .place-row')].map(row => row.id).join('|')"), 'nav-review|nav-apps|nav-usage');
   assert.equal(await js("[...document.querySelectorAll('.sidebar-foot .place-row')].map(row => row.textContent).join('|')"), 'Help|Settings');
   assert.equal(await js("!!document.querySelector('#nav-history, #nav-skills, #nav-memory, #nav-bots, #nav-upcoming, .sidebar-tools')"), false);
   assert.equal(await js("!!document.querySelector('#nav-more, #nav-menu, .page-nav, #nav-browser')"), false, 'no More menu and no icon row');
@@ -3524,6 +3535,33 @@ try {
   const entriesBeforeSchedule = await js("document.querySelectorAll('#messages .message, #messages .turn').length");
   await checkScheduleFor('Gizmo');
   assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
+  // A library edit persists across pages. Trying a skill creates an editable
+  // draft and cannot submit anything or change the other bot's library.
+  await openPlace('apps');
+  const networkSkill = '[data-optional-skill=network-engineering]';
+  const skillSwitch = `document.querySelector('${networkSkill} input')`;
+  await until(`${skillSwitch}?.disabled === false`);
+  assert.equal(await js("document.querySelector('.skills-heading select').value"), 'main');
+  assert.equal(await js("document.querySelectorAll('.skill-choice input:checked').length"), 0);
+  assert.equal(await js("document.querySelectorAll('.app-list > [id^=settings-connection-]').length"), 39);
+  await js(`${skillSwitch}.click()`);
+  await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
+  await js(`document.querySelector('${networkSkill} .app-row').click()`);
+  await until(`!!document.querySelector('${networkSkill} .skill-details > div:first-child button')`);
+  await shot('optional-skills');
+  await js(`document.querySelector('${networkSkill} .skill-details > div:first-child button').click()`);
+  await until("document.getElementById('input')?.value.includes('/skills run network-engineering Split')");
+  assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
+  await fill('#input', '');
+  await openPlace('apps');
+  await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
+  const specialist = await js("document.querySelector('.skills-heading option:not([value=main])').value");
+  await fill('.skills-heading select', specialist);
+  await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
+  await fill('.skills-heading select', 'main');
+  await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
+  await js(`${skillSwitch}.click()`);
+  await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   await openPlace('skills');
   await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
   // Skills are named for people (#753): a title and a plain summary, the id

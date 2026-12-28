@@ -794,6 +794,7 @@ function installConnectionHandlers() {
   onQuit(apps.dispose);
   handle('apps-status', apps.view);
   handle('apps-connect', apps.token);
+  handle('apps-tanium', apps.tanium);
   handle('apps-google', apps.google);
   handle('apps-cancel', apps.cancel);
   handle('apps-refresh', apps.refresh);
@@ -971,6 +972,8 @@ function installDataHandlers(scheduler) {
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
   installAutomationHandlers({ handle, chats, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
+  handle('optional-skills', data.forBot(data.optionalSkills));
+  handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
   const pstack = createPstackImporter();
   handle('pstack-catalog', () => pstackCatalog());
   handle('pstack-preview', data.forBot(pstack.preview));

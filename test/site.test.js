@@ -1134,7 +1134,8 @@ test("the website lists the real apps without collecting credentials or acceptin
   assert.equal(demo, true);
   assert.equal(pending, null);
   assert.equal(storage, null);
-  assert.equal(apps.length, 20);
+  assert.equal(apps.length, 37);
+  assert.match(apps.find(app => app.id === "tanium").actions.join(" "), /patch deployment/);
   assert.match(apps.find(app => app.id === "google").actions.join(" "), /Gmail.*Calendar/);
   assert.match(apps.find(app => app.id === "slack").actions.join(" "), /public channels/);
   for (const app of apps) {
@@ -1142,6 +1143,24 @@ test("the website lists the real apps without collecting credentials or acceptin
   }
   await assert.rejects(api.connections.apps.connect("slack", "fixture", false, false), /demo/);
   await assert.rejects(api.connections.apps.google(["gmail"], false, false), /demo/);
+  await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
+});
+
+test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
+  const { api } = createDemoBackend(recording);
+  const specialist = (await api.bots.view()).bots[0].id;
+  const enabled = async botId => (await api.skills(botId)).filter(skill => skill.optional).map(skill => skill.name);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual(await enabled(specialist), []);
+  await api.setOptionalSkill(specialist, "network-engineering", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
+  await assert.rejects(api.setOptionalSkill(null, "unknown", true));
+  await assert.rejects(api.setOptionalSkill("deleted", "network-engineering", true));
+  await assert.rejects(api.setOptionalSkill(null, "network-engineering", "false"));
+  await api.setOptionalSkill(specialist, "network-engineering", false);
+  assert.deepEqual(await enabled(specialist), []);
 });
 
 test("demo shortcuts open the selected bot’s Tasks and Help without replaying a request", async () => {

@@ -73,8 +73,8 @@ test("every step has text, and every release step names a valid version", () => 
   }
 });
 
-test("Needs review and Usage are global and libraries have only bot entry points", () => {
-  assert.deepEqual(PLACES.map(page => page.id), ["review", "usage"]);
+test("the app directory is a global destination and personal libraries keep their bot entry points", () => {
+  assert.deepEqual(PLACES.map(page => page.id), ["review", "apps", "usage"]);
   assert.deepEqual(FOOT_PLACES.map(page => page.id), ["help", "settings"]);
   assert.deepEqual(BOT_PLACES.map(page => page.id), ["bots", "skills", "memory"]);
   for (const id of PLACE_IDS) assert.ok(isPlace(id));

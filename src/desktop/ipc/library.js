@@ -1,5 +1,6 @@
 // Memories, skills and the learning loop. Main revalidates names and ids.
 import { arg, method, methodsFor, v } from './declare.js';
+import { OPTIONAL_SKILL_NAMES } from '../../optional-skills/catalog.js';
 
 const learning = methodsFor('learning');
 // Explicit null for the main Gizmo bot. An omitted owner is a stale or
@@ -23,6 +24,14 @@ export default [
     invalid: 'Invalid memory.',
   }),
   method('skills', 'skills', { params: [bot] }),
+  method('optionalSkills', 'optional-skills', {
+    params: [bot], returns: '`{ enabled, conflicts }`', notes: 'Bundled skill selections and personal name conflicts for this bot.',
+  }),
+  method('setOptionalSkill', 'optional-skill-set', {
+    params: [bot, arg('name', v.oneOf(...OPTIONAL_SKILL_NAMES)), arg('enabled', v.boolean())],
+    invalid: 'Invalid optional skill.', returns: '`{ enabled, conflicts }`',
+    notes: 'Enable or disable one packaged workflow for this bot. Account access stays unchanged.',
+  }),
   learning('pstackCatalog', 'pstack-catalog', {
     returns: 'skill names',
     notes: 'Only on request, from the public Cursor pstack repository.',

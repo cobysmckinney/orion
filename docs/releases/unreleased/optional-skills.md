@@ -1,0 +1,1 @@
+Open **Apps & skills** to turn on any of 13 skills for a chosen bot. Try a front-end design, check a subnet or review Windows clients, servers and app rollouts. Skills start off and include editable examples. The directory now has 39 apps, including Vercel, Cloudflare, Zeplin and a read-only Tanium ARAD connection for installations with Tanium Gateway.

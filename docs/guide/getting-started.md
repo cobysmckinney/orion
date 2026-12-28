@@ -27,6 +27,7 @@ Gizmo works on its own. When a step requires your approval, a card above the mes
 - Type **@** in a message to invite up to four other bots. They share findings on a board for that message. The bot you started with gives you one answer. Open the steps beside it to read the posts.
 - Right-click a bot or choose **⋯** beside it to edit its settings, review its skills and memory or [schedule work](do-a-task-regularly.md). A specialist also has a notebook.
 - Ask the bot you worked with to recall an earlier decision, report or conversation. Including a date or phrase can help.
+- Open **Apps & skills** in the sidebar. Choose a bot, turn on an [optional skill](../skills-and-subagents.md#optional-skills) and expand its row to **Try in chat**. You can edit the example before sending it. [Connected accounts](../connected-apps.md) are shared across bots.
 - Open **Usage** in the sidebar for token and cost totals. **Help** and **Settings** are at the bottom.
 
 ## Connect GitHub

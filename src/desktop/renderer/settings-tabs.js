@@ -1,5 +1,6 @@
 import { searchWords } from './search-view.js';
 import { editDistance } from '../../core/edit-distance.js';
+import { APP_INFO } from '../../apps/directory.js';
 
 // Stable ids for links in approvals, help and saved messages.
 // [id, label, icon, group] drives the rail and the compact menu.
@@ -44,7 +45,8 @@ const destinations = [
   ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],
   ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],
-  ['connections', 'apps', 'Connect an app', 'app connections google workspace gmail calendar drive docs sheets slides tasks slack notion linear dropbox airtable asana todoist clickup calendly gitlab figma hubspot box bitbucket toggl track monday webflow miro raindrop tokens'],
+  ['connections', 'apps', 'Connect an app', 'app connections gmail calendar drive docs sheets slides tasks tokens ' +
+    Object.values(APP_INFO).map(app => app.id + ' ' + app.name).join(' ').toLowerCase()],
   ['updates', '', 'Updates', 'app new version install check restart upgrade work'],
   ['updates', 'update-channel', 'Release channel', 'stable beta'],
   ['updates', 'update-automatic', 'Automatic updates', 'download install schedule'],

@@ -124,7 +124,15 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 - `bot_create`, `bot_list`, `bot_get`, `bot_update`, `bot_run`, `bot_notebook`, `bot_delete`, `schedule_task`, `list_scheduled_tasks`, `update_scheduled_task`, `cancel_scheduled_task` belong to the bots tool group. Unattended tasks cannot change schedules. A specialist running its own instructions can update its notebook. The usual approval rules apply to edits in chat. See [Bots and scheduled tasks](bots-and-schedules.md).
 - `graph_status`, `graph_sign_in`, `graph_sign_out`, `graph_request` (tool group "graph"): see [Microsoft 365](microsoft-365.md).
 - `apps_list(app?)` lists [connected apps](connected-apps.md) and their read operations. Give an app ID to see each operation’s accepted inputs. Scheduled runs only see apps you have allowed for scheduled reads.
-- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign-in and account changes happen in **Settings → Accounts**.
+- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Apps & skills** or **Settings → Accounts**. [Tanium ARAD](connected-apps.md#tanium-arad) accepts `get_patch_deployment`, `get_report` and `get_report_summary` with the relevant ID.
+
+## Optional skill tools
+
+These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.
+
+- Front-end design offers `design_grid` and `design_type` for layout and responsive type. Both Front-end design and Accessibility review offer `design_contrast` for opaque hex colors. It compares the full ratio with the [WCAG text contrast thresholds](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html).
+- Network engineering offers `network_subnet` for CIDR ranges, overlaps and bounded splits, and `network_transfer` for bandwidth estimates in MiB and megabits per second.
+- Each Windows skill offers `windows_update_code` for common [Windows Update HRESULTs](https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference) and [decimal MSI codes](https://learn.microsoft.com/en-us/windows/win32/msi/error-codes). Use `windows_restart_timeline` to check the order of installation, boot and version detection from timestamps with time zones. Use `windows_maintenance_review` to identify role-specific checks, blockers, missing evidence and time left for recovery. The Windows app rollouts skill also offers `windows_rollout_summary` to reconcile disjoint outcomes against the total target.
 
 ## Windows admin pack
 

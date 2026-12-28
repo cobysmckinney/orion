@@ -28,6 +28,11 @@ export default [
     params: [arg('scopes', v.appScopes()), ...access], invalid: 'Invalid Google access request.', returns: appView,
     notes: 'Starts the main-process client file chooser and Google consent for the selected app IDs.',
   }),
+  connections('apps.tanium', 'apps-tanium', {
+    params: [arg('host', v.string({ min: 4, max: 320, nonBlank: true })), arg('key', v.string({ min: 6, max: 8192, nonBlank: true })), ...access],
+    invalid: 'Invalid Tanium connection.', returns: appView,
+    notes: 'Verifies Tanium Gateway and binds its approved HTTPS host to this key. Neither value returns to the renderer.',
+  }),
   connections('apps.cancel', 'apps-cancel', { returns: appView, notes: 'Cancels a sign-in or a connection check.' }),
   connections('apps.refresh', 'apps-refresh', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Checks the saved sign-in.' }),
   connections('apps.disconnect', 'apps-disconnect', { params: [appId], invalid: 'Invalid app.', returns: appView, notes: 'Removes access locally.' }),
