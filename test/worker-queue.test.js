@@ -1,0 +1,74 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fileWriter, temporaryFolder } from "./helpers/fixture-home.js";
+import { createWorkerQueue } from "../src/worker-queue.js";
+
+// Real worker, deterministic time. A shared gate lets the test advance the
+// host clock without making success depend on how fast a worker starts.
+const worker = new URL("data:text/javascript," + encodeURIComponent(`
+  import { parentPort } from "node:worker_threads";
+  parentPort.on("message", ({ input: { gate, value } }) => {
+    if (gate) Atomics.wait(gate, 0, 0, 5000);
+    parentPort.postMessage({ result: value });
+  });
+`));
+const gate = () => new Int32Array(new SharedArrayBuffer(4));
+function release(lock) {
+  Atomics.store(lock, 0, 1);
+  Atomics.notify(lock, 0);
+}
+
+test("eight document tools can each use four seconds of their own five-second allowance", async t => {
+  const write = fileWriter(temporaryFolder("document-queue-"));
+  // Install the clock before the module creates its shared extraction queue.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { extractDocument } = await import("../src/document-extraction.js");
+  const signal = new AbortController().signal;
+  const reads = Array.from({ length: 8 }, (_, index) =>
+    extractDocument({ path: write(index + ".txt", "Document " + index) }, { signal }));
+  for (const [index, pending] of reads.entries()) {
+    t.mock.timers.tick(4000);
+    const result = await pending;
+    assert.equal(result.error, undefined);
+    assert.equal(result.items[0].text, "Document " + index);
+  }
+  t.mock.timers.tick(60_000);
+});
+
+test("each queued extraction has its own execution time and queued work still cancels", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const read = createWorkerQueue(worker, { label: "Extraction", timeoutMs: 5000, timeoutIncludesWait: false, scoped: false });
+  const a = gate(), b = gate();
+  const first = read({ gate: a, value: 1 });
+  const stop = new AbortController();
+  const cancelled = read({ value: 2 }, stop.signal);
+  const last = read({ gate: b, value: 3 });
+  stop.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  t.mock.timers.tick(4000);
+  release(a);
+  assert.equal(await first, 1);
+  t.mock.timers.tick(4000);
+  release(b);
+  assert.equal(await last, 3);
+  const timedOut = read({ gate: gate(), value: 4 });
+  t.mock.timers.tick(5000);
+  await assert.rejects(timedOut, /Extraction time limit exceeded/);
+  assert.equal(await read({ value: 5 }), 5);
+  t.mock.timers.tick(60_000);
+});
+
+test("a background worker outliving a timer scope cannot clear the next request's deadline", async t => {
+  const submit = createWorkerQueue(worker, { label: "Recovery", timeoutMs: 120_000, scoped: false, cooperative: true });
+  const lock = gate();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = submit({ gate: lock, value: 1 });
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let expired = false;
+  setTimeout(() => { expired = true; }, 60_000);
+  release(lock);
+  assert.equal(await pending, 1);
+  t.mock.timers.tick(61_000);
+  assert.equal(expired, true);
+});

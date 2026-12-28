@@ -24,13 +24,19 @@ export function serveJobs(run) {
 
 // For a writer use cooperative cancellation so an interrupt cannot strand
 // its file lock. Read-only work may be interrupted even inside a sync parser.
-// Both settle the caller immediately. Deadlines include the queue wait.
-export function createWorkerQueue(url, { label, timeoutMs, cooperative = false, idleMs = 60_000, capacity = 32, scoped = true }) {
+// Both settle the caller immediately. A caller with a per-document parsing
+// budget can exclude the queue wait, just as the PDF reader does.
+export function createWorkerQueue(url, {
+  label, timeoutMs, timeoutIncludesWait = true, cooperative = false, idleMs = 60_000, capacity = 32, scoped = true,
+}) {
+  // A process-wide worker can outlive a request's clock (including a test
+  // clock). Always create and clear its timers on the same clock.
+  const { setTimeout: schedule, clearTimeout: unschedule } = globalThis;
   let worker, stop, current, idle;
   const pending = [];
 
   function retire() {
-    clearTimeout(idle);
+    unschedule(idle);
     worker = null;
     stop?.();
     stop = null;
@@ -64,17 +70,18 @@ export function createWorkerQueue(url, { label, timeoutMs, cooperative = false, 
 
   function pump() {
     if (current) return;
-    clearTimeout(idle);
+    unschedule(idle);
     current = pending.shift();
     if (!current) {
       if (worker) {
         worker.unref();
-        idle = setTimeout(retire, idleMs);
+        idle = schedule(retire, idleMs);
         idle.unref();
       }
       return;
     }
     try {
+      if (!timeoutIncludesWait) current.startTimer();
       if (!worker) start();
       worker.ref();
       worker.postMessage(current.message);
@@ -88,10 +95,14 @@ export function createWorkerQueue(url, { label, timeoutMs, cooperative = false, 
       : { directory: null, conversationId: null, botId: null };
     const stopped = new Int32Array(new SharedArrayBuffer(4));
     return new Promise((resolve, reject) => {
+      let timer;
       const job = {
         message: { input, scope, stopped },
+        startTimer() {
+          timer = schedule(() => cancel(new Error(label + " time limit exceeded.")), timeoutMs);
+        },
         settle(error, result) {
-          clearTimeout(timer);
+          unschedule(timer);
           signal?.removeEventListener("abort", abort);
           if (error) reject(error);
           else resolve(result);
@@ -110,7 +121,7 @@ export function createWorkerQueue(url, { label, timeoutMs, cooperative = false, 
         }
       };
       const abort = () => cancel(new DOMException(label + " cancelled.", "AbortError"));
-      const timer = setTimeout(() => cancel(new Error(label + " time limit exceeded.")), timeoutMs);
+      if (timeoutIncludesWait) job.startTimer();
       signal?.addEventListener("abort", abort, { once: true });
       pending.push(job);
       pump();

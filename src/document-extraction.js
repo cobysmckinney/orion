@@ -26,7 +26,8 @@ const MAX_PAGE_CHARS = 40_000;
 const MAX_HEADER_CHARS = 8_000;
 const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
-const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url), { label: 'Extraction', timeoutMs: TIME_MS });
+const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url),
+  { label: 'Extraction', timeoutMs: TIME_MS, timeoutIncludesWait: false });
 // Includes worker startup and loading pdf.js, not only parsing.
 const PDF_TIME_MS = 15_000;
 const MAX_PARSED_CACHE = 6;
