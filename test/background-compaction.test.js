@@ -6,7 +6,7 @@ import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
 
 const fixture = agentFixture("background-compaction");
-const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { CONFIG_DIR, CONFIG_PATH, MAX_SESSION_MESSAGES } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { loadSession, saveSession, listSessions } = await import("../src/sessions.js");
 const { measureRequest, SUMMARY_INSTRUCTIONS, SUMMARY_PREFIX } = await import("../src/context.js");
@@ -124,6 +124,44 @@ test("a pending summary never blocks a turn, and a hard burst aborts it without 
   gate.resolve(final("LATE RECORD"));
   await nextTick();
   assert.doesNotMatch(JSON.stringify(agent.conversation), /LATE RECORD/);
+});
+
+test("a delayed summary is charged once to the originating chat and never to the next turn", async t => {
+  const gate = Promise.withResolvers();
+  const reply = { ...final("Prepared once."), usage: { prompt_tokens: 4444, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 1234 } } };
+  t.after(() => gate.resolve(reply));
+  const { agent, summaries } = await rootChat(t, "native", () => gate.promise,
+    "PRICE_INPUT_PER_MTOK=1\nPRICE_OUTPUT_PER_MTOK=2\nPRICE_CACHED_INPUT_PER_MTOK=0.5\n");
+  await t.waitFor(() => assert.equal(summaries.length, 1), { interval: 5 });
+  await agent.submit("Continue while the summary is running.");
+  gate.resolve(reply);
+  await t.waitFor(() => assert.equal(agent.usageSnapshot().session.input, 4444), { interval: 5 });
+  const { turn, session } = agent.usageSnapshot();
+  assert.equal(turn.input, 0);
+  assert.equal(session.requests, 1);
+  assert.equal(session.cached, 1234);
+  assert.equal(session.output, 30);
+  assert.equal(session.cost, (4444 - 1234 + 0.5 * 1234 + 2 * 30) / 1_000_000);
+  await agent.submit("Adopt the summary.");
+  assert.equal(agent.contextSnapshot().compactions, 1);
+  assert.equal(agent.usageSnapshot().session.requests, 1);
+});
+
+test("saved history pressure takes priority over a pending summary even when the request fits", async t => {
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve(final("Obsolete")));
+  const { agent, summaries, sent } = await rootChat(t, "native", () => gate.promise);
+  await t.waitFor(() => assert.equal(summaries.length, 1), { interval: 5 });
+  while (agent.conversation.length <= MAX_SESSION_MESSAGES * 0.75) {
+    agent.conversation.push({ role: "user", content: "Next item" }, { role: "assistant", content: "Checked" });
+  }
+  await agent.submit("Continue after many short turns.");
+  assert.equal(summaries.length, 1);
+  assert.ok(summaries[0].signal.aborted);
+  assert.ok(agent.conversation.length <= MAX_SESSION_MESSAGES * 0.5 + 1);
+  assert.equal(agent.contextSnapshot().compactions, 1);
+  assert.match(sent[1].text, /Continue after many short turns/);
+  assert.match(sent[1].text, /Approved quantity 89452/);
 });
 
 for (const action of ["stop", "reset", "resume", "quit"]) test(action + " discards a later answer from a background request", async t => {

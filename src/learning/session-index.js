@@ -224,11 +224,13 @@ function snippets(id, terms, allowed) {
 
 // session_search: the best match per conversation (saved sessions and
 // recovery checkpoints of one conversation share a conversation id).
-export function searchSessions(query, limit = 5, check) {
+export function searchSessions(query, limit = 5, check, onIndex) {
   if (typeof query !== "string" || !query.trim() || query.length > 500) throw new Error("query must be 1-500 characters.");
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5;
   const allowed = recallFilter();
-  const { index, pending, omitted, incomplete } = refreshSessionIndex({ allowed, check });
+  const indexingAt = Date.now();
+  const { index, changed, pending, omitted, incomplete } = refreshSessionIndex({ allowed, check });
+  onIndex?.(Date.now() - indexingAt, changed);
   // Filter before scoring, deduplication and limits, so other bots' matches
   // cannot affect this bot's rankings or crowd its results out.
   const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));

@@ -49,8 +49,7 @@ export async function planSummary(items, protectedStart, keepRecent, target, mea
   return best;
 }
 
-// At most one speculative model request per provider in this process. Never
-// queue foreground work behind this limit or keep a credential in a key.
+// Only apply to the same model, permissions, bot and working directory.
 function route(ctx) {
   const model = backgroundRoute(ctx);
   const identity = JSON.stringify([model.identity, ctx.toolMode, ctx.approvalPolicy(), botKnowledge().id, workspaceDirectory()]);
@@ -122,12 +121,13 @@ export function createBackgroundCompaction(ctx) {
     if (after > limits.apply * 0.8) return null;
     applied = candidate;
     ctx.noteCompaction();
-    ctx.telemetry.compacted({ kind: candidate.kind, dropped: candidate.prefix.length, chars_before: chars, chars_after: after });
+    ctx.telemetry.compacted({ kind: candidate.kind, dropped: candidate.prefix.length, chars_before: chars, chars_after: after,
+      prepare_ms: candidate.duration, retries: candidate.retries });
     ctx.ui.activity("Using a prepared summary of earlier turns. The saved conversation is unchanged.", "detail");
     return items;
   }
 
-  async function modelRecord(candidate, dropped, tunables) {
+  async function modelRecord(candidate, dropped, tunables, recordUsage) {
     const { signal } = candidate.controller;
     const { model, identity } = route(ctx);
     // A local sign-in runtime can own a single running session. Leave it
@@ -137,13 +137,13 @@ export function createBackgroundCompaction(ctx) {
     return withBackgroundModel(ctx, model, signal, async () => {
       const messages = [{ role: "user", content: summaryPrompt(dropped, tunables.maxContextChars) }];
       if (measureRequest(messages).chars > tunables.maxContextChars) return null;
-      const usage = ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() });
       const reply = await ctx.callApi(messages, () => {}, signal, {
         mode: "bridge", tools: [], runtimeSession: ctx.runtimeSessions,
         tuning: cappedTuning(tunables, SUMMARY_MAX_TOKENS, ctx.selection),
         timeoutMs: tunables.requestTimeoutMs, retries: tunables.requestRetries,
+        onRetry: ({ attempt }) => { if (attempt) candidate.retries++; },
       });
-      if (usage(reply?.usage) && !ctx.closed) ctx.publishUsage();
+      if (recordUsage(reply?.usage) && !ctx.closed) ctx.publishUsage();
       if (signal.aborted || typeof reply?.text !== "string" || !reply.text.trim() ||
           reply.text.length > tunables.maxContextChars || reply.toolCalls?.length) return null;
       return modelSummaryMessage(reply.text, dropped);
@@ -158,10 +158,15 @@ export function createBackgroundCompaction(ctx) {
     const start = view.indexOf(turn.startMessage);
     if (start <= 0 || startOfRecentWindow(view, turn.tunables.keepRecentMessages) <= 0) return;
     const { tunables, history } = turn;
+    const started = Date.now();
     const previous = applied;
     const scope = turn.compactionRoute ??= route(ctx);
+    // Planning yields. Capture the originating turn's usage tracker before
+    // a new request can start or the conversation can be replaced.
+    const recordUsage = tunables.compaction === "model"
+      ? ctx.usage.forRequest({ prices: tunables.prices, model: ctx.currentModel() }) : null;
     const candidate = job = { history, generation: ctx.generation, identity: scope.identity,
-      memory: turn.memoryGeneration, threshold: tunables.autoCompactTokens, mode: tunables.compaction,
+      memory: turn.memoryGeneration, threshold: tunables.autoCompactTokens, mode: tunables.compaction, retries: 0,
       keepRecent: tunables.keepRecentMessages,
       controller: new AbortController(), prefix: history.slice(0, history.indexOf(turn.startMessage)).map(snapshot) };
     const { signal } = candidate.controller;
@@ -177,11 +182,12 @@ export function createBackgroundCompaction(ctx) {
       candidate.prefix = candidate.prefix.slice(0, end);
       let message;
       if (tunables.compaction === "model") {
-        try { message = await modelRecord(candidate, items.slice(0, plan.cut), tunables); }
+        try { message = await modelRecord(candidate, items.slice(0, plan.cut), tunables, recordUsage); }
         catch { /* The deterministic record remains available. */ }
       }
       if (!current()) return;
       candidate.record = plan.record;
+      candidate.duration = Date.now() - started;
       candidate.kind = message ? "model" : "deterministic";
       candidate.message = message ?? plan.record;
     }

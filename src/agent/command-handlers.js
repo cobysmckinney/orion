@@ -2,6 +2,7 @@
 // Settings, /tools status and test, /models, /author-skill, /learn
 // and /attach. The command table in commands.js routes to them.
 import { join } from "node:path";
+import { recordDiagnostic } from "../diagnostics.js";
 import { parseResume } from "../message-input.js";
 import { sameFile } from "../paths.js";
 import { saveSession, listSessions, loadSession, deleteSession, makeSessionId, saveRecovery, assertRecoveryAvailable, unreadableSessions } from "../sessions.js";
@@ -69,6 +70,7 @@ export function installCommandHandlers(ctx) {
         return display("Sessions", unreadable ? `${unreadable}.\n\n${listing}` : listing);
       }
       const { sessionId, here } = parseResume(argument);
+      const restoringAt = Date.now();
       const saved = loadSession(sessionId, { resume });
       const mismatch = !saved.workspace || !sameFile(saved.workspace, process.cwd());
       if (mismatch && !here) {
@@ -115,6 +117,7 @@ export function installCommandHandlers(ctx) {
       const entries = historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" });
       if (ui.restoreMessages) ui.restoreMessages(entries);
       else for (const entry of entries) ui.message(entry.role, entry.text);
+      recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages: entries.length });
       ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
         foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);

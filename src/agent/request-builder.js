@@ -225,9 +225,10 @@ export function installRequestBuilder(ctx) {
     } else if (active && request.chars >= active.limits.prepare && !background.pending) {
       // Start only after a successful foreground reply. A rejected request,
       // an idle restored chat and a side question never launch paid work.
+      const historyAtRequest = items.slice();
       request.prepare = () => {
-        const size = requestSizer(measuredTools);
-        background.prepare(turn, items, active.limits, candidate => size(build(candidate, true)));
+        let size;
+        background.prepare(turn, historyAtRequest, active.limits, candidate => (size ??= requestSizer(measuredTools))(build(candidate, true)));
       };
     }
     if (request.omitted && !warnedImages.has(turn.pendingImages)) {

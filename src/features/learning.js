@@ -8,6 +8,7 @@ import { recalledMemoriesNote } from "../learning/memory-note.js";
 import { tokenize, rankDocuments } from "../search-terms.js";
 import { toolDefinition, param } from "./tool-definition.js";
 import { createWorkerQueue } from "../worker-queue.js";
+import { recordDiagnostic } from "../diagnostics.js";
 
 export { recalledMemoriesNote };
 
@@ -77,7 +78,10 @@ const searchInWorker = createWorkerQueue(new URL("../learning/session-search-wor
   { label: "Conversation search", timeoutMs: 30_000, cooperative: true });
 
 function sessionSearch(args = {}, { signal } = {}) {
-  if (signal) return searchInWorker({ query: args.query, limit: args.limit }, signal).catch(error => ({ error: error.message }));
+  if (signal) return searchInWorker({ query: args.query, limit: args.limit }, signal).then(({ result, indexMs, changes }) => {
+    recordDiagnostic("session_index", { duration_ms: indexMs, count: changes, items: result.indexed });
+    return result;
+  }, error => ({ error: error.message }));
   try { return searchSessions(args.query, args.limit ?? 5); }
   catch (error) { return { error: error.message }; }
 }
