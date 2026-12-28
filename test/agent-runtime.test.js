@@ -1,3 +1,4 @@
+import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, chmodSync, symlinkSync, linkSync } from "node:fs";
@@ -5,7 +6,8 @@ import { join, basename } from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { basicDocx, paragraph } from './fixtures/docx-package.js';
-import { fixtureHome } from "./helpers/fixture-home.js";
+import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
 // HOME and the workspace are set before src/ is imported; after the tests
 // the harness runs the teardowns below, restores the environment and
@@ -25,6 +27,7 @@ const { visibleToolDefinitions } = await import("../src/toolsets.js");
 const { createAgent } = await import("../src/agent.js");
 const { interactiveSetup } = await import("../src/agent/setup.js");
 const { finishReply, buildCompletionRequest, executeLlmCall } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { fitRequestHistory, summarizeHistory } = await import("../src/context.js");
 const { saveConfig } = await import("../src/config.js");
 const { boundToolResult, toolResultFingerprint } = await import("../src/tool-results.js");
@@ -39,13 +42,8 @@ const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-se
 function config(extra = "") { writeFileSync(CONFIG_PATH, baseConfig + extra); }
 beforeEach(() => { config(); process.env.TOOL_MODE = "native"; });
 function mockUi() {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; events.push(["reset"]); };
-  ui.confirmTool = async (tool) => { events.push(["approval", tool.name]); return true; };
+  const ui = recordingUi({ recordReset: true });
+  ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name]); return true; };
   return ui;
 }
 function custom(name, execute, effect) {
@@ -54,7 +52,6 @@ function custom(name, execute, effect) {
 function calls(...names) {
   return finishReply({ role: "assistant", content: null, tool_calls: names.map((name, index) => ({ id: `id-${index}`, type: "function", function: { name, arguments: "{}" } })) }, "tool_calls");
 }
-function final(text = "done") { return finishReply({ role: "assistant", content: text }, "stop"); }
 // One native call with arguments.
 function callWith(name, args, id = `id-${name}`) {
   return finishReply({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
@@ -64,7 +61,6 @@ async function agentWith(api, tools = [], ui = mockUi(), extraDeps = {}) {
   await agent.start();
   return { agent, ui };
 }
-function deferred() { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; }
 
 for (const mode of ['native', 'bridge']) test(`${mode} memory tools retain scoped provenance on disk without promoting model verification`, async () => {
   process.env.TOOL_MODE = mode;
@@ -96,11 +92,12 @@ for (const mode of ['native', 'bridge']) test(`${mode} memory tools retain scope
 });
 
 for (const mode of ['native', 'bridge']) for (const scenario of ['deny', 'cancel', 'source-drift', 'destination-drift']) test(`${mode} linked row ${scenario} before dispatch never applies`, { skip: scenario === 'destination-drift' && symlinkSkip }, async () => {
-  process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=1\n`);
+  process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
+  await askBefore("edit_file");
   const source = join(workspace, `gate-${mode}-${scenario}.csv`), output = join(workspace, `gate-${mode}-${scenario}.txt`);
   writeFileSync(source, `id,destination\na,${output}\n`);
   const base = { path: source, id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' };
-  const entered = deferred(), release = deferred();
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const ui = mockUi();
   ui.confirmTool = async () => { entered.resolve(); await release.promise; return scenario !== 'deny'; };
   let step = 0, agent;
@@ -130,7 +127,8 @@ for (const mode of ['native', 'bridge']) for (const scenario of ['deny', 'cancel
 });
 
 for (const mode of ['native', 'bridge']) test(`${mode} denied linked row can be explicitly retried without replaying unknown effects`, async () => {
-  process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=1\n`);
+  process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
+  await askBefore("edit_file");
   const source = join(workspace, `retry-${mode}.csv`), output = join(workspace, `retry-${mode}.txt`);
   writeFileSync(source, `id,destination\na,${output}\n`);
   const base = { path: source, id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' };
@@ -235,7 +233,7 @@ for (const mode of ['native', 'bridge']) test(`${mode} links only exact CSV outp
   assert.match(JSON.stringify(resumed.conversation), /batch_reported/);
   assert.deepEqual(accountBatch(resumed.sessionSnapshot().taskBatch), accountBatch(state.taskBatch));
   // Once the folder is out of the way, the row's retry writes it.
-  rmSync(b, { recursive: true });
+  removeTree(b);
   let retryCalls = 0;
   const { agent: retry } = await agentWith(async () => retryCalls++ ? final() : call('edit_file', {
     path: b, old_str: '', new_str: 'retry', batch_link: JSON.stringify({ ...base, revision, row_id: 'b' }),
@@ -345,8 +343,8 @@ test('interrupted batch interpretation retains atomic recovery ledger and resume
   const path = join(workspace, 'batch-interrupt.csv');
   writeFileSync(path, 'id,text\na,one\nb,two\n');
   const base = { path, id_column: 'id', method_version: 'v1', parameters: '{}' };
-  const pending = deferred();
-  const completion = deferred();
+  const pending = Promise.withResolvers();
+  const completion = Promise.withResolvers();
   let step = 0;
   const snapshots = [];
   const issue = (name, args) => finishReply({ role: 'assistant', content: null, tool_calls: [{ id: `interrupted-${++step}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, 'tool_calls');
@@ -450,7 +448,7 @@ test("native dispatch is sequential, passes context, strips metadata and forward
 
 test("read-only calls in one turn run concurrently as a batch; a mutating call isolates and reorders nothing", async () => {
   const started = []; const finished = [];
-  const gates = { ra: deferred(), rb: deferred() };
+  const gates = { ra: Promise.withResolvers(), rb: Promise.withResolvers() };
   const tools = [
     custom("ra", async () => { started.push("ra"); await gates.ra.promise; finished.push("ra"); return { ok: "ra" }; }, "read-only"),
     custom("rb", async () => { started.push("rb"); await gates.rb.promise; finished.push("rb"); return { ok: "rb" }; }, "read-only"),
@@ -483,7 +481,7 @@ test("read-only calls in one turn run concurrently as a batch; a mutating call i
 });
 
 test("confirmation gates unknown/mutating custom tools and make_directory, but not trusted read-only", async () => {
-  config("CONFIRM_TOOLS=1\n");
+  await askBefore("unknown_effect", "mutator", "make_directory");
   let writes = 0; let reads = 0; let count = 0;
   const ui = mockUi(); ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name]); return false; };
   const { agent } = await agentWith(async () => {
@@ -502,8 +500,9 @@ test("confirmation gates unknown/mutating custom tools and make_directory, but n
   assert.equal(results.filter((result) => result.not_executed && /earlier operation/.test(result.error)).length, 3);
 });
 
-test("CONFIRM_TOOLS_SKIP exempts named mutating tools while leaving others gated, and ignores invalid names", async () => {
-  config("CONFIRM_TOOLS=1\nCONFIRM_TOOLS_SKIP=mutator, not valid!, make_directory\n");
+test("legacy confirmation settings cannot bypass an explicit rule", async () => {
+  config("CONFIRM_TOOLS=1\nCONFIRM_TOOLS_SKIP=unknown_effect\n");
+  await askBefore("unknown_effect");
   let mutatorRan = 0; let count = 0;
   const ui = mockUi(); ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name]); return false; };
   const { agent } = await agentWith(async () => {
@@ -513,16 +512,15 @@ test("CONFIRM_TOOLS_SKIP exempts named mutating tools while leaving others gated
     return reply;
   }, [custom("mutator", () => { mutatorRan++; return { ok: true }; }, "mutating"), custom("unknown_effect", () => {})], ui);
   await agent.submit("skip fixture");
-  // mutator and make_directory are both listed in CONFIRM_TOOLS_SKIP and run
-  // without approval; unknown_effect is not listed and still requires it.
+  // A retired skip list cannot bypass an explicit rule.
   assert.equal(mutatorRan, 1);
   assert.deepEqual(ui.events.filter((e) => e[0] === "approval").map((e) => e[1]), ["unknown_effect"]);
-  assert.equal(ui.events.some((e) => e[0] === "message" && /CONFIRM_TOOLS_SKIP contains invalid tool name/.test(e[2])), true);
+  assert.equal(ui.events.some((e) => e[0] === "message" && /CONFIRM_TOOLS_SKIP/.test(e[2])), false);
 });
 
 test("cancellation during approval executes nothing and preserves every native result", async () => {
-  config("CONFIRM_TOOLS=1\n");
-  const entered = deferred(); let ran = 0;
+  await askBefore("mutator");
+  const entered = Promise.withResolvers(); let ran = 0;
   const ui = mockUi(); ui.confirmTool = (_tool, context) => { entered.resolve(context.signal); return new Promise(() => {}); };
   const { agent } = await agentWith(async () => calls("mutator", "mutator"), [custom("mutator", () => { ran++; })], ui);
   const turn = agent.submit("pending approval");
@@ -533,7 +531,7 @@ test("cancellation during approval executes nothing and preserves every native r
 });
 
 test("/stop detaches an uncooperative tool and ignores late completion, preserving native groups", async () => {
-  const entered = deferred(); const completion = deferred(); let second = 0;
+  const entered = Promise.withResolvers(); const completion = Promise.withResolvers(); let second = 0;
   const { agent, ui } = await agentWith(async () => calls("slow", "second"), [custom("slow", (_args, context) => { entered.resolve(context); return completion.promise; }), custom("second", () => { second++; })]);
   const turn = agent.submit("cancel fixture"); const context = await entered.promise;
   agent.cancel(); await turn; assert(context.signal.aborted); assert.equal(second, 0);
@@ -548,7 +546,7 @@ test("/stop detaches an uncooperative tool and ignores late completion, preservi
 });
 
 for (const action of ["/new", "quit"]) test(`${action} prevents stale tool UI and history updates`, async () => {
-  const entered = deferred(); const completion = deferred();
+  const entered = Promise.withResolvers(); const completion = Promise.withResolvers();
   const { agent, ui } = await agentWith(async () => calls("slow", "slow"), [custom("slow", () => { entered.resolve(); return completion.promise; })]);
   const turn = agent.submit("stale fixture"); await entered.promise;
   const oldHistory = agent.conversation;
@@ -572,13 +570,19 @@ test("three identical failing operations stop with actionable error and valid na
   assert.deepEqual(problem[3], { retry: true });
 });
 
-test("AGENTS editor reads workspace baseline rather than aggregated scope labels", async () => {
-  writeFileSync(AGENTS_PATH, "workspace text\n");
-  writeFileSync(join(fixture, "AGENTS.md"), "parent text\n");
-  const ui = mockUi(); ui.editGuidance = async (original, save) => { assert.equal(original, "workspace text\n"); return save("updated workspace\n"); };
-  const { agent } = await agentWith(async () => final(), [], ui);
+test("a legacy setting cannot send folder instructions or enable the editor", async () => {
+  config("AGENTS_ENABLED=1\nNOTES_ENABLED=1\n");
+  writeFileSync(AGENTS_PATH, "private workspace instructions\n");
+  writeFileSync(join(fixture, "AGENTS.md"), "private parent instructions\n");
+  const requests = [];
+  const { agent } = await agentWith(async messages => { requests.push(JSON.stringify(messages)); return final(); });
   await agent.submit("/agents edit");
-  assert.equal(readFileSync(AGENTS_PATH, "utf8"), "updated workspace\n");
+  await agent.submit("/notes on");
+  await agent.submit("Say hello");
+  assert.equal(requests.length, 1);
+  assert.doesNotMatch(requests[0], /private (workspace|parent) instructions|PROJECT GUIDANCE/);
+  assert.equal(readFileSync(AGENTS_PATH, "utf8"), "private workspace instructions\n");
+  await agent.quit();
 });
 
 test("configuration warnings are surfaced and static/active budget failures do not lose task", async () => {
@@ -611,7 +615,7 @@ test("compaction counts serialized prompt and tools, preserves groups, previous 
   // A re-summary folds the earlier record in once, without nesting its header.
   const resummary = summarizeHistory(plan.history);
   assert(resummary.includes("Unfinished: check Windows permissions"));
-  assert.equal(resummary.split("WINGMAN CONVERSATION SUMMARY").length, 2);
+  assert.equal(resummary.split("ORION CONVERSATION SUMMARY").length, 2);
   assert.throws(() => fitRequestHistory(history, build, [{ definition: "x".repeat(5000) }], 4000, 1), /Static prompt/);
   assert.throws(() => fitRequestHistory([{ role: "user", content: "x".repeat(5000) }], build, null, 1000, 1), /single active turn/);
 });
@@ -701,14 +705,14 @@ test("provider builder sanitizes fallback and probe definitions and preserves op
     assert.equal(payload.max_tokens, 100); assert.equal(payload.top_p, 0.8);
   }
   // The approval guidance goes in the turn context, after the conversation (#789).
-  const context = buildRuntimeContext("bridge", "", false, [], TOOL_DEFINITIONS, {});
+  const context = buildRuntimeContext("bridge", [], TOOL_DEFINITIONS, {});
   assert.doesNotMatch(context, /approve each potentially mutating|Run commands autonomously/);
   const request = (value) => buildRequestMessages({ history: [{ role: "user", content: "hi" }], mode: "bridge", guidance: "", guidanceEnabled: false,
     skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: { "Tool approval": value }, turnState: { now: new Date(0) } }).at(-1).content;
   const required = request("required");
-  assert.match(required, /WINGMAN TURN CONTEXT[^]*TOOL APPROVAL\nrequired\. [^\n]*approve each potentially mutating[^\n]*Shell execution requires host approval/);
+  assert.match(required, /GIZMO TURN CONTEXT[^]*TOOL APPROVAL\nrequired\. [^\n]*approve each potentially mutating[^\n]*Shell execution requires host approval/);
   assert(!required.includes("Run commands autonomously"));
-  assert.match(request("autonomous (no host confirmation)"), /WINGMAN TURN CONTEXT[^]*TOOL APPROVAL\nautonomous [^\n]*Run commands autonomously/);
+  assert.match(request("autonomous (no host confirmation)"), /GIZMO TURN CONTEXT[^]*TOOL APPROVAL\nautonomous [^\n]*Run commands autonomously/);
 });
 
 test("buildRequestMessages only restructures the static preamble into a cacheable content block when PROMPT_CACHING is on", () => {
@@ -719,9 +723,9 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   const system = buildRequestMessages({ history, mode: "native", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: false, turnState: { now } });
   assert.deepEqual(system.map((message) => message.role), ["system", "user"]);
   assert.equal(typeof system[0].content, "string");
-  assert.match(system[0].content, /^WINGMAN LOCAL CLIENT CONTEXT/);
+  assert.match(system[0].content, /^GIZMO LOCAL CLIENT CONTEXT/);
   assert.doesNotMatch(system[0].content, /Current local time/);
-  assert.match(system[1].content, /^\[User message\]\nhello\n\nWINGMAN TURN CONTEXT/);
+  assert.match(system[1].content, /^\[User message\]\nhello\n\nGIZMO TURN CONTEXT/);
   const systemCached = buildRequestMessages({ history, mode: "native", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: true, turnState: { now } });
   assert.deepEqual(systemCached[0].content, [{ type: "text", text: system[0].content, cache_control: { type: "ephemeral" } }]);
   assert.deepEqual(systemCached[1], system[1]);
@@ -733,8 +737,8 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   assert.equal(withoutCaching.length, 1);
   const current = withoutCaching[0];
   assert.equal(typeof current.content, "string");
-  assert.match(current.content, /^WINGMAN LOCAL CLIENT CONTEXT/);
-  assert.match(current.content, /\[User message\]\nhello\n\nWINGMAN TURN CONTEXT/);
+  assert.match(current.content, /^GIZMO LOCAL CLIENT CONTEXT/);
+  assert.match(current.content, /\[User message\]\nhello\n\nGIZMO TURN CONTEXT/);
   assert.match(current.content, /Current local time: .*2026/);
 
   // Explicitly passing false must produce the exact same request shape as
@@ -748,7 +752,7 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   assert.equal(cachedCurrent.content.length, 2);
   assert.deepEqual(Object.keys(cachedCurrent.content[0]).sort(), ["cache_control", "text", "type"]);
   assert.deepEqual(cachedCurrent.content[0].cache_control, { type: "ephemeral" });
-  assert.match(cachedCurrent.content[0].text, /WINGMAN LOCAL CLIENT CONTEXT/);
+  assert.match(cachedCurrent.content[0].text, /GIZMO LOCAL CLIENT CONTEXT/);
   assert.doesNotMatch(cachedCurrent.content[0].text, /Current local time/);
   assert.equal(cachedCurrent.content[1].type, "text");
   assert.equal(cachedCurrent.content[1].cache_control, undefined);
@@ -903,7 +907,7 @@ test("an authoring interview saves only after a tool approval", async () => {
 
 for (const mode of ['native', 'bridge']) test(`${mode} denied skill review never installs a candidate`, async () => {
   process.env.TOOL_MODE = mode;
-  config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=1\n`);
+  config(`TOOL_MODE=${mode}\n`);
   const name = `denied-workflow-${mode}`;
   let calls = 0;
   const ui = mockUi();
@@ -1137,7 +1141,7 @@ test('unknown custom mutation outcome is not reported as finished', async () => 
 for (const mode of ['native', 'bridge']) {
   test(`${mode} checkpoints a queued correction during inference and cancels it without replay`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred(); let writes = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let writes = 0;
     const { agent } = await agentWith(async () => { entered.resolve(); await release.promise; return final('obsolete'); },
       [custom('old_destination', () => { writes++; return { ok: true }; }, 'mutating')]);
     const run = agent.submit('Original'); await entered.promise;
@@ -1153,7 +1157,7 @@ for (const mode of ['native', 'bridge']) {
   });
   test(`${mode} refuses a correction when its receipt checkpoint fails`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred(); let fail = false, writes = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let fail = false, writes = 0;
     const { agent, ui } = await agentWith(async () => { entered.resolve(); await release.promise; return final('unchanged'); },
       [custom('unused', () => { writes++; return { ok: true }; }, 'mutating')], mockUi(),
       { saveRecovery: () => { if (fail) throw new Error('fixture disk full'); } });
@@ -1168,7 +1172,7 @@ for (const mode of ['native', 'bridge']) {
   });
   test(`${mode} refuses to act on a correction when its applied checkpoint fails`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred(); let failApplied = false, callsMade = 0, writes = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let failApplied = false, callsMade = 0, writes = 0;
     const { agent } = await agentWith(async () => {
       callsMade++;
       if (callsMade === 1) { entered.resolve(); await release.promise; return final('obsolete'); }
@@ -1185,7 +1189,7 @@ for (const mode of ['native', 'bridge']) {
   });
   test(`${mode} applies an inference-time task update before a proposed mutation or final answer`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred();
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
     let round = 0, oldWrites = 0, newWrites = 0;
     const api = async () => {
       round++;
@@ -1215,8 +1219,9 @@ for (const mode of ['native', 'bridge']) {
   });
 
   test(`${mode} rejects a pending approved action after steering, without undoing dispatched effects`, async () => {
-    process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=1\n`);
-    const entered = deferred(), release = deferred();
+    process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
+    await askBefore("old_destination");
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
     let round = 0, dispatched = 0;
     const ui = mockUi();
     ui.confirmTool = async () => { entered.resolve(); await release.promise; return true; };
@@ -1232,7 +1237,7 @@ for (const mode of ['native', 'bridge']) {
 
   test(`${mode} replaces a stale final reply with the latest update and rejects wrong task IDs`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
-    const entered = deferred(), release = deferred(); let rounds = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let rounds = 0;
     const { agent, ui } = await agentWith(async messages => {
       if (++rounds === 1) { entered.resolve(); await release.promise; return final('stale final'); }
       assert(JSON.stringify(messages).includes('latest correction'));
@@ -1253,7 +1258,7 @@ for (const mode of ['native', 'bridge']) {
 
   test(`${mode} steering after a dispatched effect preserves its receipt but rejects the next proposed effect`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred(); let first = 0, second = 0, round = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let first = 0, second = 0, round = 0;
     const api = async () => ++round === 1 ? (mode === 'native' ? calls('first_action', 'second_action')
       : final('edith: first_action({})\nedith: second_action({})')) : final('revised after first action');
     const { agent } = await agentWith(api, [
@@ -1270,7 +1275,7 @@ for (const mode of ['native', 'bridge']) {
 
   test(`${mode} cancellation rejects queued updates and leaves no new mutation`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\nCONFIRM_TOOLS=0\n`);
-    const entered = deferred(), release = deferred(); let dispatched = 0;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(); let dispatched = 0;
     const api = async () => { entered.resolve(); await release.promise; return mode === 'native' ? calls('old_destination') : final('edith: old_destination({})'); };
     const { agent } = await agentWith(api, [custom('old_destination', () => { dispatched++; return { ok: true }; }, 'mutating')]);
     const run = agent.submit('Old destination'); await entered.promise;
@@ -1402,6 +1407,33 @@ for (const mode of ['native', 'bridge']) {
   });
 }
 
+test("an applied update ends verification and the new work gets its own read-only check", async () => {
+  config("MAX_TOOL_ROUNDS=8\n");
+  const path = name => join(workspace, "revised-" + name + ".txt");
+  const write = name => callWith("edit_file", { path: path(name), old_str: "", new_str: name }, name);
+  let requests = 0;
+  const { agent } = await agentWith(async () => {
+    switch (++requests) {
+      case 1: return write("first");
+      case 2: return final("First file created.");
+      case 3:
+        await agent.submit("/update Create the second file too");
+        return write("discarded");
+      case 4: return write("second");
+      case 5: return final("Second file created.");
+      case 6: return write("unrequested");
+      default: return final("Still unverified.");
+    }
+  });
+  await agent.submit("Create the first file");
+  assert.equal(readFileSync(path("first"), "utf8"), "first");
+  assert.equal(readFileSync(path("second"), "utf8"), "second");
+  assert.equal(existsSync(path("discarded")), false);
+  assert.equal(existsSync(path("unrequested")), false);
+  assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 2);
+  assert.equal(agent.conversation.filter(m => m.role === "tool" && m.content?.includes("blocked_by_verification")).length, 1);
+});
+
 // A change nothing can verify (a custom tool's, a shell command's) is done:
 // Finished, never Verified, and no warning.
 test("a final answer after a change with no way to verify it finishes without a warning", async () => {
@@ -1482,7 +1514,7 @@ test("agent compacts completed turns before the next provider request and preser
   config(`MAX_CONTEXT_CHARS=${compactBudget}\nKEEP_RECENT_MESSAGES=1\nCOMPACTION=deterministic\nOLD_RESULT_CHARS=0\n`);
   await agent.submit("Continue verification");
   assert.equal(count, 3);
-  assert(agent.conversation[0].content.startsWith("WINGMAN CONVERSATION SUMMARY"));
+  assert(agent.conversation[0].content.startsWith("ORION CONVERSATION SUMMARY"));
   assert(ui.events.some((e) => String(e[1]).startsWith("Context compacted (deterministic summary):")));
 });
 
@@ -1641,9 +1673,12 @@ for (const mode of ['native', 'bridge']) {
       return final();
     });
     await agent.submit('Read PDF');
-    // Without a handle the run stops after round 2: the last tool result says
-    // why (under load, the PDF time limit can pass before the worker answers).
-    assert.equal(round, 3, `the run stopped after round ${round}; the model last saw: ${outputs.at(-1)?.slice(-600)}`);
+    // The request ends with the approval mode. Report the extraction
+    // error from the native or bridge result without printing the prompt.
+    const lastTool = agent.conversation.findLast(message => message.role === 'tool' ||
+      (message.role === 'user' && typeof message.content === 'string' && message.content.includes('\nResult: ')));
+    const error = lastTool?.content?.match(/"error":"([^"]{1,200})"/)?.[1];
+    assert.equal(round, 3, `stopped after round ${round}, extraction error: ${error ?? 'none reported'}`);
     assert(outputs.some(text => text.includes('first PDF private') && text.includes('page')));
     assert(outputs.some(text => text.includes('second PDF private') && text.includes('page')));
     assert.equal(agent.sessionSnapshot().taskEvidence.actions.length, 0);
@@ -1680,7 +1715,8 @@ for (const mode of ['native', 'bridge']) {
 }
 
 test("bridge requests share central approval and serialized bounded results", async () => {
-  process.env.TOOL_MODE = "bridge"; config("CONFIRM_TOOLS=1\n");
+  process.env.TOOL_MODE = "bridge";
+  await askBefore("mutation");
   let count = 0; let ran = 0;
   const { agent, ui } = await agentWith(async (_messages, _text, _signal, options) => {
     assert.equal(options.mode, "bridge");
@@ -1688,7 +1724,7 @@ test("bridge requests share central approval and serialized bounded results", as
   }, [custom("mutation", () => { ran++; return { action: "fixture complete" }; })]);
   await agent.submit("bridge fixture");
   assert.equal(ran, 1); assert(ui.events.some((e) => e[0] === "approval"));
-  assert(agent.conversation.some((m) => m.content?.startsWith("WINGMAN HOST RESULT")));
+  assert(agent.conversation.some((m) => m.content?.startsWith("ORION HOST RESULT")));
 });
 
 test("a bridge note followed by a batch of requests runs them and sends alternating roles", async () => {
@@ -1719,8 +1755,8 @@ test("a repeated read-only result is flagged once before the third repeat stops 
   await agent.submit("read it");
   const results = agent.conversation.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
   assert.equal(reads, 3);
-  assert.equal(results[0].wingman_note, undefined);
-  assert.match(results[1].wingman_note, /already returned this same result/);
+  assert.equal(results[0].gizmo_note, undefined);
+  assert.match(results[1].gizmo_note, /already returned this same result/);
   assert.equal(requests, 3, "the third identical result still stops the request");
 });
 
@@ -1743,8 +1779,8 @@ test("a bridge refusal for lack of local access is clarified once and the task c
 
   assert.equal(ran, 1);
   assert.equal(sent.length, 3);
-  assert.match(JSON.stringify(sent[1]), /WINGMAN CLIENT NOTE/);
-  assert.match(JSON.stringify(sent[0]), /request TO THE USER-OPERATED WINGMAN CLIENT/);
+  assert.match(JSON.stringify(sent[1]), /GIZMO CLIENT NOTE/);
+  assert.match(JSON.stringify(sent[0]), /request TO THE USER-OPERATED GIZMO CLIENT/);
   assert.doesNotMatch(JSON.stringify(sent[0]), /You remain a cloud service/);
   assert.match(JSON.stringify(sent[0].at(-1)), /you do not need direct access/);
   assert(ui.events.some((e) => e[0] === "activity" && /no local access/.test(e[1])));
@@ -1776,7 +1812,7 @@ test("a malformed bridge batch self-corrects within the same turn instead of sto
   assert.equal(requests, 2, "the model gets a second round in the same turn");
   assert.equal(readerRan, 0); assert.equal(mutatorRan, 0, "nothing executed from the rejected batch");
   assert(!ui.events.some((e) => e[1] === "ERROR"), "the turn does not abort");
-  assert(agent.conversation.some((m) => m.role === "user" && m.content?.startsWith("WINGMAN HOST PROTOCOL ERROR")));
+  assert(agent.conversation.some((m) => m.role === "user" && m.content?.startsWith("ORION HOST PROTOCOL ERROR")));
   assert(agent.conversation.some((m) => m.role === "assistant" && m.content === "all done"));
 });
 
@@ -1861,7 +1897,7 @@ test("a clean round resets the protocol-retry budget, so isolated errors later i
 });
 
 test("late provider text/reasoning/usage/retry callbacks cannot update reset UI", async () => {
-  const entered = deferred(); const completion = deferred(); let sinks;
+  const entered = Promise.withResolvers(); const completion = Promise.withResolvers(); let sinks;
   const { agent, ui } = await agentWith(async (_messages, onText, _signal, options) => {
     sinks = { onText, ...options }; entered.resolve(); return completion.promise;
   });
@@ -1907,7 +1943,7 @@ test("approval prompt requires explicit y; anything else and abort deny (readlin
 });
 
 test("read-only connection probe also strips metadata and forwards request tuning", async () => {
-  config("CONFIRM_TOOLS=1\nREQUEST_RETRIES=0\nREQUEST_TIMEOUT_MS=9000\n");
+  config("REQUEST_RETRIES=0\nREQUEST_TIMEOUT_MS=9000\n");
   let count = 0;
   const { agent, ui } = await agentWith(async (_messages, _text, _signal, options) => {
     assert.equal(options.retries, 0); assert.equal(options.timeoutMs, 9000);
@@ -1975,7 +2011,7 @@ test("real readline dispatches /stop during an active agent request", async () =
   const stdout = new PassThrough();
   stdout.resume();
   const ui = createReplUI({ stdin, stdout });
-  const entered = deferred();
+  const entered = Promise.withResolvers();
   const { agent } = await agentWith(async (_messages, _text, signal) => {
     entered.resolve();
     return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
@@ -2148,7 +2184,7 @@ test("an update_plan call after an edit still gets the read-back follow-up", asy
   const { agent } = await agentWith(async (messages) => {
     const text = JSON.stringify(messages);
     // The learning loop's own review after the task is not part of it.
-    if (text.includes("WINGMAN LEARNING REVIEW")) return final("{}");
+    if (text.includes("GIZMO LEARNING REVIEW")) return final("{}");
     requests++;
     if (text.includes("one bounded follow-up")) offered = true;
     if (requests === 1) return callWith("edit_file", { path: target, old_str: "", new_str: "x" }, "e1");
@@ -2203,7 +2239,7 @@ test("a long task whose call arguments outgrow the budget summarizes its oldest 
   assert(ui.events.some((event) => event[0] === "activity" && /^Summarized \d+ earlier messages of the current task/.test(String(event[1]))));
   const history = agent.sessionSnapshot().messages;
   assert.equal(history[0].content, "write forty long notes");
-  assert.match(String(history[1].content), /^WINGMAN CONVERSATION SUMMARY[^\n]*\nEarlier rounds of the current task/);
+  assert.match(String(history[1].content), /^ORION CONVERSATION SUMMARY[^\n]*\nEarlier rounds of the current task/);
   // Every call still has its result.
   const callIds = history.filter((message) => message.role === "assistant").flatMap((message) => (message.tool_calls ?? []).map((call) => call.id));
   const resultIds = history.filter((message) => message.role === "tool").map((message) => message.tool_call_id);

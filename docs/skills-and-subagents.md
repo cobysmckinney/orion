@@ -2,7 +2,17 @@
 
 ## Skills
 
-A skill (workflow) is Markdown instructions Wingman follows for a kind of task. Six ship with Wingman: ticket-triage, browser-research, inbox-triage, data-entry, weekly-review and troubleshooting. Personal skills are files in `~/.wingman/skills`. Browse them on the Skills page or with `/skills`, and start one with `/skills run <name> <task>`:
+A skill is a set of Markdown instructions a bot can follow for a recurring task. Every bot has six built-in skills for ticket triage, web research, inbox triage, data entry, weekly reviews and troubleshooting.
+
+The web research skill has a structured mode for cited, reusable reports. Each claim gets an id, a status, its source link, the source's published or updated date, the date it was fetched and a freshness mark. The report also lists conflicts and open questions. It is saved with `create_artifact` as an HTML page at a path you choose. A refresh reads the earlier report with `read_file`, fetches every source again and saves over the same path with `overwrite: true`, adding what changed since the last verified run. A scheduled refresh uses `schedule_task`. Gizmo does not store the ledger anywhere else, so a missing or unreadable earlier report means there is nothing to compare with. The inbox triage skill points to the same mode for recurring inbox reports. See [Ask for research](guide/research.md).
+
+Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and scheduled tasks share its personal skills, memories and suggestions. Ask the bot a question such as “What did we decide about the May digest?” to recall its past conversations and scheduled work.
+
+Your existing skills and memories stay with Gizmo in `~/.orion/skills` and `~/.orion/memory`. Each additional bot starts with empty folders under `~/.orion/bots/<id>/`. You can give two bots different instructions under the same skill name.
+
+**Add from pstack** in the bot's Skills page lists the public [Cursor pstack workflows](https://github.com/cursor/plugins/tree/main/pstack/skills). Selecting one fetches its Markdown for review. Adding it saves the reviewed copy as `pstack-<name>`. Each bot keeps its own versions. Gizmo checks the instructions before saving and refuses unsafe workflows, names already in use and skills longer than 12,000 characters. It does not install plugin code or fetch related files. Ask for these skills by name.
+
+In a chat, use `/skills` to list workflows and `/skills run <name> <task>` to start one.
 
 ```
 /skills run ticket-triage Review the unassigned queue; propose changes only.
@@ -17,21 +27,53 @@ summary: Reconciles the ledger and sends the close report.
 ---
 ```
 
-Without them the title is the skill's first `# heading`, else its id, and the summary is its description, else its first paragraph. Both are worked out on this computer, never by the model, and only the Skills page shows them; Wingman keeps them when it updates a learned skill but never writes them itself. A skill saved by `/learn` also shows the source it was learned from.
+Without them the title is the skill's first `# heading`, else its id, and the summary is its description, else its first paragraph. Both are worked out on this computer, never by the model, and only the Skills page shows them; Gizmo keeps them when it updates a learned skill but never writes them itself. A skill saved by `/learn` also shows the source it was learned from.
 
-Matching task words select the relevant built-in instructions; naming a workflow selects it too, and the model can load any workflow from the skill index with `use_skill`. Other workflows appear as short catalog entries to save context; personal skills too, until their names match the task or `/skills run` selects them. Selected skills get the prompt budget first. Each request carries at most 6,000 characters of selected workflow text: one workflow at a time, those loaded with `use_skill` first; one that does not fit is named instead, and a personal skill longer than that is read from its file when the task needs it. Built-in names are reserved: choose a different name for a personal variant. A file in `~/.wingman/skills` that cannot be loaded (longer than 32,000 characters, or with a malformed `edith-skill-metadata` block) is left out; Activity names it with the reason once, and `/skills` lists it under Skipped files. Skills are instructions for the model, not app integrations or enforced timers; give them your application, rubric and permitted changes.
+Name a workflow in your message or use `/skills run` to select it. The model can also select a workflow from the bot’s catalog with `use_skill`. Each request carries up to 6,000 characters of selected instructions. A longer personal skill can be read from its file as needed. Other skills appear as short catalog entries.
+
+Choose a different name for a personal variant of a built-in skill. If a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block, Activity explains why the file was skipped. The `/skills` command lists it under Skipped files.
+
+## Optional skills
+
+Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** adds it to the bot’s draft for you to edit and send. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
+
+All 13 optional skills start off for each bot. They are bundled with Gizmo. There is no download or account sign-in when you enable one. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
+
+| Skill | Try it with |
+| --- | --- |
+| Front-end design | A grid width, gutter and type range. Ask for responsive CSS and contrast checks. |
+| Accessibility review | A form or component. Ask about keyboard access, focus, labels and color contrast. |
+| Network engineering | Two IPv4 or IPv6 prefixes to compare, or a file size and link speed. Calculations run locally without contacting devices. |
+| Windows client support | An update code, an app failure timeline or evidence of an unexpected restart. |
+| Windows Server administration | A server role, workload dependencies, restart evidence and time left for validation and recovery. |
+| Windows app rollouts | Pilot size and distinct counts of verified, failed and pending installs. Missing results stay unknown. |
+| Release readiness | A build, acceptance checks and rollback criteria. |
+| Incident review | A timeline, impact and outstanding questions. |
+| Spreadsheet audit | A workbook and the total you want to reconcile. |
+| Data visualization | A series of measurements and the question the chart should answer. |
+| User research | Interview or survey notes, including conflicting feedback. |
+| Project planning | A deadline, deliverables and team availability. |
+| Technical writing | The steps of a task, the expected outcome and common errors. |
+
+For a Windows review, start with a redacted summary and when each observation was made. Include the original installer or update code. For example, ask “A pilot targets 100 devices. We verified 78, 5 failed and 10 await a restart. What remains unknown?” The answer should account for seven devices with no reported outcome.
+
+The [local helpers](tools.md#optional-skill-tools) work on every platform. On Windows, a bot can also use the existing [Windows admin pack](tools.md#windows-admin-pack) subject to its normal permissions. Enabling a skill grants no new account access or administrative privileges. A maintenance assessment is advice. The operator still decides whether to proceed.
 
 ## Learning skills from your work
 
-Wingman learns from its own work. After a finished task with at least five tool calls, a correction from you, a skill whose steps failed and were then fixed, or "remember how to do this", one background model call (same provider and model, at most 2,000 output tokens) reviews a redacted record of the task and may create or update a skill in `~/.wingman/skills` or save a memory.
+After a finished task with at least five tool calls, a correction from you, a skill whose steps failed and were then fixed, or “remember how to do this”, one background model call reviews a redacted record of the task. It uses the same provider and model with up to 2,000 output tokens and may create or update a personal skill or save a memory for that bot.
 
-Learned skills carry their origin, version and usage counts in front matter; earlier versions stay in `~/.wingman/skills/.history`. Skills containing secrets, approval bypasses or Wingman settings are rejected; built-in skills are never changed. `/skills undo <name>` restores a skill's previous version. `/skills curate` merges near-duplicate learned skills and archives those unused for 60 days in `~/.wingman/skills/.archive` (nothing is deleted). A merge is written from the full text of the skills it replaces; when they are too long together to send in one pass, the merge is queued for review on the Skills page instead of applied.
+Learned skills carry their origin, version and usage counts in front matter. Earlier versions stay in `.history` in that bot’s skills folder. Gizmo rejects skills containing secrets, approval bypasses or Gizmo settings and keeps built-in skills unchanged. Use `/skills undo <name>` to restore a previous version.
 
-`LEARNING` (auto, suggest or off; in the desktop app, Settings, General, which the Skills page links to) and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much it learns. `session_search` lets Wingman recall earlier conversations by keyword (its index is in `~/.wingman/index`, brought up to date at each search; a deleted or pruned session leaves it at once).
+The `/skills curate` command checks all eligible learned skills for 60 days of inactivity and moves unused ones to `.archive`. It also compares up to 40 skills for near-duplicates, rotating through larger libraries on successive passes. If a proposed merge is too long for one pass, the bot queues it for review under **Skills**. In suggestion mode you review proposed merges and archives before they take effect.
+
+`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
+
+Recall masks recognized credentials in titles and excerpts before sending them to the model. Your local conversation keeps its original title. The search covers up to 2,000 records for the bot, giving the latest save of each conversation priority over older copies. If the index is still updating, repeating a search checks more records. A separate notice says when older saves fall outside the limit.
 
 ## Learning from documents: /learn
 
-`/learn <what to learn from>` has Wingman learn from something and save it as skills, so it can do that work the way the source says:
+`/learn <what to learn from>` has Gizmo learn from something and save it as skills, so it can do that work the way the source says:
 
 ```
 /learn the SOPs in C:\Company\SOPs
@@ -39,42 +81,44 @@ Learned skills carry their origin, version and usage counts in front matter; ear
 /learn how I just filed that expense report
 ```
 
-The source is whatever you describe: a folder of SOPs or manuals, one document (text, PDF, Word, Excel, PowerPoint), a web page, a workflow you spell out, what was just done in the conversation, or attached files. There is no separate import step: `/learn` starts an ordinary task, and Wingman reads the source with its usual tools, one document at a time, and saves one skill per procedure (usually one per SOP) in `~/.wingman/skills` with `save_skill`.
+You can describe a folder of manuals, a document (text, PDF, Word, Excel, PowerPoint), a web page, a workflow, work from the conversation or attached files. During the task the bot reads one document at a time with its usual tools and uses `save_skill` to save one skill per procedure in its skills folder.
 
-Each skill has the built-in workflows' shape (When to use, Before starting, Procedure, Pitfalls, Verification), ends with the document it came from, and keeps the source's order, roles, thresholds and required approvals as steps where Wingman stops and asks; nothing the source does not say is added. Wingman then follows a learned skill whenever a task matches it.
+Each skill has the built-in workflows' shape (When to use, Before starting, Procedure, Pitfalls, Verification), ends with the document it came from, and keeps the source's order, roles, thresholds and required approvals as steps where Gizmo stops and asks; nothing the source does not say is added. Gizmo then follows a learned skill whenever a task matches it.
 
-Saves follow the chat's approval mode: in ask mode every skill is shown first; in auto mode they are saved and listed in the report. Skills are saved only while the `/learn` task runs (`/continue` keeps it; any other message ends it); outside it, `save_skill` always asks. Learning a changed source again updates the same skills, and earlier versions stay in their history (`/skills undo <name>`). The background learning loop never rewrites a `/learn` skill (it may suggest a change for your review) and `/skills curate` never merges or archives one. In the desktop app, Skills, Learn from documents starts the command.
+During a `/learn` task, the bot saves skills automatically subject to your safety rules and lists them in its report. Continue with `/continue`. A new message ends the learning task. Outside that task, `save_skill` asks for confirmation. Learning a changed source again updates the same skills and keeps earlier versions for `/skills undo <name>`. Background reviews can suggest changes to a skill learned from a source, but only you can approve them. The curator leaves these skills alone. In the desktop app, open **Skills** and choose **Learn from documents**.
 
 ## Teaching a skill: /author-skill
 
-`/author-skill <name> [description]` teaches Wingman a new skill by describing the task in conversation. Wingman asks follow-up questions (and may explore a live application or website itself) until it understands the task, then saves `~/.wingman/skills/<name>.md` with `save_skill`, with your approval. The name is lowercase letters, digits and dashes. Like a learned skill, it is refused if it holds a password, key or token, tells Wingman to skip approvals, or changes Wingman's own settings, and it is saved with a history (`/skills undo <name>`). Existing skills are never overwritten.
+Use `/author-skill <name> [description]` to teach a bot a new skill in conversation. The bot asks follow-up questions until it understands the task, then asks permission to save `<name>.md` in its skills folder. Use lowercase letters, digits and dashes in the name. The same safety checks and undo command apply as for other learned skills. Existing skills keep their contents.
 
 ## Subagents
 
-`delegate_task` hands a self-contained task to a subagent. A subagent is a second run of Wingman's engine inside the conversation's request: it has its own context (only the brief Wingman writes for it), its own tools and budget, and it runs the same model loop, approvals, task evidence and protocol checks as Wingman itself. Only its report enters the conversation, so bulky reading and long tool sequences do not crowd it. Several `delegate_task` calls in one reply run at the same time (at most four).
+`delegate_task` hands a self-contained task to a subagent. A subagent is a second run of Gizmo's engine inside the conversation's request: it has its own context (only the brief Gizmo writes for it), its own tools and budget, and it runs the same model loop, approvals, task evidence and protocol checks as Gizmo itself. Only its report enters the conversation, so bulky reading and long tool sequences do not crowd it. Several `delegate_task` calls in one reply run at the same time (at most four).
 
-The brief has fields, each in its own section of the subagent's first message: `task` (the goal), `context` (known facts, exact paths and addresses, what was tried or ruled out), `constraints` (scope, what not to touch, sources to prefer) and `report` (what the report must answer). Wingman is told to give reading of more than two pages, or of one long document, to the researcher. The project's AGENTS.md goes to a subagent that can make changes, and to a read-only one only when its brief names a file or folder in the workspace: a researcher reading the web does not need it.
+The brief has fields, each in its own section of the subagent's first message: `task` (the goal), `context` (known facts, exact paths and addresses, what was tried or ruled out), `constraints` (scope, what not to touch, sources to prefer) and `report` (what the report must answer). Gizmo is told to give reading of more than two pages, or of one long document, to the researcher.
 
 Built-in subagents:
 
-- **researcher**: read-only (web search and pages, local files and documents, saved memory). Every finding must cite a source it actually read; a finding without one is dropped and reported as a gap.
-- **verifier**: read-only, including observing the desktop. Independently checks claims or expected results and reports what it observed.
-- **worker**: can make changes with Wingman's tools (files, shell, browser and desktop). Every change is approved exactly as Wingman's own would be; the approval names the subagent that asked.
+- The **researcher** reads public web sources, local files, documents and saved memory. Each finding must cite a source it actually read. Gizmo flags any finding without a source as a gap.
+- The **verifier** checks files, settings and web sources without changing them. It reports the evidence and any checks it could not complete.
+- The **worker** can make changes with available tools for files, shell commands and Gizmo's browser. Your usual approvals apply. Each approval names the subagent that asked.
 
-A subagent finishes with `submit_report`: status (complete, partial or blocked), a summary, findings with sources, and gaps. Wingman checks the report before the conversation sees it: cited sources must be ones this subagent read, conflicting findings are flagged, and the list of changes comes from Wingman's own task evidence, never from the model. A report that ends without `submit_report`, past its budget (its replies, its tool calls or the request's time budget), or after a failure is marked partial, stopped or failed; one with a change Wingman refused because a matching earlier change has an unknown effect is partial. A task with a report that is not complete ends Partial at best, the same in the terminal, the desktop chat and a scheduled run's report.
+A subagent finishes with `submit_report`: status (complete, partial or blocked), a summary, findings with sources, and gaps. Gizmo checks the report before the conversation sees it: cited sources must be ones this subagent read, conflicting findings are flagged, and the list of changes comes from Gizmo's own task evidence, never from the model. A report that ends without `submit_report`, past its budget (its replies, its tool calls or the request's time budget), or after a failure is marked partial, stopped or failed; one with a change Gizmo refused because a matching earlier change has an unknown effect is partial. A task with a report that is not complete ends Partial at best, the same in the terminal, the desktop chat and a scheduled run's report.
 
-What Wingman enforces for every subagent:
+What Gizmo enforces for every subagent:
 
-- its toolset: never `delegate_task`, `update_plan`, `task_notes`, `use_skill`, `ask_user`, memory writes, schedules, saved hosts, scripts, skills, the elevated shell or the batch ledger; `run_shell` runs one-off processes and never touches the chat's persistent session; a call that would run as Administrator (a `change_*` step of a change that needs admin while Wingman is not elevated) is refused without asking, and the subagent reports it for the main conversation to do;
+- Subagents cannot use `delegate_task`, `update_plan`, `task_notes`, `use_skill`, `ask_user`, memory writes, schedules, saved host edits, skill edits, the elevated shell or the batch ledger. Their `run_shell` calls run in one-off processes. Gizmo refuses calls that require elevation and leaves them for the main conversation.
 - read-only access: a change is refused before anyone is asked;
 - its budget of replies and tool calls;
 - the desktop: one subagent at a time per request may use the computer and clipboard tools;
-- cancellation: `/stop` stops every subagent; `/update` stops them before their next step so Wingman can re-plan;
-- evidence: its changes are task actions like Wingman's own, so an unknown outcome still blocks a matching retry; what it left unresolved is listed for it before its report, and for Wingman before its answer.
+- cancellation: `/stop` stops every subagent; `/update` stops them before their next step so Gizmo can re-plan;
+- evidence: its changes are task actions like Gizmo's own, so an unknown outcome still blocks a matching retry; what it left unresolved is listed for it before its report, and for Gizmo before its answer.
 
 ### Personal subagents
 
-Personal subagents are Markdown files in `~/.wingman/subagents/<name>.md` (lowercase name, at most 24 files):
+A personal subagent can list an optional helper such as `network_subnet`. It can use that helper only when the bot delegating the task has the corresponding skill enabled. Use `/tools` in that bot’s chat to check.
+
+Personal subagents are Markdown files in `~/.orion/subagents/<name>.md` (lowercase name, at most 24 files):
 
 ```
 ---
@@ -88,12 +132,4 @@ max_tool_calls: 40               (optional, up to 200)
 Instructions for the subagent.
 ```
 
-Without `access`, a tool list that contains a tool able to change something makes the subagent able to act. A model is used only when a saved, enabled provider serves it; otherwise the chat's model runs the subagent. Built-in names are reserved. `/subagents` lists them all. In the desktop app, Settings, Subagents switches delegation or single subagents off and changes their model and budget (`~/.wingman/subagents/settings.json`).
-
-## Project guidance (AGENTS.md)
-
-When it is on (`AGENTS_ENABLED`, `/agents on|off`), Wingman sends the AGENTS.md files from the workspace root down to the current folder before each request, with the closest one last. Use them for project architecture, formatting and task instructions. A request carries at most 20,000 characters of them: the closest file whole when it fits (otherwise its opening part), and the files above it whole while the total allows, beyond that by their headings only, with a note to read the rest from the file. Activity names a file that is not sent whole, once. This is project guidance, not a replacement system prompt: the provider's own identity, policy and formatting instructions remain in force.
-
-A desktop chat that works in a chosen folder reads the guidance of that folder and the folders above it, and `/agents` shows and edits that folder's file. `/agents` edits only the current workspace's file; guidance from folders above is not copied into it. The model cannot write any AGENTS.md it is given: `edit_file`, `move_path` and `delete_path` refuse them. Change them with `/agents` or an editor.
-
-The old `~/.wingman/notes.md` file is kept but no longer sent automatically; if it exists and AGENTS.md does not, Settings offers to import it.
+Without `access`, a tool list that contains a tool able to change something makes the subagent able to act. A subagent can use a model from a saved, enabled provider or fall back to the chat’s model. Built-in names are reserved. Use `/subagents` to see the list. In Settings, Extensions you can turn off delegation or individual subagents and change their model and budget (`~/.orion/subagents/settings.json`).

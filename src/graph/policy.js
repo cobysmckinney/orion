@@ -5,14 +5,13 @@
 //   write    changes the signed-in user's own data in a way they can see and
 //            undo: drafts, folders, flags, categories, contacts, To Do tasks,
 //            OneDrive files, an appointment without attendees in the default
-//            calendar. Follows the
-//            chat's approval mode like any other change. A To Do write is
+//            calendar. Follows the usual approval rules. A To Do write is
 //            routine only in a list of the user's own that is not shared,
 //            which the path cannot show: src/graph/todo-lists.js asks Graph
 //            before the call is approved.
 //   outward  reaches other people or cannot be taken back: sending, replying,
 //            forwarding, answering or changing meetings, deleting, sharing,
-//            mailbox rules and settings, and every write Wingman does not
+//            mailbox rules and settings, and every write Gizmo does not
 //            recognise. Always asks the user; refused in unattended runs.
 //
 // The default is outward: a write is only "write" when its path is on the
@@ -66,7 +65,7 @@ const CALENDAR_AREAS = new Set(["events", "calendar", "calendars", "calendargrou
 const ITEM_KEY = "(key)";
 const EXISTING_EVENT = "changes an existing event, which can notify its attendees";
 const OTHER_CALENDAR = "writes to a calendar other than your default one, which may be someone else's calendar shared with you";
-const UNRECOGNISED = "uses an action or address that Wingman does not recognise as a routine change to your own data";
+const UNRECOGNISED = "uses an action or address that Gizmo does not recognise as a routine change to your own data";
 
 // --- Routine shapes ---------------------------------------------------------
 // An area is not routine all the way down: only the addresses drawn here are.
@@ -192,6 +191,34 @@ export function segmentName(segment) {
   return unqualified(open < 0 ? lowered : lowered.slice(0, open));
 }
 
+// A read can let a person or agent inspect an uncertain write. It cannot
+// prove the write took effect. Keep opaque item IDs case-sensitive and
+// omit query parameters, request bodies and credentials. The caller hashes
+// this key before the recovery checkpoint.
+export function graphInspectionKey(args, account) {
+  const { segments } = parseGraphPath(args.path, { version: args.version });
+  const resource = [...segments];
+  const method = normalizeMethod(args.method);
+  const last = segmentName(resource.at(-1));
+  const owner = resource[0].toLowerCase() === "users" ? 2 : 1;
+  const inMailbox = folder => [...resource.slice(0, owner), "mailFolders", folder, "messages"];
+  let target = resource;
+  if (isGraphBatch(segments)) {
+    // An arbitrary batch of reads cannot inspect an interrupted batch of
+    // writes. Review and retry individual requests, never replay the group.
+    target = ["$batch", classifyGraphRequest(args).effect];
+  } else if (method === "POST") {
+    if (["sendmail", "send", "reply", "replyall", "forward"].includes(last)) target = inMailbox("sentitems");
+    else if (["createreply", "createreplyall", "createforward"].includes(last)) target = inMailbox("drafts");
+    else if (["invite", "createlink"].includes(last)) target = [...resource.slice(0, -1), "permissions"];
+    else if (["move", "copy", "accept", "decline", "tentativelyaccept", "cancel"].includes(last)) target = resource.slice(0, -1);
+  } else if (method === "GET" && resource.length === owner + 3 && resource[owner].toLowerCase() === "mailfolders" &&
+      ["sentitems", "drafts"].includes(resource[owner + 1].toLowerCase()) && last === "messages") {
+    target = inMailbox(resource[owner + 1].toLowerCase());
+  }
+  return JSON.stringify(["graph", account?.cloud, account?.tenant, account?.username, target]);
+}
+
 // A key in parentheses is the item below the collection: "events('AAMk…')"
 // is the same place as "events/AAMk…".
 function segmentNames(segment) {
@@ -211,7 +238,7 @@ function unqualified(name) {
 // (/me/messages/ID/microsoft.graph.createReply). Anywhere else it is a type
 // cast (/me/messages/ID/microsoft.graph.eventMessage/event), which reaches a
 // part of the account the rules here do not describe.
-const TYPE_CAST = "writes through a type cast to a part of your account that Wingman does not treat as routine";
+const TYPE_CAST = "writes through a type cast to a part of your account that Gizmo does not treat as routine";
 function castsToAnotherType(segments) {
   const last = segments.length - 1;
   return segments.some((segment, index) => (index < 2 || index < last) && segment.split("(")[0].includes("."));
@@ -229,7 +256,7 @@ export function propertyValues(object, name) {
   return Object.keys(object).filter((key) => key.toLowerCase() === name).map((key) => object[key]);
 }
 
-// Whether a new event invites anyone. A body Wingman cannot inspect counts as
+// Whether a new event invites anyone. A body Gizmo cannot inspect counts as
 // inviting.
 function invitesAttendees(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return true;
@@ -274,7 +301,7 @@ function sentBody({ body, body_text: text, body_file: file, attachment_file: att
   return [file, attachment].some((value) => value !== undefined && value !== null) ? UNREADABLE : undefined;
 }
 
-const UNREAD_DESTINATION = "moves or copies an item to a destination Wingman cannot read, which could be Recoverable Items";
+const UNREAD_DESTINATION = "moves or copies an item to a destination Gizmo cannot read, which could be Recoverable Items";
 const UNKNOWN_DESTINATION = "moves or copies an item to a folder given by id, which could be Recoverable Items (only well-known folders such as inbox or archive are routine)";
 const MAIL_AREAS = new Set(["messages", "mailfolders"]);
 // Well-known folder names a move or copy may name without asking: folders the
@@ -324,7 +351,7 @@ function classifyCalendarWrite(verb, names, body) {
     // Create or rename a calendar or group (/calendar, /calendars[/id],
     // /calendarGroups[/id[/calendars[/id]]]). Anything else below one is not routine.
     if (isRoutineShape(CALENDAR_PLACES, place, verb)) return write();
-    return outward("changes a part of your calendar that Wingman does not treat as routine");
+    return outward("changes a part of your calendar that Gizmo does not treat as routine");
   }
   const below = place.slice(eventsAt + 1);
   // Only the default calendar (/me/events, /me/calendar/events) is surely the
@@ -351,7 +378,7 @@ const OWN_DRIVE_PATH = /^\/(?:me\/)?drive\/root(?::|$)/i;
 // copy or move action Graph adds later.
 const isCopyAction = (name) => /^(?:copy|move)/.test(name);
 const FOREIGN_PLACE = "copies or moves an item into a drive, group or site that may belong to other people";
-const UNREAD_PLACE = "copies or moves an item to a place Wingman cannot read, which may belong to other people";
+const UNREAD_PLACE = "copies or moves an item to a place Gizmo cannot read, which may belong to other people";
 
 function namesForeignPlace(value) {
   if (Array.isArray(value)) return value.some(namesForeignPlace);
@@ -372,7 +399,7 @@ function sharedPlaceRisk(verb, names, body) {
   return namesForeignPlace(body) ? FOREIGN_PLACE : undefined;
 }
 
-// Request headers Wingman passes on, by lower-case name. No other header is
+// Request headers Gizmo passes on, by lower-case name. No other header is
 // sent, at the top level or inside a $batch.
 export const HEADER_NAMES = new Map([["prefer", "Prefer"], ["if-match", "If-Match"], ["if-none-match", "If-None-Match"],
   ["consistencylevel", "ConsistencyLevel"], ["content-type", "Content-Type"], ["accept", "Accept"]]);
@@ -427,8 +454,17 @@ export function batchRequests(body) {
   const unknown = unknownKey(body, new Set(["requests"]));
   if (unknown !== undefined) throw new Error(`A $batch body carries only "requests" (spelled exactly so); ${quoted(unknown)} cannot be sent with it.`);
   requests.forEach(checkBatchRequest);
+  const ids = new Set();
+  for (const { id } of requests) {
+    if (typeof id !== "string" || !id.trim() || ids.has(id.toLowerCase())) {
+      throw new Error("Each $batch request needs a unique non-empty text id to match its result.");
+    }
+    ids.add(id.toLowerCase());
+  }
   return requests;
 }
+
+export const isGraphBatch = segments => segments.length === 1 && segmentName(segments[0]) === "$batch";
 
 function classifyBatch(body) {
   let effect = "read";
@@ -473,6 +509,6 @@ export function classifyGraphRequest(args = {}, { nested = false } = {}) {
   const placeRisk = sharedPlaceRisk(verb, names, body);
   if (placeRisk) return outward(placeRisk);
   const area = ROUTINE_AREAS.get(names[1]);
-  if (!area) return outward("changes a part of your account that Wingman does not treat as routine");
+  if (!area) return outward("changes a part of your account that Gizmo does not treat as routine");
   return isRoutineShape(area, names.slice(2), verb) ? write() : outward(UNRECOGNISED);
 }

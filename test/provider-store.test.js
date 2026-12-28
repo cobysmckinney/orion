@@ -1,38 +1,30 @@
 // How saved providers (~/.edith/providers.json) and the usage ledger
-// (~/.edith/usage.json) are stored: writes that several Wingman processes make
+// (~/.edith/usage.json) are stored: writes that several Gizmo processes make
 // at once, files that cannot be read, and where a saved API key may be sent.
 // The keys in this file are made-up fixtures and are never printed.
-import test, { after, beforeEach, mock } from "node:test";
+import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { threadId } from "node:worker_threads";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-provider-store-"));
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home;
+const { root: fixture } = fixtureHome("provider-store");
 
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const providers = await import("../src/providers.js");
 const usage = await import("../src/usage.js");
-const { withStoreLock, replaceStoreFile } = await import("../src/store-file.js");
+const { withStoreLock, withStoreLockAsync, replaceStoreFile } = await import("../src/store-file.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 const LEDGER_PATH = join(CONFIG_DIR, "usage-test.json");
 const source = (name) => pathToFileURL(join(import.meta.dirname, "..", "src", name)).href;
 
 beforeEach(() => {
   writeFileSync(CONFIG_PATH, "API_URL=https://gateway.example/v1\nAPI_KEY=first-key\nMODEL=model-a\nTOOL_MODE=bridge\n");
-  for (const name of readdirSync(CONFIG_DIR)) if (name !== "config") rmSync(join(CONFIG_DIR, name), { recursive: true, force: true });
-});
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
+  for (const name of readdirSync(CONFIG_DIR)) if (name !== "config") removeTree(join(CONFIG_DIR, name));
 });
 
 const leftovers = () => readdirSync(CONFIG_DIR).filter((name) => name.endsWith(".tmp") || name.endsWith(".lock"));
@@ -80,6 +72,18 @@ test("replies recorded by several processes at once are all in the ledger, with 
   assert.deepEqual(leftovers(), []);
 });
 
+test("the ledger's timed flush keeps replies available to a final synchronous flush until it owns the lock", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  usage.recordLedger(reply, 0, { path: LEDGER_PATH });
+  t.mock.timers.tick(2_000); // the timer has started the asynchronous lock wait
+  assert.equal(fs.existsSync(LEDGER_PATH), false);
+  usage.flushLedger(LEDGER_PATH); // as at exit, before another event-loop turn
+  const saved = fs.existsSync(LEDGER_PATH);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(saved, true, "the synchronous flush must see the waiting reply");
+  assert.equal(usage.usageReport("7d", { path: LEDGER_PATH }).totals.requests, 1, "the timer must not add the reply twice");
+});
+
 test("providers saved by several processes at once are all kept", async () => {
   const processes = 3, each = 4;
   await runTogether(processes, `
@@ -119,6 +123,156 @@ test("a providers write that cannot be renamed into place reports it and leaves 
   assert.ok(providers.readProviders().providers.some((entry) => entry.name === "Retried"));
 });
 
+test("a second save in the same turn cannot take over an async writer's lock before it does its work", async () => {
+  const target = join(CONFIG_DIR, "same-turn.json");
+  const order = [];
+  const first = withStoreLockAsync(target, () => {
+    assert.ok(fs.existsSync(`${target}.lock`), "the file is still locked while the first save runs");
+    order.push("first");
+  });
+  const second = withStoreLockAsync(target, () => {
+    assert.ok(fs.existsSync(`${target}.lock`), "the second writer owns its lock too");
+    order.push("second");
+  });
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ["first", "second"]);
+  assert.deepEqual(leftovers(), []);
+});
+
+for (const lock of [withStoreLock, withStoreLockAsync]) {
+  test(`${lock.name} never releases a replacement writer's lock`, async () => {
+    const target = join(CONFIG_DIR, "replaced-lock.json");
+    const path = `${target}.lock`;
+    const replacement = JSON.stringify({ pid: process.pid, started: Date.now(), token: "replacement" });
+    try {
+      await lock(target, () => {
+        // A paused writer can resume after another process took over.
+        rmSync(path);
+        writeFileSync(path, replacement, { flag: "wx" });
+      });
+      assert.equal(readFileSync(path, "utf8"), replacement);
+    } finally { rmSync(path, { force: true }); }
+  });
+}
+
+test("a nested save cannot reclaim the lock of a writer that is still running", () => {
+  const target = join(CONFIG_DIR, "nested-lock.json");
+  withStoreLock(target, () => {
+    const before = readFileSync(`${target}.lock`, "utf8");
+    assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
+    assert.equal(readFileSync(`${target}.lock`, "utf8"), before);
+  });
+  assert.deepEqual(leftovers(), []);
+});
+
+test("a worker sharing this process's PID and start time still owns its own lock", async () => {
+  const { PROCESS_STARTED_AT } = await import("../src/process-owner.js");
+  const target = join(CONFIG_DIR, "worker.json");
+  const lock = JSON.stringify({ pid: process.pid, started: PROCESS_STARTED_AT, threadId: threadId + 1, token: "worker" });
+  writeFileSync(`${target}.lock`, lock);
+  assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
+  assert.equal(readFileSync(`${target}.lock`, "utf8"), lock);
+});
+
+test("only one process can remove a crashed writer's lock", t => {
+  const target = join(CONFIG_DIR, "takeover.json");
+  const lock = `${target}.lock`;
+  writeFileSync(lock, JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+  // Pause the first process after its final check, just before unlink.
+  // A second process must not acquire a lock that the first can then delete.
+  let contender;
+  const unlink = fs.unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === lock && !contender) {
+        const code = `
+          import { withStoreLock } from ${JSON.stringify(source("store-file.js"))};
+          try { withStoreLock(process.argv[1], () => console.log("entered"), { waitMs: 0 }); }
+          catch (error) { console.log(error.code); }`;
+        const guard = new URL("./helpers/machine-guard.js", import.meta.url).href;
+        contender = spawnSync(process.execPath, [`--import=${guard}`, "--input-type=module", "-e", code, target],
+          { encoding: "utf8", timeout: 10_000 });
+      }
+      return unlink(file);
+    });
+    assert.equal(withStoreLock(target, () => "entered", { waitMs: 0 }), "entered");
+  } finally { restore(); }
+  assert.equal(contender.status, 0, contender.stderr);
+  assert.equal(contender.stdout.trim(), "ELOCKED");
+  assert.deepEqual(leftovers(), []);
+});
+
+test("recovery leaves a newly created empty lock alone even if the old one was empty", t => {
+  const target = join(CONFIG_DIR, "empty.json");
+  const lock = `${target}.lock`;
+  writeFileSync(lock, "");
+  fs.utimesSync(lock, new Date(1), new Date(1));
+  const stat = fs.statSync;
+  const { spy, restore } = spyOnFs(t, "statSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      const result = stat(file, ...args);
+      if (file === lock && !replaced) {
+        replaced = true;
+        rmSync(lock);
+        writeFileSync(lock, "", { flag: "wx" });
+      }
+      return result;
+    });
+    assert.throws(() => withStoreLock(target, () => {}, { waitMs: 0 }), { code: "ELOCKED" });
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(lock, "utf8"), "");
+});
+
+test("a crash during recovery does not permanently block the next save", async () => {
+  const target = join(CONFIG_DIR, "retry-recovery.json");
+  for (const file of [`${target}.lock`, `${target}.lock.lock`]) {
+    writeFileSync(file, JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+  }
+  assert.equal(await withStoreLockAsync(target, () => "saved", { waitMs: 0 }), "saved");
+  assert.deepEqual(leftovers(), []);
+});
+
+for (const lock of [withStoreLock, withStoreLockAsync]) {
+  test(`${lock.name} keeps its wait budget when the recovery lock is briefly busy`, async t => {
+    const target = join(CONFIG_DIR, "recover-busy.json");
+    writeFileSync(target + ".lock", JSON.stringify({ pid: 1, started: 1, token: "gone" }));
+    const write = fs.writeFileSync;
+    const { spy, restore } = spyOnFs(t, "writeFileSync");
+    let attempts = 0, saves = 0;
+    try {
+      spy.mock.mockImplementation((path, ...args) => {
+        if (path === target + ".lock.lock" && ++attempts === 1) throw busy("EPERM");
+        return write(path, ...args);
+      });
+      assert.equal(await lock(target, () => ++saves), 1);
+    } finally { restore(); }
+    assert.ok(attempts >= 2);
+    assert.deepEqual(leftovers(), []);
+  });
+}
+
+test("a persistent recovery refusal reports the file error without entering the store", async t => {
+  const target = join(CONFIG_DIR, "recover-refused.json");
+  const owner = JSON.stringify({ pid: 1, started: 1, token: "gone" });
+  writeFileSync(target + ".lock", owner);
+  const write = fs.writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      if (path === target + ".lock.lock") throw busy("EACCES");
+      return write(path, ...args);
+    });
+    assert.throws(() => withStoreLock(target, assert.fail, { waitMs: 0 }), { code: "EACCES" });
+    await assert.rejects(withStoreLockAsync(target, assert.fail, { waitMs: 50 }), { code: "EACCES" });
+  } finally { restore(); }
+  assert.equal(readFileSync(target + ".lock", "utf8"), owner);
+  assert.deepEqual(leftovers(), ["recover-refused.json.lock"]);
+});
+
 test("the store lock is released after a failure, taken over from a process that exited, and respected while its holder runs", async () => {
   const target = join(CONFIG_DIR, "locked.json");
   assert.throws(() => withStoreLock(target, () => { throw new Error("fixture failure"); }), /fixture failure/);
@@ -137,7 +291,7 @@ test("the store lock is released after a failure, taken over from a process that
   try {
     writeFileSync(`${target}.lock`, JSON.stringify({ pid: holder.pid, started: Date.now(), token: "held" }));
     let ran = false;
-    assert.throws(() => withStoreLock(target, () => { ran = true; }, { waitMs: 100 }), (error) => error.code === "ELOCKED" && /another Wingman process/.test(error.message));
+    assert.throws(() => withStoreLock(target, () => { ran = true; }, { waitMs: 100 }), (error) => error.code === "ELOCKED" && /another Gizmo process/.test(error.message));
     assert.equal(ran, false);
     assert.ok(fs.existsSync(`${target}.lock`), "a live holder keeps its lock");
     // Accounting is never dropped for a lock, nor written without it (#778):
@@ -159,6 +313,23 @@ test("replaceStoreFile writes private files and replaces the old content whole",
   assert.equal(readFileSync(target, "utf8"), "two\n");
   if (process.platform !== "win32") assert.equal(fs.statSync(target).mode & 0o777, 0o600);
   assert.deepEqual(leftovers(), []);
+});
+
+test("a failed exclusive open never removes another writer's temporary file", (t) => {
+  const target = join(CONFIG_DIR, "collision.json");
+  const open = fs.openSync;
+  let occupied;
+  const mock = t.mock.method(fs, "openSync", (path, flags, ...args) => {
+    if (flags === "wx" && path.endsWith(".tmp")) {
+      occupied = path;
+      writeFileSync(path, "another writer");
+    }
+    return open(path, flags, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => replaceStoreFile(target, "our update"), { code: "EEXIST" }); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(readFileSync(occupied, "utf8"), "another writer");
 });
 
 test("replaceStoreFile flushes the new content to disk before it renames it into place (#506)", () => {
@@ -186,7 +357,7 @@ test("replaceStoreFile retries a rename Windows briefly refuses and takes the fi
   assert.deepEqual(leftovers(), []);
 });
 
-test("replaceJsonStoreFile (hosts, health, change records, approvals) leaves nothing behind when the rename fails", async () => {
+test("replaceJsonStoreFile leaves nothing behind when the rename fails", async () => {
   const { replaceJsonStoreFile } = await import("../src/store-file.js");
   const target = join(CONFIG_DIR, "state.json");
   replaceJsonStoreFile(target, { hosts: [{ name: "web01" }] });

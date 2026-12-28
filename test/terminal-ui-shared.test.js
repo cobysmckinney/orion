@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  busyCommand, optionAnswer, runDetails, approvalText, toolFinishedOutput, continuationText, credentialPrompt, isWarningActivity,
+  busyCommand, optionAnswer, runDetails, approvalText, toolFinishedOutput, continuationText, credentialPrompt, isWarningActivity, terminalPrompts,
 } from "../src/terminal-ui-shared.js";
 
 test("commands typed while a task runs are recognised the same way by both terminal interfaces", () => {
   assert.equal(busyCommand(" /stop "), "stop");
+  assert.equal(busyCommand("/STOP"), "stop");
   assert.equal(busyCommand("/update use the other file"), "steer");
   assert.equal(busyCommand("/BTW what time is it"), "steer");
   assert.equal(busyCommand("/task"), "steer");
@@ -13,7 +14,21 @@ test("commands typed while a task runs are recognised the same way by both termi
   assert.equal(busyCommand("/activity"), "activity");
   assert.equal(busyCommand("/thinking"), "thinking");
   assert.equal(busyCommand("/status"), "status");
+  assert.equal(busyCommand(" /Status "), "status");
   assert.equal(busyCommand("hello"), null);
+});
+
+test("a terminal prompt accepts its displayed default only on an empty answer", async () => {
+  const answers = ["", "another", "", null];
+  const prompts = terminalPrompts({ read(label) {
+    assert.equal(label, "Model ID [default: current]");
+    return answers.shift();
+  } });
+  const ask = () => prompts.ask("Model ID", false, { initial: "current" });
+  assert.equal(await ask(), "current");
+  assert.equal(await ask(), "another");
+  assert.equal(await prompts.ask("Model ID [default: current]", false, { initial: "current" }), "current");
+  await assert.rejects(ask(), /Cancelled/);
 });
 
 test("an ask_user answer is a numbered choice, the typed text, or the empty value", () => {
@@ -53,6 +68,26 @@ test("a finished tool reports its failure, a subagent's report and its warnings"
   assert.deepEqual(report.lines.map((line) => line.tone), ["dim", "yellow"]);
   assert.match(report.lines[0].text, /^ {6}✓ researcher › /);
   assert.deepEqual(toolFinishedOutput({ name: "read_file", args: {} }, { content: "a" }).lines, [], "routine steps stay quiet");
+});
+
+test("a terminal prompt never shows a saved secret or returns credentials after cancellation", async () => {
+  const controller = new AbortController();
+  const shown = [];
+  const prompts = terminalPrompts({
+    announce: ({ title }) => shown.push(title),
+    read: (label, options) => {
+      shown.push(label);
+      if (options.signal && options.secret) controller.abort();
+      return options.signal ? "fixture" : "";
+    },
+  });
+  assert.equal(await prompts.ask("Key", true, { initial: "unused-fixture" }), "unused-fixture");
+  assert.deepEqual(shown, ["Key"]);
+  assert.equal(await prompts.requestCredential({ host: "demo", signal: controller.signal }), null);
+  assert.equal(shown.at(-1), "Password");
+  const count = shown.length;
+  assert.equal(await prompts.requestCredential({ signal: controller.signal }), null);
+  assert.equal(shown.length, count);
 });
 
 test("continuation, credential and warning texts", () => {

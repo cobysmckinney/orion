@@ -1,37 +1,29 @@
 // The desktop app's main process: the open-chat list, what happens to chats
 // when the window closes, and what the next window restores. No Electron:
 // real agents, mock model clients, and everything under an isolated home.
-import test, { after, afterEach, beforeEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-desktop-main-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
-const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
+const { root: fixture } = agentFixture("desktop-main");
+// Finish loading before registering any tests. With a name filter, a gap
+// between groups can otherwise run the fixture's after hook too early.
+const { CONFIG_PATH, CONFIG_DIR, SESSION_DIR, ATTACHMENTS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
-const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
+const { final } = await import("./helpers/model-replies.js");
+const { createChatManager, createChatListStore, createReplayBuffer } = await import("../src/desktop/chats.js");
+const { createBackgroundRegistry } = await import("../src/desktop/background.js");
+const { createChat: createViewChat, hydrateChat, receiveChatEvent } = await import("../src/desktop/renderer/chat-store.js");
+const { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS } = await import("../src/attachments.js");
+const sessions = await import("../src/sessions.js");
+const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
+const { storeIncidents } = await import("../src/core/store.js");
 mkdirSync(CONFIG_DIR);
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 const config = (extra = "") => writeFileSync(CONFIG_PATH, baseConfig + extra);
 beforeEach(() => config());
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
-const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
 async function until(condition, label = "condition") {
   for (let i = 0; i < 600; i++) { if (condition()) return; await new Promise((resolve) => setTimeout(resolve, 5)); }
   throw new Error(`Timed out waiting for ${label}`);
@@ -57,7 +49,7 @@ afterEach(async () => {
   }
 });
 
-// One Wingman process: a chat manager over the saved list at listPath. Not
+// One Gizmo process: a chat manager over the saved list at listPath. Not
 // started: the renderer's `ready` is manager.start().
 function processOver(listPath, { reply = async () => final("ok"), ...options } = {}) {
   const events = [];
@@ -75,6 +67,76 @@ async function started(listPath, options) {
   await until(() => manager.configured && manager.get(first).agent.ready, "first chat start");
   return { manager, events, first };
 }
+
+test("a restart can distinguish a clean exit from failed or timed-out chat shutdown", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const agent = manager.get(first).agent;
+  const original = agent.quit;
+  try {
+    agent.quit = async () => { throw new Error("chat failed to quit"); };
+    assert.equal(await manager.quitAll(), undefined);
+    agent.quit = () => new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(await manager.quitAll({ timeoutMs: 1 }), undefined);
+  } finally {
+    agent.quit = original;
+  }
+  assert.equal(await manager.quitAll({ timeoutMs: 2_000 }), true);
+});
+
+test("failed final saves still release chats but cannot authorize a setup import", async () => {
+  for (const failure of ["conversation", "list"]) {
+    let closing = false;
+    const store = { load: () => null, save() { if (closing && failure === "list") throw new Error("cannot save the list"); } };
+    const { manager, first } = await started(setup().listPath, { store });
+    await manager.submit(first, "save my work").done;
+    const chat = manager.get(first);
+    closing = true;
+    if (failure === "conversation") chat.agent.persistConversation = () => null;
+    const clean = await manager.quitAll();
+    assert.equal(chat.ui.closed, true);
+    assert.equal(clean, undefined, failure);
+    assert.equal(await manager.quitAll(), undefined, "a second quit must remember a failed final save");
+  }
+});
+
+test("one failure quitting a chat does not skip or cut short another chat's cleanup", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const second = manager.create().id;
+  await manager.whenStarted(second);
+  const a = manager.get(first).agent, b = manager.get(second).agent;
+  const quitA = a.quit, quitB = b.quit, release = deferred();
+  let startedB = false, finished = false;
+  a.quit = () => { throw new Error("first chat failed to quit"); };
+  b.quit = async () => { startedB = true; await release.promise; return quitB(); };
+  try {
+    const quit = manager.quitAll().catch(error => error).finally(() => { finished = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(startedB, true);
+    assert.equal(finished, false, "the other chat is still cleaning up");
+    release.resolve();
+    assert.equal(await quit, undefined, "a partial shutdown is not reported as clean");
+  } finally {
+    a.quit = quitA;
+    b.quit = quitB;
+    release.resolve();
+  }
+});
+
+test("closing the last chat while quitting does not start a replacement agent", async () => {
+  const { manager, first } = await started(setup().listPath);
+  await Promise.all([manager.close(first), manager.quitAll()]);
+  assert.equal(manager.list().chats.length, 0);
+  assert.equal(manager.activeChatId, null);
+});
+
+test("a send that was waiting for the chat when the window quit reports the refusal", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const pending = manager.submitDraft(first, "still in the composer");
+  await Promise.all([manager.quitAll(), assert.rejects(pending, /closing/)]);
+  assert.throws(() => manager.setDirectory(first, null), /closing/);
+  assert.throws(() => manager.sideQuestion(first, "quick question"), /closing/);
+  assert.deepEqual(manager.get(first).agent.conversation, []);
+});
 
 test("closing the window before the renderer is ready leaves the saved chat list as it was (#102)", async () => {
   for (const leave of ["quitAll", "drain"]) {
@@ -101,11 +163,8 @@ test("closing the window before the renderer is ready leaves the saved chat list
   }
 });
 
-// --- Recovery turned off (#104) ---------------------------------------------
+// --- Legacy recovery settings (#104) ---------------------------------------------
 
-const { SESSION_DIR } = await import("../src/constants.js");
-const { createBackgroundRegistry } = await import("../src/desktop/background.js");
-const { readdirSync, existsSync } = await import("node:fs");
 const sessionFiles = () => (existsSync(SESSION_DIR) ? readdirSync(SESSION_DIR).filter((name) => name.endsWith(".json")) : []);
 const conversationText = (manager, id) => JSON.stringify(manager.get(id).agent.conversation);
 const notFound = (events) => events.filter((event) => event.type === "message" && /could not be found/.test(event.entry.text));
@@ -126,8 +185,10 @@ function abortable(promise, signal) {
 }
 const userSaid = (messages, text) => messages.some((message) => message.role === "user" && typeof message.content === "string" && message.content.includes(text));
 
-test("with recovery off, quitting saves every conversation and the next start reopens them (#104)", async () => {
+test("despite a legacy recovery opt-out, quitting saves every conversation and the next start reopens them (#104)", async () => {
   config("RECOVERY_ENABLED=0\n");
+  const existing = new Set(sessionFiles());
+  const newFiles = () => sessionFiles().filter(name => !existing.has(name));
   const { listPath } = setup();
   const old = await started(listPath);
   await old.manager.submit(old.first, "remember alpha").done;
@@ -135,7 +196,7 @@ test("with recovery off, quitting saves every conversation and the next start re
   await old.manager.whenStarted(second);
   await old.manager.submit(second, "remember beta").done;
   old.manager.settle(old.first);
-  assert.equal(sessionFiles().some((name) => name.startsWith("recovery-")), false, "recovery is off: no checkpoint is written");
+  assert.equal(newFiles().some((name) => name.startsWith("recovery-")), true, "progress is saved before quitting");
   await old.manager.quitAll({ timeoutMs: 2000 });
   for (const chat of readList(listPath).chats) assert.ok(existsSync(join(SESSION_DIR, `${chat.sessionId}.json`)), `the list names a saved session for ${chat.title}`);
 
@@ -146,9 +207,9 @@ test("with recovery off, quitting saves every conversation and the next start re
   assert.match(conversationText(next.manager, second), /remember beta/);
   assert.equal(next.manager.list().chats.find((chat) => chat.id === old.first).settled, true);
   // Nothing changed in this window: quitting does not save the same conversations again.
-  const saves = sessionFiles().length;
+  const saves = [old.first, second].map(id => next.manager.get(id).agent.recoveryId + ".json");
   await next.manager.quitAll({ timeoutMs: 2000 });
-  assert.equal(sessionFiles().length, saves, "an unchanged conversation is not saved twice");
+  assert.deepEqual(newFiles().sort(), saves.sort(), "one current checkpoint per conversation");
 
   // A conversation that went on is saved again, and the list follows it.
   const third = await started(listPath);
@@ -162,7 +223,7 @@ test("with recovery off, quitting saves every conversation and the next start re
   await last.manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("with recovery off, a chat that finished in the background opens with its conversation (#104)", async () => {
+test("a chat that finished in the background opens with its conversation despite a legacy recovery opt-out (#104)", async () => {
   config("RECOVERY_ENABLED=0\n");
   const { listPath, directory } = setup();
   const live = new Set([2001, 2002]);
@@ -208,6 +269,49 @@ const holdThenFinish = (gate) => async (messages, signal) => {
   if (userSaid(messages, "long task")) { await abortable(gate.promise, signal); return final("long task finished"); }
   return final("ok");
 };
+
+test("a window that quit stops polling and leaves later handoffs for the next window", async t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { listPath } = setup();
+  const id = "chat-010101010101";
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id }] });
+  let polls = 0, done = false;
+  const background = { others() { polls++; return [{ pid: 1234, alive: true, chats: [{ id, done }] }]; } };
+  const { manager } = await started(listPath, { background, backgroundPollMs: 100 });
+  t.mock.timers.tick(100);
+  assert.equal(polls, 2);
+  await manager.quitAll();
+  done = true;
+  t.mock.timers.tick(500);
+  assert.equal(polls, 2);
+  assert.equal(summaryOf(manager, id).background, true);
+});
+
+test("background work discards unsent attachments and keeps the ones its message accepts", async () => {
+  const gate = deferred(), sending = deferred();
+  const { manager, first } = await started(setup().listPath, { reply: holdThenFinish(gate) });
+  const idle = manager.create().id;
+  await manager.whenStarted(idle);
+  const chat = manager.get(first);
+  const staged = (chat, name) => stageAttachmentFromBytes(chat.staged, name, Buffer.from("example"));
+  const idleDraft = staged(manager.get(idle), "unsent.txt");
+  const sent = staged(chat, "accepted.txt"), workingDraft = staged(chat, "extra.txt");
+  const submit = chat.agent.submit;
+  chat.agent.submit = async (...args) => { await sending.promise; return submit(...args); };
+  const accepted = manager.submitDraft(first, "long task", [sent.id]);
+  await until(() => chat.submitting);
+  const completed = Promise.withResolvers();
+  manager.drain({ onDone: completed.resolve, pollMs: 5 });
+  const discardedAtClose = !existsSync(idleDraft.path);
+  sending.resolve();
+  await accepted;
+  gate.resolve();
+  await completed.promise;
+  assert.equal(discardedAtClose, true, "an idle draft goes when the window closes");
+  assert.equal(existsSync(workingDraft.path), false);
+  assert.equal(existsSync(sent.path), true, "the background turn still got its file");
+  assert.equal(chat.staged.size, 0);
+});
 
 test("after a restart the chat on screen is not marked unseen; the others that finished are (#33)", async () => {
   const env = twoProcesses();
@@ -351,7 +455,7 @@ test("only the shown chat starts at launch; the others open their conversation w
 test("a bot's chat restored at launch is given its owed run reports when it is opened (#261)", async () => {
   const { listPath } = setup();
   const botId = "abcdef12";
-  // The run ends while Wingman is closed: only the next window owes its report.
+  // The run ends while Gizmo is closed: only the next window owes its report.
   let runs = [];
   const bots = { find: (id) => (id === botId ? { id, name: "Inbox bot" } : null), session: () => null,
     reports: () => ({ runs, earlier: 0 }), post: (run) => ({ note: "Unattended run", text: run.report }), reported: () => {} };
@@ -373,7 +477,7 @@ test("a bot's chat restored at launch is given its owed run reports when it is o
   await next.manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("a chat's name and Keep are saved with its conversation at once and survive a restart, recovery on or off (#209, #210)", async () => {
+test("a chat's name and Keep are saved with its conversation at once and survive a restart, regardless of legacy recovery settings (#209, #210)", async () => {
   const { loadSession, listSessions, groupSessionsByConversation } = await import("../src/sessions.js");
   for (const recovery of ["1", "0"]) {
     config(`RECOVERY_ENABLED=${recovery}\n`);
@@ -457,8 +561,6 @@ test("a process finishing chats keeps refreshing its record, and a refreshed rec
 
 // --- The replay buffer when it trims (#34) ------------------------------------
 
-const { createReplayBuffer } = await import("../src/desktop/chats.js");
-const { createChat: createViewChat, hydrateChat, receiveChatEvent } = await import("../src/desktop/renderer/chat-store.js");
 // A buffer that keeps few events, fed like a chat feeds it (seq from 1).
 function smallBuffer(events = 8) {
   const buffer = createReplayBuffer({ events, chars: 1_000_000 });
@@ -553,20 +655,44 @@ test("what a finished run left behind is not kept, and a reset keeps only the co
   assert.deepEqual(view().commands, COMMANDS);
 });
 
+test("activity and follow-up text count toward the chat replay size limit", () => {
+  for (const type of ["activity", "follow-up"]) {
+    const buffer = createReplayBuffer({ events: 100, chars: 1000 });
+    buffer.push({ type, text: "a".repeat(600), status: "queued", seq: 1 });
+    buffer.push({ type, text: "b".repeat(600), status: "queued", seq: 2 });
+    assert.equal(buffer.view().truncated, true, type);
+  }
+});
+
+test("a hand-back note for the next message survives replay trimming until it is applied", () => {
+  const { push, say, view } = smallBuffer();
+  push("follow-up", { status: "queued", text: "use these changes", next: true });
+  push("finished", { outcome: "Finished" });
+  say(30);
+  assert.deepEqual(view().followUp, { text: "use these changes", next: true });
+  push("follow-up", { status: "applied", next: true });
+  say(30);
+  assert.equal(view().followUp, null);
+});
+
 test("steps that never finish cannot make the kept state grow without limit (#34)", () => {
   const { buffer, push } = smallBuffer();
   push("initialize", { commands: COMMANDS });
   push("run-start");
-  for (let id = 1; id <= 500; id++) push("step-start", { id, label: `Step ${id}` });
+  for (let id = 1; id <= 500; id++) {
+    push("step-start", { id, label: `Step ${id}` });
+    push("step-progress", { id, text: `Output ${id}` });
+  }
+  push("step-progress", { id: 1, text: "late output of a forgotten step" });
   const kept = buffer.view().events;
-  assert.ok(kept.length <= 8 + 2 + 64, `kept ${kept.length} events`);
+  const starts = kept.filter(event => event.type === "step-start").map(event => event.id);
+  assert.ok(starts.length <= 8 + 64, `kept ${starts.length} steps`);
+  assert.deepEqual(kept.filter(event => event.type === "step-progress").map(event => event.id), starts);
   assert.equal(kept.at(-1).id, 500);
 });
 
 // --- Attaching several files (#32) ---------------------------------------------
 
-const { ATTACHMENTS_DIR } = await import("../src/constants.js");
-const { stageAttachmentsFromPaths, stageAttachmentFromBytes, MAX_ATTACHMENTS } = await import("../src/attachments.js");
 const storedCopies = () => (existsSync(ATTACHMENTS_DIR) ? readdirSync(ATTACHMENTS_DIR, { recursive: true }).filter((name) => /\.txt$/.test(String(name))).length : 0);
 function sourceFiles(count, label) {
   return Array.from({ length: count }, (_, index) => {
@@ -575,6 +701,115 @@ function sourceFiles(count, label) {
     return path;
   });
 }
+
+test("the file picker refuses an oversized selection before copying and ignores a closed chat", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const files = sourceFiles(MAX_ATTACHMENTS + 1, "picked");
+  const copies = storedCopies();
+  await assert.rejects(manager.pickAttachments(first, async () => ({ filePaths: files })), /At most 10 attachments per message/);
+  assert.equal(storedCopies(), copies);
+  assert.equal(manager.get(first).staged.size, 0);
+  const cancelled = await manager.pickAttachments(first, async () => ({ canceled: true, filePaths: files }));
+  assert.deepEqual(cancelled, []);
+
+  const other = manager.create().id;
+  const picker = Promise.withResolvers();
+  const pending = manager.pickAttachments(other, () => picker.promise);
+  await manager.close(other);
+  picker.resolve({ filePaths: files.slice(0, 1) });
+  assert.deepEqual(await pending, []);
+  assert.equal(storedCopies(), copies);
+
+  const added = await manager.pickAttachments(first, async () => ({ filePaths: files.slice(0, MAX_ATTACHMENTS) }));
+  assert.deepEqual(added.map(file => file.id), [...manager.get(first).staged.keys()]);
+  assert.equal(storedCopies(), copies + MAX_ATTACHMENTS);
+  const last = Promise.withResolvers();
+  const closing = manager.pickAttachments(first, () => last.promise);
+  await manager.quitAll({ timeoutMs: 500 });
+  last.resolve({ filePaths: files.slice(0, 1) });
+  assert.deepEqual(await closing, []);
+  assert.equal(storedCopies(), copies);
+});
+
+for (const command of ["/skills run ticket-triage Classify this queue", "/author-skill sort-queue Sort these messages"]) {
+  test(`${command.split(" ")[0]} includes the files submitted with the command`, async () => {
+    let request;
+    const { manager, first } = await started(setup().listPath, { reply: async messages => {
+      request = JSON.stringify(messages);
+      return final("Ready");
+    } });
+    const file = stageAttachmentFromBytes(manager.get(first).staged, "queue.txt", Buffer.from("Request number 9124"));
+    await manager.submit(first, command, [file]).done;
+    const [message] = manager.get(first).agent.conversation;
+    assert.deepEqual(message.attachments?.map(item => item.name), ["queue.txt"]);
+    assert.match(request, /Request number 9124/);
+  });
+}
+
+test("only messages and commands that use files take them from the composer", async () => {
+  const { acceptsAttachments } = await import("../src/message-input.js");
+  for (const text of ["", "Read it", "/LEARN", "/continue now", " /Skills  RUN\tmy-skill task", "/author-skill sort-files"]) {
+    assert.equal(acceptsAttachments(text), true, text);
+  }
+  for (const text of ["/mode plan", "/status", "/unknown", "/btw help", "/skills list", "/skills running", "/learn-more"]) {
+    assert.equal(acceptsAttachments(text), false, text);
+  }
+});
+
+test("an overlong draft leaves the message, held notes and attachments available for a retry", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const chat = manager.get(first);
+  const file = stageAttachmentFromBytes(chat.staged, "note.txt", Buffer.from("A note"));
+  const tooLong = "x".repeat(50_001);
+  await assert.rejects(manager.submitDraft(first, tooLong), /50,000/);
+  await manager.handBackNote(first, "Time changed");
+  await assert.rejects(manager.submitDraft(first, tooLong.slice(1), [file.id]), /50,000/);
+  assert.deepEqual(chat.heldNotes, ["Time changed"]);
+  assert.equal(chat.staged.get(file.id), file);
+  assert.equal(chat.agent.conversation.length, 0);
+  await manager.submitDraft(first, "Confirm it", [file.id]);
+  await until(() => !manager.anyWorking());
+  assert.match(chat.agent.conversation[0].content, /^Time changed\n\nConfirm it/);
+  assert.equal(chat.agent.conversation[0].attachments[0].name, "note.txt");
+  assert.equal(chat.staged.size, 0);
+});
+
+test("the desktop releases files only once the agent accepts them, before the reply arrives", async () => {
+  const blocked = Promise.withResolvers();
+  gates.push(() => blocked.resolve());
+  const { manager, first } = await started(setup().listPath, { reply: async () => { await blocked.promise; return final("done"); } });
+  const chat = manager.get(first);
+  const file = stageAttachmentFromBytes(chat.staged, "brief.txt", Buffer.from("Meeting notes"));
+  for (const command of ["/mode auto", "/unknown", "/continue", "/skills run no-such-workflow check", "/author-skill !"]) {
+    await assert.rejects(manager.submitDraft(first, command, [file.id]), /attach|files/i);
+    assert.equal(chat.staged.get(file.id), file);
+    assert.equal(chat.agent.conversation.length, 0);
+  }
+  await assert.rejects(manager.submitDraft(first, "Read both", [file.id, file.id]), /attach/i);
+  await manager.submitDraft(first, "/skills run ticket-triage Read this brief", [file.id]);
+  assert.equal(chat.staged.size, 0);
+  assert.equal(chat.agent.busy, true);
+  assert.equal(chat.agent.conversation[0].attachments[0].name, "brief.txt");
+  blocked.resolve();
+  await until(() => !manager.anyWorking());
+  await assert.rejects(manager.submitDraft(first, "Again", [file.id]), /no longer available/);
+});
+
+test("a file that disappears before the user message is recorded cannot take a note or draft with it", async () => {
+  const { manager, first } = await started(setup().listPath);
+  const chat = manager.get(first);
+  await manager.submit(first, "Earlier task").done;
+  const previousCount = chat.agent.conversation.length;
+  assert.equal(chat.agent.sessionSnapshot().openTask, null);
+  const file = stageAttachmentFromBytes(chat.staged, "late.txt", Buffer.from("Meeting notes"));
+  await manager.handBackNote(first, "The schedule changed");
+  rmSync(file.path);
+  await assert.rejects(manager.submitDraft(first, "Read this", [file.id]), /files|attachment/i);
+  assert.deepEqual(chat.heldNotes, ["The schedule changed"]);
+  assert.equal(chat.staged.get(file.id), file);
+  assert.equal(chat.agent.conversation.length, previousCount);
+  assert.equal(chat.agent.sessionSnapshot().openTask, null, "the missing file cannot reopen a completed task");
+});
 
 test("files attached together are staged together or not at all (#32)", () => {
   const staged = new Map();
@@ -608,8 +843,6 @@ test("files attached together are staged together or not at all (#32)", () => {
 
 // --- The session index after a session is removed (#190) ----------------------
 
-const sessions = await import("../src/sessions.js");
-const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
 const indexPath = join(CONFIG_DIR, "index", "sessions.json");
 const indexText = () => (existsSync(indexPath) ? readFileSync(indexPath, "utf8") : "");
 const indexedIds = () => Object.keys(JSON.parse(indexText()).docs);
@@ -699,7 +932,6 @@ test("a streamed reply rebuilt from the replay buffer shows once, and the buffer
 
 // --- An open-chat list that cannot be read (#497) -------------------------------
 
-const { storeIncidents } = await import("../src/core/store.js");
 // The damaged lists set aside beside the list (desktop-chats.json.unreadable-<time>), oldest first.
 const setAsideLists = (path) => readdirSync(dirname(path)).filter((name) => name.startsWith(`${basename(path)}.unreadable-`)).sort()
   .map((name) => readFileSync(join(dirname(path), name), "utf8"));
@@ -748,12 +980,10 @@ test("an open-chat list path that is not a readable file is left alone (#497)", 
   const store = createChatListStore(listPath);
   assert.equal(store.load(), null);
   assert.throws(() => store.save({ activeChatId: null, chats: [] }), /could not be read/);
-  rmSync(listPath, { recursive: true, force: true });
+  removeTree(listPath);
 });
 
 // --- Staged attachments that are removed or never sent (#501) ----------------------
-
-const { unstageAttachment } = await import("../src/attachments.js");
 
 test("a removed attachment's copy is deleted, and closing a chat deletes the copies it never sent (#501)", async () => {
   const staged = new Map();

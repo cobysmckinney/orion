@@ -4,31 +4,27 @@
 // ssh argument construction, host facts and the ENVIRONMENT context block.
 // Real remoting against localhost runs only when Test-WSMan localhost works;
 // this suite never enables or configures WinRM.
-import test, { after, mock } from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { removeTree } from "./helpers/fixture-home.js";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
 const windows = process.platform === "win32";
-const root = mkdtempSync(join(tmpdir(), "edith-remote-hosts-"));
+const { root, home, teardown } = fixtureHome("remote-hosts");
 // Folders of the host facts tests that name them under fixture, apart from
 // the other tests' facts folders.
 const fixture = join(root, "facts-records");
 mkdirSync(fixture, { recursive: true });
-const home = join(root, "home");
-mkdirSync(home, { recursive: true });
-const realEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-process.env.HOME = home; process.env.USERPROFILE = home;
 const { CONFIG_DIR } = await import("../src/constants.js");
 const hosts = await import("../src/hosts.js");
 const credentials = await import("../src/credentials.js");
 const remote = await import("../src/remote.js");
+const { checkRemoteCall, desktopTarget, remoteSession } = await import("../src/remote-approval.js");
 const facts = await import("../src/host-facts.js");
 const feature = (await import("../src/features/remote-hosts.js")).default;
 const features = await import("../src/features/index.js");
@@ -43,17 +39,13 @@ const { writeOutputFile } = await import("../src/output-files.js");
 const { parsePowerShell, disposeScriptCheck } = await import("../src/script-check.js");
 const events = await import("../src/windows-events.js");
 const health = await import("../src/health.js");
-// The PowerShell Wingman itself starts (PowerShell 7 when installed).
+// The PowerShell Gizmo itself starts (PowerShell 7 when installed).
 const { powerShellPath } = await import("../src/windows-system.js");
 const { remotePowerShellBody } = await import("../src/powershell-json.js");
-for (const [key, value] of Object.entries(realEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 
 const sessions = [];
-after(async () => {
-  await Promise.allSettled(sessions.map((session) => session.dispose()));
-  disposeScriptCheck();
-  removeTree(root);
-});
+teardown(disposeScriptCheck);
+teardown(() => Promise.allSettled(sessions.map((session) => session.dispose())));
 
 const winHost = (name, extra = {}) => hosts.normalizeHost({ name, address: `${name}.corp.example`, ...extra });
 const sshHost = (name, extra = {}) => hosts.normalizeHost({ name, address: `${name}.corp.example`, transport: "ssh", ...extra });
@@ -111,12 +103,59 @@ test("inventory add/update/remove with validation", () => {
   assert.throws(() => hosts.removeHost("lin01", path), /No host named/);
 });
 
+test("the host pack no longer registers an interactive desktop tool", () => {
+  assert.equal(feature.handlers.open_remote_desktop, undefined);
+});
+
 test("tag expansion resolves names and tags without duplicates", () => {
   const list = [winHost("web01", { tags: ["iis", "prod"] }), winHost("web02", { tags: ["iis"] }), winHost("dc01", { tags: ["dc", "prod"] }), sshHost("lin01", { tags: ["linux"] })];
   assert.deepEqual(hosts.resolveTargets(["tag:iis", "web01", "tag:prod"], list).map((host) => host.name), ["web01", "web02", "dc01"]);
   assert.deepEqual(hosts.resolveTargets("TAG:linux", list).map((host) => host.name), ["lin01"]);
   assert.throws(() => hosts.resolveTargets(["web09", "tag:nothing"], list), /unknown host web09; no host has tag:nothing/);
   assert.throws(() => hosts.resolveTargets([], list), /hosts must list/);
+});
+
+test("a remote command stays bound to the approved endpoints, accounts, flags and tag membership", async () => {
+  const inventory = [winHost("desk", { tags: ["floor"] }), winHost("office")];
+  const args = { hosts: ["tag:floor"], command: "Get-Date" };
+  const assess = async () => ({ findings: [] });
+  const check = (hosts, executing = true) => checkRemoteCall(args, args.hosts, assess, { hosts }, { executing });
+  assert.deepEqual(await check(inventory, false), { findings: [] });
+  for (const fields of [{ address: "new.example.invalid" }, { port: 5986 }, { use_ssl: true }, { auth: "credential" },
+    { read_only: true }, { production: true }, { endpoint: "PowerShell.7" }, { transport: "ssh", os: "windows" }]) {
+    const updated = [winHost("desk", { tags: ["floor"], ...fields }), inventory[1]];
+    assert.equal((await check(updated)).blocked.not_executed, true, JSON.stringify(fields));
+  }
+  assert.equal((await check([inventory[0], winHost("office", { tags: ["floor"] })])).blocked.not_executed, true);
+  const unrelated = [winHost("desk", { notes: "updated", tags: ["floor"] }), winHost("office", { port: 5555 })];
+  assert.deepEqual((await check(unrelated)).hosts, unrelated);
+  const changedDuringParse = async () => { inventory[0].port = 5555; return {}; };
+  const result = await checkRemoteCall(args, args.hosts, changedDuringParse, { hosts: inventory }, { executing: true });
+  assert.equal(result.blocked.not_executed, true);
+});
+
+test("desktop draft restrictions survive recovery, reject changed settings and end on a new task", async () => {
+  const host = winHost("desk", { auth: "credential", credential_ref: "desk-account", notes: "private" });
+  const line = desktopTarget(host);
+  assert.doesNotMatch(line, /desk-account|private/);
+  const state = {};
+  const taskId = "task-1";
+  remoteSession.userMessage(state, { taskId, userText: `unfinished draft\r\n\r\n${line}\nCheck the time` });
+  const saved = structuredClone(remoteSession.save(state));
+  assert.throws(() => remoteSession.validate(saved, { taskId: "task-2" }));
+  remoteSession.restore(state, remoteSession.validate(saved, { taskId }), { taskId });
+  const assess = (hosts) => feature.assess.run_remote({ hosts: hosts.map(h => h.name), command: "Get-Date" },
+    { hosts, featureStates: { "remote-hosts": state }, parse: async () => ({ available: false }) });
+  assert.match((await assess([host])).policy.reasons[0], /separate command/);
+  for (const list of [[{ ...host, credential_ref: "other" }], [{ ...host, production: true }], [host, winHost("other")]]) {
+    assert.equal((await assess(list)).blocked.not_executed, true);
+  }
+  assert.equal(feature.dispatch.prepare({ name: "host_update" }, { state }).refuse.not_executed, true);
+  remoteSession.userMessage(state, { taskId, userText: `${line}\n${line}` });
+  assert.equal((await assess([host])).blocked.not_executed, true);
+  remoteSession.restore(state, null, { taskId: "task-2" });
+  assert.equal(remoteSession.save(state), null);
+  assert.equal((await assess([winHost("other")])).policy, null);
 });
 
 test("host tools: add, list, update and remove through the feature handlers", () => {
@@ -327,6 +366,7 @@ test("run_remote builds a per-host table and saves every host's full output", as
   assert.ok(web01.output_tail && web01.output_omitted_chars > 0 && !web01.output_head.includes("MIDDLE"));
   assert.equal(result.results[2].error, "Access is denied.");
   assert.equal(result.results[2].had_errors, true);
+  assert.match(result.error, /1 of 3 hosts failed.*Do not repeat successful/);
   assert.deepEqual({ ...result.summary, duration_ms: 0 }, { hosts: 3, ok: 2, failed: 1, timed_out: 0, duration_ms: 0 });
   const full = readFileSync(result.full_output_path, "utf8");
   assert.ok(full.includes("MIDDLE") && full.includes("lin01: hostname") && full.includes("error: Access is denied."));
@@ -354,8 +394,124 @@ test("run_remote limits parallel hosts and times out each host separately", asyn
   assert.equal(result.summary.ok, 6);
   const slow = result.results.find((row) => row.host === "lin3");
   assert.equal(slow.timed_out, true);
+  assert.equal(slow.outcome_unknown, true);
+  assert.equal(result.outcome_unknown, true);
   assert.equal(slow.ok, false);
   assert.ok(Date.now() - started < 5_000);
+});
+
+test("Stop prevents queued SSH operations and preserves uncertainty only for started work", async () => {
+  const controller = new AbortController();
+  const called = [];
+  const list = [sshHost("queued1"), sshHost("queued2"), sshHost("queued3")];
+  const ssh = async host => {
+    called.push(host.name);
+    controller.abort();
+    return { host: host.name, cancelled: true, error: "stopped" };
+  };
+  const result = await remote.runRemote({ hosts: list.map(host => host.name), parallel: 1, command: "date" },
+    { hosts: list, ssh, signal: controller.signal });
+  assert.deepEqual(called, ["queued1"]);
+  assert.equal(result.results[0].outcome_unknown, true);
+  for (const row of result.results.slice(1)) {
+    assert.equal(row.not_executed, true);
+    assert.equal(row.outcome_unknown, undefined);
+  }
+});
+
+test("Stop bounds a transport that ignores cancellation and suppresses its late output", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers();
+  const controller = new AbortController();
+  const output = [];
+  const ssh = (host, command, options) => {
+    started.resolve(options);
+    return new Promise(() => {});
+  };
+  const result = remote.runRemote({ hosts: ["busy"], command: "date", timeout_ms: 120_000 },
+    { hosts: [sshHost("busy")], ssh, signal: controller.signal, onOutput: chunk => output.push(chunk) });
+  const options = await started.promise;
+  options.onOutput("before");
+  controller.abort();
+  assert.equal(options.signal.aborted, true);
+  t.mock.timers.tick(1_500);
+  const outcome = await Promise.race([result, new Promise((resolve) => setImmediate(resolve))]);
+  assert.equal(outcome?.results[0].cancelled, true);
+  assert.equal(outcome.results[0].timed_out, undefined);
+  assert.equal(outcome.outcome_unknown, true);
+  options.onOutput("late");
+  assert.deepEqual(output, ["before"]);
+});
+
+test("a stuck SSH process still reports partial output if stopping it fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers();
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = () => child.emit("error", new Error("kill failed"));
+  const ssh = (host, command, options) => remote.runSsh(host, command, {
+    ...options, spawnProcess: () => { started.resolve(); return child; },
+  });
+  const controller = new AbortController();
+  const result = remote.runRemote({ hosts: ["busy"], command: "date" },
+    { hosts: [sshHost("busy")], ssh, signal: controller.signal });
+  await started.promise;
+  child.stdout.write("partial");
+  controller.abort();
+  t.mock.timers.tick(750);
+  const outcome = await Promise.race([result, new Promise((resolve) => setImmediate(resolve))]);
+  assert.equal(outcome?.results[0].cancelled, true);
+  assert.equal(outcome.results[0].output_head, "partial");
+  assert.equal(outcome.outcome_unknown, true);
+});
+
+test("SSH keeps a successful exit when its pipes are inherited by another process", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  let kills = 0;
+  child.kill = () => { kills++; };
+  const result = remote.runSsh(sshHost("done"), "date", { timeoutMs: 200, spawnProcess: () => child });
+  child.emit("exit", 0);
+  t.mock.timers.tick(250);
+  child.emit("error", new Error("late error"));
+  child.stdout.write("done");
+  t.mock.timers.tick(1_000);
+  const outcome = await Promise.race([result, new Promise((resolve) => setImmediate(resolve))]);
+  assert.equal(kills, 0);
+  assert.equal(outcome?.exit_code, 0);
+  assert.equal(outcome.output, "done");
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+});
+
+test("a missing transport result cannot be mistaken for a definite failure", async () => {
+  const list = [winHost("missing")];
+  for (const winrm of [async () => [], async () => { throw new Error("lost reply"); }]) {
+    const result = await remote.runRemote({ hosts: ["missing"], command: "Get-Date" }, { hosts: list, winrm });
+    assert.equal(result.outcome_unknown, true);
+    assert.equal(result.results[0].outcome_unknown, true);
+    assert.match(result.error, /unknown/);
+  }
+});
+
+test("uncertain WinRM results reach the tool receipt, including partial results", async () => {
+  const list = [winHost("lab01"), winHost("lab02")];
+  const winrm = async ({ hosts }) => hosts.map(({ name }) => name === "lab01"
+    ? { host: name, started: true, outcome_unknown: true, error: "Cannot read the result." }
+    : { host: name, output: "done", exit_code: 0 });
+  const run = hosts => remote.runRemote({ hosts, command: "'done'" }, { winrm, hosts: list });
+  const all = await run(["lab01"]);
+  assert.equal(all.outcome_unknown, true);
+  assert.match(all.error, /unknown.*before retrying/);
+  const mixed = await run(["lab01", "lab02"]);
+  assert.equal(mixed.outcome_unknown, true);
+  assert.match(mixed.error, /Do not repeat successful/);
+  assert.match(mixed.error_summary, /unknown.*before retrying/);
+  assert.equal(mixed.results[0].outcome_unknown, true);
+  assert.equal(mixed.results[1].ok, true);
+  assert.equal(mixed.results[1].outcome_unknown, undefined);
 });
 
 test("run_remote validates its arguments before anything runs", async () => {
@@ -403,10 +559,10 @@ test("WinRM run: sessions are created, reused, recreated when broken; per-host t
   const list = [winHost("web01"), winHost("web02"), hosts.normalizeHost({ name: "down01", address: "down01.corp.example" }), hosts.normalizeHost({ name: "flaky01", address: "flaky01.corp.example" })];
   const run = (names, command, extra = {}) => remote.runRemote({ hosts: names, command, ...extra }, { winrm, hosts: list, state: {} });
 
-  const first = await run(["web01", "web02", "down01"], "Write-Output ('hello ' + (2 + 3)); cmd /c exit 3");
+  const first = await run(["web01", "web02", "down01"], "Write-Output ('hello ' + (2 + 3) + ' args ' + $args.Count); cmd /c exit 3");
   const byName = Object.fromEntries(first.results.map((row) => [row.host, row]));
   assert.equal(byName.web01.session, "created", JSON.stringify(first));
-  assert.match(byName.web01.output_head, /hello 5/);
+  assert.match(byName.web01.output_head, /hello 5 args 0/);
   assert.equal(byName.web01.exit_code, 3);
   assert.equal(byName.web01.ok, false);
   assert.equal(byName.down01.connect_failed, true);
@@ -446,11 +602,6 @@ test("a WinRM fan-out has the budget of all its waves, past run_shell's 300 s, a
   assert.ok(remote.winRmRunBudget(1, 1, 300_000) > 300_000, "one host at the maximum is not cut off by the outer limit");
   assert.equal(normalizeShellTimeout(900_000), 300_000, "tool arguments stay capped");
   assert.equal(normalizeShellTimeout(900_000, 1_200_000), 900_000);
-  // runRemoteChild (safe changes) passes a long timeout through.
-  const seen = [];
-  const winrm = async ({ hosts: targets, timeoutMs }) => { seen.push(timeoutMs); return targets.map((host) => ({ host: host.name, exit_code: 0, output: "" })); };
-  await remote.runRemoteChild(winHost("long01"), { files: { "main.ps1": "exit 0" }, timeoutMs: 1_800_000, winrm, state: {} });
-  assert.deepEqual(seen, [1_800_000]);
 });
 
 // Invoke-Command -AsJob as a job inside the session's own process, which is
@@ -489,6 +640,30 @@ function global:Invoke-Command {
 }
 `;
 
+test("a local Receive-Job failure reports the uncertain host without cancelling the rest", { skip: !windows, timeout: 90_000 }, async () => {
+  const session = new PowerShellSession({ cwd: root, stopGraceMs: 2_000 });
+  sessions.push(session);
+  const setup = await session.run({ command: FAKE_REMOTING + IN_PROCESS_JOBS + String.raw`
+$global:attempts = 0
+function global:Receive-Job {
+  [CmdletBinding()] param($Job)
+  $global:attempts++
+  if ($global:attempts -eq 1) { throw 'private job store error' }
+  Microsoft.PowerShell.Core\Receive-Job -Job $Job
+}
+` });
+  assert.equal(setup.exit_code, 0, setup.stderr);
+  const winrm = remote.createWinRmTransport({ sessionFor: () => session });
+  const rows = await winrm({ hosts: [winHost("lab01"), winHost("lab02")], command: "'done'", timeoutMs: 30_000, parallel: 1 });
+  assert.equal(rows[0].started, true);
+  assert.match(rows[0].error, /could not read the WinRM result.*may have run/);
+  assert.doesNotMatch(rows[0].error, /private/);
+  assert.equal(rows[0].outcome_unknown, true);
+  assert.equal(rows[0].cancelled, undefined);
+  assert.equal(rows[1].exit_code, 0, JSON.stringify(rows));
+  assert.match(rows[1].output, /done/);
+});
+
 test("a stopped WinRM fan-out keeps finished hosts and says which hosts never started", { skip: !windows, timeout: 240_000 }, async () => {
   const session = new PowerShellSession({ cwd: root, stopGraceMs: 5_000 });
   sessions.push(session);
@@ -509,24 +684,10 @@ test("a stopped WinRM fan-out keeps finished hosts and says which hosts never st
   const byName = Object.fromEntries(result.results.map((row) => [row.host, row]));
   assert.equal(byName.wave01.ok, true, JSON.stringify(result.results));
   assert.equal(byName.wave02.cancelled, true, JSON.stringify(result.results));
+  assert.equal(byName.wave02.outcome_unknown, true);
+  assert.equal(result.outcome_unknown, true);
   assert.equal(byName.wave03.not_executed, true, JSON.stringify(result.results));
   assert.match(byName.wave03.error, /Not started/);
-});
-
-test("a remote child sends its files back in name order within the budget", { skip: !windows, timeout: 180_000 }, async () => {
-  const session = new PowerShellSession({ cwd: root, stopGraceMs: 2_000 });
-  sessions.push(session);
-  assert.equal((await session.run({ command: FAKE_REMOTING })).exit_code, 0);
-  const winrm = remote.createWinRmTransport({ sessionFor: () => session });
-  // Safe changes name the state out-0-state.json so it comes back before the
-  // artifact, which holds the same text and is optional.
-  const main = [
-    "[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'out-artifact-t0-custom-output.txt'), ('x' * 800))",
-    "[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'out-0-state.json'), ('{\"output\":\"' + ('x' * 800) + '\"}'))",
-  ].join("\r\n");
-  const run = await remote.runRemoteChild(winHost("order01"), { files: { "main.ps1": main }, collect: "out-", maxCollectBytes: 1_000, winrm, state: {} });
-  assert.ok(run.files["out-0-state.json"], JSON.stringify(run).slice(0, 1000));
-  assert.deepEqual(run.skipped, ["out-artifact-t0-custom-output.txt"]);
 });
 
 // Puts a credential file in place the way host_credential_set does: a new
@@ -665,52 +826,6 @@ test("a cached session is not reused after the host's stored credential is repla
   assert.match(cache.stdout, /^False True/);
 });
 
-test("runRemoteChild sends files as data, runs main.ps1 with -File exit codes and brings back bounded files", { skip: !windows, timeout: 180_000 }, async () => {
-  const session = new PowerShellSession({ cwd: root, stopGraceMs: 2_000 });
-  sessions.push(session);
-  assert.equal((await session.run({ command: FAKE_REMOTING })).exit_code, 0);
-  const winrm = remote.createWinRmTransport({ sessionFor: () => session });
-  const host = winHost("files01");
-  const payload = "'; Remove-Item C:\\ -Recurse; $(calc) ✓";
-  const main = [
-    "$text = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'in-data.txt'), [System.Text.Encoding]::UTF8)",
-    "[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'out-copy.txt'), $text)",
-    "[System.IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'out-big.bin'), (New-Object byte[] 5000))",
-    "Write-Output ('length ' + $text.Length)",
-    "exit 5",
-  ].join("\r\n");
-  const run = await remote.runRemoteChild(host, { files: { "main.ps1": main, "in-data.txt": payload }, collect: "out-", maxCollectBytes: 1_000, winrm, state: {} });
-  assert.equal(run.exit_code, 5, JSON.stringify(run).slice(0, 1500));
-  assert.match(run.output, new RegExp(`length ${payload.length}`));
-  assert.equal(run.files["out-copy.txt"].toString("utf8"), payload, "data arrives unchanged");
-  assert.deepEqual(run.skipped, ["out-big.bin"], "files over the budget are reported, not sent");
-  assert.doesNotMatch(run.output, /EDITH-FILE/);
-
-  const failing = await remote.runRemoteChild(host, { files: { "main.ps1": "Write-Output 'before'\r\nthrow 'remote boom'" }, winrm, state: {} });
-  assert.equal(failing.exit_code, 1);
-  assert.match(failing.output, /before[\s\S]*remote boom/);
-
-  // run_remote itself is unchanged by the data channel.
-  const plain = await remote.runRemote({ hosts: ["files01"], command: "Write-Output ('args ' + $args.Count)" }, { winrm, hosts: [host], state: {} });
-  assert.match(plain.results[0].output_head, /args 0/);
-});
-
-test("runRemoteScript refuses non-WinRM hosts and passes parameters as data", { skip: !windows, timeout: 180_000 }, async () => {
-  const list = [winHost("scr01"), sshHost("lin01")];
-  const refused = await remote.runRemoteScript({ hosts: ["lin01"], script: "Write-Output 1" }, { hosts: list });
-  assert.equal(refused.not_executed, true);
-  assert.match(refused.error, /WinRM/);
-  const session = new PowerShellSession({ cwd: root, stopGraceMs: 2_000 });
-  sessions.push(session);
-  assert.equal((await session.run({ command: FAKE_REMOTING })).exit_code, 0);
-  const winrm = remote.createWinRmTransport({ sessionFor: () => session });
-  const value = "x'; exit 9; '\"$(whoami)\"";
-  const result = await remote.runRemoteScript({ hosts: ["scr01"], script: "param([string]$Value, [int]$Count)\r\nWrite-Output ('V=' + $Value + '|C=' + ($Count + 1))", parameters: { Value: value, Count: 4 } },
-    { winrm, hosts: list, state: {} });
-  assert.equal(result.results[0].ok, true, JSON.stringify(result).slice(0, 1500));
-  assert.match(result.results[0].output_head, new RegExp(`V=${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\|C=5`));
-});
-
 // ---------------------------------------------------------------------------
 // Policies: read-only hosts, production, fan-out, unattended runs
 
@@ -794,8 +909,11 @@ test("production hosts always ask, even with approval rules or autonomous mode; 
   const ui = createDesktopUI((event) => sent.push(structuredClone(event)));
   const pending = ui.confirmTool({ ...tool, targets: assessment.targets }, { targets: assessment.targets, allowAlways: false });
   const prompt = sent.find((event) => event.type === "prompt");
-  assert.deepEqual(prompt.targets, { count: 2, hosts: [{ name: "web01", production: true, read_only: false }, { name: "web02", production: false, read_only: false }], reasons: assessment.targets.reasons });
+  assert.deepEqual(prompt.targets, { count: 2, hosts: list.map(({ name, production, address }) => ({
+    name, production, read_only: false, destination: `${address} · WinRM 5985 · current Windows identity`,
+  })), reasons: assessment.targets.reasons });
   const view = approvalView(prompt);
+  assert.equal(view.targets.hosts[0].destination, prompt.targets.hosts[0].destination);
   assert.equal(view.targets.count, 2);
   assert.equal(view.targets.production, 1);
   assert.equal(view.defaultAction, "deny");
@@ -839,7 +957,7 @@ test("host_update and host_add always ask before protection is dropped, and are 
     [{ name: "test01", address: "dc01.corp.example" }, "address"], [{ name: "test01", port: 5999 }, "port"], [{ name: "test01", use_ssl: true }, "use_ssl"],
     [{ name: "test01", auth: "credential", credential_ref: "host-dc01" }, "auth, credential_ref"], [{ name: "dc01", credential_ref: "other-admin" }, "credential_ref"],
     [{ name: "dc01", auth: "default", clear: ["credential_ref"] }, "auth, credential_ref"], [{ name: "test01", transport: "ssh", user: "root" }, "transport, use_ssl, auth, user"],
-  ]) assert.deepEqual(update(args).policy.reasons, [`changes where Wingman connects for ${args.name}, or as which account (${fields})`], JSON.stringify(args));
+  ]) assert.deepEqual(update(args).policy.reasons, [`changes where Gizmo connects for ${args.name}, or as which account (${fields})`], JSON.stringify(args));
 
   // Adding protection, and changes that move nothing, run as before.
   for (const args of [{ name: "test01", read_only: true }, { name: "test01", production: true, tags: ["lab"] }, { name: "dc01", notes: "PDC emulator" },
@@ -855,7 +973,7 @@ test("host_update and host_add always ask before protection is dropped, and are 
   assert.deepEqual(add({ name: "dc01b", address: "DC01.corp.example" }).policy.reasons, ["dc01b has the address of dc01 without its read-only and production protection"]);
   assert.deepEqual(add({ name: "dc01b", address: "dc01.corp.example", read_only: true }).policy.reasons, ["dc01b has the address of dc01 without its production protection"]);
   assert.equal(add({ name: "dc01b", address: "dc01.corp.example", read_only: true, production: true }), null);
-  // An IP address may be the same machine: Wingman cannot tell, so it asks.
+  // An IP address may be the same machine: Gizmo cannot tell, so it asks.
   assert.deepEqual(add({ name: "new01", address: "10.0.0.5" }).policy.reasons,
     ["10.0.0.5 may be another address of a protected host (dc01, web01), and new01 would not have that protection"]);
   assert.equal(add({ name: "new01", address: "10.0.0.5", read_only: true, production: true }), null);
@@ -1020,6 +1138,19 @@ function wsmanLocalhost() {
 }
 const wsman = wsmanLocalhost();
 
+test("forgetting a remote transport fixture cannot start a live connection", async () => {
+  const blocked = /A test cannot start a live .* connection/;
+  const signal = AbortSignal.abort();
+  await assert.rejects(remote.chatWinRm({ hosts: [], state: null, signal }), blocked);
+  await assert.rejects(remote.runSsh(sshHost("fixture"), "echo fixture", { signal }), blocked);
+  await assert.rejects(remote.hostTest(winHost("fixture"), { signal }), blocked);
+  await assert.rejects(remote.hostTest(winHost("fixture"), { signal, probe: async () => ({ open: true }) }), blocked);
+  const { runPowerShellJson } = await import("../src/powershell-json.js");
+  const refused = await runPowerShellJson("", { signal, remote: { connect: "" } });
+  assert.match(refused.error, blocked);
+  assert.equal(refused.not_executed, true);
+});
+
 test("host_test reports an unreachable WinRM port without changing anything", { skip: !windows, timeout: 60_000 }, async () => {
   const result = await remote.hostTest(hosts.normalizeHost({ name: "closed", address: "127.0.0.1", port: 1 }), {});
   assert.equal(result.tcp_open, false);
@@ -1065,12 +1196,12 @@ test("remote collection wrapper runs the same scripts through Invoke-Command (in
   const gathered = await facts.collectFacts({ remote: loopback });
   assert.equal(gathered.error, undefined, gathered.error);
   assert.match(gathered.facts.os_caption, /Windows/);
-  // Unreachable hosts become per-host errors in the tools.
+  // A refused connection becomes a per-host error in the tool.
   hosts.addHost({ name: "gone01", address: "127.0.0.1", port: 1 });
   const viaTool = await (await import("../src/features/windows-events.js")).default.handlers.event_log_query({ log: "System", host: "gone01", max_events: 5 });
   assert.equal(viaTool.hosts, 1);
   assert.equal(viaTool.results[0].host, "gone01");
-  assert.ok(viaTool.results[0].error);
+  assert.match(viaTool.results[0].error, /cannot start a live remote PowerShell/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1179,7 +1310,7 @@ test("environment index is bounded and injected into the model context", { skip:
   const categories = features.featureContextCategories();
   assert.match(categories.Environment, /^Remote hosts in the inventory/);
   assert.match(categories.Environment, /- web01|- app01/);
-  const context = buildRuntimeContext("native", "", false, [], undefined, { ...categories });
+  const context = buildRuntimeContext("native", [], undefined, { ...categories });
   assert.match(context, /\nENVIRONMENT\nRemote hosts in the inventory/);
   assert.match(context, /Check host_facts before investigating a host/);
 });

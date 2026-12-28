@@ -2,7 +2,7 @@
 //
 // A program started by its bare name ("powershell.exe") is searched for, and
 // on Windows the search begins in the current folder: a file of that name
-// planted in the folder Wingman was started in would run instead. These paths
+// planted in the folder Gizmo was started in would run instead. These paths
 // never come from PATH or the working folder. System32 is taken from the
 // operating system, never from %SystemRoot% or %windir% (#940): an elevated
 // step must not run a tar.exe or icacls.exe from a folder an environment
@@ -11,7 +11,7 @@
 // (#945): see machineFolders. PowerShell 7 for code that may run elevated
 // comes from that Program Files (elevatedPowerShellHost); otherwise from
 // %ProgramFiles%, which only changes what this user's own processes start.
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { win32 } from "node:path";
 
@@ -49,6 +49,17 @@ export function windowsSystemTool(name) {
   return win32.join(windowsFolder(), "System32", name);
 }
 
+// High (12288) or System integrity. whoami gives the same SIDs in every
+// language. An unreadable result requires the same precautions as elevation,
+// but a caller that needs positive confirmation can ask for null instead.
+export function runsElevated({ run = spawnSync, platform = process.platform, unknown = true } = {}) {
+  if (platform !== "win32") return false;
+  const result = run(windowsSystemTool("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+  const levels = [...String(result?.stdout ?? "").matchAll(/"S-1-16-(\d+)"/g)].map(match => Number(match[1]));
+  if (result?.error || result?.status !== 0 || !levels.length) return unknown;
+  return levels.some(level => level >= 12288);
+}
+
 // --- Program Files and ProgramData (#945) ------------------------------------
 
 // Where Windows records them, in the 64-bit view of HKLM, which only
@@ -67,16 +78,34 @@ function registryFolder(value, windows) {
   return SAFE_FOLDER.test(folder) && !folder.split("\\").includes("..") ? folder : null;
 }
 
-// One value as System32's reg.exe prints it (the names and types are the
-// same in every language), or null.
+// How System32's reg.exe is asked for one value, in HKLM's 64-bit view.
+function regQuery(key, name, windows) {
+  return [win32.join(windows, "System32", "reg.exe"), ["query", key, "/v", name, "/reg:64"],
+    { encoding: "utf8", windowsHide: true, timeout: 15_000 }];
+}
+
+// The value as reg.exe prints it (the names and types are the same in every
+// language), or null.
+function regValue(stdout, name) {
+  const line = String(stdout ?? "").split(/\r?\n/).find((entry) => entry.trim().toLowerCase().startsWith(`${name.toLowerCase()} `));
+  return /^\s*\S+\s+REG_(?:EXPAND_)?SZ\s+(.+)$/.exec(line ?? "")?.[1] ?? null;
+}
+
+// One value from the registry, or null.
 function queryValue(key, name, { run, windows }) {
   try {
-    const result = run(win32.join(windows, "System32", "reg.exe"), ["query", key, "/v", name, "/reg:64"],
-      { encoding: "utf8", windowsHide: true, timeout: 15_000 });
+    const result = run(...regQuery(key, name, windows));
     if (result.error || result.status !== 0) return null;
-    const line = String(result.stdout ?? "").split(/\r?\n/).find((entry) => entry.trim().toLowerCase().startsWith(`${name.toLowerCase()} `));
-    return /^\s*\S+\s+REG_(?:EXPAND_)?SZ\s+(.+)$/.exec(line ?? "")?.[1] ?? null;
+    return regValue(result.stdout, name);
   } catch { return null; }
+}
+
+// queryValue without blocking: resolves the value, or null; rejects when
+// reg.exe could not run or failed (a non-zero exit included).
+function queryValueAsync(key, name, { runAsync, windows }) {
+  return new Promise((resolve, reject) => {
+    runAsync(...regQuery(key, name, windows), (error, stdout) => error ? reject(error) : resolve(regValue(stdout, name)));
+  });
 }
 
 // { programFiles, programData } as the registry records them; each null
@@ -121,6 +150,40 @@ export function machineFolders() {
   return machineFoldersCache;
 }
 
+// readMachineFolders without blocking, both reg.exe reads at once: the
+// folders when Windows names both plainly, else null (machineFolders then
+// reads them itself, as it always has). runAsync: execFile (tests).
+export async function readMachineFoldersAsync({ runAsync = execFile, platform = process.platform, windows = windowsFolder() } = {}) {
+  if (platform !== "win32") return null;
+  try {
+    const [programFiles, programData] = (await Promise.all([
+      queryValueAsync(PROGRAM_FILES_KEY, "ProgramFilesDir", { runAsync, windows }),
+      queryValueAsync(PROFILE_LIST_KEY, "ProgramData", { runAsync, windows }),
+    ])).map((value) => registryFolder(value, windows));
+    return programFiles && programData ? { programFiles, programData } : null;
+  } catch {
+    return null;
+  }
+}
+
+let machineFoldersWarmup;
+
+// Starts reading machineFolders() in the background, once per process, so
+// its first caller (the desktop's machine policy) need not wait on reg.exe.
+// Only a complete answer fills the cache, and only while it is empty;
+// otherwise machineFolders() reads the folders itself. Resolves true when
+// it filled the cache; never rejects. options: readMachineFoldersAsync's.
+export function warmMachineFolders(options = {}) {
+  machineFoldersWarmup ??= (async () => {
+    if ((options.platform ?? process.platform) !== "win32" || machineFoldersCache) return false;
+    const read = await readMachineFoldersAsync(options);
+    if (!read || machineFoldersCache) return false;
+    machineFoldersCache = Object.freeze(read);
+    return true;
+  })().catch(() => false);
+  return machineFoldersWarmup;
+}
+
 // Windows PowerShell 5.1. Deprecated (KB5137172) and blocked by policy on
 // some machines: start it only through powerShellHost, which prefers
 // PowerShell 7.
@@ -143,8 +206,8 @@ const HOSTS = {
   desktop: { edition: "desktop", image: "powershell.exe", label: "Windows PowerShell 5.1 (powershell.exe)" },
 };
 
-// The PowerShell Wingman starts: PowerShell 7 when it is installed, which is
-// every machine Wingman supports going forward; Windows PowerShell 5.1 only
+// The PowerShell Gizmo starts: PowerShell 7 when it is installed, which is
+// every machine Gizmo supports going forward; Windows PowerShell 5.1 only
 // on a machine without PowerShell 7. Every caller goes through this, so one
 // process never mixes the two.
 //   { path, edition: "core" | "desktop", image, label, installed }
@@ -172,8 +235,8 @@ export function powerShellPath(env = process.env, exists = existsSync) {
 // processes started from it inherit them. Windows PowerShell 5.1 then loads
 // PowerShell 7's copies of built-in modules: Microsoft.PowerShell.Security
 // fails to load and Get-FileHash disappears. pwsh drops these folders when it
-// starts powershell.exe itself; Wingman's children need the same. pwsh adds
-// them back when it starts, so a pwsh run from Wingman is unaffected. The
+// starts powershell.exe itself; Gizmo's children need the same. pwsh adds
+// them back when it starts, so a pwsh run from Gizmo is unaffected. The
 // folders: Program Files' PowerShell 7, the Microsoft Store's (a package
 // folder under WindowsApps) and the user's Documents\PowerShell\Modules.
 // Windows PowerShell 5.1's own folders are named WindowsPowerShell and stay.

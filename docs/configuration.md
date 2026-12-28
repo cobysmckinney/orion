@@ -2,23 +2,25 @@
 
 <!-- help: administrators -->
 
-Most settings are in the desktop app's Settings. They are saved in `~/.wingman/config` (on every platform, including Windows), one `KEY=value` per line; lines starting with `#` are comments. You can edit the file directly: Wingman re-reads the tuning, confirmation and recovery keys before every request, so a change applies to the next one without a restart.
+Use the desktop app’s **Settings** to change how Gizmo works. Your choices are saved in `~/.orion/config` on every platform. The file has one `KEY=value` per line. Lines starting with `#` are comments. You can also edit it directly. Gizmo checks request limits and other tuning settings before each request.
 
-Every key is defined once in `src/settings-registry.js` (its type, default and range). `/config` lists the settings that are set and where each comes from (the file or the environment), `/config all` lists every one, `/config <KEY>` explains one and `/config <KEY> <value>` checks and saves it (`/config <KEY> default` removes it). Secrets are never shown there and are set in Settings; the model connection is set with `/model` and Settings, AI model. A key Wingman does not know (a typo such as `MAX_TOOL_ROUND`) and a value it cannot use are listed in Settings in the desktop app (above every tab, with a dot on the Settings button) and reported once in a terminal chat, naming the likely intended key; the default is used instead.
+Gizmo works on its own, saves progress automatically and prevents idle sleep while the desktop app is working. Your display can still turn off or lock. Installed copies start at sign-in. Use **Settings → Behavior** to change the default limit of eight concurrent tasks or pause scheduled tasks. Expand **Advanced** if Behavior is hidden. For actions that require your review, see [Approvals](approvals.md).
 
-A key can also come from the environment (`API_URL`, `API_KEY`, `MODEL` and the others). A value from the environment is used for that process only: an `API_KEY` given that way is never saved. Saved providers are in `~/.wingman/providers.json` (see [Providers and models](providers.md)).
+Every key is defined once in `src/settings-registry.js` (its type, default and range). `/config` lists the settings that are set and where each comes from (the file or the environment), `/config all` lists every one, `/config <KEY>` explains one and `/config <KEY> <value>` checks and saves it (`/config <KEY> default` removes it). Secrets are never shown there and are set in Settings; the model connection is set with `/model` and Settings, AI model. A key Gizmo does not know (a typo such as `MAX_TOOL_ROUND`) and a value it cannot use are listed in Settings in the desktop app (above every tab, with a dot on the Settings button) and reported once in a terminal chat, naming the likely intended key; the default is used instead.
+
+A key can also come from the environment (`API_URL`, `API_KEY`, `MODEL` and the others). A value from the environment is used for that process only: an `API_KEY` given that way is never saved. Saved providers are in `~/.orion/providers.json` (see [Providers and models](providers.md)).
 
 ## Saved API keys
 
 API keys typed at a prompt or in Settings (`API_KEY`, `SEARCH_API_KEY` and each saved provider's key) are kept in the system's protected store:
 
-- Windows: `~/.wingman/keys`, one file per key encrypted with DPAPI for your Windows account (only that account on that computer can read it), in a folder only you can open.
-- macOS: the login Keychain, as `Wingman` items.
-- Linux: the desktop's keyring through the Secret Service (`secret-tool`, from libsecret), as `Wingman` items.
+- Windows: `~/.orion/keys`, one file per key encrypted with DPAPI for your Windows account (only that account on that computer can read it), in a folder only you can open.
+- macOS: the login Keychain, under the `Wingman` service name.
+- Linux: the desktop's keyring through the Secret Service (`secret-tool`, from libsecret), under the `Wingman` service name.
 
-Where there is no such store (Linux without `secret-tool`, for example), or it fails, keys stay in `~/.wingman/config` and `providers.json` in plain text, as before. A key you type into one of those files by hand is moved into the store the next time Wingman reads it. `~/.wingman/keys/index.json` says which keys are stored, for which address, without the keys themselves. Keys are read only in Wingman's own processes: never sent to the window, a tool result or a debug pack, and a saved key is still only sent to the address it was saved for.
+Where there is no such store (Linux without `secret-tool`, for example), or it fails, keys stay in `~/.orion/config` and `providers.json` in plain text, as before. A key you type into one of those files by hand is moved into the store the next time Gizmo reads it. `~/.orion/keys/index.json` says which keys are stored, for which address, without the keys themselves. Keys are read only in Gizmo's own processes: never sent to the window, a tool result or a debug pack, and a saved key is still only sent to the address it was saved for.
 
-For now a plain-text copy of each key also stays in `config` and `providers.json`, so that an older Wingman (6.4), which an update can fall back to, still finds a working key. A later release removes those copies; an older Wingman started after that asks for the key again. `wingman export --with-keys` writes keys in plain text, labelled as such.
+For now a plain-text copy of each key also stays in `config` and `providers.json`, so that version 6.4 can still find a working key after a rollback. A later release removes those copies; an older version started after that asks for the key again. `gizmo export --with-keys` writes keys in plain text, labelled as such.
 
 ## Environment variables
 
@@ -26,22 +28,23 @@ These are read from the environment only:
 
 | Variable | What it does |
 | --- | --- |
-| `WINGMAN_ELECTRON_PATH` | Use this Electron executable for the desktop app instead of the downloaded runtime (needed outside Windows). |
-| `WINGMAN_CODEX_PATH`, `WINGMAN_CLAUDE_PATH` | Where the Codex CLI or Claude Code is, when Wingman cannot find it. A full path, not a shell command. Wingman does not include Claude Code; see [Providers and models](providers.md). |
-| `WINGMAN_NODE` | macOS, Linux and Git Bash: the node executable the shortcut scripts use, when node is not on PATH. (Windows runs on the desktop runtime's own Node.js; the desktop sets this for itself.) |
-| `WINGMAN_KEEP_AWAKE` | Overrides `KEEP_AWAKE`. |
-| `WINGMAN_LOG` | `0` turns the event log off; `1` turns it on in test runs. |
-| `WINGMAN_UPDATE_URL` | Another update server (https:// or http://). |
-| `WINGMAN_CLASSIC_CLI` | `1` keeps the plain line-by-line [terminal](terminal.md) instead of the full-screen one. |
-| `WINGMAN_CHANNEL` | The channel (stable or beta) the website installer installs or updates. |
-| `WINGMAN_INSTALL_DIR`, `WINGMAN_BIN_DIR` | Where the website installer puts Wingman, and the `wingman` and `edith` commands (Windows: `%LOCALAPPDATA%\Microsoft\WindowsApps` by default). |
-| `WINGMAN_PER_USER` | Windows: `1` has the website installer put Wingman and its desktop runtime in your own folder (`%LOCALAPPDATA%\Programs\Wingman`, `%LOCALAPPDATA%\edith-electron`) instead of under Program Files, so it needs no administrator. |
-| `WINGMAN_SHORTCUT_DIRS` | Folders for the shortcuts `scripts/install-wingman.sh` makes, separated by `;`. |
-| `WINGMAN_HOME` | Another folder for Wingman's data, instead of `~/.wingman` (an absolute path). |
+| `GIZMO_ELECTRON_PATH` | Use this Electron executable for the desktop app instead of the downloaded runtime (needed outside Windows). |
+| `GIZMO_CODEX_PATH`, `GIZMO_CLAUDE_PATH` | Where the Codex CLI or Claude Code is, when Gizmo cannot find it. A full path, not a shell command. Gizmo does not include Claude Code; see [Providers and models](providers.md). |
+| `GIZMO_NODE` | macOS, Linux and Git Bash: the node executable the shortcut scripts use, when node is not on PATH. (Windows runs on the desktop runtime's own Node.js; the desktop sets this for itself.) |
+| `GIZMO_LOG` | `0` turns the event log off; `1` turns it on in test runs. |
+| `GIZMO_UPDATE_URL` | Another update server (https:// or http://). |
+| `GIZMO_CLASSIC_CLI` | `1` keeps the plain line-by-line [terminal](terminal.md) instead of the full-screen one. |
+| `GIZMO_CHANNEL` | The channel (stable or beta) the website installer installs or updates. |
+| `GIZMO_INSTALL_DIR`, `GIZMO_BIN_DIR` | Where the website installer puts the app and its terminal commands. On Windows the commands default to `%LOCALAPPDATA%\Microsoft\WindowsApps`. |
+| `GIZMO_PER_USER` | Windows: `1` has the website installer put Gizmo and its desktop runtime in your own folder (`%LOCALAPPDATA%\Programs\Orion`, `%LOCALAPPDATA%\edith-electron`) instead of under Program Files, so it needs no administrator. |
+| `GIZMO_SHORTCUT_DIRS` | Folders for the shortcuts `scripts/install-orion.sh` makes, separated by `;`. |
+| `GIZMO_HOME` | Another folder for Gizmo's data, instead of `~/.orion` (an absolute path). |
 | `NO_COLOR` | No colors in the terminal and the installers. |
 | `TERM=dumb` | No interactive rendering in the terminal. |
 
-Each `WINGMAN_` variable above, except `WINGMAN_HOME`, still works under the `EDITH_` name it had before Wingman 27.1 (`EDITH_KEEP_AWAKE`, ...); when both are set, the `WINGMAN_` one is used. A copy of Wingman 6 reads only the `EDITH_` names, and never `WINGMAN_HOME`: it always keeps its data in `~/.edith`, so data in a folder `WINGMAN_HOME` names is not there for 6.4 after an update falls back to it.
+Use `GIZMO_` for new settings. Gizmo checks each setting in this order and uses the first nonempty value from `GIZMO_`, `ORION_`, `WINGMAN_` or `EDITH_`.
+
+For the data folder, Gizmo accepts only absolute paths in `GIZMO_HOME`, `ORION_HOME` or `WINGMAN_HOME`, in that order. Version 6.4 always looks in `~/.edith` and cannot find a custom home after a rollback.
 
 <!-- BEGIN GENERATED from src/settings-registry.js by npm run docs:build; edit that file, not this part -->
 
@@ -50,9 +53,10 @@ Each `WINGMAN_` variable above, except `WINGMAN_HOME`, still works under the `ED
 | Key | Default | Values |
 | --- | --- | --- |
 | MODEL_RUNTIME | api | one of api, codex, claude |
+| API_DIALECT | openai | one of openai, google, envision |
 | API_URL | none | an http:// or https:// address |
 | API_KEY | none | text |
-| MODEL | none | a model ID without spaces |
+| MODEL | none | a model ID without spaces, or an Envision model name |
 | TOOL_MODE | bridge | one of bridge, native |
 | TEMPERATURE | none | a number from 0 to 2 |
 | TOP_P | none | a number from 0 to 1 |
@@ -60,14 +64,10 @@ Each `WINGMAN_` variable above, except `WINGMAN_HOME`, still works under the `ED
 | REASONING_EFFORT | none | one of minimal, low, medium, high |
 | PROMPT_CACHING | 0 | 1 or 0 |
 | STREAM_USAGE | 1 for api.openai.com, else 0 | 1 or 0 |
-| CONFIRM_TOOLS | 0 | 1 or 0 |
-| CONFIRM_TOOLS_SKIP | none | comma-separated tool names |
-| AGENTS_ENABLED | 1 | 1 or 0 |
 | ADMIN_IDLE_MINUTES | 15 | a whole number of at least 1 (above 1440 counts as 1440) |
 | SHELL_IDLE_MINUTES | 20 | a whole number of at least 0 (above 1440 counts as 1440) |
 | MAX_TOOL_ROUNDS | 200 | a whole number of at least 1 (above 2000 counts as 2000) |
 | REQUEST_DEADLINE_MS | 1800000 | a whole number from 60000 to 86400000 |
-| RECOVERY_ENABLED | 1 | 1 or 0 |
 | MAX_CONTEXT_CHARS | from the model's context window | a whole number from 20000 to 4000000 |
 | CONTEXT_TOKENS | none | a whole number from 4000 to 2000000 |
 | KEEP_RECENT_MESSAGES | 8 | a whole number from 1 to 100 |
@@ -75,8 +75,7 @@ Each `WINGMAN_` variable above, except `WINGMAN_HOME`, still works under the `ED
 | COMPACTION | model | one of model, deterministic |
 | REQUEST_TIMEOUT_MS | 300000 | a whole number from 1000 to 900000 |
 | REQUEST_RETRIES | 3 | a whole number from 0 to 8 |
-| MAX_WORKING_CHATS | 4 | a whole number of at least 1 (above 16 counts as 16) |
-| KEEP_AWAKE | 1 | 1 or 0 |
+| MAX_WORKING_CHATS | 8 | a whole number of at least 1 (above 16 counts as 16) |
 | NOTIFY_CHATS | 1 | 1 or 0 |
 | ON_CLOSE | ask | one of ask, background, stop |
 | SCHEDULER_ENABLED | 1 | 1 or 0 |
@@ -91,8 +90,8 @@ Each `WINGMAN_` variable above, except `WINGMAN_HOME`, still works under the `ED
 | SEARCH_KEY_PROVIDER | none | one of duckduckgo, brave, tavily, searxng |
 | SEARCH_URL | none | an http:// or https:// address |
 | GRAPH_CLIENT_ID | Microsoft Graph Command Line Tools | an application (client) ID |
-| GRAPH_CLOUD | Global | Global, USGov or USGovDoD |
-| GRAPH_TENANT | common (Global), organizations (USGov, USGovDoD) | a tenant ID or verified domain |
+| GRAPH_CLOUD | Global | the cloud selected under Settings, Accounts |
+| GRAPH_TENANT | common (commercial), organizations (government clouds) | a tenant ID or verified domain |
 | PRICE_INPUT_PER_MTOK | none | a number from 0 to 10000 |
 | PRICE_CACHED_INPUT_PER_MTOK | none | a number from 0 to 10000 |
 | PRICE_OUTPUT_PER_MTOK | none | a number from 0 to 10000 |
@@ -105,25 +104,31 @@ api calls API_URL. codex and claude use the Codex CLI or Claude Code sign-in on 
 
 *Default: api · Values: one of api, codex, claude · Overridden by the environment variable MODEL_RUNTIME · Changed in: Settings, AI model (Connection)*
 
+### API_DIALECT
+
+OpenAI-compatible by default. `google` speaks Google's Gemini API with its key in x-goog-api-key. Palantir LLM Proxy uses a Foundry bearer token for both Google and OpenAI-compatible routes. Previously saved Envision providers retain their proxy or versioned query settings.
+
+*Default: openai · Values: one of openai, google, envision · Overridden by the environment variable API_DIALECT · Changed in: Settings, AI model (Service)*
+
 ### API_URL
 
-Base URL of the OpenAI-compatible endpoint, without the /chat/completions suffix, for example https://api.openai.com/v1. No user name, password, query or fragment.
+Base URL of the OpenAI-compatible endpoint, without the /chat/completions suffix, for example https://api.openai.com/v1. No user name, password, query or fragment. The Envision preset instead uses its exact versioned query URL.
 
 *Default: none · Values: an http:// or https:// address · Overridden by the environment variable API_URL · Changed in: Settings, AI model*
 
 ### API_KEY
 
-The endpoint's API key. A key set in the environment is used for that process only and never saved; a key typed at a prompt or in Settings is kept in the system's protected store (see Saved API keys above), or here in plain text where there is none.
+Gizmo saves the endpoint's API key in the system's protected store (see Saved API keys above), or here in plain text where there is none. A key supplied by the environment stays in that process.
 
-A saved key is only sent to the address it was saved for: change API_URL and Wingman asks for the key again.
+A saved key is only sent to the address it was saved for. If API_URL changes, Gizmo asks for that address's key. When the terminal uses a different address from the one on file, changing the key in /settings updates only the current session.
 
 *Default: none · Values: text · Overridden by the environment variable API_KEY · Changed in: Settings, AI model*
 
 ### MODEL
 
-The model new chats, the terminal and scheduled runs use. Choosing a model in a desktop chat's picker writes it here.
+The default model for new sessions, the terminal and scheduled runs. Choosing a model below the message box sets this default.
 
-*Default: none · Values: a model ID without spaces · Overridden by the environment variable MODEL · Changed in: the chat's model picker*
+*Default: none · Values: a model ID without spaces, or an Envision model name · Overridden by the environment variable MODEL · Changed in: the model picker below the message box*
 
 ### TOOL_MODE
 
@@ -169,33 +174,15 @@ Sent only when set, and forwarded to Codex and Claude Code where they support it
 
 ## Tools and approvals
 
-### CONFIRM_TOOLS
-
-The mode a chat without a chosen approval mode is in: 1 is Asks first (ask mode: each operation that may change something asks, including shell, make_directory and custom tools not declared read-only), 0 is Works on its own (auto: changes run without asking). New installs are written with 1; a configuration without the key keeps 0. Only y approves. See [Approvals and modes](approvals.md).
-
-*Default: 0 · Values: 1 or 0 · Changed in: Settings, Asking and safety (New chats start in)*
-
-### CONFIRM_TOOLS_SKIP
-
-Tools that never ask under CONFIRM_TOOLS=1, for example edit_file,make_directory. No effect with CONFIRM_TOOLS=0. Invalid names are ignored with a warning.
-
-*Default: none · Values: comma-separated tool names*
-
-### AGENTS_ENABLED
-
-1 sends the AGENTS.md guidance of the chat's folder and the folders above it with each request. NOTES_ENABLED, its old name, is still read when AGENTS_ENABLED is not set.
-
-*Default: 1 · Values: 1 or 0 · Old name, still read: NOTES_ENABLED · Changed in: Settings, General; /agents on|off*
-
 ### ADMIN_IDLE_MINUTES
 
-Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Wingman closes it.
+Windows: minutes the Administrator PowerShell session of run_shell_elevated may sit unused before Gizmo closes it.
 
 *Default: 15 · Values: a whole number of at least 1 (above 1440 counts as 1440)*
 
 ### SHELL_IDLE_MINUTES
 
-Windows: minutes a chat's persistent PowerShell session (run_shell) may sit unused before Wingman ends it to free memory; 0 keeps it until the chat closes. The next command starts a new session and its result says the earlier state is gone.
+On Windows, how many minutes a persistent PowerShell session (run_shell) may sit unused before Gizmo ends it to free memory. 0 keeps it until the bot's session ends. The next command starts a new session and its result says the earlier state is gone.
 
 *Default: 20 · Values: a whole number of at least 0 (above 1440 counts as 1440)*
 
@@ -209,15 +196,9 @@ Tool rounds one request may take. Raise it for long tasks that need many steps i
 
 ### REQUEST_DEADLINE_MS
 
-Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval, a plan, a question) does not count. When it is used up Wingman finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped.
+Time budget of one request: every model round and tool of one message. Time spent waiting for you (an approval or a question) does not count. When it is used up Gizmo finishes the step it is on and writes what was done and what remains; only a step still running 5 minutes later is stopped.
 
 *Default: 1800000 · Values: a whole number from 60000 to 86400000*
-
-### RECOVERY_ENABLED
-
-1 writes private automatic recovery checkpoints. Set 0 before sensitive work to stop future automatic writes; existing records stay until you delete them, and /save still works.
-
-*Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
 
 ### MAX_CONTEXT_CHARS
 
@@ -261,7 +242,7 @@ How long one model call may wait for the first part of its reply, in millisecond
 
 ### REQUEST_RETRIES
 
-Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Wingman never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
+Retries of a model call after a transient failure. The SDK's own retries are off, so this is the one budget, and Gizmo never replays a reply after showing its text or reasoning. Moving off a provider whose usage limit is used up does not count.
 
 *Default: 3 · Values: a whole number from 0 to 8*
 
@@ -269,25 +250,19 @@ Retries of a model call after a transient failure. The SDK's own retries are off
 
 ### MAX_WORKING_CHATS
 
-How many desktop chats may run a task at once. A change applies to the next message, also while chats work.
+How many requests your bots can work on at once in the desktop app. Changes apply to the next message.
 
-*Default: 4 · Values: a whole number of at least 1 (above 16 counts as 16) · Changed in: Settings, General*
-
-### KEEP_AWAKE
-
-1 keeps the computer from idle sleep while a desktop chat or a scheduled task works; the display may still turn off and lock. 0 turns it off at once. WINGMAN_KEEP_AWAKE in the environment overrides it.
-
-*Default: 1 · Values: 1 or 0 · Overridden by the environment variable WINGMAN_KEEP_AWAKE · Changed in: Settings, General*
+*Default: 8 · Values: a whole number of at least 1 (above 16 counts as 16) · Changed in: Settings, Behavior (Concurrent tasks)*
 
 ### NOTIFY_CHATS
 
-1: while Wingman is not in front, the desktop flashes its taskbar entry and shows a notification (the chat's name and how its task ended, never its text) when a chat finishes or waits for an approval or answer. Clicking it opens that chat.
+1 flashes the taskbar and shows a notification when a bot finishes or needs your approval or answer while Gizmo is in the background. The notification includes a title and status. It omits message text. Select it to return to the request.
 
 *Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
 
 ### ON_CLOSE
 
-What closing the window does while chats have tasks running: ask (the question has "Don't ask again", which saves the answer here), background (they finish without a window) or stop (they stop and Wingman quits). Restart to update always keeps them working.
+What closing the window does while tasks are running. Choose ask (the question has "Don't ask again", which saves the answer here), background (they finish without a window) or stop (they stop and Gizmo quits). Restart to update always keeps them working.
 
 *Default: ask · Values: one of ask, background, stop · Changed in: Settings, General*
 
@@ -295,17 +270,17 @@ What closing the window does while chats have tasks running: ask (the question h
 
 ### SCHEDULER_ENABLED
 
-0 pauses every scheduled task and bot, in every Wingman process.
+0 pauses all schedules in every Gizmo process. You can still message your bots.
 
-*Default: 1 · Values: 1 or 0 · Changed in: Settings, General*
+*Default: 1 · Values: 1 or 0 · Changed in: Settings, Behavior (Run scheduled tasks)*
 
 ## Learning
 
 ### LEARNING
 
-How Wingman learns from finished tasks: auto applies what it learned and notifies you with Undo, suggest queues it for review on the Skills page (memories on the Memory page), off turns learning off, including a bot's learning from its chat. See [Skills and subagents](skills-and-subagents.md).
+After a task, auto saves what the bot learned and offers Undo. With suggest, right-click the bot and choose Skills or Memory to review suggestions. Set off to stop automatic learning, including notebook reviews after messages. See [Skills and subagents](skills-and-subagents.md).
 
-*Default: auto · Values: one of auto, suggest, off · Changed in: Settings, Learning details*
+*Default: auto · Values: one of auto, suggest, off · Changed in: Settings, Behavior (Learn from my work)*
 
 ### LEARNING_DAILY_LIMIT
 
@@ -347,7 +322,7 @@ Where web_search gets results: duckduckgo needs no key, brave and tavily need SE
 
 ### SEARCH_API_KEY
 
-The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Wingman's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER).
+The key for brave or tavily. It is kept like API_KEY (see Saved API keys above), is read only by Gizmo's own processes, and goes only to the provider it was entered for (SEARCH_KEY_PROVIDER).
 
 *Default: none · Values: text · Changed in: Settings, Web search*
 
@@ -373,15 +348,15 @@ Sign in with an application registered in your own tenant instead of the public 
 
 ### GRAPH_CLOUD
 
-The cloud a new Microsoft 365 sign-in starts with. See [Microsoft 365](microsoft-365.md).
+For a new Microsoft 365 sign-in, choose Microsoft 365 (commercial), US Government (GCC High) or US Government (dedicated) in Settings, Accounts. Existing cloud identifiers remain valid. See [Microsoft 365](microsoft-365.md).
 
-*Default: Global · Values: Global, USGov or USGovDoD · Overridden by the environment variable GRAPH_CLOUD · Changed in: Settings, Accounts*
+*Default: Global · Values: the cloud selected under Settings, Accounts · Overridden by the environment variable GRAPH_CLOUD · Changed in: Settings, Accounts*
 
 ### GRAPH_TENANT
 
 The tenant to sign in to, for guest accounts.
 
-*Default: common (Global), organizations (USGov, USGovDoD) · Values: a tenant ID or verified domain · Overridden by the environment variable GRAPH_TENANT · Changed in: Settings, Accounts (More options)*
+*Default: common (commercial), organizations (government clouds) · Values: a tenant ID or verified domain · Overridden by the environment variable GRAPH_TENANT · Changed in: Settings, Accounts (More options)*
 
 ## Cost estimates
 

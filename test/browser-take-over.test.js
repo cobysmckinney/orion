@@ -1,29 +1,23 @@
 // Take over and hand back (#848): the user takes a tab over in the Browser
-// panel, Wingman's operations in that tab wait until they hand it back, and
-// the note they hand back with reaches Wingman in the browser tool's result
+// panel, Gizmo's operations in that tab wait until they hand it back, and
+// the note they hand back with reaches Gizmo in the browser tool's result
 // (or, when nothing waited, the tab's chat: onHandBackNote), never
 // diagnostics. The manager runs on a stand-in for Electron
 // (test/helpers/browser-stand-in.js).
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
+import { standInBrowser } from "./helpers/browser-stand-in.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-browser-take-over-"));
-const originalEnv = { ...process.env };
-process.env.HOME = fixture; process.env.USERPROFILE = fixture;
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+const { home: fixture } = fixtureHome("browser-take-over");
 
-const { standInBrowser } = await import("./helpers/browser-stand-in.js");
 const stand = await standInBrowser();
 const { skip } = stand;
 const { createBookmarkStore } = await import("../src/browser/bookmarks.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
+const { setBrowserHost } = await import("../src/browser/host.js");
+const { browserTool } = await import("../src/features/browser.js");
 const { statusOf, canTakeOver, browserViewOf } = await import("../src/desktop/renderer/browser-panel-view.js");
 
 function manager(name, options = {}) {
@@ -43,7 +37,7 @@ async function settled(promise) {
 }
 const NOTE = "Book the afternoon instead, the morning is taken";
 
-test("Wingman's operations in a tab the user took over wait, and the hand-back note reaches the waiting one", { skip }, async () => {
+test("Gizmo's operations in a tab the user took over wait, and the hand-back note reaches the waiting one", { skip }, async () => {
   const browser = manager("take-over");
   try {
     const opened = await browser.run("open", { url: "https://facilities.example/rooms" }, chat);
@@ -56,7 +50,7 @@ test("Wingman's operations in a tab the user took over wait, and the hand-back n
     const reading = browser.run("snapshot", { tab: opened.tab }, chat);
     assert.equal(await settled(scrolling), false, "the operation waits");
     assert.equal(await settled(reading), false, "and the one after it");
-    assert.equal(tabOf(browser, opened.tab).takenOver.waiting, true, "the panel says Wingman waits");
+    assert.equal(tabOf(browser, opened.tab).takenOver.waiting, true, "the panel says Gizmo waits");
     // Other tabs and the chat's other operations go on meanwhile.
     assert.equal((await browser.run("tabs", {}, chat)).ok, true);
 
@@ -86,7 +80,7 @@ test("a note handed back while no operation waited there goes into the tab's own
   try {
     const opened = await browser.run("open", { url: "https://contoso.example/pricing" }, chat);
     browser.user.takeOver(opened.tab);
-    browser.user.handBack(opened.tab, ` ${NOTE}\n`);
+    await browser.user.handBack(opened.tab, ` ${NOTE}\n`);
     assert.deepEqual(posted, [{ chat: "chat-a", tab: opened.tab, note: NOTE }], "one plain line, to the tab's chat");
     // It is the chat's message now: no browser result carries it as well.
     assert.equal((await browser.run("tabs", {}, chat)).taken_over, undefined);
@@ -96,7 +90,7 @@ test("a note handed back while no operation waited there goes into the tab's own
     browser.showChat("chat-b");
     const other = await browser.run("open", { url: "https://b.example/" }, { chat: "chat-b" });
     browser.user.takeOver(other.tab);
-    browser.user.handBack(other.tab, "for chat b only");
+    await browser.user.handBack(other.tab, "for chat b only");
     assert.deepEqual(posted.at(-1), { chat: "chat-b", tab: other.tab, note: "for chat b only" });
     assert.equal((await browser.run("tabs", {}, chat)).taken_over, undefined);
     browser.showChat("chat-a");
@@ -114,14 +108,34 @@ test("a note handed back while no operation waited there goes into the tab's own
     browser.user.handBack(opened.tab, "");
     assert.equal(posted.length, 2);
 
-    // A chat that cannot take it does not break the hand-back, and nothing logs the text.
+    // A rejected note keeps the tab and draft with the user, who can retry without it.
     browser.user.takeOver(opened.tab);
-    assert.equal(browser.user.handBack(opened.tab, "lost in a closed chat"), true);
+    await assert.rejects(browser.user.handBack(opened.tab, "lost in a closed chat"), /Could not deliver/);
+    assert.ok(tabOf(browser, opened.tab).takenOver);
+    assert.equal(browser.user.handBack(opened.tab), true);
     assert.equal(tabOf(browser, opened.tab).takenOver, null);
     assert.equal(posted.length, 2);
     assert.equal((await browser.run("tabs", {}, chat)).taken_over, undefined, "and not kept for a result either");
     const logged = JSON.stringify(diagnosticEvents());
     for (const text of [NOTE, "for chat b only", "lost in a closed chat"]) assert.equal(logged.includes(text), false, "never in diagnostics");
+  } finally { browser.dispose(); }
+});
+
+test("hand-back waits for chat acceptance and a full queue leaves the tab with the user", { skip }, async () => {
+  const pending = Promise.withResolvers();
+  const browser = manager("take-over-queue", { onHandBackNote: () => pending.promise });
+  try {
+    const { tab } = await browser.run("open", { url: "https://example.org/" }, chat);
+    browser.user.takeOver(tab);
+    const handing = browser.user.handBack(tab, NOTE);
+    assert.ok(tabOf(browser, tab).takenOver);
+    assert.throws(() => browser.user.handBack(tab), /being delivered/);
+    pending.reject(Object.assign(new Error("The browser note queue is full."), { code: "NOTE_QUEUE_FULL" }));
+    await assert.rejects(handing, /queue is full/);
+    assert.ok(tabOf(browser, tab).takenOver);
+    assert.equal(browser.user.handBack(tab), true);
+    assert.equal(tabOf(browser, tab).takenOver, null);
+    assert.equal(JSON.stringify(diagnosticEvents()).includes(NOTE), false);
   } finally { browser.dispose(); }
 });
 
@@ -135,7 +149,7 @@ test("the browser's state names the chats with a tab the user has taken over, un
     browser.user.takeOver(first.tab);
     browser.user.takeOver(second.tab);
     assert.deepEqual(browser.view().paused, ["chat-a"], "each chat once, and only the one whose tab it is");
-    // Done by Wingman holds a taken-over chat as waiting on the user (src/desktop/main.js browserWaiting).
+    // Done by Gizmo holds a taken-over chat as waiting on the user (src/desktop/main.js browserWaiting).
     assert.deepEqual(browser.pausedChats(), ["chat-a"]);
     browser.showChat("chat-b");
     assert.deepEqual(browser.view().paused, ["chat-a"], "whichever chat is in view");
@@ -149,6 +163,34 @@ test("the browser's state names the chats with a tab the user has taken over, un
     assert.deepEqual(parsed.paused, ["chat-aaaaaaaaaaaa"]);
     assert.deepEqual(browserViewOf({ tabs: [] }).paused, []);
   } finally { browser.dispose(); }
+});
+
+test("Take over holds the request clock only while waiting, including cancellation and close", { skip }, async () => {
+  const browser = manager("take-over-clock");
+  const controller = new AbortController();
+  let holds = 0;
+  const context = { chatId: chat.chat, signal: controller.signal, holdDeadline() { holds++; return () => { holds--; }; } };
+  setBrowserHost(browser);
+  try {
+    const { tab } = await browser.run("open", { url: "https://a.example/" }, chat);
+    for (const operation of ["snapshot", "close_tab"]) {
+      browser.user.takeOver(tab);
+      const work = browserTool({ operation, tab }, context);
+      await stand.settle();
+      assert.equal(holds, 1);
+      browser.user.handBack(tab);
+      await work;
+      assert.equal(holds, 0);
+    }
+    const other = await browser.run("open", { url: "https://b.example/" }, chat);
+    browser.user.takeOver(other.tab);
+    const work = browserTool({ operation: "snapshot", tab: other.tab }, context);
+    await stand.settle();
+    assert.equal(holds, 1);
+    controller.abort(new Error("Stopped"));
+    await assert.rejects(work, /Stopped/);
+    assert.equal(holds, 0);
+  } finally { setBrowserHost(null); browser.dispose(); }
 });
 
 test("a pause ends with a refusal when the time runs out, the tab closes or the window closes, and a Stop cancels it", { skip }, async () => {
@@ -200,18 +242,18 @@ test("closing a tab and showing it wait too; a tab handed to the user cannot be 
     const shown = await browser.run("open", { url: "https://b.example/" }, chat);
     const handOff = browser.run("show", { tab: shown.tab, reason: "Sign in", wait: true }, chat);
     await stand.settle();
-    assert.equal(browser.user.takeOver(shown.tab), false, "Wingman already handed it to the user");
+    assert.equal(browser.user.takeOver(shown.tab), false, "Gizmo already handed it to the user");
     browser.user.handoff(shown.tab, true);
     await handOff;
 
     browser.showChat("chat-b");
-    assert.throws(() => browser.user.takeOver(shown.tab), /not open in this chat/);
+    assert.throws(() => browser.user.takeOver(shown.tab), /not open for this bot/);
     browser.showChat("chat-a");
     assert.throws(() => browser.user.handBack(shown.tab, "x".repeat(501)), /Invalid note/);
   } finally { browser.dispose(); }
 });
 
-test("the line under the page: Take over while Wingman works, Hand back while the user has the tab", () => {
+test("the line under the page: Take over while Gizmo works, Hand back while the user has the tab", () => {
   const view = browserViewOf({ tabs: [
     { id: "t1", url: "https://a.example/", agent: true },
     { id: "t2", url: "https://a.example/", agent: true, takenOver: { since: 1_700_000_000_000, waiting: true }, link: { url: "https://a.example/next", agent: false } },

@@ -3,7 +3,7 @@
 // bounded view of it. It never sees a token, and nothing it sends reaches the
 // sign-in without being checked here.
 import { sharedGraphConnection, configuredCloud } from '../graph/connection.js';
-import { CLOUD_NAMES, cloudNamed, normalizeTenant } from '../graph/clouds.js';
+import { PUBLIC_CLOUD_NAMES, publicCloudName, cloudNamed, normalizeTenant } from '../graph/clouds.js';
 import { SIGN_IN_METHODS } from '../graph/session.js';
 import { describePermissions } from '../graph/permissions.js';
 import { isAdminConsentError } from '../graph/oauth.js';
@@ -22,17 +22,17 @@ function failureText(problem, { grantedOnly = false } = {}) {
   const message = problem?.message || 'The sign-in did not finish.';
   if (!isAdminConsentError({ code: problem?.code, message })) return message;
   return grantedOnly
-    ? `${message} Your organization's administrator needs to approve Wingman before it can sign in.`
+    ? `${message} Your organization's administrator needs to approve Gizmo before it can sign in.`
     : `${message} If your organization requires an administrator's approval, try again with "Only permissions already approved" under More options.`;
 }
 
 // What the page needs to know about the account, as plain data. `abilities`
-// says in plain words what each granted permission lets Wingman do; it is for
+// says in plain words what each granted permission lets Gizmo do; it is for
 // display only, and the page never chooses permissions.
 function accountView(account) {
   if (!account) return null;
   const permissions = (Array.isArray(account.permissions) ? account.permissions : []).slice(0, 100).map(name => text(name, 80));
-  return { username: text(account.username, 256), name: text(account.name, 256), cloud: text(account.cloud, 20), tenant: text(account.tenant, 256),
+  return { username: text(account.username, 256), name: text(account.name, 256), cloud: text(publicCloudName(account.cloud), 20), tenant: text(account.tenant, 256),
     permissions, abilities: describePermissions(permissions).map(phrase => text(phrase, 120)), signedInAt: text(account.signed_in_at, 40) };
 }
 
@@ -73,7 +73,7 @@ export function createConnectionsController({ connection = sharedGraphConnection
       phase: phase(signingIn), method: waiting()?.method ?? null, code: waiting()?.code ?? null, error: text(error, 600),
       refreshedAt: isoTime(renewedAt), refreshHours: Math.round(connection.intervalMs / 360_000) / 10,
       refreshError: check?.state === 'unreachable' ? text(check.message, 300) : '',
-      clouds: [...CLOUD_NAMES], cloud: lastCloud || configuredCloud(),
+      clouds: [...PUBLIC_CLOUD_NAMES], cloud: publicCloudName(lastCloud || configuredCloud()),
     };
   }
 
@@ -91,7 +91,7 @@ export function createConnectionsController({ connection = sharedGraphConnection
       current.code = { userCode: text(step.userCode, 40), verificationUri: httpsAddress(step.verificationUri) };
     };
     connection.signIn({ ...checked, signal: current.controller.signal, announce }, 'settings').then(outcome => {
-      if (outcome.saveError) error = `You are signed in, but the sign-in could not be saved and ends when Wingman closes: ${outcome.saveError}`;
+      if (outcome.saveError) error = `You are signed in, but the sign-in could not be saved and ends when Gizmo closes: ${outcome.saveError}`;
     }, problem => {
       if (!current.controller.signal.aborted) error = failureText(problem, checked);
     }).finally(() => { if (attempt === current) attempt = null; });

@@ -1,8 +1,8 @@
-// Public entry for the Wingman agent. createAgent wires the agent modules in
+// Public entry for the Gizmo agent. createAgent wires the agent modules in
 // src/agent/ around one shared context object (src/agent/agent-state.js):
 //   recovery.js         session snapshots and crash-recovery checkpoints
 //   host-posts.js       messages the host places in an idle conversation
-//   settings.js         extensions, AGENTS.md guidance, model/tool-mode changes
+//   settings.js         extensions, model/tool-mode changes
 //   tool-groups.js      on-demand tool groups loaded in this conversation
 //   tool-dispatch.js    approval, dispatch and outcome recording for tool calls
 //   context-budget.js   the request budget from the model's context window
@@ -11,7 +11,7 @@
 //   root-frame.js       the conversation's own (root) frame and its policy
 //   subagents.js        delegate_task: child frames of the same engine
 //   quota-pause.js      pause a task on a usage limit; continue it at the reset
-//   modes.js            approval modes (ask, auto, plan) and propose_plan
+//   modes.js            approval policy and chat metadata
 //   ask-user.js         ask_user: a question to the user within the task
 //   mark-done.js        mark_done: the model's sign that the chat's work is finished
 //   continuation.js     a plain message continues an unfinished task
@@ -110,6 +110,9 @@ function connectDiagnostics(ctx) {
 //   scheduledJob            the scheduled task or bot an unattended run is for:
 //                           its recovery checkpoints are marked with it, so
 //                           History treats them like the run's saved session
+//   readOnly                offer only built-in reads and read-only subagents,
+//                           checking the actual effect again at dispatch
+//   admitTool(tool)         optional host limit on calls in every frame
 //   processHooks: false     do not claim process-wide debug/incident hooks
 //   chatId                  the desktop chat this agent serves (its browser tabs)
 //   otherWorkActive()       true while another agent in this process is working;
@@ -118,7 +121,7 @@ function connectDiagnostics(ctx) {
 //   chatDone.offered()      true while the desktop chat may be marked Done by the
 //                           model: mark_done is offered (src/agent/mark-done.js)
 //   requestExit()           /exit calls this instead of quitting the agent: the
-//                           host decides whether Wingman closes (the desktop may
+//                           host decides whether Gizmo closes (the desktop may
 //                           ask first) and quits its agents once it does
 export function createAgent(ui, dependencies = {}) {
   const ctx = createAgentContext(ui, dependencies);
@@ -140,14 +143,12 @@ export function createAgent(ui, dependencies = {}) {
     settleBackground: (timeoutMs) => ctx.settleBackground(timeoutMs),
     get conversation() { return ctx.conversation; },
     get toolMode() { return ctx.toolMode; },
-    // ask | auto | plan for this chat; setApprovalMode returns "" or an error.
     get approvalMode() { return ctx.currentMode(); },
-    setApprovalMode: (mode) => ctx.setApprovalMode(mode),
     useProvider: ctx.useProvider,
     // This chat's own provider and model (desktop), and the current choice.
     useChatModel: ctx.useChatModel,
     get selection() { return ctx.selection ? { ...ctx.selection } : null; },
-    // The folder this chat works in, or null for the directory Wingman was
+    // The folder this chat works in, or null for the directory Gizmo was
     // started from. setDirectory(path | null) throws when the folder cannot
     // be used or the chat is working (src/agent/directory.js).
     get directory() { return ctx.workspace.directory; },
@@ -172,8 +173,9 @@ export function createAgent(ui, dependencies = {}) {
     get kept() { return ctx.conversationKept === true; },
     updateConversation: (changes) => ctx.updateConversation(changes),
     // Places a message in the idle conversation for the user to read
-    // ({ label, note, text }, src/agent/host-posts.js). false while busy.
+    // ({ label, note, text, id? }, src/agent/host-posts.js). false while busy.
     postMessage: (post) => ctx.postMessage(post),
+    get lastPostId() { return ctx.lastPostId; },
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

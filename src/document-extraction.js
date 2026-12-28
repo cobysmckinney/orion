@@ -8,7 +8,7 @@ import { itemSliceNote } from './tool-results.js';
 import { parseDocx } from './docx-extraction.js';
 import { parseXlsx } from './xlsx-extraction.js';
 import { parsePptx } from './pptx-extraction.js';
-import { parsePdf } from './pdf-extraction.js';
+import { parsePdf, withPdfSlot } from './pdf-extraction.js';
 import { MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
 import { searchQuery, searchItems, searchNote } from './document-search.js';
 import { MAX_DOCUMENT_BYTES as MAX_BYTES } from './constants.js';
@@ -18,6 +18,9 @@ const MAX_RECORDS = MAX_ITEMS;
 // 40,000-character pages; the rest of the 60,000-character tool-result
 // budget is for the handle, hash, header and warnings.
 const MAX_PAGE_CHARS = 40_000;
+// Leave 12,000 characters for the other fields even on a full page. A
+// 200-column export can then use descriptive names on every page.
+const MAX_HEADER_CHARS = 8_000;
 const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
 // Includes worker startup and loading pdf.js, not only parsing.
@@ -63,7 +66,7 @@ function bound(value, fallback, maximum, label) {
 }
 function load(path, signal, deadline) {
   check(signal, deadline);
-  if (isPrivateConfigFile(path)) throw new Error('Wingman private configuration is not exposed to the model.');
+  if (isPrivateConfigFile(path)) throw new Error('Gizmo private configuration is not exposed to the model.');
   const stats = statSync(path);
   if (!stats.isFile()) throw new Error('Path is not a regular file.');
   if (stats.size > MAX_BYTES) throw new Error(`Document exceeds the ${MAX_BYTES} byte extraction limit.`);
@@ -77,59 +80,74 @@ function load(path, signal, deadline) {
 const recordsOmitted = (what, total, kept) => `${what} limit reached: the first ${kept.toLocaleString('en-US')} were read; ` +
   `${total === null ? 'the rest' : `${(total - kept).toLocaleString('en-US')} more`} omitted.`;
 function lines(text, signal, deadline) {
-  const parts = text ? text.split(/\r\n|\n|\r/) : [];
-  if (parts.length > 1 && parts.at(-1) === '') parts.pop();
-  const total = parts.length;
-  const omitted = total > MAX_RECORDS ? recordsOmitted('Line', total, MAX_RECORDS) : null;
-  if (omitted) parts.length = MAX_RECORDS;
-  const items = parts.map((value, index) => {
-    check(signal, deadline);
-    if (value.length > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
-    return { line: index + 1, text: value };
-  });
-  return { items, omitted };
+  // Keep counting after the limit without allocating a string for each
+  // omitted line. A file of short lines can contain millions of them.
+  const items = [];
+  let start = 0, total = 0;
+  const add = end => {
+    if (++total > MAX_RECORDS) return;
+    if (end - start > MAX_ITEM_CHARS) throw new Error('Document line exceeds the extraction item limit.');
+    items.push({ line: total, text: text.slice(start, end) });
+  };
+  for (let i = 0; i < text.length; i++) {
+    if ((i & 0x3fff) === 0) check(signal, deadline);
+    if (text[i] !== '\n' && text[i] !== '\r') continue;
+    if (text[i] !== '\n' || text[i - 1] !== '\r') add(i);
+    start = i + 1;
+  }
+  if (start < text.length) add(text.length);
+  return { items, omitted: total > MAX_RECORDS ? recordsOmitted('Line', total, MAX_RECORDS) : null };
 }
 function csv(text, separator, signal, deadline) {
   if (!text) return { items: [], header: null };
   const rows = [];
-  let cells = [], cell = '', state = 'start', line = 1, rowStart = 1;
-  const addCell = () => { cells.push(cell); cell = ''; if (cells.length > 200) throw new Error('CSV column limit exceeded.'); };
-  const addRow = (endLine) => {
-    addCell();
-    // The header and MAX_RECORDS records; a longer file is read up to there.
-    if (rows.length > MAX_RECORDS) return false;
+  let cells = [], cellStart = 0, state = 'start', line = 1, rowStart = 1, trailingBlanks = 0;
+  // Slice each field once. Appending a character at a time leaves a chain
+  // of strings per cell in the parsed-document cache.
+  const addCell = end => {
+    if (cells.length >= 200) throw new Error('CSV column limit exceeded.');
+    const quoted = state === 'closed';
+    const cell = quoted ? text.slice(cellStart + 1, end - 1).replace(/""/g, '"') : text.slice(cellStart, end);
+    if (cell.length > MAX_ITEM_CHARS) throw new Error('CSV cell exceeds the extraction item limit.');
+    cells.push(cell);
+    cellStart = end + 1;
+    state = 'start';
+  };
+  const addRow = (end, endLine) => {
+    trailingBlanks = !cells.length && end === cellStart ? trailingBlanks + 1 : 0;
+    addCell(end);
     rows.push({ row: rows.length + 1, start_line: rowStart, end_line: endLine, cells });
-    cells = []; rowStart = endLine + 1; state = 'start';
-    return true;
+    cells = []; rowStart = endLine + 1;
   };
   for (let i = 0; i < text.length; i++) {
     if ((i & 1023) === 0) check(signal, deadline);
+    // The header and MAX_RECORDS records; a longer file is read up to there.
+    if (rows.length > MAX_RECORDS) return csvResult(rows, true, trailingBlanks);
+    // At most two quotes per decoded character, plus the outer quotes.
+    if (i - cellStart > 2 * MAX_ITEM_CHARS + 2) throw new Error('CSV cell exceeds the extraction item limit.');
     const c = text[i];
     if (c === '\n' || c === '\r') {
-      const newline = c === '\r' && text[i + 1] === '\n' ? '\r\n' : c;
-      const physical = line++;
-      if (state === 'quoted') { cell += newline; if (newline.length === 2) i++; }
-      else { if (!addRow(physical)) return csvResult(rows, true); if (newline.length === 2) i++; }
+      if (state !== 'quoted') addRow(i, line);
+      line++;
+      if (c === '\r' && text[i + 1] === '\n') { i++; if (state !== 'quoted') cellStart++; }
     } else if (state === 'quoted') {
-      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      if (c === '"' && text[i + 1] === '"') i++;
       else if (c === '"') state = 'closed';
-      else cell += c;
-    } else if (c === separator) { addCell(); state = 'start'; }
+    } else if (c === separator) addCell(i);
     else if (c === '"' && state === 'start') state = 'quoted';
     else if (c === '"' || state === 'closed') throw new Error(`Malformed CSV near line ${line}.`);
-    else { cell += c; state = 'plain'; }
-    if (cell.length > MAX_ITEM_CHARS) throw new Error('CSV cell exceeds the extraction item limit.');
+    else state = 'plain';
   }
   check(signal, deadline);
   if (state === 'quoted') throw new Error(`Malformed CSV: unclosed quote near line ${rowStart}.`);
-  if ((cells.length || cell || !/[\r\n]$/.test(text)) && !addRow(line)) return csvResult(rows, true);
-  return csvResult(rows, false);
+  if (cells.length || cellStart < text.length) addRow(text.length, line);
+  return csvResult(rows, false, trailingBlanks);
 }
-function csvResult(rows, truncated) {
+function csvResult(rows, truncated, trailingBlanks) {
   const header = rows.shift()?.cells ?? null;
-  if (header && JSON.stringify(header).length > 1_000) throw new Error('CSV header exceeds the extraction output limit.');
+  if (header && JSON.stringify(header).length > MAX_HEADER_CHARS) throw new Error('CSV header exceeds the extraction output limit.');
   // A blank line at the end of the file is not a record with one empty cell.
-  while (header && header.length > 1 && rows.length && rows.at(-1).cells.length === 1 && rows.at(-1).cells[0] === '') rows.pop();
+  if (header?.length > 1) rows.length -= trailingBlanks;
   for (const row of rows) if (row.cells.length !== header.length) throw new Error(`Malformed CSV: inconsistent column count at row ${row.row}.`);
   return { header, items: rows, omitted: truncated ? recordsOmitted('CSV row', null, rows.length) + ` Rows after line ${rows.at(-1)?.end_line ?? 1} were not read.` : null };
 }
@@ -169,7 +187,8 @@ export function collectCsvBatch(args = {}, context = {}) {
       typeof args.id_column !== 'string' || !args.id_column || args.id_column.length > 100) throw new Error('Batch needs a CSV path and ID column.');
   const deadline = Date.now() + TIME_MS;
   const { bytes, sha } = load(resolveAbsPath(args.path), context.signal, deadline);
-  const { header, items } = parse(bytes, 'csv', context.signal, deadline);
+  const { header, items, complete } = parse(bytes, 'csv', context.signal, deadline);
+  if (complete === false) throw new Error('The CSV was only partially read. Remove extra blank lines or split it into batches of at most 100 data rows.');
   if (!header || items.length > 100 || new Set(header).size !== header.length) throw new Error('Batch requires a unique CSV header and at most 100 data rows.');
   const column = header.indexOf(args.id_column);
   if (column < 0) throw new Error('Batch ID column is missing.');
@@ -188,12 +207,70 @@ function itemOffset(value) {
 function continuation(more, nextStart, nextOffset) {
   return { has_more: more, ...(more ? { next_start: nextStart } : {}), ...(nextOffset ? { next_offset: nextOffset } : {}) };
 }
+// A single Excel row can refer to the same 8,000-character shared string
+// 10,000 times. Keep only cell boundaries for a row that large. Its JSON
+// must match JSON.stringify({ sheet, row, cells }) at every page boundary.
+const wideRows = new WeakMap();
+function itemJson(item) {
+  if (item.sheet === undefined) return JSON.stringify(item);
+  if (wideRows.has(item)) return wideRows.get(item);
+  const cells = Object.entries(item.cells);
+  let chars = 0;
+  for (const [, value] of cells) {
+    if (typeof value === 'string') chars += value.length;
+    else if (value?.formula) chars += value.formula.length + (value.cached_value?.length ?? 0);
+  }
+  if (chars <= MAX_PAGE_CHARS) return JSON.stringify(item);
+
+  const parts = indexRow(item, cells);
+  const json = { length: parts.at(-1).end, slice: (from, to) => rowSlice(parts, from, to) };
+  wideRows.set(item, json);
+  return json;
+}
+
+// Measure escaped text once per distinct string. Keep each cell's position
+// and its original value without retaining a second, escaped copy.
+function indexRow(item, cells) {
+  const prefix = `{"sheet":${JSON.stringify(item.sheet)},"row":${item.row},"cells":{`;
+  const lengths = new Map();
+  let end = 0;
+  return cells.map(([column, value], index) => {
+    const label = (index ? ',' : prefix) + JSON.stringify(column) + ':';
+    const suffix = index === cells.length - 1 ? '}}' : '';
+    let size = lengths.get(value);
+    if (size === undefined) {
+      size = JSON.stringify(value).length;
+      if (typeof value === 'string') lengths.set(value, size);
+    }
+    end += label.length + size + suffix.length;
+    return { label, value, suffix, end };
+  });
+}
+
+function rowSlice(parts, from, to) {
+  // Find the first overlapping cell without rescanning every earlier page.
+  let low = 0, high = parts.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (parts[middle].end <= from) low = middle + 1;
+    else high = middle;
+  }
+  let text = '';
+  let start = parts[low - 1]?.end ?? 0;
+  for (let index = low; index < parts.length && start < to; index++) {
+    const { label, value, suffix, end } = parts[index];
+    const part = label + JSON.stringify(value) + suffix;
+    text += part.slice(Math.max(0, from - start), to - start);
+    start = end;
+  }
+  return text;
+}
 // Whole items from `start` while they fit one page, at most `count` of them.
 function wholeItems(data, start, count) {
   const items = [];
   let used = 1;
   for (const item of data.items.slice(start - 1, start - 1 + count)) {
-    used += JSON.stringify(item).length + 1;
+    used += itemJson(item).length + 1;
     if (used > MAX_PAGE_CHARS) break;
     items.push(item);
   }
@@ -202,18 +279,19 @@ function wholeItems(data, start, count) {
 // An item too large for a page is returned as consecutive slices of its JSON
 // text. Joined in order they are the item, so nothing is cut off or skipped.
 function itemSlice(data, start, offset) {
-  const json = JSON.stringify(data.items[start - 1]);
+  const json = itemJson(data.items[start - 1]);
   if (offset >= json.length) throw new Error('offset is past the end of the item.');
-  let end = Math.min(json.length, offset + MAX_PAGE_CHARS);
+  let piece = json.slice(offset, offset + MAX_PAGE_CHARS);
   // The slice is quoted again inside the result; shrink until that fits too.
-  for (let size; (size = JSON.stringify(json.slice(offset, end)).length) > MAX_PAGE_CHARS;) {
-    end = offset + Math.max(1, Math.floor((end - offset) * MAX_PAGE_CHARS / size) - 1);
+  for (let size; (size = JSON.stringify(piece).length) > MAX_PAGE_CHARS;) {
+    piece = piece.slice(0, Math.max(1, Math.floor(piece.length * MAX_PAGE_CHARS / size) - 1));
   }
   // Keep a surrogate pair (an emoji, for one) in one slice.
-  if (end < json.length && end - offset > 1 && (json.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--;
+  if (piece.length > 1 && (piece.charCodeAt(piece.length - 1) & 0xfc00) === 0xd800) piece = piece.slice(0, -1);
+  const end = offset + piece.length;
   const last = end === json.length;
   return { items: [], start, total_items: data.items.length,
-    item_json: json.slice(offset, end), item_offset: offset, item_chars: json.length,
+    item_json: piece, item_offset: offset, item_chars: json.length,
     ...continuation(!last || start < data.items.length, last ? start + 1 : start, last ? 0 : end),
     note: itemSliceNote(start, offset, end, json.length, last) };
 }
@@ -291,19 +369,23 @@ function readDocument(args, context, excerpt) {
     const start = excerpt ? bound(args.start, 1, MAX_RECORDS, 'start') : 1;
     const count = itemCap(args.max_items);
     if (!excerpt) checkArguments(args);
-    const deadline = Date.now() + (document.format === 'pdf' ? PDF_TIME_MS : TIME_MS);
-    const { bytes, sha } = load(document.path, context.signal, deadline);
-    if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
-    const finish = (parsed) => {
-      if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
-      check(context.signal, deadline);
-      return excerpt ? laterPage(args.handle, document.path, sha, document.format, parsed, start, count, itemOffset(args.offset))
-        : openedResult(args, document.path, sha, document.format, parsed, context.signal, deadline);
-    };
-    const parsed = cachedParse(sha, document.format, () => parse(bytes, document.format, context.signal, deadline));
-    if (typeof parsed?.then === 'function') return parsed.then(finish).catch((error) => unavailable(error, excerpt));
-    return finish(parsed);
+    const read = () => readSource(document, args, context.signal, excerpt, start, count);
+    if (document.format === 'pdf') return withPdfSlot(context.signal, read).catch(error => unavailable(error, excerpt));
+    return read();
   } catch (error) { return unavailable(error, excerpt); }
+}
+function readSource(document, args, signal, excerpt, start, count) {
+  const deadline = Date.now() + (document.format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  const { bytes, sha } = load(document.path, signal, deadline);
+  if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
+  const finish = parsed => {
+    if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
+    check(signal, deadline);
+    return excerpt ? laterPage(args.handle, document.path, sha, document.format, parsed, start, count, itemOffset(args.offset))
+      : openedResult(args, document.path, sha, document.format, parsed, signal, deadline);
+  };
+  const parsed = cachedParse(sha, document.format, () => parse(bytes, document.format, signal, deadline));
+  return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
 }
 // A PDF's result is always a promise, its refusals too.
 const settled = (result, pdf) => (pdf ? Promise.resolve(result) : result);

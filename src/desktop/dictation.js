@@ -5,7 +5,7 @@
 // progress by polling view(), like Updates.
 //
 // The renderer may use the microphone only while the model is installed,
-// only from Wingman's own page, and only for audio (microphonePermissions).
+// only from Gizmo's own page, and only for audio (microphonePermissions).
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { recordDiagnostic } from '../diagnostics.js';
@@ -38,9 +38,9 @@ export function workerEnvironment({ env = process.env, platform = process.platfo
 export function createDictationController({ manifest = readModelManifest(), directory = modelDirectory(manifest), downloads = updateDownloads(),
   fork, supported = dictationSupported(), download = downloadModel, remove = removeModel, transcriberFor = createTranscriber } = {}) {
   let state = { phase: 'idle', progress: null, error: '' };
-  let controller = null, transcriber = null, transcribing = 0;
+  let controller = null, transcriber = null, transcribing = 0, disposed = false;
   const set = changes => { state = { ...state, ...changes }; };
-  const installed = () => supported && modelInstalled(manifest, directory);
+  const installed = () => !disposed && supported && modelInstalled(manifest, directory);
 
   function view() {
     return {
@@ -52,6 +52,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
 
   // Resolves at once; the download continues and view() reports it.
   function startDownload() {
+    if (disposed) throw new Error('Gizmo is closing.');
     if (!supported) throw new Error('Dictation is not available on this computer.');
     if (state.phase === 'downloading' || installed()) return view();
     controller = new AbortController();
@@ -75,6 +76,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
   }
 
   function removeInstalled() {
+    if (disposed) throw new Error('Gizmo is closing.');
     if (state.phase === 'downloading') throw new Error('Cancel the download first.');
     if (transcribing) throw new Error('Wait for the current dictation to finish.');
     transcriber?.dispose();
@@ -97,6 +99,7 @@ export function createDictationController({ manifest = readModelManifest(), dire
   // keep only its length and timing, and nothing for a draft: the preview of
   // an utterance still being spoken, decoded again when it ends.
   async function transcribe(samples, { draft = false } = {}) {
+    if (disposed) throw new Error('Gizmo is closing.');
     if (!installed()) throw new Error('Download the dictation model first (Settings, General).');
     transcriber ??= transcriberFor({ paths: modelPaths(manifest, directory), fork });
     const started = Date.now();
@@ -107,31 +110,38 @@ export function createDictationController({ manifest = readModelManifest(), dire
         count: Math.round(samples.length / SAMPLE_RATE), chars: text.length });
       return text;
     } catch (error) {
-      recordDiagnostic('dictation', { phase: 'transcribe', ok: false, error, duration_ms: Date.now() - started });
+      if (!draft) recordDiagnostic('dictation', { phase: 'transcribe', ok: false, error, duration_ms: Date.now() - started });
       throw error;
     } finally { transcribing--; }
   }
 
   return {
     view, download: startDownload, cancel: cancelDownload, remove: removeInstalled, prepare, transcribe, installed,
-    dispose() { controller?.abort(); transcriber?.dispose(); transcriber = null; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      controller?.abort();
+      transcriber?.dispose();
+      transcriber = null;
+    },
   };
 }
 
 // Electron's permission handlers for the app window's session: the
-// microphone for Wingman's own page while dictation is ready, nothing else.
+// microphone for Gizmo's own page while dictation is ready, nothing else.
 // Camera, screen capture, notifications and every other permission stay
-// refused. Wingman's browser has its own session and is not affected.
+// refused. Gizmo's browser has its own session and is not affected.
 export function microphonePermissions({ contents, page, allowed }) {
   const ownPage = url => typeof url === 'string' && url.split('#')[0] === page;
+  const ownWindow = requester => Boolean(requester && !requester.isDestroyed?.() && requester === contents() && ownPage(requester.getURL?.()));
   return {
     request(requester, permission, callback, details = {}) {
       const types = details.mediaTypes ?? [];
-      callback(requester === contents() && permission === 'media' && types.length > 0 && types.every(type => type === 'audio')
-        && ownPage(details.requestingUrl) && allowed());
+      callback(permission === 'media' && types.length > 0 && types.every(type => type === 'audio')
+        && ownPage(details.requestingUrl) && ownWindow(requester) && allowed());
     },
     check(requester, permission, _origin, details = {}) {
-      return requester === contents() && permission === 'media' && details.mediaType === 'audio' && allowed();
+      return permission === 'media' && details.mediaType === 'audio' && ownWindow(requester) && allowed();
     },
   };
 }

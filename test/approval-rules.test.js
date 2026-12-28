@@ -2,32 +2,28 @@
 // shell command is tied to (folder, script content), how a file written
 // before rules recorded that is read, block rules that apply wherever they
 // stand, and the limit on allow rules.
-import test, { after, beforeEach } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, symlinkSync, existsSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-approval-rules-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
+const { root: fixture, home, workspace } = agentFixture("approval-rules");
 const elsewhere = join(fixture, "elsewhere");
-for (const folder of [home, workspace, elsewhere]) mkdirSync(folder);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+mkdirSync(elsewhere);
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import("../src/constants.js");
+const { withStoreLock } = await import("../src/store-file.js");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { canonicalPath } = await import("../src/paths.js");
 const { WAITING_FOR_ANSWER } = await import("../src/approval-wording.js");
 const { WAITING_FOR_ANSWER: TERMINAL_WAITING_FOR_ANSWER } = await import("../src/terminal-ui-shared.js");
 const {
-  decideApproval, parseRules, alwaysAllowRule, addApprovalRule, loadApprovalRules, readApprovalRules, deniedEverywhere, describeRule, MAX_ALLOW_RULES, declareCommandTools,
+  decideApproval, parseRules, alwaysAllowRule, addApprovalRule, addApprovalRuleAsync, loadApprovalRules, readApprovalRules, removeApprovalRuleAsync, deniedEverywhere, describeRule, MAX_ALLOW_RULES, declareCommandTools,
 } = await import("../src/approvals.js");
 // run_remote (Windows admin pack) declares its command as one for other hosts;
 // the rules for such a tool are checked on every platform.
@@ -35,14 +31,7 @@ declareCommandTools([{ shellCommand: "remote", function: { name: "run_remote" } 
 const { commandScripts, MISSING_SCRIPT, MAX_PINNED_SCRIPTS } = await import("../src/command-scripts.js");
 
 mkdirSync(CONFIG_DIR);
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => { writeFileSync(CONFIG_PATH, baseConfig); rmSync(APPROVALS_PATH, { force: true }); });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 const windows = process.platform === "win32";
 const canonical = (path) => canonicalPath(path).replace(/\\/g, "/");
@@ -315,7 +304,8 @@ test("an executable file named as a path is recorded wherever it stands in the c
   const at = (name) => canonical(join(folder, name));
   const found = (command) => Object.keys(bashScripts(command, folder)).sort();
   // Prefix commands this reader has no entry for.
-  for (const command of ["flock /tmp/build.lock ./run-tests", "chronic ./run-tests --prod", "parallel --jobs 2 ./run-tests", `tool --hook=${join(folder, "run-tests")}`]) {
+  for (const command of ["flock /tmp/build.lock ./run-tests", "chronic ./run-tests --prod", "parallel --jobs 2 ./run-tests",
+    "tool --hook=./run-tests", `tool --hook="${join(folder, "run-tests")}"`]) {
     assert.deepEqual(found(command), [at("run-tests")], command);
   }
   // A file that cannot be run, a wildcard and a relative name after cd are data.
@@ -518,25 +508,129 @@ test("a file full of broken rules lists the first problems and counts the rest",
   assert.match(warnings[20], /10 more rules ignored/);
 });
 
+// A new installation has no rules. A damaged file may have held blocks,
+// so until the user reviews it the same default would be unsafe.
+test("a missing approvals file stays missing and permits routine changes", () => {
+  const path = join(fixture, "fresh.json");
+  assert.deepEqual(readApprovalRules(path), { rules: [], warnings: [], details: [] });
+  assert.deepEqual(loadApprovalRules(path), { rules: [], warnings: [] });
+  assert.equal(existsSync(path), false);
+});
+
+test("an in-place edit of the same size that preserves modification time expires cached rules", async () => {
+  const path = join(fixture, "updated.json");
+  const setRule = (decision) => {
+    writeFileSync(path, JSON.stringify({ rules: [{ tool: "edit_file", decision }] }).padEnd(80));
+    utimesSync(path, 1_600_000_000, 1_600_000_000);
+  };
+  setRule("allow");
+  assert.equal(loadApprovalRules(path).rules[0].decision, "allow");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  setRule("deny");
+  assert.equal(loadApprovalRules(path).rules[0].decision, "deny");
+});
+
+test("a withdrawn or failed approval does not change the remembered choices", async () => {
+  const path = join(fixture, "withdrawn.json");
+  const rule = { tool: "edit_file", decision: "allow" };
+  addApprovalRule({ tool: "edit_file", decision: "ask" }, path);
+  const before = readFileSync(path, "utf8");
+  assert.equal(await addApprovalRuleAsync(rule, path, () => false), null);
+  await assert.rejects(addApprovalRuleAsync(rule, path, () => { throw new Error("Cancelled"); }), /Cancelled/);
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.equal(readFileSync(`${path}.bak`, "utf8"), before);
+});
+
+test("without a good backup a damaged file blocks every tool until Settings removes the recovery rule", async () => {
+  const path = join(fixture, "unrecoverable.json");
+  const damaged = '{"rules":[{"decision":"deny"';
+  writeFileSync(path, damaged);
+  writeFileSync(`${path}.bak`, "garbage");
+  const first = loadApprovalRules(path);
+  assert.match(first.warnings.join(" "), /kept as .*unreadable-/);
+  const copy = readdirSync(fixture).find((file) => file.startsWith("unrecoverable.json.unreadable-"));
+  assert.equal(readFileSync(join(fixture, copy), "utf8"), damaged);
+  assert.equal(decide(shell("echo routine"), first.rules, { confirmTools: false }).decision, "deny");
+  // Read another file to evict the cache, as if another process opened it.
+  const other = join(fixture, "other.json");
+  writeFileSync(other, '{"rules":[]}');
+  loadApprovalRules(other);
+  const settings = readApprovalRules(path);
+  assert.match(settings.warnings.join(" "), /blocked/i);
+  assert.equal(settings.rules[0].tool, "*");
+  assert.match(settings.rules[0].note, /remove/i);
+  assert.equal(decide({ name: "read_file" }, loadApprovalRules(path).rules, { readOnly: true, approval: "never" }).decision, "deny");
+  addApprovalRule({ tool: "delete_path", decision: "deny" }, path);
+  const updated = readApprovalRules(path);
+  await removeApprovalRuleAsync(1, updated.details[1].id, path);
+  assert.deepEqual(readApprovalRules(path).warnings, []);
+  const repaired = loadApprovalRules(path);
+  assert.equal(decide(shell("echo routine"), repaired.rules, { confirmTools: false }).decision, "allow");
+  assert.equal(decide({ name: "delete_path" }, repaired.rules, { confirmTools: false }).decision, "deny");
+});
+
+test("Settings can discover the damage first, without losing a saved block or trusting unreadable rules", () => {
+  const path = join(fixture, "settings-first.json");
+  const block = { tool: "run_shell", decision: "deny" };
+  addApprovalRule(block, path);
+  writeFileSync(path, "broken");
+  assert.deepEqual(readApprovalRules(path).rules, [block], "a good backup is restored as before");
+  assert.equal(decide(shell("echo routine"), loadApprovalRules(path).rules, { confirmTools: false }).decision, "deny");
+  rmSync(`${path}.bak`);
+  writeFileSync(path, '{"rules":{}}');
+  assert.match(readApprovalRules(path).warnings.join(" "), /blocked/i);
+  assert.equal(decide({ name: "read_file" }, loadApprovalRules(path).rules, { readOnly: true }).decision, "deny");
+});
+
+test("an inaccessible approvals path blocks tools and retries when the user repairs it", () => {
+  const parent = join(fixture, "unavailable");
+  const path = join(parent, "approvals.json");
+  mkdirSync(parent);
+  mkdirSync(path);
+  assert.match(readApprovalRules(path).warnings.join(" "), /blocked/i);
+  assert.equal(decide(shell("echo routine"), loadApprovalRules(path).rules, { confirmTools: false }).decision, "deny");
+  rmdirSync(path);
+  writeFileSync(path, '{"rules":[]}');
+  assert.deepEqual(loadApprovalRules(path).rules, []);
+  const impossible = join(path, "other.json");
+  assert.equal(decide(shell("echo routine"), loadApprovalRules(impossible).rules, { confirmTools: false }).decision, "deny");
+});
+
+test("a dangling link at the approvals path cannot be mistaken for a fresh install", () => {
+  const path = join(fixture, "broken-link.json");
+  symlinkSync(join(fixture, "missing-target"), path, windows ? "junction" : "file");
+  assert.match(readApprovalRules(path).warnings.join(" "), /blocked/i);
+  assert.equal(decide(shell("echo routine"), loadApprovalRules(path).rules, { confirmTools: false }).decision, "deny");
+});
+
+test("a broken rule list cannot silently allow actions while waiting for correction", async () => {
+  const path = join(fixture, "invalid-list.json");
+  const allow = { tool: "run_shell", decision: "allow" };
+  writeFileSync(path, JSON.stringify({ rules: [allow, { tool: "run_shell", decision: "deny", command: "(" }] }));
+  const settings = readApprovalRules(path);
+  assert.match(settings.warnings.join(" "), /blocked/i);
+  assert.equal(decide(shell("echo routine"), loadApprovalRules(path).rules, { confirmTools: false }).decision, "deny");
+  await removeApprovalRuleAsync(1, settings.details[1].id, path);
+  assert.deepEqual(loadApprovalRules(path).rules, [allow]);
+});
+
+test("a pending repair blocks tools and the next read retries after the writer releases its lock", () => {
+  const path = join(fixture, "waiting.json");
+  writeFileSync(path, "{}");
+  withStoreLock(path, () => {
+    assert.equal(decide(shell("echo routine"), loadApprovalRules(path).rules, { confirmTools: false }).decision, "deny");
+    assert.equal(readFileSync(path, "utf8"), "{}", "the reader respects the writer's lock");
+  });
+  assert.match(loadApprovalRules(path).warnings.join(" "), /kept as .*unreadable-/);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).rules[0].decision, "deny");
+});
+
 // --- through the agent ---------------------------------------------------------
 
 function mockUi(answer) {
-  const events = [];
-  const ui = { events, viewMode: "splash", approvals: [] };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
+  const ui = recordingUi({ approvals: [] });
   ui.confirmTool = async (tool, options) => { ui.approvals.push({ tool, options }); return answer; };
   return ui;
-}
-function callsWith(name, args) {
-  return finishReply({ role: "assistant", content: null, tool_calls: [{ id: "id-0", type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
-}
-const final = () => finishReply({ role: "assistant", content: "done" }, "stop");
-function scripted(...replies) {
-  let count = 0;
-  return async () => replies[Math.min(count++, replies.length - 1)];
 }
 async function runShell(args, answer = false) {
   const ui = mockUi(answer);
@@ -573,7 +667,7 @@ test("Always allow in a chat saves a rule for that folder: the same command runs
 
 test("a command whose scripts cannot be recorded is not offered Always allow, and the prompt says why", async () => {
   const command = windows ? "$tool = 'cmd'; & $tool /c echo ran" : "echo ran; ls ./*.sh 2>/dev/null || true";
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+  await askBefore("run_shell");
   const { ui, result } = await runShell({ command }, true);
   assert.equal(ui.approvals.length, 1);
   assert.equal(ui.approvals[0].options.allowAlways, false);
@@ -585,7 +679,7 @@ test("a command whose scripts cannot be recorded is not offered Always allow, an
   assert.equal(TERMINAL_WAITING_FOR_ANSWER, WAITING_FOR_ANSWER);
   assert.ok(!ui.events.some((event) => event[0] === "setState" && /^Approval:/.test(event[1])));
   assert.match(result.stdout, /ran/);
-  assert.equal(existsSync(APPROVALS_PATH), false);
+  assert.deepEqual(JSON.parse(readFileSync(APPROVALS_PATH, 'utf8')).rules, [{ tool: 'run_shell', decision: 'ask' }]);
 });
 
 test("a block rule placed after an allow rule stops the call, and the user is told once why", async () => {
@@ -634,6 +728,18 @@ test("approval path rules compare canonical paths", () => {
   assert.equal(decide(join(workspace, "approved", "..", "elsewhere.md")), "ask");
   const short = shortPath(join(workspace, "approved"));
   if (short) assert.equal(decide(join(short, "notes.md")), "allow");
+});
+
+test("path checks resolve the same file once per decision, even with many rules", t => {
+  const tool = { name: "edit_file", args: { path: join(workspace, "note.txt") } };
+  const rules = compile(...Array.from({ length: 20 }, (_, index) =>
+    ({ tool: "edit_file", path: `${canonical(workspace)}/folder${index}/**`, decision: "deny" })));
+  const realpath = t.mock.method(realpathSync, "native");
+  const lookups = () => realpath.mock.calls.filter(call => call.arguments[0] === tool.args.path).length;
+  assert.equal(deniedEverywhere(rules, tool), false);
+  assert.equal(lookups(), 1);
+  assert.equal(decide(tool, rules).decision, "ask");
+  assert.equal(lookups(), 2, "a new decision checks the path afresh");
 });
 
 // --- #634: a deny or ask path rule guards its folder from either end of a copy or move ---

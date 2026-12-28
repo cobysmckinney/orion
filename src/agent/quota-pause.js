@@ -1,13 +1,13 @@
 // Pausing a task on a usage limit instead of failing it. When every provider
-// for the model is out of quota and Wingman knows when one resets (the
+// for the model is out of quota and Gizmo knows when one resets (the
 // provider said so, or it was switched off until then), the request ends as
 // "Paused" and the task continues by itself shortly after the reset, as an
 // explicitly linked /continue of the same task: its recorded actions and
 // unknown effects carry over, and nothing that already ran is replayed.
 //
-// The pause is cancelled by anything the user does in the chat (a message,
-// a command, /stop, /new) and by closing it. Unattended (scheduled) runs never
-// pause: nobody would see the result, and their own schedule retries them.
+// Closing the chat, acting on the task or receiving a saved report cancels
+// automatic continuation. Unattended (scheduled) runs never pause: nobody
+// would see the result, and their own schedule retries them.
 import { untilLabel } from "../usage-limits.js";
 
 // Longer than this, the user decides when to continue.
@@ -18,7 +18,7 @@ export const MAX_AUTO_RESUMES = 3;
 // After the reset, so a provider's clock running slightly late does not fail
 // the first request again.
 export const RESUME_GRACE_MS = 60_000;
-export const RESUME_TEXT = "The model's usage limit has reset, so Wingman continued this task automatically. " +
+export const RESUME_TEXT = "The model's usage limit has reset, so Gizmo continued this task automatically. " +
   "Continue from where it stopped. Do not repeat actions that already completed; check uncertain ones first.";
 
 export function installQuotaPause(ctx) {
@@ -53,8 +53,7 @@ export function installQuotaPause(ctx) {
     ctx.submit(`/continue ${job.taskId} ${RESUME_TEXT}`);
   }
 
-  // Anything the user does replaces the automatic continuation. Returns
-  // true when one was pending.
+  // Returns true when an automatic continuation was pending.
   function cancelPendingResume() {
     if (!pending) return false;
     clearTimeout(pending.timer);
@@ -64,7 +63,7 @@ export function installQuotaPause(ctx) {
 
   // The notice shown with the error when a task pauses.
   function pauseNotice(at) {
-    return `Wingman paused this task and will continue it automatically at ${untilLabel(at.toISOString())}, ` +
+    return `Gizmo paused this task and will continue it automatically at ${untilLabel(at.toISOString())}, ` +
       "when the usage limit resets. A message from you continues it now instead; /stop cancels the automatic continuation.";
   }
 

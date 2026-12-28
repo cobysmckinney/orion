@@ -1,7 +1,7 @@
 // Direct web access: web_fetch reads a page as text, web_search queries a
 // configured search backend. Both are read-only and much cheaper than driving
 // a browser through screenshots. Pages that need a login or interaction go to
-// Wingman's own browser in the desktop app; elsewhere they cannot be read
+// Gizmo's own browser in the desktop app; elsewhere they cannot be read
 // (src/web-routing.js). web_fetch says so when a page comes back unreadable.
 import { readFileSync } from "node:fs";
 import { TextDecoder } from "node:util";
@@ -11,12 +11,14 @@ import { readSetting } from "./settings-registry.js";
 import { searchKeyFor, missingSearchKeyMessage } from "./search-key.js";
 import { detectBom } from "./binary.js";
 import { requestSignal } from "./request-signal.js";
+import { waitOrAbort } from "./abortable-sleep.js";
 import { readLimited } from "./http-body.js";
 import { assertPublicUrl } from "./web-guard.js";
 import { documentExtension, saveDocument } from "./web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "./constants.js";
 import { DATA_DIR_LABEL } from "./data-dir.js";
 import { rankDocuments, tokenize } from "./search-terms.js";
+import { toolDefinition, param } from "./features/tool-definition.js";
 
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_DOWNLOAD_BYTES = 5_000_000;
@@ -34,9 +36,9 @@ const MAX_PASSAGES = 8;
 const PASSAGE_MIN_SHARE = 0.4;
 const MAX_QUERY_CHARS = 300;
 const MAX_REDIRECTS = 5;
-// Wingman/<release>, from package.json: the release that makes the request.
+// Gizmo/<release>, from package.json: the release that makes the request.
 export function userAgent(version = packageVersion()) {
-  const product = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,40}$/.test(String(version)) ? `Wingman/${version}` : "Wingman";
+  const product = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,40}$/.test(String(version)) ? `Gizmo/${version}` : "Gizmo";
   return `Mozilla/5.0 (compatible; ${product}; personal agent)`;
 }
 function packageVersion() {
@@ -65,6 +67,7 @@ function attribute(tag, name) {
 }
 
 function absoluteUrl(href, base) {
+  if (!href.trim()) return "";
   try {
     const url = new URL(href, base);
     return ["http:", "https:"].includes(url.protocol) ? url.href : "";
@@ -221,7 +224,7 @@ export function htmlToText(html, baseUrl = "") {
     .replace(new RegExp(`</(${BLOCK_TAGS}|h[1-6])\\s*>`, "gi"), "\n");
   text = stripTags(replaceOpeningTags(text, BLOCK_TAGS, "\n"));
   text = decodeEntities(text)
-    .replace(/[ \t\f\v ]+/g, " ")
+    .replace(/[ \t\f\v\u00a0]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -255,6 +258,7 @@ const META_FIELDS = {
 const JSON_LD_PREFERRED = /Article|Posting|Report|Review|Dataset|Paper/i;
 
 function capped(value, field) {
+  if (typeof value !== "string" && typeof value !== "number") return "";
   const text = decodeEntities(String(value ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   const max = SOURCE_FIELD_CHARS[field];
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -309,8 +313,7 @@ function metaSource(head, baseUrl) {
   for (const tag of openingTags(head, "link", MAX_SOURCE_TAGS)) {
     if (!attribute(tag, "rel").toLowerCase().split(/\s+/).includes("canonical")) continue;
     const href = absoluteUrl(attribute(tag, "href"), baseUrl);
-    if (href && href.length <= SOURCE_FIELD_CHARS.canonical) found.canonical = href;
-    break;
+    if (href && href.length <= SOURCE_FIELD_CHARS.canonical) { found.canonical = href; break; }
   }
   return found;
 }
@@ -341,7 +344,7 @@ function jsonLdSource(html) {
     try { nodes.push(...jsonLdNodes(JSON.parse(script.inner))); } catch { /* not JSON: ignored */ }
   }
   // An article's own node before a breadcrumb list or the organisation.
-  const typeOf = (node) => [].concat(node["@type"] ?? []).join(" ");
+  const typeOf = (node) => [].concat(node["@type"] ?? []).filter(type => typeof type === "string").join(" ");
   nodes.sort((a, b) => Number(JSON_LD_PREFERRED.test(typeOf(b))) - Number(JSON_LD_PREFERRED.test(typeOf(a))));
   const found = {};
   for (const node of nodes) {
@@ -397,7 +400,11 @@ function checkUrl(value) {
 async function fetchFollowing(url, signal, { lookup } = {}) {
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublicUrl(current, lookup);
+    // DNS has no fetch signal of its own. The same deadline covers the
+    // initial lookup and every redirect, including a late lookup answer.
+    signal.throwIfAborted();
+    await waitOrAbort(assertPublicUrl(current, lookup), signal);
+    signal.throwIfAborted();
     const response = await fetch(current, { redirect: "manual", signal,
       headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5" } });
     const location = response.headers.get("location");
@@ -486,12 +493,17 @@ export function pagePassages(text) {
     const body = text.slice(start, end);
     if (body.trim()) passages.push({ start, end, text: body, heading });
   };
-  for (const match of text.matchAll(/\S[\s\S]*?(?=\n[ \t]*\n|$)/g)) {
+  // Keep the original line endings so the offsets still address the page
+  // returned by a later fetch with start.
+  for (const match of text.matchAll(/\S[\s\S]*?(?=\r?\n[ \t]*\r?\n|$)/g)) {
     const start = match.index, end = start + match[0].length;
-    if (/^#{1,6}\s/.test(match[0]) && !match[0].includes("\n")) {
-      heading = match[0].replace(/^#+\s*/, "").trim().slice(0, 120);
-      pending ??= start;
-      continue;
+    const title = /^#{1,6}[ \t]+([^\r\n]*)/.exec(match[0]);
+    if (title) {
+      heading = title[1].trim().slice(0, 120);
+      if (title[0].length === match[0].length) {
+        pending ??= start;
+        continue;
+      }
     }
     let from = pending ?? start;
     pending = null;
@@ -521,7 +533,7 @@ export function matchingPassages(text, query, maxChars) {
   const close = ranked.filter((entry) => entry.score >= ranked[0].score * PASSAGE_MIN_SHARE).slice(0, MAX_PASSAGES);
   for (const { item } of close) {
     const part = `[characters ${item.start}-${item.end}${item.heading ? `, under "${item.heading}"` : ""}]\n${item.text.trim()}`;
-    if (used + part.length > maxChars) { if (parts.length) break; parts.push(part.slice(0, maxChars)); used = maxChars; break; }
+    if (used + part.length > maxChars) { if (parts.length) break; parts.push(part.slice(0, maxChars)); break; }
     parts.push(part);
     used += part.length + 2;
   }
@@ -590,12 +602,13 @@ export function unreadablePageReason({ html = "", text = "", requestedUrl = "", 
 
 // PDF, Office and CSV responses are saved whole (never truncated, which
 // would corrupt them) for extract_document to read.
-async function documentResult(response, base, { extension, disposition, started }) {
+async function documentResult(response, base, { extension, disposition, started, signal }) {
   const declared = Number(response.headers.get("content-length")) || 0;
   const tooLarge = () => ({ ...base, duration_ms: Date.now() - started,
     error: `The document is larger than ${MAX_DOCUMENT_BYTES / 1_000_000} MB, so it was not saved. Ask the user before downloading it another way.` });
   if (declared > MAX_DOCUMENT_BYTES) { await response.body?.cancel(); return tooLarge(); }
   const { bytes, truncated } = await readLimited(response, MAX_DOCUMENT_BYTES);
+  signal.throwIfAborted();
   if (truncated) return tooLarge();
   const savedPath = saveDocument(bytes, { url: base.final_url, disposition, extension });
   return { ...base, duration_ms: Date.now() - started, fetched_at: new Date(started).toISOString(), saved_path: savedPath, bytes: bytes.length,
@@ -604,6 +617,7 @@ async function documentResult(response, base, { extension, disposition, started 
 }
 
 export async function webFetchTool(args = {}, context = {}) {
+  context.signal?.throwIfAborted();
   let url;
   try { url = checkUrl(args.url); } catch (error) { return { error: error.message }; }
   const maxChars = Math.min(Math.max(Number(args.max_chars) || DEFAULT_PAGE_CHARS, 500), MAX_PAGE_CHARS);
@@ -617,16 +631,18 @@ export async function webFetchTool(args = {}, context = {}) {
       duration_ms: Date.now() - started, from_cache: true }, cached.page, start, maxChars, cached.downloadTruncated, cached.hint, query);
   }
   try {
-    const { response, finalUrl } = await fetchFollowing(url, requestSignal(context.signal, FETCH_TIMEOUT_MS), { lookup: context.lookup });
+    const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
+    const { response, finalUrl } = await fetchFollowing(url, signal, { lookup: context.lookup });
     const contentType = response.headers.get("content-type") || "";
     const type = contentType.split(";")[0].trim().toLowerCase();
     const disposition = response.headers.get("content-disposition") || "";
     const extension = response.ok ? documentExtension(type, finalUrl, disposition) : "";
     if (extension) {
       return await documentResult(response, { url: url.href, final_url: finalUrl, status: response.status, content_type: type || "unknown" },
-        { extension, disposition, started });
+        { extension, disposition, started, signal });
     }
     const { bytes, truncated: downloadTruncated } = await readLimited(response, MAX_DOWNLOAD_BYTES);
+    signal.throwIfAborted();
     const base = { url: url.href, final_url: finalUrl, status: response.status, content_type: type || "unknown", duration_ms: Date.now() - started };
     if (!response.ok) {
       const refused = response.status === 401 || response.status === 403;
@@ -675,11 +691,16 @@ export function parseDuckDuckGoResults(html) {
   return results;
 }
 
-async function getJson(url, signal, headers = {}, body) {
+async function getJson(url, signal, credentials, body) {
   const response = await fetch(url, { method: body ? "POST" : "GET", signal,
-    headers: { "user-agent": USER_AGENT, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}), ...headers },
+    // Only the configured provider may receive its search key.
+    ...(credentials ? { redirect: "manual" } : {}),
+    headers: { "user-agent": USER_AGENT, accept: "application/json", ...(body ? { "content-type": "application/json" } : {}), ...credentials },
     ...(body ? { body: JSON.stringify(body) } : {}) });
-  if (!response.ok) throw new Error(`Search provider returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    try { await response.body?.cancel(); } catch { /* report the HTTP status */ }
+    throw new Error(`Search provider returned HTTP ${response.status}.`);
+  }
   const { bytes, truncated } = await readLimited(response, MAX_SEARCH_BYTES);
   if (truncated) throw new Error("Search provider sent more than 2 MB.");
   try { return JSON.parse(bytes.toString("utf8")); } catch { throw new Error("Search provider did not return JSON."); }
@@ -751,6 +772,7 @@ export function searchProvider(config = readSavedConfig()) {
 }
 
 export async function webSearchTool(args = {}, context = {}) {
+  context.signal?.throwIfAborted();
   const query = typeof args.query === "string" ? args.query.trim() : "";
   if (!query || query.length > 400) return { error: "query must be 1-400 characters." };
   const count = Math.min(Math.max(Math.floor(Number(args.max_results) || 8), 1), 20);
@@ -758,8 +780,12 @@ export async function webSearchTool(args = {}, context = {}) {
   const provider = searchProvider(config);
   const started = Date.now();
   try {
-    const results = (await SEARCH_BACKENDS[provider](query, count, requestSignal(context.signal, FETCH_TIMEOUT_MS), config))
+    const signal = requestSignal(context.signal, FETCH_TIMEOUT_MS);
+    const found = await SEARCH_BACKENDS[provider](query, count, signal, config);
+    signal.throwIfAborted();
+    const results = found
       .filter((item) => item?.url && /^https?:\/\//.test(item.url))
+      .slice(0, count)
       .map((item) => ({ title: String(item.title ?? "").slice(0, 300), url: item.url, snippet: String(item.snippet ?? "").slice(0, 500),
         ...(item.date ? { date: String(item.date).slice(0, 40) } : {}) }));
     return { query, provider, count: results.length, results, duration_ms: Date.now() - started,
@@ -774,38 +800,18 @@ export async function webSearchTool(args = {}, context = {}) {
 // Built when the tool list is (src/tool-definitions.js), once the features
 // have said which tool interactive pages go to in this process.
 export const webToolDefinitions = (route = interactiveWebRoute()) => [
-  {
-    type: "function",
-    function: {
-      name: "web_search",
-      description: "Search the web and return result titles, URLs and snippets. Use it to find sources for research, news, documentation, prices, or anything that needs current information. Snippets are leads; read the pages that matter with web_fetch.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Search query, as you would type it into a search engine." },
-          max_results: { type: "integer", minimum: 1, description: "Number of results, default 8, at most 20." },
-        },
-        required: ["query"],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: "function",
-    function: {
-      name: "web_fetch",
-      description: `Fetch a public web page or text/JSON URL and return its readable text as Markdown, with source metadata (dates, author, site) when declared. PDF, Office and CSV/TSV files are saved instead and return saved_path for extract_document. ${route ? `Much faster than ${route.label}. ` : ""}Long pages are paged: pass start from next_start (5-minute cache); to find something in a long page, pass query. Local and private-network addresses are refused. ${route ? `Use ${route.label} instead for pages behind a login or that need interaction.` : "It cannot read pages behind a login or that need interaction."}`,
-      parameters: {
-        type: "object",
-        properties: {
-          url: { type: "string", description: "Absolute http(s) URL." },
-          start: { type: "integer", minimum: 0, description: "Character offset; pass next_start to continue." },
-          max_chars: { type: "integer", minimum: 500, description: "Characters to return, default 10000, at most 40000." },
-          query: { type: "string", description: "Words to look for: returns the page's best matching passages, with where each is, instead of the page from start." },
-        },
-        required: ["url"],
-        additionalProperties: false,
-      },
-    },
-  },
+  toolDefinition("web_search",
+    "Search the web and return result titles, URLs and snippets. Use it to find sources for research, news, documentation, prices, or anything that needs current information. Snippets are leads; read the pages that matter with web_fetch.",
+    {
+      query: param.string("Search query, as you would type it into a search engine."),
+      max_results: param.integer("Number of results, default 8, at most 20.", { minimum: 1 }),
+    }, ["query"]),
+  toolDefinition("web_fetch",
+    `Fetch a public web page or text/JSON URL and return its readable text as Markdown, with source metadata (dates, author, site) when declared. PDF, Office and CSV/TSV files are saved instead and return saved_path for extract_document. ${route ? `Much faster than ${route.label}. ` : ""}Long pages are paged: pass start from next_start (5-minute cache); to find something in a long page, pass query. Local and private-network addresses are refused. ${route ? `Use ${route.label} instead for pages behind a login or that need interaction.` : "It cannot read pages behind a login or that need interaction."}`,
+    {
+      url: param.string("Absolute http(s) URL."),
+      start: param.integer("Character offset; pass next_start to continue.", { minimum: 0 }),
+      max_chars: param.integer("Characters to return, default 10000, at most 40000.", { minimum: 500 }),
+      query: param.string("Words to look for: returns the page's best matching passages, with where each is, instead of the page from start."),
+    }, ["url"]),
 ];

@@ -1,12 +1,12 @@
 # agent.ascii.computer
 
-The Wingman website, its one-line installers and what the app updates from,
+The Gizmo website, its one-line installers and what the app updates from,
 all on GitHub Pages. Releases themselves are GitHub Releases.
 
 | URL | What | From |
 | --- | --- | --- |
 | `/` | the landing page | `site/public/index.html`, `styles.css`, `site.js` |
-| `/demo/` | the live demo (the real renderer, replaying recorded runs) | `site/public/demo/` (built) |
+| `/demo/` | interactive replay in the real renderer with sample data | `site/public/demo/` (built) |
 | `/install.ps1`, `/install.sh` | the one-line installers | `site/public/` |
 | `/install.mjs` | the bootstrap that verifies a release and runs its own installer | `site/public/` |
 | `/releases/<channel>.json` | the signed release information copies from 27.1 read | the `release-state` branch |
@@ -19,7 +19,7 @@ Deploying the site and publishing a release are separate steps: see
 The layout of the release tree and the release key are in
 [docs/maintaining.md](../docs/maintaining.md#releases). The app's default
 update address is `https://agent.ascii.computer/content/`
-(`src/update/updater.js`); `WINGMAN_UPDATE_URL` still overrides it. From
+(`src/update/updater.js`); `GIZMO_UPDATE_URL` still overrides it. From
 27.1, the app and `install.mjs` first read the format-3 envelope
 `/releases/<channel>.json`, with the files on GitHub Releases, and fall back
 to `/content/` while there is none (`src/update/release-envelope.js`;
@@ -27,18 +27,18 @@ to `/content/` while there is none (`src/update/release-envelope.js`;
 
 ## The page
 
-The site is static: no server code, no third-party requests. The page itself
-is about 10 KB compressed (HTML, CSS, script and the logo); the demo frame
-loads lazily and is about 170 KB compressed, most of it the app's own
-renderer. A changed `install.mjs` has its own rule for when it may go live:
-see [The installers](#the-installers).
+The site is static and makes no third-party requests. The demo frame loads
+lazily. Most of its download is Gizmo's own renderer. See
+[The installers](#the-installers) for when changes to `install.mjs` can go live.
 
-The page uses the Wingman brand: solid white (black on a dark system), near-
+The page uses the Gizmo brand: solid white (black on a dark system), near-
 black (near-white) text, hairline rules and the system UI typeface, with no
 web fonts. The one colour is the soft gradient glow behind the demo frame and
 the install command; buttons are solid ink. The colours are the custom
-properties at the top of `styles.css`. The logo is `favicon.svg`, the
-small-size variant of `src/desktop/icons/wingman.svg`.
+properties at the top of `styles.css`. The desktop and website use the artwork in
+`design/orion.svg`. Run `node src/desktop/launch.js scripts/make-icon.js`
+to produce the app icons, `favicon.png` and the 1200 × 630 link preview in
+`og.png`, then `npm run build`.
 
 ## Deploying the site
 
@@ -47,8 +47,8 @@ small-size variant of `src/desktop/icons/wingman.svg`.
 `/content/` bridge from the `release-state` branch
 (`scripts/release-pages.js`, which runs from `next`). So a change to the page
 goes live once it is on `master`. The workflow runs daily, after every release
-or management action, and on a push to `master` that changes `site/`. To
-deploy at once:
+or management action, and on a push to `master` that changes `site/public/`.
+Use this command to deploy at once.
 
 ```
 gh workflow run pages.yml --ref next -f dry_run=false
@@ -77,7 +77,7 @@ format-2 manifest and the format-3 envelope. Dependencies archives are in
 - **stable**: what installers and the app get by default, from `master`,
   by hand, after the owner approves.
 - **beta**: nightly builds of `next` at 11:17 UTC, for copies set to the beta
-  channel (`WINGMAN_CHANNEL=beta`, or Settings, Updates). A night whose commit
+  channel (`GIZMO_CHANNEL=beta`, or Settings, Updates). A night whose commit
   is already released publishes nothing. By hand:
   `gh workflow run release.yml -f dry_run=false`.
 
@@ -87,7 +87,7 @@ signs, drafts and tests, then deletes its drafts.
 A stable release, start to finish:
 
 1. On `next`, assemble the release notes (`node scripts/release-notes.js
-   assemble`), edit `docs/releases/<X.Y>.md` for people who use Wingman, and
+   assemble`), edit `docs/releases/<X.Y>.md` for people who use Gizmo, and
    commit it with the deleted fragments
    ([Release notes](../docs/maintaining.md#release-notes)). A stable without
    it is refused.
@@ -164,15 +164,15 @@ serves it at its next deployment.
 
 `install.sh` (macOS, Linux) finds Node.js 24 or newer and stops with
 instructions if it is missing. `install.ps1` (Windows) needs no Node.js: it
-first gets Wingman's desktop runtime in PowerShell (an unpacked copy whose
+first gets Gizmo's desktop runtime in PowerShell (an unpacked copy whose
 electron.exe still has its recorded SHA-256, or the archive downloaded to the
 temporary folder and checked against the size and SHA-256 pinned in
 `install.ps1`, which must be the pin in `src/desktop/electron-runtime.json`;
 `test/site.test.js` fails when they differ), requires a valid Authenticode
 signature on electron.exe, and runs `install.mjs` with that runtime as Node
 (`ELECTRON_RUN_AS_NODE=1`). The runtime is unpacked under
-`Program Files\Wingman\electron` and Wingman installed beside it in
-`Program Files\Wingman\app`, so all of Wingman is in one folder and no
+`Program Files\Wingman\electron` and Gizmo installed beside it in
+`Program Files\Wingman\app`, so all of Gizmo is in one folder and no
 program is kept in the user's own folders.
 Where that needs an administrator, Windows asks once, and one elevated
 PowerShell (`Invoke-Elevated`) runs the text of `Install-RuntimeArchive` (it
@@ -181,7 +181,7 @@ use nothing else from the file, then `install.mjs` from a copy in `Program
 Files\Wingman` with the SHA-256 it had when downloaded; its output is shown as it
 works. What `Invoke-Elevated` runs is itself copied there and
 checked the same way, since programs running as the user can change the
-temporary folder. Setup (shortcuts, the `wingman` command) runs as the user.
+temporary folder. Setup (shortcuts, the `gizmo` command) runs as the user.
 The PowerShell either starts is found as `src/windows-system.js` finds it
 (`Get-PowerShellProgram`): PowerShell 7 from Program Files when it is
 installed, else Windows PowerShell 5.1 from System32, by full path, since
@@ -189,13 +189,21 @@ some organizations block 5.1. `install.ps1` itself runs in whichever the
 user has, so both scripts stay free of syntax and commands only one of
 them has (`test/site.test.js` checks), and their tests run in every
 PowerShell the Windows runner has. Neither installs PowerShell 7.
-`WINGMAN_PER_USER=1` installs both in the user's own folder and asks for
+`GIZMO_PER_USER=1` installs both in the user's own folder and asks for
 nobody; a copy already in the user's own folder is updated there.
 Neither ever installs Node.js. A release from before #565 still sets itself
 up with Node.js; for one of those, `install.ps1` looks for Node.js for that
 step only, so the same `install.ps1` serves a stable channel that predates
 it. When the runtime pin changes, deploy `install.ps1` with the release that
-pins it. Both run `install.mjs`, a small bootstrap. It accepts only a release whose
+pins it. Both run `install.mjs`, a small bootstrap.
+
+When you change `site/public/install.mjs`, update `$installerSha256` in
+`site/public/install.ps1` in the same commit. Use the SHA-256 of the exact
+LF file that Pages serves. Run `node --test test/site.test.js` to check the
+pair. The elevated installer verifies the protected copy against this pin.
+Publish both files together.
+
+The bootstrap accepts only a release whose
 channel manifest carries a valid Ed25519 signature from the key in
 `src/update/release-key.js` and has not expired, downloads that release's
 source archive (`source/<sha256>.zip`) and refuses it unless its size and
@@ -210,17 +218,18 @@ staged next to the target folder and moved into place at the end, so a
 failure leaves nothing behind. Work networks that filter the web may refuse
 one client and allow another: `install.ps1` downloads `install.mjs` with
 `curl.exe` from System32 (PowerShell's web client only where that fails) and
-runs it only if it starts with `// EDITH installer`, and both the bootstrap
+checks for the `// EDITH installer` marker to detect a filter page. Both the bootstrap
 and the release's installer retry with curl when `fetch` is refused (the large
 dependencies archive continues where a dropped connection stopped). A refusal
 is reported in a few lines, never as the filter's page. On Windows the
-installed copy's `scripts/install-wingman.ps1` then verifies and test-starts the
+installed copy's `scripts/install-orion.ps1` then verifies and test-starts the
 desktop runtime and creates the shortcuts. Options are environment variables:
-`WINGMAN_CHANNEL=beta`, `WINGMAN_INSTALL_DIR`, on Windows `WINGMAN_PER_USER=1`, and
-on macOS and Linux `WINGMAN_BIN_DIR`. `test/site.test.js` covers signatures, tampering, unsafe
+`GIZMO_CHANNEL=beta`, `GIZMO_INSTALL_DIR`, on Windows `GIZMO_PER_USER=1`, and
+on macOS and Linux `GIZMO_BIN_DIR`. Earlier `ORION_`, `WINGMAN_` and `EDITH_`
+settings still work. `test/site.test.js` covers signatures, tampering, unsafe
 paths, expiry, channels and the dependencies archive.
 
-Run again where Wingman is installed, the same command updates that copy. The
+Run again where Gizmo is installed, the same command updates that copy. The
 desktop app updates itself from Settings, Updates, but a copy used from the
 terminal (macOS, Linux) has no other way to get a new release. The release's
 installer does what Settings, Updates does, with the same functions: it takes
@@ -228,18 +237,18 @@ the updater's staging lock, stages the newer release in `versions/<commit>`
 (its dependencies are the set for its lockfile in `versions/modules`, shared
 with other releases; on Windows its desktop runtime is prepared too), names
 it in `versions/active.json` (a beta release that stable has overtaken stops
-being beta's), and removes releases that no channel and no running Wingman
-uses. It never writes over the installed files, which a running Wingman may
-be using; the launcher starts the new release the next time Wingman starts.
+being beta's), and removes releases that no channel and no running Gizmo
+uses. It never writes over the installed files, which a running Gizmo may
+be using; the launcher starts the new release the next time Gizmo starts.
 The bootstrap itself decides only two things: a git checkout or a copy from
 before 5.2 is left alone without asking the server, and a copy whose channel
 already runs the newest release downloads nothing beyond the manifest. It
-keeps the copy's channel unless `WINGMAN_CHANNEL` is set, and exits with 0 when
+keeps the copy's channel unless `GIZMO_CHANNEL` is set, and exits with 0 when
 it installed or updated, 3 when there was nothing to do, 1 when it failed.
 `test/installer-update.test.js` and `test/site.test.js` publish releases that
 carry this checkout's installer and updater (`test/installer-release.js`), so
 the installer the tests run is the app's updater, and they check that it
-imports nothing but Node.js built-ins and Wingman's own files (a release has
+imports nothing but Node.js built-ins and Gizmo's own files (a release has
 no `node_modules` yet when it runs).
 
 Releases published before the shared installer (6.1.1 and earlier have no
@@ -258,9 +267,10 @@ All of them print as one installer: a heading, one line per finished step
 (`✓ Desktop runtime  Electron 44.4.5, signed by ...`), then closing lines.
 On a terminal the running step is a single line that redraws, with a spinner
 and, for downloads, a progress bar (`createReporter` in `install.mjs`; the
-same shape in `scripts/install-wingman.ps1`, which `install.ps1` runs with
-`WINGMAN_SETUP_NESTED=1`, and `EDITH_SETUP_NESTED=1` for a release before
-27.1, so it adds steps without a heading of its own).
+same shape in `scripts/install-orion.ps1`, which `install.ps1` runs with
+`ORION_SETUP_NESTED=1` so it adds steps without a second heading).
+During setup, the installer passes these options under all supported
+prefixes so an older release can read them.
 Output that is not a terminal gets the finished steps only, in ASCII, and
 `NO_COLOR` leaves the colours out of `install.mjs` and the shell scripts.
 Symbols follow the terminal: Windows Terminal and UTF-8 locales get `✓`, the
@@ -274,12 +284,14 @@ by default.
 ## The live demo
 
 `site/demo/` builds into `site/public/demo/`. It is the desktop renderer
-(`src/desktop/renderer`, imported unchanged) with `window.wingman` provided by
+(`src/desktop/renderer`, imported unchanged) with `window.orion` provided by
 `site/demo/backend.js` instead of the Electron preload. The backend replays
 `site/demo/recorded.json`: protocol events and page data recorded from the
 real desktop app by `site/demo/record.js`, which runs each scenario in
-`site/demo/scenarios.js` with a scripted local model and local search, against
-an isolated home folder. Tools really run there. Paths are rewritten to
+`site/demo/scenarios.js` with scripted model responses, simulated search results
+and sample files. Tools run in an isolated home folder during recording.
+The interactive replay cannot access a visitor's files or accounts.
+Paths are rewritten to
 `C:\Users\alex` and the recorder refuses to save anything that still contains
 details of the computer it ran on.
 
@@ -287,8 +299,13 @@ details of the computer it ran on.
 - A new bridge method (a table in `src/desktop/ipc/`) needs an answer in
   `site/demo/backend.js`, or its path in `DEMO_REFUSES` there;
   test/desktop-ipc-parity.test.js fails until it has one.
-- After changes to the protocol, tools or their output: `npm run site:record`,
-  then `npm run build:site`. Windows only (the scenarios use PowerShell).
+- After changes to the protocol, tools, their output or the scenarios, run
+  `npm run site:record` on Windows (the scenarios use PowerShell), then
+  `npm run build:site`. Use a writable temporary folder outside system
+  directories. The recorder checks the cleanup prompt before answering it.
+  It expects only the three sample builds and the recursive deletion warning.
+  To exercise the recorder and its privacy checks without replacing the
+  saved demo, run `npm run site:record -- --check` on Windows.
 - New scenario: add it to `site/demo/scenarios.js` and a task button (the
   `.tasks` row above the demo frame) in `site/public/index.html`, then record
   and build.

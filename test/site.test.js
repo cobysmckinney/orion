@@ -2,11 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { launcherEnv, removeTree } from "./helpers/fixture-home.js";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { DEFAULT_UPDATE_URL, lockFingerprint } from "../src/update/updater.js";
@@ -16,8 +18,10 @@ import { installerSources, releaseFiles, INSTALLER_ENTRY as RELEASE_INSTALLER } 
 import { zipFiles } from "../scripts/zip.js";
 import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powershells.js";
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
+import { classifyCommand } from "../src/command-safety.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
+import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -27,7 +31,7 @@ const DAY = 86_400_000;
 const LOCK = JSON.stringify({ name: "edith", version: "9.9.9", packages: { "": { version: "9.9.9" }, "node_modules/dep": { version: "1.0.0" } } });
 // A release: a few files of its own, and this checkout's installer and
 // updater, which install.mjs runs from the release's source archive.
-const FILES = { "src/main.js": "// Wingman", "package.json": "{\"name\":\"Wingman\",\"type\":\"module\"}", "package-lock.json": LOCK,
+const FILES = { "src/main.js": "// Gizmo", "package.json": "{\"name\":\"Orion\",\"type\":\"module\"}", "package-lock.json": LOCK,
   "docs/a.txt": "same", "docs/b.txt": "same", "docs/empty.txt": "", ...installerSources() };
 const COUNT = Object.keys(FILES).length;
 
@@ -50,7 +54,7 @@ async function server(t, files) {
 
 function folder(t) {
   const directory = mkdtempSync(join(tmpdir(), "edith-site-test-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  t.after(() => removeTree(directory));
   return directory;
 }
 
@@ -63,7 +67,7 @@ test("the installer trusts the same release keys and server as the app, and runs
   assert.equal(INSTALLER_ENTRY, RELEASE_INSTALLER);
 });
 
-test("the release's installer needs nothing but Node.js and Wingman's own files", () => {
+test("the release's installer needs nothing but Node.js and Gizmo's own files", () => {
   // It runs from the unpacked source archive, before node_modules exists.
   const files = Object.keys(installerSources());
   for (const path of [INSTALLER_ENTRY, "src/update/updater.js", "src/update/versions.js", "src/update/signing.js", "src/update/curl.js"]) {
@@ -129,7 +133,7 @@ test("the installer reports each finished step on one line, and nothing else whe
   assert.equal(result.status, "installed");
   const size = Object.values(FILES).reduce((sum, content) => sum + Buffer.byteLength(content), 0);
   assert.deepEqual(stream.text.split("\n"), [
-    "  + Wingman 9.9.9 (abcdef1)  signature verified",
+    "  + Gizmo 9.9.9 (abcdef1)  signature verified",
     `  + ${COUNT} files, ${(size / 1_000_000).toFixed(1)} MB  every file matches its signed SHA-256`,
     "  + Dependencies  installed with npm ci",
     "",
@@ -156,9 +160,9 @@ test("on a terminal the running step redraws on one line that fits, then gives w
   second.update("7.1 of 12.3 MB", 0.5);
   second.start("Downloading", "412 files");
   second.update("7.1 of 12.3 MB", 0.5);
-  second.fail("Wingman install failed: no\nnpm said why");
+  second.fail("Gizmo install failed: no\nnpm said why");
   assert.doesNotMatch(waiting.text, /\x1b\[\d+m/, "NO_COLOR leaves the colours out");
-  assert.ok(waiting.text.endsWith("  ✗ Wingman install failed: no\n    npm said why\n"));
+  assert.ok(waiting.text.endsWith("  ✗ Gizmo install failed: no\n    npm said why\n"));
 });
 
 test("symbols follow what the terminal can draw", () => {
@@ -172,7 +176,7 @@ test("symbols follow what the terminal can draw", () => {
 test("the installer scripts are plain ASCII, however they are downloaded and read", () => {
   // irm, curl.exe and Windows PowerShell (a .ps1 without a byte-order mark)
   // each assume a different encoding for anything else.
-  for (const file of ["../site/public/install.ps1", "../site/public/install.sh", "../site/public/install.mjs", "../scripts/install-wingman.ps1", "../scripts/install-wingman.sh", "../scripts/install-edith.ps1", "../scripts/install-edith.sh"]) {
+  for (const file of ["../site/public/install.ps1", "../site/public/install.sh", "../site/public/install.mjs", "../scripts/install-orion.ps1", "../scripts/install-wingman.ps1", "../scripts/install-orion.sh", "../scripts/install-wingman.sh", "../scripts/install-edith.ps1", "../scripts/install-edith.sh"]) {
     assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /[^\x09\x0A\x0D\x20-\x7E]/, file);
   }
 });
@@ -203,14 +207,14 @@ test("the PowerShell installers use no syntax or parameter only one of Windows P
     ["New-WebServiceProxy", /\bNew-WebServiceProxy\b/i],
     ["Add-PSSnapin", /\bAdd-PSSnapin\b/i],
   ];
-  for (const file of ["../site/public/install.ps1", "../scripts/install-wingman.ps1", "../scripts/install-edith.ps1"]) {
+  for (const file of ["../site/public/install.ps1", "../scripts/install-orion.ps1", "../scripts/install-wingman.ps1", "../scripts/install-edith.ps1"]) {
     const code = readFileSync(new URL(file, import.meta.url), "utf8").replace(/<#[\s\S]*?#>/g, "")
       .split(/\r?\n/).filter((line) => !/^\s*#/.test(line)).join("\n");
     for (const [what, pattern] of sevenOnly) assert.doesNotMatch(code, pattern, `${file} uses ${what}, which Windows PowerShell 5.1 does not have`);
     for (const [what, pattern] of fiveOnly) assert.doesNotMatch(code, pattern, `${file} uses ${what}, which PowerShell 7 does not have`);
     // pwsh 7 already drops its module folders; 5.1 started from pwsh must.
-    // The forwarder runs install-wingman.ps1 in its own session, which does.
-    if (!file.endsWith("install-edith.ps1")) assert.match(code, /if \(\$PSVersionTable\.PSVersion\.Major -lt 6 -and \$env:PSModulePath\) \{ \$env:PSModulePath = Remove-PowerShell7ModulePaths \$env:PSModulePath \}/, file);
+    // The forwarder runs install-orion.ps1 in its own session, which does.
+    if (!/install-(?:wingman|edith)\.ps1$/.test(file)) assert.match(code, /if \(\$PSVersionTable\.PSVersion\.Major -lt 6 -and \$env:PSModulePath\) \{ \$env:PSModulePath = Remove-PowerShell7ModulePaths \$env:PSModulePath \}/, file);
   }
   // The check itself finds each of them.
   for (const sample of ["$a = $b ?? 'c'", "${a}?.Name", "$x = $y ? 1 : 2", "git pull && npm ci", "Get-Content $p -AsByteStream",
@@ -268,7 +272,7 @@ test("the installer unpacks the release's prebuilt dependencies for this platfor
 test("the installer does not report a copy that lost a release file while its dependencies were added", async (t) => {
   const site = await server(t, release(FILES));
   const parent = folder(t);
-  const losing = async (directory) => { rmSync(join(directory, "src"), { recursive: true, maxRetries: 5, retryDelay: 100 }); mkdirSync(join(directory, "node_modules")); };
+  const losing = async (directory) => { removeTree(join(directory, "src")); mkdirSync(join(directory, "node_modules")); };
   await assert.rejects(install({ directory: join(parent, "EDITH"), base: site.base, ...quiet, install: losing }),
     /lost src\/.+ while its dependencies were added, so nothing was installed/);
   assert.deepEqual(readdirSync(parent), [], "nothing is left behind");
@@ -284,10 +288,10 @@ test("the installer refuses unsigned, tampered, unsafe and expired releases and 
   const { "src/main.js": _, ...withoutMain } = FILES;
   const cases = [
     [tampered, /The release archive did not match its signed checksum/],
-    [unsigned, /not signed by the Wingman release key/],
+    [unsigned, /not signed by the Gizmo release key/],
     [release({ ...FILES, "../outside.txt": "x" }, { archived: FILES }), /invalid path/],
     [release(FILES, { expires: new Date(Date.now() - DAY).toISOString() }), /expired/],
-    [release(withoutMain), /does not contain Wingman/],
+    [release(withoutMain), /does not contain Gizmo/],
   ];
   for (const [files, error] of cases) {
     const site = await server(t, files);
@@ -304,7 +308,7 @@ test("the installer will not write into a folder that holds something else", asy
   const target = join(folder(t), "Busy");
   mkdirSync(target);
   writeFileSync(join(target, "mine.txt"), "keep");
-  await assert.rejects(install({ directory: target, base: site.base, ...quiet }), /not a Wingman install/);
+  await assert.rejects(install({ directory: target, base: site.base, ...quiet }), /not a Gizmo install/);
   assert.equal(readFileSync(join(target, "mine.txt"), "utf8"), "keep");
   assert.deepEqual(site.requests, [], "the release server is not even asked");
 });
@@ -335,7 +339,7 @@ test("a beta install uses the other channel when one channel's release informati
   await assert.rejects(installed(expiredBeta), /beta release information expired/);
   await assert.rejects(installed({ ...expiredStable, ...beta }, "stable"), /stable release information expired/, "a stable install has no other channel");
   const forged = { ...beta, "channels/beta.json.sig": stable["channels/stable.json.sig"] };
-  await assert.rejects(installed({ ...stable, ...forged }), /not signed by the Wingman release key/, "only expiry and absence are tolerated");
+  await assert.rejects(installed({ ...stable, ...forged }), /not signed by the Gizmo release key/, "only expiry and absence are tolerated");
 });
 
 test("the installer reads a manifest whose signature does not match once more before refusing it", async () => {
@@ -357,7 +361,7 @@ test("the installer reads a manifest whose signature does not match once more be
   assert.equal(once.reads.length, 4);
   const twice = serve([old["channels/stable.json.sig"]]);
   await assert.rejects(latestRelease("https://updates.invalid/", "stable", twice.options),
-    /^Error: The stable release on updates\.invalid is not signed by the Wingman release key, so nothing was installed\.$/);
+    /^Error: The stable release on updates\.invalid is not signed by the Gizmo release key, so nothing was installed\.$/);
   assert.equal(twice.reads.length, 4, "one retry only");
 });
 
@@ -393,7 +397,7 @@ test("the installer retries with curl when the network answers fetch with a bloc
 
 test("where only curl gets through, a channel with no release is still missing, not unreachable", async (t) => {
   const curl = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "curl.exe") : "curl";
-  if (spawnSync(curl, ["--version"]).status !== 0) return t.skip("no curl on this computer");
+  if (spawnSync(curl, ["-q", "--version"]).status !== 0) return t.skip("no curl on this computer");
   // Nothing has gone to beta yet; fetch is refused, so curl asks for both.
   const site = await server(t, release(FILES, { commit: "1111111" }));
   const refused = async () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); };
@@ -417,11 +421,27 @@ test("the installer says when the network sent something else in place of the re
 });
 
 const installPs1 = readFileSync(new URL("../site/public/install.ps1", import.meta.url), "utf8");
+const installMjs = readFileSync(new URL("../site/public/install.mjs", import.meta.url));
+const installerPin = /^  \$installerSha256 = '([a-f0-9]{64})'$/m.exec(installPs1);
 const INSTALLER_MARK = "// EDITH installer"; // kept: install.ps1 copies already out there check this first line
 
 test("install.ps1 recognises install.mjs by its first line", () => {
-  assert.ok(readFileSync(new URL("../site/public/install.mjs", import.meta.url), "utf8").startsWith(INSTALLER_MARK));
+  assert.ok(installMjs.toString("utf8").startsWith(INSTALLER_MARK));
   assert.ok(installPs1.includes(`'${INSTALLER_MARK}'`), "install.ps1 checks for the same first line");
+});
+
+test("install.ps1 pins the exact install.mjs bytes copied to Pages", () => {
+  assert.equal(installerPin?.[1], sha(installMjs), "update $installerSha256 in site/public/install.ps1 when install.mjs changes");
+});
+
+test("the shell and PowerShell installers put -q first on every curl download", () => {
+  const shell = readFileSync(new URL("../site/public/install.sh", import.meta.url), "utf8");
+  assert.match(shell, /^  curl -q .*"\$site\/install\.mjs"/m);
+  assert.match(installPs1, /\$status = & \$curl -q /);
+  for (const script of [installPs1, readFileSync(new URL("../scripts/install-orion.ps1", import.meta.url), "utf8")]) {
+    const runtime = /function Save-RuntimeArchive\b[\s\S]*?Start-Process -FilePath \$curl -ArgumentList \(\$arguments -join ' '\)/.exec(script)?.[0];
+    assert.match(runtime, /\$arguments = @\('-q', /);
+  }
 });
 
 // Runs install.ps1 in host (each PowerShell this computer has,
@@ -444,7 +464,7 @@ async function runInstallPs1(t, host, answer, installDirectory = (directory) => 
   // Node.js stands in for the desktop runtime (EDITH_ELECTRON_PATH), which
   // runs install.mjs as Node; nothing is downloaded.
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-    { env: { ...process.env, EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: installDirectory(directory), EDITH_CHANNEL: "stable", EDITH_ELECTRON_PATH: process.execPath }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
   const status = await new Promise((done) => child.once("close", done));
@@ -470,7 +490,7 @@ test(`install.ps1 passes an install folder with a space and a trailing backslash
 }
 
 // #565: install.ps1 fetches the desktop runtime before any JavaScript runs,
-// so it pins the runtime itself. It must be the one Wingman pins.
+// so it pins the runtime itself. It must be the one Gizmo pins.
 test("install.ps1 pins the same desktop runtime as src/desktop/electron-runtime.json", () => {
   const pinned = JSON.parse(readFileSync(new URL("../src/desktop/electron-runtime.json", import.meta.url), "utf8"));
   const block = /\$runtimePin = @\{([\s\S]*?)\n\s*\}/.exec(installPs1)?.[1] ?? "";
@@ -508,13 +528,12 @@ async function runRuntimeDownload(t, host, { pin = (archive) => archive, env: ex
     .replace(/\$runtimePin = @\{[\s\S]*?\n\s*\}/, `$runtimePin = @{\r\n    Version = '1.2.3'\r\n    Url = '${site}/rt/electron-v1.2.3-win32-x64.zip'\r\n    Size = ${expected.size}\r\n    Sha256 = '${expected.sha256}'\r\n  }`);
   // No test asks Windows for an administrator: the local copy's elevated
   // step fails instead of prompting, should the test's folder ever need one.
-  const runAs = /try \{ \$process = Start-Process -FilePath \$program\.Path [^\r\n]*-Verb RunAs[^\r\n]*\}/;
-  assert.match(local, runAs, "install.ps1 still asks for an administrator in Invoke-Elevated");
+  const runAs = /try \{ \$process = Start-Process -FilePath \$program\.Path [^\r\n]*@elevation[^\r\n]*\}/;
+  assert.match(local, runAs, "intercept the machine setup process whether elevated or not");
   writeFileSync(join(directory, "install.ps1"), local.replace(runAs, "try { throw 'A test may not ask Windows for an administrator.' }"));
   mkdirSync(join(directory, "Temp"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !["EDITH_ELECTRON_PATH", "EDITH_PER_USER"].includes(name.toUpperCase())));
   const child = spawnPowerShell(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(directory, "install.ps1")],
-    { env: { ...env, EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
+    { env: { ...launcherEnv(), EDITH_INSTALL_DIR: join(directory, "Wingman"), LOCALAPPDATA: join(directory, "Local"),
       TEMP: join(directory, "Temp"), TMP: join(directory, "Temp"), ...extra }, windowsHide: true });
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => { output += text; });
@@ -592,15 +611,15 @@ const inheritedModulePath = [
   String.raw`C:\Program Files (x86)\Microsoft SQL Server\150\Tools\PowerShell\Modules\ `,
 ].join(";");
 for (const host of everyPowerShell()) {
-test(`the installers drop the same PowerShell 7 module folders as Wingman (${host.image})`, windowsOnly, () => {
+test(`the installers drop the same PowerShell 7 module folders as Gizmo (${host.image})`, windowsOnly, () => {
   const expected = withoutPowerShell7ModulePaths(inheritedModulePath);
   assert.equal(expected.split(";").length, 4);
-  for (const file of ["site/public/install.ps1", "scripts/install-wingman.ps1"]) {
+  for (const file of ["site/public/install.ps1", "scripts/install-orion.ps1"]) {
     const definition = /^function Remove-PowerShell7ModulePaths\b[\s\S]*?^\}/m.exec(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"))?.[0];
     assert.ok(definition, file);
-    const script = `${definition}\r\n[Console]::Out.Write((Remove-PowerShell7ModulePaths $env:WINGMAN_TEST_MODULE_PATH))\r\n`;
+    const script = `${definition}\r\n[Console]::Out.Write((Remove-PowerShell7ModulePaths $env:ORION_TEST_MODULE_PATH))\r\n`;
     const result = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-      "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", env: { ...process.env, WINGMAN_TEST_MODULE_PATH: inheritedModulePath } });
+      "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", env: { ...process.env, ORION_TEST_MODULE_PATH: inheritedModulePath } });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, expected, file);
   }
@@ -716,12 +735,12 @@ test(`Test-UnderProgramFiles finds Program Files as Windows names it, whatever t
 });
 
 test(`the elevated output folder is new, and only administrators may change it (${host.image})`, windowsOnly, (t) => {
-  const programFiles = mkdtempSync(join(tmpdir(), "wingman program files "));
+  const programFiles = mkdtempSync(join(tmpdir(), "orion program files "));
   const wingman = join(programFiles, "Wingman");
   t.after(() => {
     // Limited to administrators, the test can remove it only once the folder's own permissions are back.
     spawnSync(icaclsPath, [wingman, "/reset", "/T", "/Q"]);
-    rmSync(programFiles, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeTree(programFiles);
   });
   mkdirSync(join(wingman, ".elevated-earlier"), { recursive: true });
   const script = [
@@ -766,8 +785,10 @@ test("install.ps1 runs as an administrator only a copy under Program Files with 
   assert.match(runner, /Join-Path \(\[Environment\]::GetFolderPath\(''ProgramFiles''\)\) ''Wingman''/, "Program Files is found through Windows, not the environment");
   assert.match(runner, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$steps\) -Destination `\$elevatedStepsCopy/);
   assert.match(runner, /Get-FileHash -LiteralPath `\$elevatedStepsCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\) \{ exit 87 \}; Get-Content -LiteralPath `\$elevatedStepsCopy -Raw -Encoding UTF8 \| Invoke-Expression/);
-  // Written and read as UTF-8 by Windows PowerShell and PowerShell 7 alike, so other characters in paths survive.
-  assert.match(runner, /\[IO\.File\]::WriteAllText\(\$steps, .*New-Object Text\.UTF8Encoding \$true/);
+  assert.match(runner, /\$hash = Save-ElevatedSteps \$steps \$Lines/);
+  assert.doesNotMatch(runner, /Get-FileHash -LiteralPath \$steps\b/i);
+  const save = psFunctionBody("Save-ElevatedSteps");
+  assert.match(save, /Get-FileHash -InputStream \$stream -Algorithm SHA256[\s\S]*WriteAllBytes\(\$Path, \$bytes\)/);
   // PowerShell 7 from Program Files, else Windows PowerShell from System32, never by bare name.
   assert.match(runner, /\$program = Get-PowerShellProgram/);
   assert.match(runner, /Start-Process -FilePath \$program\.Path /);
@@ -775,13 +796,49 @@ test("install.ps1 runs as an administrator only a copy under Program Files with 
   assert.doesNotMatch(runner, /Invoke-Expression[^;]*\$steps/, "the file in the temporary folder is never run itself");
 });
 
+// Run only the serialization and checksum checks in a temporary folder.
+// Neither the generated steps nor either copy of install.mjs is executed.
+for (const host of everyPowerShell()) {
+test(`the steps carrying the pin keep the same UTF-8 bytes and checksum (${host.image})`, windowsOnly, (t) => {
+  const path = join(folder(t), "steps.ps1");
+  const lines = ["# first line", "# a path containing \u00e9"];
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    `function Save-ElevatedSteps {\r\n${psFunctionBody("Save-ElevatedSteps")}\r\n}`,
+    `Save-ElevatedSteps ${psLiteral(path)} @(${lines.map(psLiteral).join(", ")})`,
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  const bytes = Buffer.from(`\uFEFF${lines.join("\r\n")}\r\n`);
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.equal(result.stdout.trim().toLowerCase(), sha(bytes));
+});
+
+test(`the elevated checksum check accepts only the pinned installer (${host.image})`, windowsOnly, (t) => {
+  const root = folder(t);
+  writeFileSync(join(root, "correct.mjs"), installMjs);
+  writeFileSync(join(root, "other.mjs"), `${INSTALLER_MARK}\n`);
+  const check = installPs1.split(/\r?\n/).find((line) => line.includes("Get-FileHash -LiteralPath `$installerCopy"))?.trim().replace(/,$/, "");
+  assert.ok(check && installerPin);
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    installerPin[0],
+    `$elevatedOutput = ${psLiteral(root)}`,
+    `$verify = [scriptblock]::Create((${check}) + "\`n" + 'Split-Path -Leaf $installerCopy')`,
+    "foreach ($file in @('correct.mjs', 'other.mjs')) { $installerCopy = Join-Path $elevatedOutput $file; & $verify }",
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "correct.mjs");
+  assert.match(readFileSync(join(root, "errors.txt"), "utf8"), /did not match its pinned SHA-256/);
+});
+}
+
 // Installed under Program Files, install.mjs runs as an administrator with
 // the desktop runtime, in the same elevated step, so Windows asks once. The
 // steps run in the scope of the command that checked them: they must not
 // reuse its variable, or that command would remove the wrong file after.
 test("install.ps1 installs under Program Files as an administrator, running only the install.mjs it checked", () => {
   const installer = /function Invoke-InstallerElevated[\s\S]*?\n  \}\r?\n/.exec(installPs1)?.[0] ?? "";
-  // All of Wingman in one folder: the copy in app, the runtime in electron, where the launcher looks.
+  // All of Gizmo in one folder: the copy in app, the runtime in electron, where the launcher looks.
   assert.match(installPs1, /\$machineFolder = Join-Path \(\[Environment\]::GetFolderPath\('ProgramFiles'\)\) 'Wingman'/, "Program Files through Windows, not the environment (#945)");
   // Only Find-Node, which runs as the user (a release's setup from before #565), reads %ProgramFiles%.
   assert.doesNotMatch(installPs1.replace(/function Find-Node \{[\s\S]*?\n  \}\r?\n/, ""), /\$env:Program(?:Files|W6432|Data)/);
@@ -789,10 +846,13 @@ test("install.ps1 installs under Program Files as an administrator, running only
   assert.match(installPs1, /\$machineRuntimes = Join-Path \$machineFolder 'electron'/);
   assert.match(installer, /Join-Path \(\[Environment\]::GetFolderPath\('ProgramFiles'\)\) 'Wingman'\) \('\.installer-'/);
   assert.match(installer, /Copy-Item -LiteralPath \$\(ConvertTo-Literal \$Installer\) -Destination `\$installerCopy/);
-  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$hash'\)/);
+  assert.doesNotMatch(installer, /Get-FileHash -LiteralPath \$Installer\b/i);
+  assert.match(installer, /Get-FileHash -LiteralPath `\$installerCopy -Algorithm SHA256\)\.Hash -ne '\$installerSha256'\).*; return \}/);
+  const checked = installer.indexOf("Get-FileHash -LiteralPath `$installerCopy");
+  assert.ok(installer.indexOf("-Destination `$installerCopy") < checked && checked < installer.indexOf("$process = Start-Process"));
   assert.match(installer, /Start-Process -FilePath \$\(ConvertTo-Literal \$runtime\.Path\) -ArgumentList \('`"' \+ `\$installerCopy/);
   assert.doesNotMatch(installer, /elevatedStepsCopy|`\$copy\b/);
-  // Every Wingman records the release it runs. Outside Program Files in
+  // Every Gizmo install records the release it runs. Outside Program Files in
   // versions\running, made safe before install.mjs reads it and after it
   // installed (#924); under Program Files no user may write there (#953): a
   // link is removed before, and after the update task moved the records to
@@ -805,7 +865,7 @@ test("install.ps1 installs under Program Files as an administrator, running only
   // Then the Wingman Update task (#729): the installed copy's own launcher on
   // the runtime under Program Files, only after install.mjs succeeded.
   assert.match(installer, /\$taskLauncher = Join-Path \$directory 'src\\main\.js'\r?\n\s+\$taskArguments = \(@\(\$taskLauncher, 'update-task', 'on', '--runtime-dir', \$runtimes\)/);
-  assert.ok(installer.includes("\"      if (($(ConvertTo-Literal $taskLauncher) -ieq (Join-Path `$wingmanFolder 'app\\src\\main.js')) -and ($(ConvertTo-Literal $runtime.Path) -like (Join-Path `$wingmanFolder 'electron\\*\\electron.exe'))) {\","),
+  assert.ok(installer.includes("\"      if (($(ConvertTo-Literal $taskLauncher) -ieq (Join-Path `$orionFolder 'app\\src\\main.js')) -and ($(ConvertTo-Literal $runtime.Path) -like (Join-Path `$orionFolder 'electron\\*\\electron.exe'))) {\","),
     "only the launcher and runtime under the Program Files Windows names");
   assert.ok(installer.includes("\"        `$task = Start-Process -FilePath $(ConvertTo-Literal $runtime.Path) -ArgumentList $(ConvertTo-Literal $taskArguments) -NoNewWindow -PassThru"), installer);
   assert.ok(installer.indexOf("$task = Start-Process") > installer.indexOf("$process.WaitForExit()"), "after install.mjs");
@@ -841,7 +901,7 @@ test("install.ps1's elevated steps write and unpack only in a new folder under P
   const output = part("New-ElevatedOutput");
   assert.ok(output.includes('$name = ".elevated-$([guid]::NewGuid())"'), output);
   assert.ok(output.includes("Path = Join-Path (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Wingman') $name"), output);
-  assert.ok(output.includes("\"`$wingmanFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Wingman'\""), "the elevated steps find Program Files through Windows too");
+  assert.ok(output.includes("\"`$orionFolder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Wingman'\""), "the elevated steps find Program Files through Windows too");
   assert.ok(output.includes("'$null = New-Item -ItemType Directory -Path $elevatedOutput'"), "never a folder that is there already");
   assert.ok(output.includes("/inheritance:r /grant:r $grants /Q"), output);
   assert.ok(output.includes("$grants = \"'*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'\""), output);
@@ -862,36 +922,57 @@ test("install.ps1's elevated steps write and unpack only in a new folder under P
 // install.sh with stand-ins for node and curl on PATH: nothing is downloaded
 // or installed, and the launcher it writes is what is checked.
 const unixOnly = { skip: !["linux", "darwin"].includes(process.platform) && "install.sh runs on macOS and Linux" };
+const unixInstaller = fileURLToPath(new URL("../site/public/install.sh", import.meta.url));
 
 // #816: Node.js 24 is the minimum. Node.js is never installed for you: the
 // script names the version needed and where to get it, and downloads nothing.
-test("install.sh stops on Node.js 22 and says which version is needed", unixOnly, (t) => {
-  const directory = folder(t);
-  const stubs = join(directory, "stubs");
-  mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 22.13.0; fi\nexit 0\n", { mode: 0o755 });
-  writeFileSync(join(stubs, "curl"), `#!/usr/bin/env bash\necho called > "${join(directory, "curl-called")}"\nexit 1\n`, { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
-    env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: join(directory, "edith"), EDITH_BIN_DIR: join(directory, "bin") } });
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /Wingman needs Node\.js 24 or newer \(found 22\.13\.0\)\./);
-  assert.match(result.stdout + result.stderr, /https:\/\/nodejs\.org|brew install node/);
-  assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
-  assert.equal(existsSync(join(directory, "bin", "edith")), false);
-});
+for (const [label, version, code] of [
+  ["Node.js 22", "22.13.0", 0], ["an unavailable version", "unavailable", 0],
+  ["an incomplete version", "24", 0], ["a failed version check", "24.11.0", 1],
+]) {
+  test(`install.sh stops on ${label} and says which version is needed`, unixOnly, t => {
+    const directory = folder(t);
+    const stubs = join(directory, "stubs");
+    mkdirSync(stubs);
+    writeFileSync(join(stubs, "node"), '#!/usr/bin/env bash\necho "$STUB_VERSION"\nexit "$STUB_CODE"\n', { mode: 0o755 });
+    writeFileSync(join(stubs, "curl"), '#!/usr/bin/env bash\necho called > "$HOME/curl-called"\nexit 1\n', { mode: 0o755 });
+    const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
+      env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, STUB_VERSION: version, STUB_CODE: String(code),
+        GIZMO_INSTALL_DIR: join(directory, "app"), GIZMO_BIN_DIR: join(directory, "bin") } });
+    const message = result.stdout + result.stderr;
+    assert.equal(result.status, 1, message);
+    assert.match(message, /Gizmo needs Node\.js 24 or newer/);
+    if (version === "22.13.0") assert.match(message, /\(found 22\.13\.0\)/);
+    assert.match(message, /https:\/\/nodejs\.org|brew install node/);
+    assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
+    assert.equal(existsSync(join(directory, "bin")), false, "no launcher is created");
+  });
+}
 
-test("install.sh writes absolute paths into the edith command when given relative folders", unixOnly, (t) => {
+test("install.sh gives gizmo and every earlier command the same absolute path with relative folders", unixOnly, (t) => {
   const directory = folder(t);
-  const stubs = join(directory, "stubs");
+  const stubs = join(directory, "node tools");
   mkdirSync(stubs);
-  writeFileSync(join(stubs, "node"), "#!/usr/bin/env bash\nif [[ ${1:-} == -p ]]; then echo 24.11.0; fi\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(stubs, "node"), `#!/usr/bin/env bash
+if [[ $1 == -p ]]; then echo 24.11.0
+elif [[ $1 == */src/main.js ]]; then printf '%s\\0' "$@"
+fi
+`, { mode: 0o755 });
   writeFileSync(join(stubs, "curl"), "#!/usr/bin/env bash\nwhile (( $# )); do if [[ $1 == -o ]]; then : > \"$2\"; fi; shift; done\n", { mode: 0o755 });
-  const result = spawnSync("bash", [new URL("../site/public/install.sh", import.meta.url).pathname], { cwd: directory, encoding: "utf8",
+  const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: "./edith", EDITH_BIN_DIR: "bin" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const launcher = readFileSync(join(directory, "bin", "edith"), "utf8");
-  assert.ok(launcher.includes(`exec ${join(stubs, "node")} ${join(directory, "edith", "src", "main.js")} "$@"`), launcher);
-  assert.match(result.stdout, /Wingman is installed\./);
+  assert.match(result.stdout, /Gizmo is installed\./);
+  // Start each one elsewhere without the stub on PATH. Bash resolves a linked
+  // working folder (on macOS /var is /private/var) and quotes spaces.
+  const args = ["two words", "$HOME", ""];
+  for (const name of ["gizmo", "orion", "wingman", "edith"]) {
+    const launched = spawnSync(join(directory, "bin", name), args, {
+      cwd: stubs, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+    });
+    assert.equal(launched.status, 0, `${name}: ${launched.stderr || launched.error}`);
+    assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync.native(directory), "edith", "src", "main.js"), ...args, ""], name);
+  }
 });
 
 for (const host of everyPowerShell()) {
@@ -921,13 +1002,97 @@ test(`install.ps1 says in a few lines when the network refuses the download, and
 
 const recording = JSON.parse(readFileSync(new URL("../site/demo/recorded.json", import.meta.url), "utf8"));
 
+test("the comparison prices EU hosting conditionally and only the explicit preference is saved", () => {
+  const research = SCENARIOS.find(item => item.id === "research");
+  const reply = research.rounds.at(-1).content;
+  assert.match(reply, /If EU hosting is required.*Contoso Relate.*\$45 per seat/);
+  assert.match(reply, /Otherwise.*Fabrikam Cloud.*\$38 per seat.*three-year/);
+  assert.match(reply, /Northwind CRM.*\$42.*\$6 extra \(\$48 total\)/);
+  const saves = SCENARIOS.flatMap(({ id, rounds }) => rounds.filter(round => round.tool?.name === "memory_save")
+    .map(({ tool }) => [id, tool.args.provenance]));
+  assert.deepEqual(saves, [["remember", "user-explicit"]]);
+  const run = { id: "research", events: [{ event: { type: "finished", outcome: "Finished" } }], effects: { memories: [{}] } };
+  assert.throws(() => assertRecordingOutcomes([run]), /must not save a preference/);
+});
+
+test("the invoice replay catches duplicate, missing or unchanged rows even when the task finished", () => {
+  const check = rows => assertRecordingOutcomes([{ id: "invoices", events: [
+    { event: { type: "step-finish", ok: true, detail: "exit 0\n\n" + rows.join("\r\n") } },
+    { event: { type: "finished", outcome: "Finished" } },
+  ] }]);
+  const rows = Array.from({ length: 5 }, (_, n) => "scan " + n + ".pdf    -> vendor-" + n + ".pdf   $1.00");
+  assert.doesNotThrow(() => check(rows));
+  for (const invalid of [rows.slice(1), [...rows, rows[0]], [...rows.slice(1), rows[1]],
+    [...rows.slice(1), "vendor-0.pdf -> vendor-0.pdf   $1.00"]]) {
+    assert.throws(() => check(invalid), /five distinct invoice renames/);
+  }
+});
+
+test("the cleanup fixture keeps the recursive deletion warning and refuses unexpected approvals", () => {
+  const home = "C:\\Users\\alex";
+  const builds = home + "\\builds";
+  const args = SCENARIOS.find(item => item.id === "cleanup").rounds[0].tool.args;
+  const cwd = args.cwd.replaceAll("{HOME}", home);
+  assert.equal(cwd, builds);
+  const risk = classifyCommand(args.command.replaceAll("{HOME}", home), { shell: "powershell", cwd, workspace: home });
+  const effect = { kind: "delete", where: builds, count: 3, undoable: "no" };
+  const prompt = { kind: "confirm", tool: "run_shell", effect, risk };
+  assert.doesNotThrow(() => assertCleanupPrompt(prompt, builds));
+  for (const unexpected of [
+    { effect: { ...effect, count: 4 } }, { effect: { ...effect, where: home } }, { effect: { ...effect, undoable: "yes" } },
+    { risk: { findings: [] } }, { risk: { findings: [...risk.findings, { label: "Unexpected warning" }] } },
+  ]) assert.throws(() => assertCleanupPrompt({ ...prompt, ...unexpected }, builds), /three sample builds/);
+});
+
+test("a shortened shell preview replaces only the known fixture command on long Windows paths", async () => {
+  const { toolLocation } = await import("../src/agent/tool-dispatch.js");
+  const home = "C:\\Users\\FixtureUser\\AppData\\Local\\Temp\\" + "demo-".repeat(20) + "alex";
+  const shown = "C:\\Users\\alex";
+  const check = event => assertRecordingPrivate(JSON.stringify(event), { home, user: "FixtureUser" });
+  for (const scenario of SCENARIOS.filter(item => ["cleanup", "invoices"].includes(item.id))) {
+    const command = scenario.rounds.find(round => round.tool?.name === "run_shell").tool.args.command;
+    const label = path => "run_shell\n" + toolLocation({ command: command.replaceAll("{HOME}", path) });
+    const event = { type: "activity", text: label(home), level: "detail" };
+    assert.throws(() => check(event), /local details/);
+    const displayed = displayActivity(event, scenario.rounds, home, shown, toolLocation);
+    assert.deepEqual(displayed, { ...event, text: label(shown) });
+    check(displayed);
+    for (const other of [{ ...event, type: "prompt" }, { ...event, text: event.text.replace("Item", "Other") }]) {
+      assert.throws(() => check(displayActivity(other, scenario.rounds, home, shown, toolLocation)), /local details/);
+    }
+  }
+});
+
+test("the demo rejects local paths in serialized JSON regardless of slash direction or case", () => {
+  const local = { home: "D:\\Profiles\\Pat", user: "fixture-login", temp: "D:\\Build Temp", fixture: "E:\\runs\\demo-123" };
+  const check = value => assertRecordingPrivate(JSON.stringify({ value }), local);
+  for (const value of [
+    "D:\\Profiles\\Pat\\inbox.txt", "d:/profiles/PAT/inbox.txt", "file:///D:/Build Temp/name",
+    "D:\\Build Temp\\folder", "E:/runs/demo-123/file", "C:/Users/AnotherPerson/Documents",
+    "C:\\Users\\Other\\Desktop", "C:/Users/Alexander", local.user, "site-fixture",
+  ]) {
+    assert.throws(() => check(value), error => /local details/.test(error.message) && !error.message.includes(value));
+  }
+  assert.doesNotThrow(() => check(["C:\\Users\\alex\\Documents", "C:/Users/alex/Downloads", "C:\\Users\\Public\\file"]));
+});
+
 test("the demo recording covers every scenario and holds no local details", () => {
+  assertRecordingOutcomes(recording.scenarios);
   for (const scenario of SCENARIOS) {
     for (const branch of scenario.branches ?? [null]) {
       const recorded = recording.scenarios.find((item) => item.id === scenario.id && item.branch === branch);
       assert.ok(recorded, `${scenario.id} ${branch ?? ""} is recorded`);
       assert.equal(recorded.request, scenario.request, `${scenario.id} was recorded from the current request; run npm run site:record`);
-      assert.equal(recorded.events.at(-1).event.type === "finished" || recorded.events.some(({ event }) => event.type === "finished"), true);
+      if (scenario.id === "research") {
+        const details = recorded.events.filter(({ event }) => event.type === "step-finish").map(({ event }) => event.detail).join("\n");
+        assert.match(details, /Northwind CRM,42,10,12,.*\$6/, "the sample quote includes the EU surcharge");
+        assert.doesNotMatch(details, /memory_(created|updated)/);
+      }
+      if (scenario.id === "cleanup") {
+        const prompts = recorded.events.filter(({ event }) => event.type === "prompt");
+        assert.equal(prompts.length, 1);
+        assertCleanupPrompt(prompts[0].event, "C:\\Users\\alex\\builds");
+      }
     }
   }
   const text = JSON.stringify(recording);
@@ -935,10 +1100,18 @@ test("the demo recording covers every scenario and holds no local details", () =
   assert.doesNotMatch(text, /127\.0\.0\.1|AppData|\\\\Temp\\\\/);
 });
 
+test("the recorder refuses a blocked task even when the renderer finished the turn", () => {
+  const run = { id: "cleanup", events: [{ event: { type: "finished", outcome: "Blocked" } }] };
+  assert.doesNotThrow(() => assertRecordingOutcomes([{ ...run, branch: "deny" }]));
+  for (const scenario of [run, { ...run, branch: "approve" }, { ...run, events: [] }]) {
+    assert.throws(() => assertRecordingOutcomes([scenario]), /Unexpected result recording cleanup/);
+  }
+});
+
 // Replays every scenario through the backend into the renderer's own store.
-async function play(text, answer) {
+async function play(text, answer, now = Date.now) {
   const timers = new Set();
-  const backend = createDemoBackend(recording, { schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
+  const backend = createDemoBackend(recording, { now, schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
   const api = backend.api;
   let store = createStore();
   api.chats.onEvent((event) => { store = receiveEvents(store, [event]); });
@@ -955,19 +1128,99 @@ async function play(text, answer) {
   return { store: () => store, chat: store.chats[activeChatId], api, backend };
 }
 
+test("the website lists the real apps without collecting credentials or accepting sign-ins", async () => {
+  const { api } = createDemoBackend(recording);
+  const { apps, demo, pending, storage } = await api.connections.apps.status();
+  assert.equal(demo, true);
+  assert.equal(pending, null);
+  assert.equal(storage, null);
+  assert.equal(apps.length, 37);
+  assert.match(apps.find(app => app.id === "tanium").actions.join(" "), /patch deployment/);
+  assert.match(apps.find(app => app.id === "google").actions.join(" "), /Gmail.*Calendar/);
+  assert.match(apps.find(app => app.id === "slack").actions.join(" "), /public channels/);
+  for (const app of apps) {
+    assert.deepEqual(Object.keys(app).sort(), ["actions", "category", "description", "id", "name"]);
+  }
+  await assert.rejects(api.connections.apps.connect("slack", "fixture", false, false), /demo/);
+  await assert.rejects(api.connections.apps.google(["gmail"], false, false), /demo/);
+  await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
+});
+
+test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
+  const { api } = createDemoBackend(recording);
+  const specialist = (await api.bots.view()).bots[0].id;
+  const enabled = async botId => (await api.skills(botId)).filter(skill => skill.optional).map(skill => skill.name);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual(await enabled(specialist), []);
+  await api.setOptionalSkill(specialist, "network-engineering", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
+  await assert.rejects(api.setOptionalSkill(null, "unknown", true));
+  await assert.rejects(api.setOptionalSkill("deleted", "network-engineering", true));
+  await assert.rejects(api.setOptionalSkill(null, "network-engineering", "false"));
+  await api.setOptionalSkill(specialist, "network-engineering", false);
+  assert.deepEqual(await enabled(specialist), []);
+});
+
+test("demo shortcuts open the selected bot’s Tasks and Help without replaying a request", async () => {
+  const { api } = createDemoBackend(recording);
+  const { activeChatId: chatId } = await api.ready();
+  const before = await api.chats.snapshot(chatId);
+  const events = [];
+  api.chats.onEvent(event => events.push(event));
+  for (const command of ["/schedule", "/help", "/docs scheduling"]) await api.chats.submit(chatId, command);
+  assert.deepEqual(events, [
+    { type: "open-schedule", chatId },
+    { type: "open-help", chatId, topic: "commands", query: "" },
+    { type: "open-help", chatId, topic: null, query: "scheduling" },
+  ]);
+  assert.deepEqual(await api.chats.snapshot(chatId), before);
+  await assert.rejects(api.chats.submit(chatId, "/schedule remove 1"), /unavailable in the demo/);
+});
+
 test("every demo scenario replays into the renderer's store and finishes", async () => {
   for (const scenario of SCENARIOS) {
-    const { chat, store: current } = await play(scenario.request, "approve");
+    const { chat, store: current, api } = await play(scenario.request, "approve");
     const store = current();
     assert.equal(chat.busy, false, `${scenario.id} finished`);
     assert.equal(chat.prompt, null);
     const turn = Object.values(chat.turns).at(-1);
     assert.ok(turn.finishedAt, `${scenario.id} turn closed`);
+    const history = await api.chats.changes(chat.id);
+    assert.equal(Boolean(turn.hasActions), history.actions.length > 0, "the replay shows receipts when available");
+    assert.deepEqual(history.files, [], "a recording cannot offer a real Undo");
     assert.equal(chat.entries.find((entry) => entry.role === "YOU").text, scenario.request);
-    assert.ok(chat.entries.some((entry) => isReplyRole(entry.role) && entry.text.length > 20), `${scenario.id} answered`);
+    assert.equal(chat.entries.findLast(entry => isReplyRole(entry.role))?.text, scenario.rounds.at(-1).content,
+      `${scenario.id} needs the current scripted answer; run npm run site:record`);
     assert.ok(chat.entries.filter((entry) => entry.role === "STEP").every((step) => step.status === "done"), `${scenario.id} steps done`);
     assert.equal(store.list[0].status, "idle");
   }
+});
+
+test("the demo uses local calendar times for Tasks and the expanded scheduling step", async () => {
+  // Friday afternoon before the US switches to daylight saving time.
+  const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
+  const original = JSON.stringify(recording);
+  const scenario = SCENARIOS.find(item => item.id === "schedule");
+  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks.*Gizmo’s menu/);
+  const now = Date.parse(local(6, 17, 14));
+  const { api, chat } = await play(scenario.request, null, () => now);
+  const { jobs } = await api.schedule();
+  const job = schedule => jobs.find(item => item.schedule === schedule);
+  assert.equal(job("0 8 * * 1-5").lastRunAt, local(6, 8));
+  assert.equal(job("0 8 * * 1-5").nextRunAt, local(9, 8));
+  assert.equal(job("0 16 * * 5").lastRunAt, local(6, 16));
+  assert.equal(job("0 16 * * 5").nextRunAt, local(13, 16));
+  const interval = recording.data.schedule.jobs.find(item => item.schedule === "every 1d");
+  assert.deepEqual(job("every 1d"), shiftDates(interval, now - Date.parse(recording.recordedAt)));
+  const digest = job("30 7 * * 1-5");
+  assert.equal(digest.lastRunAt, null);
+  assert.equal(digest.nextRunAt, local(9, 7, 30));
+  const { events } = await api.chats.snapshot(chat.id);
+  const step = events.find(event => event.type === "step-finish" && event.detail?.includes("task_scheduled"));
+  assert.equal(JSON.parse(step.detail).next_run_at, digest.nextRunAt);
+  assert.equal(JSON.stringify(recording), original, "the recording remains reusable");
 });
 
 test("a demo approval follows the user's choice", async () => {
@@ -983,6 +1236,8 @@ test("a demo approval follows the user's choice", async () => {
   assert.equal(denied.entries.find((entry) => entry.role === "STEP").status, "failed");
   const approved = await play(request, "approve");
   assert.match(approved.chat.entries.findLast((entry) => isReplyRole(entry.role)).text, /Deleted/);
+  assert.notDeepEqual((await waiting.api.chats.changes(denied.id)).actions.map(row => row.state),
+    (await approved.api.chats.changes(approved.chat.id)).actions.map(row => row.state), "receipts follow the approval choice");
 });
 
 test("a demo bot opens one chat of its own", async () => {
@@ -1019,9 +1274,12 @@ test("a demo side question fills the side panel and leaves the conversation alon
 
 test("the demo answers requests it has no recording for, and refuses what it cannot do", async () => {
   const { chat, api } = await play("What's the weather in Lisbon?");
-  assert.match(chat.entries.findLast((entry) => entry.role === "WINGMAN").text, /replays a few recorded tasks/);
+  assert.match(chat.entries.findLast((entry) => entry.role === "ORION").text, /replays a few recorded tasks/);
   await assert.rejects(api.saveMemory({ name: "x" }), /demo/);
   await assert.rejects(api.learning.undo("x"), /demo/);
+  assert.deepEqual(await api.searchHistory(chat.id, "budget", "all", 0), { items: [], next: null });
+  await assert.rejects(api.historyDetail("x"), /demo/);
+  await assert.rejects(api.revealHistoryFile("x"), /demo/);
   assert.equal(matchScenario("please remember my seat preference")?.id, "remember");
   assert.equal(matchScenario("hello"), null);
   assert.equal(titleFor("a".repeat(80)).length, 60);
@@ -1032,8 +1290,8 @@ test("the demo answers requests it has no recording for, and refuses what it can
 // The damaged-file notices (#778) are part of the renderer the demo bundles;
 // the demo's pages get the fields they are drawn from, as the app gives
 // them, and nothing in the demo is damaged, so neither notice shows.
-test("the demo's History, Schedule and Bots pages get the app's damaged-file notice fields, with nothing to report", async () => {
-  const { unreadableSessionsText } = await import("../src/desktop/renderer/history-view.js");
+test("the demo’s conversation storage and bot views get the app's damaged-file notice fields, with nothing to report", async () => {
+  const { unreadableSessionsText } = await import("../src/unreadable-sessions.js");
   const { scheduleFileNoticeText } = await import("../src/desktop/renderer/schedule-view.js");
   const { api } = createDemoBackend(recording);
   const storage = await api.historyStorage();
@@ -1054,31 +1312,52 @@ test("every demo button on the home page names a scenario, and every scenario ha
 });
 
 // The website goes live with 27.1 (#999): it describes what 27.1 does, not 6.4.
-test("the landing page describes 27.1: no desktop-app control, Node.js 24, the wingman command, today's mode names", () => {
+test("the landing page describes Gizmo bots, scopes, commands and supported platforms", () => {
   const page = readFileSync(new URL("../site/public/index.html", import.meta.url), "utf8");
   const script = readFileSync(new URL("../site/public/site.js", import.meta.url), "utf8");
   for (const text of [page, script]) {
     assert.doesNotMatch(text, /desktop apps|your apps|one exact window/i, "27.1 does not control desktop apps (#828)");
     assert.doesNotMatch(text, /Node\.js 22/, "the installers need Node.js 24");
-    assert.doesNotMatch(text, /(?:the|an) (?:<code>)?edith(?:<\/code>)? command/i, "the command is wingman, with edith beside it");
+    assert.doesNotMatch(text, /(?:the|an?) (?:<code>)?(?:orion|wingman|edith)(?:<\/code>)? command/i, "the command is gizmo");
   }
+  assert.doesNotMatch(page + script, /wingman/i);
+  assert.doesNotMatch(page + script, /\bOrion\b|\bORION_/);
+  assert.match(page, /<title>Gizmo /);
+  assert.match(page, /property="og:title" content="Gizmo /);
+  assert.match(page, /title="Gizmo interactive replay"/);
+  assert.match(page, /<h1[^>]*>Know what needs your attention\.<\/h1>/);
+  assert.match(page.split("<iframe")[0], /Interactive replay[\s\S]*real Gizmo interface with sample data, scripted responses and simulated search results/);
+  assert.match(page, /can’t access your accounts or change your files/);
+  assert.match(page, /Schedules by bot/);
+  assert.match(page, /Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts/);
+  assert.match(page, /All bots run under your computer account/);
   assert.doesNotMatch(page, /Ask, Auto or Plan/);
-  assert.match(page, /Asks first, Works on its own or Plans first/);
+  assert.doesNotMatch(page, /Asks first|Plans first/);
+  assert.match(page, /approve or decline it\. Set rules for future requests/);
+  assert.match(page, /Needs review/);
   assert.match(page, /Node\.js 24 or newer/);
-  assert.match(page, /<code>wingman<\/code> command/);
+  assert.match(page, /<code>gizmo<\/code> command/);
+  assert.match(page, /<code>gizmo uninstall<\/code>/);
+  assert.match(page, /GIZMO_CHANNEL=beta/);
+  assert.match(page, /~\/\.orion/);
+  assert.match(script, /Adds the gizmo command/);
 });
 
-// 27.1 keeps its data in ~/.wingman (#765). The recording's only ~/.edith is
+// 27.1 keeps its data in ~/.orion (#765). The recording's only ~/.edith is
 // text a built-in skill itself says.
-test("the demo shows the data folder as ~/.wingman", async () => {
+test("the demo uses Gizmo for the main bot and keeps the existing data folder", async () => {
   const text = JSON.stringify(recording);
+  assert.equal(titleFor(""), "Gizmo");
+  assert.match(SIDE_ANSWER, /In Gizmo/);
+  assert.match(text, /Gizmo/, "run npm run site:record after a name change");
+  assert.doesNotMatch(text, /wingman/i);
   assert.doesNotMatch(text, /\\\\\.edith\\\\/, "no C:\\Users\\alex\\.edith path");
   const skills = readdirSync(new URL("../src/skills/", import.meta.url)).filter((name) => name.endsWith(".md"))
     .map((name) => readFileSync(new URL(`../src/skills/${name}`, import.meta.url), "utf8")).join("\n");
   for (const [mention] of JSON.stringify(recording).matchAll(/[^"\\]{0,40}~\/\.edith[^"\\]{0,20}/g)) {
     assert.ok(skills.includes(mention), `a ~/.edith that no built-in skill says: ${mention}`);
   }
-  assert.match(text, /\\\\alex\\\\\.wingman\\\\config/);
+  assert.match(text, /\\\\alex\\\\\.orion\\\\config/);
   const { api } = createDemoBackend(recording);
-  assert.equal((await api.customTools()).folder, "~/.wingman/tools");
+  assert.equal((await api.customTools()).folder, "~/.orion/tools");
 });

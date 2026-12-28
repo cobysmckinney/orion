@@ -1,26 +1,19 @@
-// Wingman's list of visited pages (#848, src/browser/visits.js) and each
+// Gizmo's list of visited pages (#848, src/browser/visits.js) and each
 // chat's timeline in the Library: what the list keeps (addresses without
 // credentials or fragments, titles, when, by whom), for how long, that a
 // run's browsing is not on it, that "Clear browsing data" and Clear history
 // forget it, and that it reaches neither diagnostics nor the browser tool.
 // The manager runs on a stand-in for Electron (test/helpers/browser-stand-in.js).
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
+import { standInBrowser } from "./helpers/browser-stand-in.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-browser-visits-"));
-const originalEnv = { ...process.env };
-process.env.HOME = fixture; process.env.USERPROFILE = fixture;
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+const { home: fixture } = fixtureHome("browser-visits");
 
 const { createVisitStore, visitUrl, visitMatches, VISIT_DAYS, VISITS_PATH } = await import("../src/browser/visits.js");
-const { standInBrowser } = await import("./helpers/browser-stand-in.js");
 const stand = await standInBrowser();
 const { skip } = stand;
 const { createBookmarkStore } = await import("../src/browser/bookmarks.js");
@@ -33,7 +26,7 @@ const DAY = 24 * 60 * 60 * 1000;
 let fileCount = 0;
 const freshPath = () => join(fixture, `visits-${++fileCount}.json`);
 
-test("the list lives beside the bookmarks, in Wingman's data folder", () => {
+test("the list lives beside the bookmarks, in Gizmo's data folder", () => {
   assert.equal(VISITS_PATH.endsWith("browser-visits.json"), true);
   assert.equal(VISITS_PATH.startsWith(fixture), true, `under the data folder (${DATA_DIR_LABEL})`);
 });
@@ -86,6 +79,7 @@ test(`visits older than ${VISIT_DAYS} days are dropped, and a damaged entry is s
     { url: "https://old.example/", title: "Old", at: new Date(now - (VISIT_DAYS + 1) * DAY).toISOString(), by: "user" },
     { url: "javascript:alert(1)", at: new Date(now).toISOString() },
     { url: "https://no-time.example/" },
+    { url: "https://bad-time.example/", at: { toString: "not a timestamp" } },
     "not a visit",
   ] }));
   const visits = createVisitStore({ path, now: () => now, writeDelayMs: 60_000 });
@@ -94,7 +88,7 @@ test(`visits older than ${VISIT_DAYS} days are dropped, and a damaged entry is s
   await visits.flush();
   const saved = JSON.parse(readFileSync(path, "utf8"));
   assert.deepEqual(saved.visits.map((visit) => visit.url), ["https://new.example/", "https://recent.example/"], "the old one is gone from the file too");
-  assert.equal(saved.futureField, "kept", "a field a newer Wingman wrote is kept");
+  assert.equal(saved.futureField, "kept", "a field a newer Gizmo wrote is kept");
 });
 
 test("Clear history removes the file and what waits to be written; no copy of the list is kept", async () => {
@@ -117,9 +111,9 @@ test("the browser tool has no operation that reads the list", () => {
 
 // --- The manager: what it records, the timeline, clearing -----------------------
 
-function manager(name) {
+function manager(name, options = {}) {
   const visits = createVisitStore({ path: join(fixture, `${name}-visits.json`), writeDelayMs: 60_000 });
-  const browser = stand.createBrowserManager({ profilePath: join(fixture, name), bookmarks: createBookmarkStore({ path: join(fixture, `${name}-bookmarks.json`) }), visits });
+  const browser = stand.createBrowserManager({ profilePath: join(fixture, name), bookmarks: createBookmarkStore({ path: join(fixture, `${name}-bookmarks.json`) }), visits, ...options });
   browser.attachWindow(new stand.StandInWindow());
   browser.showChat("chat-a");
   return { browser, visits };
@@ -134,7 +128,7 @@ test("a chat's pages are recorded by who browsed there; a run's are not; the tim
     page.entries[page.active].title = "Orders";
     page.emit("page-title-updated", {}, "Orders");
     const mine = browser.user.open("https://g2.example/crm");
-    await stand.settle(); await stand.settle();
+    await stand.settle(2);
     await browser.run("open", { url: "https://scheduled.example/report" }, { run: "run-1" });
     await stand.settle();
 
@@ -150,7 +144,7 @@ test("a chat's pages are recorded by who browsed there; a run's are not; the tim
     browser.user.close(typeof mine === "string" ? mine : mine?.id ?? browser.view().activeTabId);
     await browser.run("close_tab", { tab: opened.tab }, { chat: "chat-a" });
     const timeline = timelineOf(browser.user.timeline());
-    assert.deepEqual(timeline.map(timelineText), ["Wingman closed Orders", "You closed Page at g2.example", "You opened g2.example", "Wingman opened Orders"]);
+    assert.deepEqual(timeline.map(timelineText), ["Gizmo closed Orders", "You closed Page at g2.example", "You opened g2.example", "Gizmo opened Orders"]);
     assert.equal(timeline.every((entry) => entry.open === false), true, "both tabs are closed");
 
     // Another chat has a timeline of its own.
@@ -165,6 +159,45 @@ test("a chat's pages are recorded by who browsed there; a run's are not; the tim
   } finally { browser.dispose(); }
 });
 
+test("waking an unloaded tab keeps the original visit and who made it", { skip }, async () => {
+  const { browser } = manager("wake", { maxLoadedTabs: 1 });
+  try {
+    const url = "https://orders.example/weekly";
+    const { tab } = await browser.run("open", { url }, { chat: "chat-a" });
+    await stand.settle();
+    const history = browser.user.history({});
+    const timeline = browser.user.timeline();
+    assert.equal(history[0].by, "agent");
+    browser.showChat("chat-b");
+    browser.user.open("https://other.example/");
+    await stand.settle(2);
+    assert.equal((await browser.run("tabs", {}, { chat: "chat-a" })).tabs[0].unloaded, true);
+    browser.showChat("chat-a");
+    await stand.settle(3);
+    assert.deepEqual(browser.user.timeline(), timeline);
+    assert.deepEqual(browser.user.history({}).filter(entry => entry.here), history);
+    browser.user.navigate(tab, "https://orders.example/today");
+    await stand.settle(2);
+    assert.equal(browser.user.timeline().length, 2, "a later navigation is still a visit");
+  } finally { browser.dispose(); }
+});
+
+test("an interrupted background reload cannot hide a later visit", { skip }, async () => {
+  const { browser } = manager("interrupt");
+  try {
+    const url = "https://idle.example/";
+    await browser.run("open", { url }, { chat: "chat-a" });
+    await stand.settle();
+    const page = stand.contentsOf(url);
+    page.reload = () => page.emit("did-start-navigation", { url, isMainFrame: true });
+    await browser.user.clearData();
+    const next = "https://idle.example/other";
+    page.emit("did-start-navigation", { url: next, isMainFrame: true });
+    page.emit("did-navigate", {}, next, 200);
+    assert.deepEqual(browser.user.history({}).map(entry => entry.url), [next]);
+  } finally { browser.dispose(); }
+});
+
 test("Clear browsing data and Clear history forget the list and the timelines; bookmarks stay", { skip }, async () => {
   const { browser, visits } = manager("clear");
   try {
@@ -172,13 +205,22 @@ test("Clear browsing data and Clear history forget the list and the timelines; b
     await stand.settle();
     await visits.flush();
     assert.equal(existsSync(join(fixture, "clear-visits.json")), true);
+    const page = stand.contentsOf("https://crm.example/");
+    page.reload = () => {
+      page.emit("did-start-navigation", { url: page.getURL(), isMainFrame: true });
+      page.emit("did-navigate", {}, "https://crm.example/signed-out", 200);
+    };
     await browser.user.clearData();
     assert.equal(existsSync(join(fixture, "clear-visits.json")), false);
     assert.deepEqual(browser.user.history({}), []);
     assert.deepEqual(browser.user.timeline(), []);
 
+    page.emit("did-start-navigation", { url: page.getURL(), isMainFrame: true });
+    page.emit("did-navigate", {}, page.getURL(), 200);
+    assert.equal(browser.user.timeline().length, 1, "a later user reload is recorded");
+    await browser.user.clearHistory();
     browser.user.open("https://g2.example/");
-    await stand.settle(); await stand.settle();
+    await stand.settle(2);
     assert.equal(browser.user.history({}).length, 1);
     assert.equal(await browser.user.clearHistory(), true);
     assert.deepEqual(browser.user.history({}), []);
@@ -197,7 +239,8 @@ test("the panel takes only web visits and timeline entries, and words them", () 
   const entries = timelineOf([{ at: 5, kind: "closed", by: "agent", tab: "t1", url: "https://crm.example/login", title: "Login", open: false },
     { at: 4, kind: "opened-something", by: "user" }, { at: "x", kind: "visited" }]);
   assert.equal(entries.length, 1);
-  assert.equal(timelineText(entries[0]), "Wingman closed Login");
+  assert.equal(timelineText(entries[0]), "Gizmo closed Login");
+  assert.equal(timelineText(entries[0], { botName: "Research" }), "Research closed Login");
   assert.equal(timelineText({ kind: "visited", byAgent: false, title: "", url: "" }), "You opened a page");
 });
 
@@ -210,7 +253,7 @@ test("History groups visits by day", () => {
   assert.equal(dayLabel(items[3].at, now), groups[2].day);
 });
 
-test("suggestions: this chat's tabs, bookmarks, visited pages not already there, the web, then asking Wingman", () => {
+test("suggestions: this chat's tabs, bookmarks, visited pages not already there, the web, then asking Gizmo", () => {
   const tabs = [{ id: "t1", url: "https://fabrikam.example/pricing", title: "Fabrikam CRM pricing", byAgent: true }, { id: "t2", url: "about:blank", title: "" }];
   const bookmarks = [{ id: "b1", url: "https://fabrikam.example/security", title: "Fabrikam CRM security", folder: "", note: "SOC 2 report is behind a form", byAgent: true }];
   const visits = [{ url: "https://fabrikam.example/pricing", title: "Fabrikam CRM pricing", at: "2026-12-10T10:00:00Z" },

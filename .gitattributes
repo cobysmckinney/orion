@@ -4,6 +4,7 @@
 # different bytes for nearly every file. Windows scripts stay CRLF below.
 * text=auto eol=lf
 test/fixtures/*.pdf -diff
+vendor/potion-base-8m/embeddings.bin binary
 *.sh text eol=lf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
@@ -26,6 +27,6 @@ site/demo-inputs.json linguist-generated -diff
 # and scripts/bundle.js build from it). Installed copies never run the tests,
 # and some quote malicious commands that network filters refuse to deliver.
 /test export-ignore
-# The design boards and their screenshots (about 25 MB of mock-ups and PNGs)
-# are for people working on Wingman; nothing in an installed copy reads them.
+# The design gallery and original artwork are for developers. The app
+# reads its built icons and renderer from src/desktop.
 /design export-ignore

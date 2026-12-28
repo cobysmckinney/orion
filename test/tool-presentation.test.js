@@ -1,23 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const home = mkdtempSync(join(tmpdir(), "edith-presentation-"));
-process.env.HOME = home; process.env.USERPROFILE = home;
+fixtureHome("presentation");
 const { featureList } = await import("../src/features/index.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { describeTool } = await import("../src/repl-style.js");
 const { toolStepSummary, toolStepDetail, declareToolPresentations } = await import("../src/tool-presentation.js");
 const { summarizeToolResult } = await import("../src/agent/tool-dispatch.js");
 const { MAX_TOOL_DETAIL_CHARS } = await import("../src/tool-results.js");
-test.after(() => rmSync(home, { recursive: true, force: true }));
 
 const featureToolNames = () => featureList().flatMap((feature) => (feature.definitions ?? []).map((definition) => definition.function.name));
 
+test("file transfer steps show the source and destination", () => {
+  for (const [name, label] of [["move_path", "Moving"], ["copy_path", "Copying"]]) {
+    const step = describeTool({ name, args: { source: "a/start.txt", destination: "b/end.txt" } });
+    assert.ok(step.startsWith(label));
+    assert.match(step, /a\/start\.txt.*b\/end\.txt/);
+  }
+});
+
 test("no built-in or feature tool's step shows its raw tool name", () => {
-  const names = new Set([...TOOL_DEFINITIONS.map((definition) => definition.function.name), ...featureToolNames(), "browser", "propose_plan"]);
+  const names = new Set([...TOOL_DEFINITIONS.map((definition) => definition.function.name), ...featureToolNames(), "browser"]);
   for (const name of names) {
     const label = describeTool({ name, args: {} });
     assert.notEqual(label, name, `${name} has no step label`);
@@ -27,7 +32,7 @@ test("no built-in or feature tool's step shows its raw tool name", () => {
 
 test("src/repl-style.js names no feature tool: features label their own steps", () => {
   const source = readFileSync(new URL("../src/repl-style.js", import.meta.url), "utf8");
-  for (const name of [...featureToolNames(), "graph_request", "bot_create", "script_run", "host_add", "update_skill"]) {
+  for (const name of [...featureToolNames(), "graph_request", "bot_create", "check_script", "host_add", "update_skill"]) {
     assert.doesNotMatch(source, new RegExp(`\\b${name}\\b`), name);
   }
   assert.doesNotMatch(source, /BROWSER_LABELS|graphTarget/);
@@ -41,7 +46,7 @@ test("labels kept their targets after moving into the features", () => {
   assert.equal(describeTool({ name: "delegate_task", args: { agent: "researcher" } }), "Subagent researcher");
   if (featureToolNames().includes("run_remote")) {
     assert.equal(describeTool({ name: "run_remote", args: { hosts: ["a", "b"], command: "secret" } }), "Running on hosts · a, b");
-    assert.equal(describeTool({ name: "script_run", args: { name: "cleanup" } }), "Running saved script · cleanup");
+    assert.equal(describeTool({ name: "check_script", args: {} }), "Checking script");
   }
 });
 

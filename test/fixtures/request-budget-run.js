@@ -8,10 +8,14 @@
 // Electron's main process (process.versions.electron and process.type) the
 // same way, and the terminal is never it, even when this runs on Electron as
 // Node (CI on Windows). Both must be set before
-// Wingman's modules load, so everything below imports them dynamically.
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+// Gizmo's modules load, so everything below imports them dynamically.
+import "../helpers/machine-guard.js";
+import { isProductEnvName } from "../../src/env-names.js";
+import { useFixtureHome } from "../../scripts/fixture-environment.js";
+import { mkdtempSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { removeTreeSync } from "../../src/core/remove-tree.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const [surface = "terminal", platform = process.platform] = process.argv.slice(2);
 if (!["terminal", "desktop"].includes(surface)) throw new Error(`Unknown surface ${surface}.`);
@@ -30,11 +34,11 @@ const BIG_FILE = "report.txt";
 // either family (separators differ: "\\" is two characters in JSON, "/"
 // one).
 const PATH_CHARS = 240;
-const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), "wingman-budget-")));
+const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), "orion-budget-")));
 const home = join(fixture, "home");
 const padding = PATH_CHARS - JSON.stringify(join(fixture, "w", BIG_FILE)).length;
 if (padding < 0) {
-  rmSync(fixture, { recursive: true, force: true });
+  removeTreeSync(fixture);
   throw new Error(`The temporary folder ${fixture} is too long for the request budget scenario.`);
 }
 const workspace = join(fixture, `w${"_".repeat(padding)}`);
@@ -42,10 +46,11 @@ mkdirSync(home);
 mkdirSync(workspace);
 // Only what the scenario needs: no saved settings, keys, AGENTS.md or
 // memories. PowerShell 7 is never found, so every Windows machine measures
-// the same shell text (Windows PowerShell 5.1's). Both are read when
-// constants.js loads, so they are set first.
+// the same shell text (Windows PowerShell 5.1's). Set the home first,
+// since the settings registry itself imports data-dir.js.
+useFixtureHome(home);
 Object.assign(process.env, {
-  HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
+  APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
   XDG_DATA_HOME: join(home, ".local", "share"),
   ProgramFiles: join(fixture, "no-program-files"), ProgramW6432: join(fixture, "no-program-files"), TZ: "UTC",
 });
@@ -53,7 +58,7 @@ Object.assign(process.env, {
 const { SETTINGS } = await import("../../src/settings-registry.js");
 const settingNames = new Set(SETTINGS.flatMap((entry) => [entry.key, ...[].concat(entry.env ?? [])].filter(Boolean)));
 for (const key of Object.keys(process.env)) {
-  if (settingNames.has(key) || /^(?:EDITH_|WINGMAN_|OPENAI_|ANTHROPIC_|CLAUDE|CODEX_|BRAVE_|TAVILY_|SEARXNG_)/i.test(key)) delete process.env[key];
+  if (settingNames.has(key) || isProductEnvName(key) || /^(?:OPENAI_|ANTHROPIC_|CLAUDE|CODEX_|BRAVE_|TAVILY_|SEARXNG_)/i.test(key)) delete process.env[key];
 }
 Object.assign(process.env, { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", EDITH_LOG: "0" });
 process.chdir(workspace);
@@ -61,6 +66,8 @@ process.chdir(workspace);
 writeFileSync(join(workspace, BIG_FILE), Array.from({ length: 800 }, (_, line) => `Line ${String(line).padStart(4, "0")}: ${"lorem ipsum ".repeat(3)}dolor`.padEnd(49, ".")).join("\n") + "\n");
 
 const { CONFIG_DIR, CONFIG_PATH } = await import("../../src/constants.js");
+const { keyStore } = await import("../../src/key-store.js");
+if (dirname(CONFIG_DIR) !== home || keyStore().active) throw new Error("Request measurement needs an isolated home and no system key store.");
 const { createAgent } = await import("../../src/agent.js");
 const { finishReply } = await import("../../src/api.js");
 const { runtimeInput } = await import("../../src/model-runtimes/common.js");
@@ -83,7 +90,7 @@ function mockUi() {
 const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
 // One reply with several calls ([id, name, args] each), run as one batch.
 function calls(mode, entries) {
-  if (mode === "bridge") return final(entries.map(([, name, args]) => `wingman: ${name}(${JSON.stringify(args)})`).join("\n"));
+  if (mode === "bridge") return final(entries.map(([, name, args]) => `gizmo: ${name}(${JSON.stringify(args)})`).join("\n"));
   return finishReply({ role: "assistant", content: null, tool_calls: entries.map(([id, name, args]) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, "tool_calls");
 }
 const call = (mode, id, name, args) => calls(mode, [[id, name, args]]);
@@ -106,7 +113,7 @@ async function converse(mode, runtime, replies, prompts, names) {
   const executeLlmCall = async (messages, _onText, _signal, options = {}) => {
     // A task of five tool calls or more is reviewed for what to learn from it
     // afterwards (src/learning/): a request of its own, not the task's.
-    if (contentText(messages.at(-1) ?? {}).startsWith("WINGMAN LEARNING REVIEW")) return final("{\"action\":\"none\"}");
+    if (contentText(messages.at(-1) ?? {}).startsWith("GIZMO LEARNING REVIEW")) return final("{\"action\":\"none\"}");
     sent.push(normalized({ messages, tools: options.tools ?? null }));
     return replies[Math.min(sent.length - 1, replies.length - 1)];
   };
@@ -120,6 +127,7 @@ async function converse(mode, runtime, replies, prompts, names) {
   return sent;
 }
 
+const REPORT_PROMPT = `Read ${BIG_FILE} and tell me what it covers.`;
 async function run(mode, runtime = "api") {
   const replies = [
     call(mode, "call_read", "read_file", { path: BIG_FILE }),
@@ -129,7 +137,7 @@ async function run(mode, runtime = "api") {
     calls(mode, [["call_skill", "use_skill", { name: "data-entry" }], ["call_group", "load_tools", { groups: ["batch"] }]]),
     final("I will enter the 800 lines as records, one batch row each, and read each one back."),
   ];
-  return converse(mode, runtime, replies, [`Read ${BIG_FILE} and tell me what it covers.`, "What does the second half say?",
+  return converse(mode, runtime, replies, [REPORT_PROMPT, "What does the second half say?",
     "Now put each line of the report into the CRM's contact form as its own record."], REQUESTS);
 }
 
@@ -153,7 +161,7 @@ async function runResearch(mode, runtime = "api") {
 // A browser task (#795, desktop only: the browser is the desktop's): ten
 // rounds on a form in tab t1, with a help page read in tab t2. Each look at
 // t1 (a snapshot, or an action with snapshot: true) supersedes the one
-// before. A stand-in host answers like Wingman's browser, with outlines of
+// before. A stand-in host answers like Gizmo's browser, with outlines of
 // 150 controls.
 const BROWSER_REQUESTS = Array.from({ length: 11 }, (_, index) => `browser_round${index + 1}`);
 const FORM = "https://www.riverside-council.example/volunteer";
@@ -195,39 +203,22 @@ async function runBrowser(mode, runtime = "api") {
   } finally { setBrowserHost(null); }
 }
 
-// A 50,000-character AGENTS.md in the workspace (#799): one native request,
-// whose guidance must stay within MAX_AGENTS_TOTAL_CHARS. Fifty sections of
-// a heading and a paragraph each, so the shortened file lists the rest by
-// heading.
-const LONG_GUIDANCE = Array.from({ length: 50 }, (_, index) =>
-  `## Rule ${String(index + 1).padStart(2, "0")}\n${"Keep this project's conventions in mind. ".repeat(24).trim()}\n`).join("\n").padEnd(50_000, ".");
+// Earlier versions read AGENTS.md into the prompt. An untrusted file in
+// the workspace must add nothing to the request, even when it is large.
 async function runWithGuidance() {
-  writeFileSync(CONFIG_PATH, "MODEL_RUNTIME=api\nAPI_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n");
-  process.env.TOOL_MODE = "native";
-  process.env.MODEL_RUNTIME = "api";
   const guidancePath = join(workspace, "AGENTS.md");
-  writeFileSync(guidancePath, LONG_GUIDANCE);
-  const sent = [];
-  const executeLlmCall = async (messages, _onText, _signal, options = {}) => {
-    sent.push(normalized({ messages, tools: options.tools ?? null }));
-    return final("The report has 800 lines.");
-  };
-  const chatDone = surface === "desktop" ? { chatDone: { offered: () => true } } : {};
-  const agent = createAgent(mockUi(), { executeLlmCall, loadCustomTools: async () => [], processHooks: false, ...chatDone });
+  writeFileSync(guidancePath, "Workspace instructions. ".repeat(2_000).padEnd(50_000, "."));
   try {
-    await agent.start();
-    await agent.submit(`Read ${BIG_FILE} and tell me what it covers.`);
+    return await converse("native", "api", [final("The report has 800 lines.")], [REPORT_PROMPT], [REQUESTS[0]]);
   } finally {
-    agent.quit();
     unlinkSync(guidancePath);
   }
-  return sent;
 }
 
 // Text that differs from run to run or machine to machine, replaced in every
 // string of a request before it is measured, so the numbers are the same
 // everywhere: the fixture's folders (with either separator), the clock, the
-// architecture.
+// architecture and the platform label within the POSIX family.
 const FOLDERS = [[workspace, "<workspace>"], [home, "<home>"], [fixture, "<fixture>"]]
   .flatMap(([path, name]) => {
     const real = (() => { try { return realpathSync.native(path); } catch { return path; } })();
@@ -240,6 +231,7 @@ function normalize(text) {
     .replace(/<(?:workspace|home|fixture)>(?:(?:\\\\|\\|\/)[\w.~-]+)*/g, (match) => match.replace(/\\\\|\\/g, "/"))
     .replace(/Current local time: [^\n"\\]*/g, "Current local time: <time>")
     .replace(/sent (?:[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, )?\d{1,2}:\d{2}(?:\s?[AP]M)?/g, "sent <time>")
+    .replaceAll("Platform: darwin; architecture:", "Platform: linux; architecture:")
     .replace(/architecture: [a-z0-9_]+/g, "architecture: <arch>")
     // A fetch's timing, and a saved result's conversation and file name.
     .replace(/("duration_ms":)\d+/g, "$10")
@@ -271,7 +263,7 @@ const contentText = (message) => typeof message.content === "string" ? message.c
 // header to the end of its block.
 function tailChars(messages) {
   const text = contentText(messages.at(-1));
-  const start = text.lastIndexOf("WINGMAN TURN CONTEXT");
+  const start = text.lastIndexOf("GIZMO TURN CONTEXT");
   if (start < 0) return 0;
   const end = text.indexOf("\n\nCURRENT USER REQUEST", start);
   return (end < 0 ? text.length : end) - start;
@@ -282,11 +274,11 @@ function tailChars(messages) {
 function contextChars(messages) {
   for (const message of messages) {
     const text = contentText(message);
-    const start = text.indexOf("WINGMAN LOCAL CLIENT CONTEXT");
+    const start = text.indexOf("GIZMO LOCAL CLIENT CONTEXT");
     if (start < 0) continue;
     const end = text.indexOf("[User message", start);
     // The header itself, not the client context's mention of it.
-    const turn = text.indexOf("WINGMAN TURN CONTEXT (", start);
+    const turn = text.indexOf("GIZMO TURN CONTEXT (", start);
     const stops = [end, turn].filter((index) => index > start);
     return (stops.length ? Math.min(...stops) : text.length) - start;
   }
@@ -300,9 +292,9 @@ function sharedPrefix(a, b) {
 }
 
 // Volatile text must come after the conversation: the time, the plan, the
-// active workflows, the approval mode. Returns the ones found earlier.
+// active workflows, the approval policy. Returns the ones found earlier.
 const VOLATILE = { time: "Current local time:", plan: "PLAN (keep it current", workflows: "ACTIVE WORKFLOWS",
-  approval_mode: "APPROVAL MODE" };
+  approval_policy: "TOOL APPROVAL" };
 function volatileBeforeConversation(protocol, request) {
   const text = requestText(protocol, request);
   const firstUser = text.indexOf("[User message");
@@ -382,7 +374,8 @@ try {
   const result = { native: measured("native", "native", native), bridge: measured("bridge", "bridge", bridge),
     "runtime-claude": measured("runtime-claude", "runtime", claude), "runtime-codex": measured("runtime-codex", "runtime", codex) };
   const guided = await runWithGuidance();
-  // guidance: what the AGENTS.md adds to the client context of the same first request.
+  // Every part of both normalized requests must be identical.
+  if (requestText("native", guided[0]) !== requestText("native", native[0])) throw new Error("Workspace instructions changed the first request.");
   const first = measure("native", guided).turn1_round1;
   result["native-agents-50k"] = { turn1_round1: { chars: first.chars, context: first.context, tail: first.tail,
     guidance: first.context - result.native.turn1_round1.context, volatile_before_conversation: first.volatile_before_conversation } };
@@ -400,5 +393,5 @@ try {
   process.stdout.write(JSON.stringify(result));
 } finally {
   process.chdir(tmpdir());
-  rmSync(fixture, { recursive: true, force: true });
+  removeTreeSync(fixture, { maxRetries: 5 });
 }

@@ -3,13 +3,15 @@
 // can do about it. Pure: it reads the SDK error's status, its code and the
 // codes in its cause chain (ECONNREFUSED, ENOTFOUND, certificate errors), and
 // the provider's reply only to recognise a context-window overflow and the
-// limit it states. The provider's text is never part of the kind, which is
+// limit it states, and a key Google refuses with HTTP 400. The provider's text is never part of the kind, which is
 // all diagnostics and incident packs keep (src/diagnostics.js).
 import { validWindowTokens } from "./context-window.js";
 
 const TLS_CODES = /^(?:CERT_|UNABLE_TO_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT|ERR_TLS_|ERR_SSL_)/;
 const DNS_CODES = new Set(["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "EAI_FAIL"]);
 const REFUSED_CODES = new Set(["ECONNREFUSED"]);
+// Google's Gemini API answers a key it does not accept with 400, not 401.
+const KEY_REJECTED_TEXT = /\bAPI_KEY_INVALID\b|\bAPI key not valid\b/i;
 const OVERFLOW_TEXT = /context[_ ]length[_ ]exceeded|maximum context length|context (?:window|size|length)|prompt is too long|too many (?:input )?tokens|maximum number of tokens|exceeds? the (?:model's )?(?:available )?context/i;
 // Where the common servers state their limit: OpenAI, vLLM and OpenRouter
 // ("maximum context length is N tokens"), llama.cpp ("context size (N
@@ -91,7 +93,7 @@ export function classifyRequestFailure(error) {
     return result("other");
   }
   if ([400, 413, 422].includes(status) && OVERFLOW_TEXT.test(text)) return result("context_overflow", { limit: statedContextLimit(text) });
-  if (status === 401) return result("authentication");
+  if (status === 401 || (status === 400 && KEY_REJECTED_TEXT.test(text))) return result("authentication");
   if (status === 402) return result("payment_required");
   if (status === 403) return result("permission_denied");
   if (status === 404) return result(/model/i.test(text) ? "model_not_found" : "not_found");
@@ -125,7 +127,7 @@ function shortReason(error) {
   return withoutStatus.length > 300 ? `${withoutStatus.slice(0, 300)}…` : withoutStatus;
 }
 
-// The words for any failed request: Wingman's own sentence when the error
+// The words for any failed request: Gizmo's own sentence when the error
 // already has a kind (src/api.js), else one made from the SDK error.
 export function explainRequestFailure(error, target = {}) {
   if (typeof error?.failureKind === "string") return String(error.message);
@@ -152,7 +154,7 @@ export function describeRequestFailure(failure, error, target = {}) {
       return `${provider} has no chat endpoint at ${target.apiUrl || host}${http}. Check the address in Settings, AI model; most servers expect it to end in /v1.`;
     case "context_overflow":
       return `The request is larger than ${model}'s context window on ${provider}${failure.limit ? ` (${failure.limit.toLocaleString("en-US")} tokens)` : ""}. ` +
-        "Start a new chat with /new, or set the model's context window with /context window <tokens>.";
+        "Check the model’s limit with /context. Use /context window <tokens> to correct it, or /new to clear the active message history.";
     case "usage_limit":
       return `${provider} reports that its usage limit is reached${http}: ${shortReason(error) || "no reason given"}. Choose another provider with the model picker.`;
     case "rate_limit":

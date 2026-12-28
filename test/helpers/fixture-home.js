@@ -8,15 +8,52 @@
 // removes the folder with retries.
 //
 // On Windows a child process that has just exited, or one still shutting
-// down, can hold a file in the folder for a moment, and rmSync throws EPERM
-// or EBUSY; maxRetries makes it wait and try again.
+// down, can hold a file open briefly. Retry on EPERM and EBUSY.
 import { after } from "node:test";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTreeSync } from "../../src/core/remove-tree.js";
+import { clearProductEnv } from "../../src/env-names.js";
+import { useFixtureHome } from "../../scripts/fixture-environment.js";
 
 export const CLEANUP_RETRIES = Object.freeze({ maxRetries: 10, retryDelay: 200 });
+
+// Set launch and install options only in the fixture. In particular, an
+// inherited runtime path can take precedence over a test's older alias and
+// start the real desktop. Keep ELECTRON_RUN_AS_NODE and the OS environment.
+export function launcherEnv(env = process.env) {
+  return clearProductEnv({ ...env });
+}
+
+// Use the same offline provider whether the test reads the environment or config.
+export const modelEnv = Object.freeze({
+  API_URL: "https://fixture.invalid/v1",
+  API_KEY: "fixture-not-a-secret",
+  MODEL: "fixture",
+  TOOL_MODE: "native",
+});
+export const baseConfig = Object.entries(modelEnv).map(([key, value]) => `${key}=${value}\n`).join("");
+
+export function agentFixture(name) {
+  return fixtureHome(name, { workspace: true, env: modelEnv });
+}
+
+export function fileWriter(folder) {
+  return (name, content) => {
+    const path = join(folder, name);
+    writeFileSync(path, content);
+    return path;
+  };
+}
+
+// Named imports must see both the spy and its restoration.
+export function spyOnFs(t, name) {
+  const spy = t.mock.method(fs, name);
+  syncBuiltinESMExports();
+  return { spy, restore() { spy.mock.restore(); syncBuiltinESMExports(); } };
+}
 
 // Removes a folder (or file) and everything in it, retrying while Windows
 // still holds it, and read-only files included (removeTreeSync). A path that
@@ -34,23 +71,26 @@ export function temporaryFolder(prefix, t) {
   return path;
 }
 
-// name: a short label for the folder (edith-<name>-XXXXXX).
-// workspace: also make <root>/workspace and change to it.
+// name: a short label for the folder (orion-<name>-XXXXXX).
+// workspace: true changes to <root>/workspace, "home" to <home>/workspace.
 // env: more variables to set, restored afterwards with the rest.
 // Returns { root, home, workspace, quitAfter(agent), teardown(fn) }.
 export function fixtureHome(name, { workspace = false, env = {} } = {}) {
   const savedEnv = { ...process.env };
   const savedCwd = process.cwd();
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `edith-${name}-`)));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `orion-${name}-`)));
   const home = join(root, "home");
   mkdirSync(home);
   // With USERPROFILE pointing here, Windows PowerShell keeps its module
   // analysis cache under AppData\Local; when that folder is missing it writes
   // the cache relative to the current folder instead (e.g. src/Microsoft).
   if (process.platform === "win32") mkdirSync(join(home, "AppData", "Local"), { recursive: true });
-  const workspacePath = workspace ? join(root, "workspace") : null;
+  const workspacePath = workspace ? join(workspace === "home" ? home : root, "workspace") : null;
   if (workspacePath) mkdirSync(workspacePath);
-  Object.assign(process.env, { HOME: home, USERPROFILE: home }, env);
+  // Leave the test's explicit settings in charge, even under an older alias.
+  clearProductEnv(process.env);
+  useFixtureHome(home);
+  Object.assign(process.env, env);
   if (workspacePath) process.chdir(workspacePath);
 
   const agents = new Set();

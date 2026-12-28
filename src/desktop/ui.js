@@ -13,6 +13,7 @@ import { createFileRecord } from './turn-files.js';
 import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
+import { botKnowledge } from '../bot-knowledge.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -34,7 +35,8 @@ const MAX_TARGET_HOSTS = 100;
 function approvalTargets(targets) {
   if (!targets || typeof targets !== 'object' || !Array.isArray(targets.hosts)) return null;
   const hosts = targets.hosts.slice(0, MAX_TARGET_HOSTS).filter((host) => host && typeof host.name === 'string')
-    .map((host) => ({ name: riskText(host.name, 80), production: host.production === true, read_only: host.read_only === true }));
+    .map((host) => ({ name: riskText(host.name, 80), production: host.production === true, read_only: host.read_only === true,
+      ...(host.destination ? { destination: riskText(host.destination, 350) } : {}) }));
   const count = Number.isSafeInteger(targets.count) && targets.count >= hosts.length ? targets.count : hosts.length;
   const reasons = (Array.isArray(targets.reasons) ? targets.reasons : []).slice(0, 5).map((reason) => riskText(reason, 300)).filter(Boolean);
   return { count, hosts, reasons };
@@ -94,7 +96,9 @@ const LEARNED_KINDS = new Set(['skill', 'memory', 'merge', 'archive', 'curator',
 export function learnedNotice(notice, id) {
   const text = (value, limit) => (typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, limit) : '');
   return {
-    id, kind: LEARNED_KINDS.has(notice.kind) ? notice.kind : 'skill', status: notice.status === 'queued' ? 'queued' : 'applied',
+    // Undo always addresses the bot that learned it, including after a
+    // chat was detached or the user switched away during a review.
+    id, botId: botKnowledge().id, kind: LEARNED_KINDS.has(notice.kind) ? notice.kind : 'skill', status: notice.status === 'queued' ? 'queued' : 'applied',
     action: text(notice.action, 20), name: text(notice.name, 64), version: Number.isSafeInteger(notice.version) ? notice.version : null,
     suggestionId: text(notice.suggestionId, 40) || null, text: text(notice.text, 300),
   };
@@ -139,12 +143,13 @@ export function createDesktopUI(send, onClose = () => {}) {
   // Each tool call is a step with its own id, so concurrent calls in a batch
   // finish on the right row. A subagent's calls name their parent step (the
   // delegate_task call) and the subagent, so the renderer can nest them.
-  const steps = new WeakMap();
+  let steps = new WeakMap();
   const startStep = (tool, nested) => {
     const step = { id: ++serial, startedAt: Date.now() };
     steps.set(tool, step);
     const parent = nested?.parent ? steps.get(nested.parent) : null;
     emit('step-start', { id: step.id, ...stepLabel(tool), ...(parent ? { parent: parent.id } : {}),
+      ...(tool.botId ? { speaker: tool.botId } : {}),
       ...(nested?.agent ? { agent: String(nested.agent).slice(0, 40) } : {}) });
     return step;
   };
@@ -155,17 +160,36 @@ export function createDesktopUI(send, onClose = () => {}) {
     const clean = cleanProgressText(text);
     if (clean) emit('step-progress', { id, text: clean });
   });
+  // A stopped run can leave tools without toolFinished. Their output
+  // belongs to that run, including what is still waiting in the throttle.
+  const clearSteps = () => { progress.clear(); steps = new WeakMap(); };
   const queueAppend = (id, text) => {
     if (closed) return;
     appendBuffer.set(id, (appendBuffer.get(id) ?? '') + text);
     appendTimer ??= setTimeout(flushAppends, APPEND_FLUSH_MS);
   };
-  const request = (kind, fields) => {
-    if (closed) return Promise.resolve(null);
-    ui.cancelModal();
+  // Detach the listener before notifying the window. A settled task can
+  // still abort in the same turn in which another prompt takes its place.
+  const settle = answer => {
+    if (!pending) return false;
+    const current = pending;
+    pending = null;
+    current.signal?.removeEventListener('abort', current.cancel);
+    current.resolve(answer);
+    emit('dismiss-prompt', { id: current.id });
+    return true;
+  };
+  const request = (kind, fields, signal) => {
+    if (closed || signal?.aborted) return Promise.resolve(null);
+    if (pending) {
+      settle(null);
+      if (pending || closed || signal?.aborted) return Promise.resolve(null);
+    }
     return new Promise(resolve => {
       const id = ++serial;
-      pending = { id, resolve, event: { id, kind, ...fields } };
+      const cancel = () => { if (pending?.id === id) settle(null); };
+      pending = { id, resolve, signal, cancel, event: { id, kind, ...fields } };
+      signal?.addEventListener('abort', cancel, { once: true });
       emit('prompt', pending.event);
     });
   };
@@ -180,6 +204,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     setMeta(value) { meta = value; emit('meta', { meta, model: value?.model || process.env.MODEL || '' }); },
     setState(value, running = false) { phase = value; emit('state', { phase, busy: running }); },
     beginRun() { files.startRun(); emit('run-start'); },
+    processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
     setPlan(plan) { emit('plan', { plan: plan.map(({ text, status }) => ({ text, status })) }); },
     // The chat's model does not report its context window (#742): the model
@@ -197,11 +222,12 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // done: the model marked the work finished (src/agent/mark-done.js); the
     // chat manager may move the chat to Done once the user has seen it.
-    endRun(outcome, { done = false } = {}) {
+    endRun(outcome, { done = false, hasActions = false } = {}) {
+      clearSteps();
       // The files this reply wrote, shown under it with "Show in folder".
       const written = files.finishRun();
       if (written.files.length) emit('turn-files', written);
-      emit('finished', { outcome, ...(done === true ? { done: true } : {}) });
+      emit('finished', { outcome, ...(done === true && { done: true }), ...(hasActions === true && { hasActions: true }) });
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
@@ -251,7 +277,7 @@ export function createDesktopUI(send, onClose = () => {}) {
       emit('side', { id, phase: type, ...(type === 'start' ? { question: String(question ?? '').slice(0, MAX_SIDE_QUESTION_CHARS) } : {}),
         ...(type === 'error' ? { text: String(text ?? '').slice(0, 1000) } : {}) });
     },
-    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); emit('reset'); },
+    reset() { ui.cancelModal(); viewMode = 'splash'; collapsed = true; files.clear(); clearSteps(); emit('reset'); },
     notice(title, text) { ui.message(title, text); return Promise.resolve(false); },
     // /help and /docs [topic]: the desktop shows its Help page instead of
     // posting the manual into the conversation. topic: a name from the
@@ -262,47 +288,30 @@ export function createDesktopUI(send, onClose = () => {}) {
         query: typeof query === 'string' ? query.slice(0, 100) : '' });
       return Promise.resolve(false);
     },
-    // /schedule: the desktop shows the Bots page's Upcoming view, where the
-    // scheduled tasks and bots are listed by their next run.
+    // /schedule opens the selected bot’s Tasks tab.
     openSchedule() {
       emit('open-schedule', {});
       return Promise.resolve(false);
     },
-    cancelModal() {
-      if (!pending) return;
-      const current = pending; pending = null;
-      emit('dismiss-prompt', { id: current.id });
-      current.resolve(null);
-    },
+    cancelModal() { settle(null); },
     answer(id, value) {
       if (!pending || pending.id !== id || pending.event.kind === 'credential' || !(value === null || typeof value === 'string')) return false;
-      const current = pending; pending = null;
-      emit('dismiss-prompt', { id });
-      current.resolve(value);
-      return true;
+      return settle(value);
     },
     // Answers a 'credential' prompt only: { username, password } or null.
     answerCredential(id, value) {
       const answer = credentialAnswer(value);
       if (!pending || pending.id !== id || pending.event.kind !== 'credential' || answer === undefined) return false;
-      const current = pending; pending = null;
-      emit('dismiss-prompt', { id });
-      current.resolve(answer);
-      return true;
+      return settle(answer);
     },
     // A secure credential prompt for a remote host. The event carries only
     // the host and a title; the answer goes to the main process and is
     // never sent back to the renderer or the model. Resolves
     // { username, password } or null.
     async requestCredential({ host, address, signal } = {}) {
-      if (signal?.aborted) return null;
-      const cancel = () => ui.cancelModal();
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        return await request('credential', { title: 'Credential for remote host', host: String(host ?? '').slice(0, 80),
-          address: String(address ?? '').slice(0, 253),
-          label: 'Wingman stores it encrypted for your Windows account (DPAPI). The model only sees the credential name.' });
-      } finally { signal?.removeEventListener('abort', cancel); }
+      return request('credential', { title: 'Credential for remote host', host: String(host ?? '').slice(0, 80),
+        address: String(address ?? '').slice(0, 253),
+        label: 'Gizmo stores it encrypted for your Windows account (DPAPI). The model only sees the credential name.' }, signal);
     },
     async ask(label, secret = false, options = {}) {
       const answer = await request('input', { label, secret, title: options.title || 'Settings', initial: secret ? '' : options.initial || '' });
@@ -313,27 +322,18 @@ export function createDesktopUI(send, onClose = () => {}) {
     // a line for a typed answer. Resolves the answer text, or null when the
     // card was dismissed (or the task stopped).
     async askUser({ question, options = [], signal } = {}) {
-      if (signal?.aborted) return null;
-      const cancel = () => ui.cancelModal();
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        const items = (Array.isArray(options) ? options : []).slice(0, MAX_ASK_OPTIONS).map(label => ({ key: String(label).slice(0, 200), label: String(label).slice(0, 200) }));
-        return await request('question', { title: 'Wingman asks', label: String(question ?? '').slice(0, MAX_QUESTION_CHARS), items });
-      } finally { signal?.removeEventListener('abort', cancel); }
+      const items = (Array.isArray(options) ? options : []).slice(0, MAX_ASK_OPTIONS).map(label => ({ key: String(label).slice(0, 200), label: String(label).slice(0, 200) }));
+      return request('question', { title: 'Gizmo asks', label: String(question ?? '').slice(0, MAX_QUESTION_CHARS), items }, signal);
     },
     // The unfinished task the next plain message continues ({ objective,
     // outcome }), or null: the chip over the message box.
     setContinuation(value) {
       const continuation = value && typeof value.objective === 'string'
-        ? { objective: value.objective.slice(0, 200), outcome: String(value.outcome ?? '').slice(0, 40) } : null;
+        ? { objective: value.objective.slice(0, 200), outcome: String(value.outcome ?? '').slice(0, 40), ...(value.manual === true && { manual: true }) } : null;
       emit('continuation', { continuation });
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
-    async editGuidance(initial, save) {
-      const value = await request('editor', { title: 'Workspace instructions', label: 'AGENTS.md', initial });
-      return value === null ? null : save(value);
-    },
     // Resolves true (once), "always" (and remember a rule) or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety
@@ -342,32 +342,27 @@ export function createDesktopUI(send, onClose = () => {}) {
     // so the card shows "Runs as Administrator"; such prompts never offer
     // "Always allow". targets (run_remote) lists the target hosts.
     // agent: the subagent asking, shown on the card.
-    // plan: a plan-mode proposal (propose_plan); the card shows the plan.
     // alwaysScope: what "Always allow" saves, shown with it; alwaysUnavailable:
     // why it is not offered for this call.
-    async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, risk, elevated = false, targets, agent, plan = false } = {}) {
+    async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable, risk, elevated = false, targets, agent } = {}) {
       if (signal?.aborted) return false;
-      const cancel = () => ui.cancelModal();
-      signal?.addEventListener('abort', cancel, { once: true });
-      try {
-        const findings = riskFindings(risk ?? tool?.risk);
-        const admin = elevated === true || tool?.elevated === true;
-        if (admin) allowAlways = false;
-        const hosts = approvalTargets(targets ?? tool?.targets);
-        // What the call will do (built by Wingman's code) and the model's
-        // reason, each as bounded plain data (src/approval-wording.js).
-        const effect = effectView(tool?.effect);
-        const reason = effect ? reasonView(tool?.reason) : '';
-        const answer = await request('confirm', { title: admin ? 'Run as Administrator?' : 'Allow this action?', label: formatToolApproval(tool), allowAlways,
-          tool: String(tool?.name ?? ''), description: describeApproval(tool), ...(findings.length ? { risk: { findings } } : {}),
-          ...(effect ? { effect } : {}), ...(reason ? { reason } : {}),
-          ...(admin ? { elevated: true } : {}), ...(hosts ? { targets: hosts } : {}),
-          ...(allowAlways && typeof alwaysScope === 'string' && alwaysScope ? { alwaysScope: alwaysScope.slice(0, 2_000) } : {}),
-          ...(!allowAlways && !admin && typeof alwaysUnavailable === 'string' && alwaysUnavailable ? { alwaysUnavailable: alwaysUnavailable.slice(0, 500) } : {}),
-          ...(typeof (agent ?? tool?.agent) === 'string' ? { agent: String(agent ?? tool.agent).slice(0, 40) } : {}),
-          ...(plan === true ? { plan: true, title: 'Approve this plan?', planText: String(tool?.approval_text ?? '').slice(0, 20_000) } : {}) });
-        return answer === 'approve' ? true : answer === 'always' && allowAlways ? 'always' : false;
-      } finally { signal?.removeEventListener('abort', cancel); }
+      const findings = riskFindings(risk ?? tool?.risk);
+      const admin = elevated === true || tool?.elevated === true;
+      if (admin) allowAlways = false;
+      const hosts = approvalTargets(targets ?? tool?.targets);
+      // What the call will do (built by Gizmo's code) and the model's
+      // reason, each as bounded plain data (src/approval-wording.js).
+      const effect = effectView(tool?.effect);
+      const reason = effect ? reasonView(tool?.reason) : '';
+      const answer = await request('confirm', { title: admin ? 'Run as Administrator?' : 'Allow this action?', label: formatToolApproval(tool), allowAlways,
+        tool: String(tool?.name ?? ''), description: describeApproval(tool), ...(findings.length ? { risk: { findings } } : {}),
+        ...(effect ? { effect } : {}), ...(reason ? { reason } : {}),
+        ...(tool?.reviewRequired === true ? { reviewRequired: true } : {}),
+        ...(admin ? { elevated: true } : {}), ...(hosts ? { targets: hosts } : {}),
+        ...(allowAlways && typeof alwaysScope === 'string' && alwaysScope ? { alwaysScope: alwaysScope.slice(0, 2_000) } : {}),
+        ...(!allowAlways && !admin && typeof alwaysUnavailable === 'string' && alwaysUnavailable ? { alwaysUnavailable: alwaysUnavailable.slice(0, 500) } : {}),
+        ...(typeof (agent ?? tool?.agent) === 'string' ? { agent: String(agent ?? tool.agent).slice(0, 40) } : {}) }, signal);
+      return answer === 'approve' ? true : answer === 'always' && allowAlways ? 'always' : false;
     },
     // This chat's elevated (Administrator) session started or ended.
     adminSession({ active } = {}) { emit('admin-session', { active: active === true }); },
@@ -403,12 +398,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     // show: bring it into view; card: add its card to the reply in progress.
     artifact(view = {}, { show = true, card = true } = {}) {
       const artifact = artifactNotice(view);
-      if (artifact) emit('artifact', { artifact, show: show === true, card: card === true });
+      if (!artifact || closed) return false;
+      emit('artifact', { artifact, show: show === true, card: card === true });
+      return true;
     },
     // A notice from the background learning loop: plain, bounded fields only.
     learned(notice = {}) { emit('learned', { notice: learnedNotice(notice, ++serial) }); },
     initialize() { emit('initialize', { commands: DESKTOP_COMMAND_DETAILS }); },
-    close() { if (closed) return; ui.cancelModal(); flushAppends(); progress.clear(); closed = true; onClose(); },
+    close() { if (closed) return; ui.cancelModal(); flushAppends(); clearSteps(); closed = true; onClose(); },
   };
   return ui;
 }

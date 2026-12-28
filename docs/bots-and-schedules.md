@@ -1,78 +1,164 @@
 # Bots and scheduled tasks
 
-Both are jobs Wingman does on a schedule or when you ask. A bot learns from each run: it keeps a notebook, gets better at the job and reports back in its own chat. A scheduled task runs the same instructions each time. The desktop lists them together, on the Bots page and under **Bots** in the sidebar (a task with a clock): each row says which it is ("Bot · learns from each run" or "Scheduled task · learns from each run: off"), and **New bot** makes either, with **Learns from each run** on for a bot and off for a task. A task needs a schedule; a bot can also wait until you run it. They stay two kinds of job in `~/.wingman/schedule.json`, each with its own tools.
+**Gizmo** is your main bot. Pick it in the sidebar and send a message. Every bot has its own conversations, personal skills and memory. You can use a bot whenever you like, with or without a schedule.
 
-The Bots page has two views. **All** lists every bot and task, with search; open a row for its runs and its actions (Run now, Pause or Resume, Edit, Delete; a bot also has Chat and Teach in chat). **Upcoming** lists what runs next, day by day, soonest first; paused and on-demand ones are not in it. Upcoming is under the bots in the sidebar, and `/schedule` typed in a chat opens it.
+## Create a specialist
+
+1. Choose **New bot** (Ctrl+N). Start with the blank Custom profile or pick Inbox, Writing, Research or Briefing. Switching templates keeps the name, instructions and face you tried for each one. If you leave to message a bot or check Settings, reopen **New bot** in the same window to resume. **Start over** clears the draft. **Cancel** clears it and leaves the editor.
+2. Name the bot. Describe what it should do, what to leave out and what to report. An on-demand bot can start with just a name.
+3. Pick a shape and color. Gizmo suggests a face that’s easy to tell apart from your other bots. Reusing a template also suggests a name with a free @handle, such as **Research 2**. Select the face to preview its expressions.
+4. Check **Local computer** if you want to share Gizmo's folder or browser. Choose **Create bot** to start messaging. A bot can work entirely on demand.
+
+**Briefing** includes a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace, check the next local run (8 AM by default), or switch off the schedule to ask for a brief on demand. Change, pause or remove it later in **Tasks**.
+
+Try a suggestion under the message box to get started. For example, **Compare sources** helps you ask Research a question. Choose another suggestion to replace it. Gizmo keeps what you typed and waits for you to send the message.
+
+Pick a bot in the sidebar to open its chat. Right-click its name or point to it and select **⋯**. Choose **Bot settings**, **Scheduled tasks**, **Skills**, **Memory** or **Computer** to make changes for that bot.
+
+In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
+
+Specialists also have **Notebook** and **Duplicate bot**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+
+## Invite bots to a message
+
+Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
+
+1. Type **@** or select **@** beside the paper clip. Start typing a name. Pick a bot with the arrow keys and Enter or Tab. Escape closes the list.
+2. Check the faces above the message. You can invite up to four other bots. Use **×** to remove one. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
+3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
+
+Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+
+**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
+
+## Customize a face
+
+Select the avatar beside the bot’s name above its messages. This works for Gizmo and specialists.
+
+- Choose a starting shape. The **sliders** in the last tile open **Custom shape**. Adjust width, roundness, taper, slant or tilt. **Reset** restores the selected base shape.
+- Pick a color or select the **rainbow dot**. Drag around the wheel for hue and toward the center for a softer color. Adjust **Brightness** or paste a hex code such as `#73D9C0`. Arrow keys move the picker. Hold Shift for bigger steps.
+- Select **Use shape** or **Use color** to keep the edit in the preview. **Play all** shows the expressions. **Use this look** applies them to the bot. When creating or editing a profile, save the profile to finish.
+
+For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
+
+## Local computers
+
+New specialists start with a separate working folder and browser profile. Older bots keep their previous settings. Right-click the bot in the sidebar and choose **Computer** to change either setting. The bot and its scheduled tasks use the same computer.
+
+- **Working folder** is where the bot starts work. **Open folder** shows its files. Browser downloads go in a Downloads subfolder. If you pick a different folder for your current session, that choice takes precedence for messages. Clear it to use the bot's folder again. Scheduled tasks keep their usual working folder. If a separate folder goes missing, restore it or use **Computer** → **Create folder** to create an empty replacement. Gizmo leaves existing files and links alone.
+- **Browser profile** keeps website sign-ins and browsing history together. Open **Browser** while messaging the bot to sign in yourself. Sharing Gizmo's profile gives this bot and its tasks access to the same signed-in sites as Gizmo and any other bots using that profile. Bookmarks are shared by everyone. Each task gets fresh tabs and closes them when it finishes.
+- **Permissions** come from the user account running Gizmo. These settings organize files and website sessions. All bots still run on your device and can access files allowed by your account and Gizmo's tools. They share system resources and connections. Each bot keeps its own personal skills and memories.
+
+Finish any work in progress before switching. Saving closes the bot's tabs and stops its active browser downloads. Switching back restores its previous folder and browser profile. Renaming or deleting the bot leaves its files in place. Clearing data in a shared profile signs out everyone using it.
+
+To remove a specialist, right-click it and choose **Bot settings → Delete bot**. Expand **Review tasks** to check what will be removed. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
+
+Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 
 ## Scheduled tasks
 
-Ask Wingman to schedule something ("every weekday at 8, summarize my unread email") and it uses `schedule_task` (in the on-demand "bots" tool group) after confirming. Schedules use local time: cron (`0 8 * * 1-5`), intervals (`every 2h`) or once (`at 2026-09-26 09:00`). A repeating schedule, interval or cron, leaves at least 5 minutes between runs. Jobs are stored in `~/.wingman/schedule.json` with the workspace they were created in. Every save also keeps `schedule.json.bak`: when the file cannot be read (a crash, a full disk, a hand edit), Wingman sets it aside as `schedule.json.unreadable-<time>`, runs your tasks and bots from that last good copy, and says so in a quiet notice on the Bots page.
+Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also choose **Tasks** beside the bot’s name in its chat. Older standalone tasks appear under Gizmo.
 
-A task can be changed in place (Edit on the Bots page, or `update_scheduled_task`) without losing its runs; its row lists its recent runs and marks new ones. Turning on **Learns from each run** while editing a task and saving makes it a bot with the same id and runs (a bot cannot be made a task again); **Save as a bot** then opens the new bot's chat, as **Create bot** does for a new bot. Saving a task as a task, or a new task, stays on the Bots page. In the desktop `/schedule` alone opens Upcoming; `/schedule list` prints every job with its id, and `/schedule pause|resume|run|remove <id>` pauses, resumes, runs or removes one. Run now on a paused task (on the Bots page, or `/schedule run`) runs it that once and leaves it paused; only Resume puts it back on its schedule. Removing a task while it runs stops that run: its process is ended, and it leaves no run record or notification.
+To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review **Account, approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
+
+One research bot can check for new publications on Mondays and compare prices every morning. Each task has its own instructions and timing. Both use the bot’s working folder, personal skills, memory and notebook. Pausing one task leaves the other alone.
+
+Choose **Schedule the bot’s own instructions** to run the whole mission on a schedule. **Remove schedule** stops that schedule and leaves the bot and its other tasks in place.
+
+You can also ask your bot, “Every weekday at 8, summarize my unread email.” Gizmo uses `schedule_task`. Schedules use local time. You can use cron (`0 8 * * 1-5`), an interval (`every 2h`) or a single time (`at 2027-06-15 09:00`). Repeating schedules leave at least five minutes between automatic starts, even after catching up on a missed run. **Run now** can start sooner. The next automatic run of a repeating task still waits at least five minutes.
+
+Gizmo saves each schedule and its workspace in `~/.orion/schedule.json` and keeps a backup in `schedule.json.bak`. If the file becomes unreadable, Gizmo sets it aside as `schedule.json.unreadable-<time>`, restores the last good copy when available and shows a notice in the bot’s task settings.
+
+While you set a task's timing, the editor previews it before you save: its next three times on this computer's clock (with a note on any that a daylight saving change moves or repeats), the account and working folder its runs use, which browser serves its website steps (only the Gizmo app provides one; a run by the terminal or the background scheduler reports website steps as not done), what happens to steps that need approval, and what happens to times missed while Gizmo was closed or the computer was asleep. The preview runs nothing and asks no model. **Run now** stays in the task's row.
+
+Edit a task in place to keep its past reports. For a standalone Gizmo task, **Make this task a bot** creates a specialist with the same id, timing and past reports. This conversion is permanent. **Run now** starts a paused task once and leaves it paused. Removing a task in progress stops it without recording or announcing an outcome.
+
+On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` for that bot’s task ids or `/schedule pause|resume|run|remove <id>` to manage one. In the terminal you can manage tasks across all bots.
+
+### Set up a daily brief
+
+Choose **Tasks → Set up a daily brief** on any bot, or create a **Briefing** bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
+
+The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**.
+
+Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
+
+Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
+
+### Watch for an Outlook reply
+
+1. Sign in to [Microsoft 365](microsoft-365.md) in **Settings → Accounts** with a connection Gizmo can save on this computer.
+2. Choose **Tasks → Watch for a reply** or use that action on a brief. Review the account and choose a recent conversation. Search by subject if needed. Each search lists conversations from up to 50 messages.
+3. Choose **Reply received** or **Still waiting at deadline**, an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
+
+Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts and sent copies. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report includes a link when Outlook provides one. Only the chosen event or a problem sends a notification.
+
+Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch. If the thread is too large to check in full (over five pages of up to 100 messages), Gizmo reports the gap.
 
 ### When tasks run
 
-Jobs run while Wingman is open (terminal or desktop).
+The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.
 
-On Windows and macOS, closing the window keeps Wingman running in the notification area (the menu bar on macOS) while a task or bot is scheduled or a chat is working; with none, it quits. The first time, it says so. There the scheduler goes on in the desktop app, so a run uses Wingman's browser and shows its notification as it does with the window open. The icon's menu has Open, Pause scheduling (the same switch as Scheduled tasks in Settings, General) and Quit, which asks only while chats are working and stops every chat and a run in progress (that run is recorded as interrupted). Opening Wingman again, from the icon, a shortcut or a notification, shows the window as it was.
+On Windows and macOS, installed copies of Gizmo start at sign-in in the notification area or menu bar. A startup block in Windows still applies. The desktop scheduler can use Gizmo’s browser and show notifications. The icon’s menu lets you open Gizmo, pause scheduling or quit.
 
-To have Wingman there after signing in too, turn on "Start Wingman in the tray at sign-in" (Settings, General; off by default): a per-user sign-in entry that starts the desktop with no window (`src/main.js desktop --hidden`), a value under `HKCU\...\CurrentVersion\Run` on Windows and `~/Library/LaunchAgents/computer.ascii.edith.scheduler.plist` on macOS (from the next sign-in). It runs the install folder's launcher with the same desktop runtime as the shortcuts, so it keeps working after updates; an entry an earlier release wrote for the background scheduler is rewritten the next time Wingman starts. Started that way, Wingman stays in the tray even with nothing scheduled.
+On Windows and macOS, closing the window keeps Gizmo in the tray or menu bar when you have active or scheduled work and choose to keep working. **Quit** asks before interrupting a running chat or scheduled task. Open Gizmo from the tray icon, a shortcut or a notification to pick up where you left off.
 
-Updates never restart a Wingman whose window is open: Settings, Updates waits for your click. While the window is hidden and no chat is working, no run is in flight, and that has lasted two minutes, a downloaded update restarts Wingman into the new release by itself, still in the tray.
+In **Settings → Updates**, you choose when to restart while the window is open. If the window is hidden and both chats and scheduled tasks have been idle for two minutes, a downloaded update can restart Gizmo automatically in the tray.
 
-On Linux, turn on "Run scheduled tasks and bots when Wingman is closed" (Settings; off by default) instead. It adds a per-user sign-in entry, `~/.config/autostart/edith-scheduler.desktop`, that starts the headless scheduler (`node src/main.js scheduler --sign-in`) hidden; closing the window starts it too. Turning it off removes the entry; a background scheduler still running stops between runs. `SCHEDULER_ENABLED=0` pauses every job in every Wingman process.
+On Linux, the background scheduler starts at sign-in through `~/.config/autostart/edith-scheduler.desktop`. Closing the window lets an active scheduled run finish in its current process, even if it is the last run. The background scheduler takes over the next runs.
 
 `npm start scheduler` runs the same scheduler by hand (for a systemd user service, say); only one background scheduler runs at a time. A lock file prevents a second active runner. After a crash, a stale lock from a scheduler that exited uncleanly is reclaimed automatically unless a task process it started is still running; stop that process first, and check its uncertain effects. A claimed slot is not replayed on restart, and external writes have no exactly-once guarantee. A missed job may run at startup. An interrupted task is marked interrupted and never re-run automatically.
 
-An unattended run may take as long as a request's time budget (`REQUEST_DEADLINE_MS`, 30 minutes unless changed), plus 5 minutes in which a step still running is stopped, plus 2 minutes to save its conversation and write its report: 37 minutes by default, and never less than 35. A run that reaches that limit stops itself a minute before, saves what it did, and reports "Timed out". A background scheduler started with `--detach` (the Windows sign-in entry did so before 27.1) is started again if it is killed or fails (at most 5 times an hour; each restart is in the event log as `scheduler_daemon_restart`), and an error inside it is logged without stopping it. After the computer wakes from sleep, a run that needs the model waits until the provider can be reached (a TCP connection to its address, nothing sent), for up to 15 minutes, before it starts; the slot is kept while it waits, so it runs once. While it waits, its row on the Bots page and in the sidebar (and `/schedule list`) says "Waiting for the network". Run now never waits: you are watching, so the run starts at once and, if the provider cannot be reached, fails with the usual network error.
+An unattended run may take as long as a request's time budget (`REQUEST_DEADLINE_MS`, 30 minutes unless changed), plus 5 minutes in which a step still running is stopped, plus 2 minutes to save its conversation and write its report: 37 minutes by default, and never less than 35. A run that reaches that limit stops itself a minute before, saves what it did, and reports "Timed out". A background scheduler started with `--detach` (the Windows sign-in entry did so before 27.1) is started again if it is killed or fails (at most 5 times an hour; each restart is in the event log as `scheduler_daemon_restart`), and an error inside it is logged without stopping it. After the computer wakes from sleep, a run that needs the model waits until the provider can be reached (a TCP connection to its address, nothing sent), for up to 15 minutes, before it starts; the slot is kept while it waits, so it runs once. While it waits, its task row (and `/schedule list`) says "Waiting for the network". Run now never waits: you are watching, so the run starts at once and, if the provider cannot be reached, fails with the usual network error.
 
 ### What a run can do
 
-Each run is a separate process in the job's workspace, with no one watching: approvals are denied (see [Approval mode](#approval-mode)), questions cannot be asked, and the clipboard tools are unavailable. Wingman does not control desktop apps: a task or bot from 6.4 or earlier that was allowed computer use is told so at the start of each run, and its report says plainly which steps needed a desktop app. Runs started by the desktop app, with its window open or from the tray, can use Wingman's browser, in tabs of their own; others (the terminal, the Linux background scheduler) cannot. When the job's workspace folder is gone (renamed, deleted, or on a drive that is not connected), the run does not start: it is recorded as Failed and you are notified.
+Each scheduled task runs in a separate process in its working folder. If the folder has been renamed, deleted or disconnected, Gizmo reports a failure and sends a notification. The task has no clipboard access and cannot ask questions or control desktop apps. The desktop app can give it separate tabs in Gizmo’s browser, even from the tray. The terminal and Linux background scheduler have no browser access.
 
-### Approval mode
+### Approvals
 
-Every bot and scheduled task has its own approval mode, which its unattended runs work in instead of the "New chats start in" setting (`CONFIRM_TOOLS`):
+Gizmo works on its own. An unattended task skips any step that requires approval and reports it. This includes Administrator actions, commands that need review and Microsoft 365 changes such as sending a message. Your [approval rules](approvals.md#approval-rules) still apply.
 
-- **Works on its own**: a run carries out its steps without asking. What always asks is still refused, because nobody is there to approve it: commands Wingman flags as risky, Administrator actions, Microsoft 365 writes that reach other people or cannot be undone, and tools that ask before every call. Deny rules and allow rules in `~/.wingman/approvals.json` apply as always.
-- **Asks first**: every step that would ask is refused and reported.
+Older tasks that required approval for changes keep that restriction, even if you edit the task or convert it to a bot. You can ask the bot to complete a skipped step while you’re there to review it.
 
-Plans first is not offered: a plan needs someone to approve it. The mode is chosen in the editor on the Bots page when the bot or task is created (Works on its own unless you pick Asks first) and can be changed there. One created from a chat gets that chat's mode, and a chat in Plans first counts as Asks first: the model cannot choose it, and the approval for creating it says which mode its runs will use. Turning a task into a bot keeps its mode. A bot or task saved before 27.1 has no mode of its own and works on its own, as it did with the default settings, whatever `CONFIRM_TOOLS` says; its editor shows Works on its own, and saving it there stores the mode chosen. Health checks run no model and have no mode. When a run refused steps, its record, its row on the Bots page and the report in a bot's chat say how many and which mode the run used (never what the steps were). The mode is stored as `approval_mode` (`auto` or `ask`) on the job in `~/.wingman/schedule.json`; 6.4 keeps the field when it changes the job.
+After a task finishes, Gizmo sends a notification with the outcome and up to 200 characters from the report. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
 
-The run is saved as a session titled "[Scheduled] <name>" (the newest 5 per job are kept), logged in `~/.wingman/schedule-runs/<id>`, and announced with a desktop notification: the outcome and the opening of the report (at most 200 characters). While the desktop app runs the scheduler, also from the tray, it raises them itself, and clicking one opens that bot's chat or that task's run. A run that ends without reporting (timed out, crashed, failed to start, or interrupted when its scheduler stopped) is logged and announced by the scheduler instead, with its outcome and what to check.
+## Working with a specialist
 
-## Bots
-
-A bot is a task Wingman keeps doing and gets better at: "make a bot that checks the supplier portal every weekday at 9 and lists new orders." Create one on the Bots page or in a chat (`bot_create`, after agreeing its mission and schedule). Its schedule is optional; an on-demand bot waits until it is run from the Bots page, a chat (`bot_run`) or `/schedule run <id>`.
+You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. To run a specialist’s instructions on demand, open the **⋯** menu above its messages and choose **Run instructions now**, ask Gizmo to start it, or enter `/schedule run <id>`.
 
 ### Mission and notebook
 
-Each bot has a mission (set by you) and a notebook (written by the bot): where things are, steps that worked, pitfalls, your corrections, and where the last run left off. Every run starts from the mission, the notebook and the last three run results, and ends by rewriting the notebook with `bot_notebook` (at most 8000 characters; text that looks like a password, token or key is refused). You can edit the notebook directly. If it changes while a run is working (a correction you gave in the bot's chat, an edit on the Bots page), the run's save is refused and it merges its notes into the current notebook instead of replacing it.
+A specialist starts with the instructions you give it and keeps a notebook of useful steps, pitfalls, corrections and where its work left off. Its scheduled work starts with those instructions, the notebook and the last three results. The bot can save up to 8,000 characters in the notebook. Gizmo refuses text that looks like a password, token or key.
 
-The previous notebook version is kept, and Undo last change on the Bots page swaps back to it. The last 30 versions are kept in `~/.wingman/bots/<id>.history` with who wrote each (a run, the chat, the chat review, you, undo or restore): History on the Bots page shows each version's line diff and restores any of them, and each of the bot's recent runs says whether it changed the notebook, with its diff. Deleting a bot deletes its history.
+Right-click a specialist and choose **Notebook** to read or edit it. If the notebook changes while the bot is working, Gizmo refuses to replace your edits so the bot can merge its notes. **Undo last change** restores the previous version. **Versions** shows what changed and lets you restore an older version. Gizmo keeps 30 versions in `~/.orion/bots/<id>.history` until you delete the bot.
 
-### The bot's chat
+### Messaging a specialist
 
-Every bot has its own chat. Click a bot in the sidebar (or Chat on the Bots page) to talk to it: ask what it found on its last run, tell it what to do differently, or have it do the task right there while you watch. In that chat Wingman answers as the bot. Each turn it is given the bot's mission, notebook, schedule and recent run reports (the newest in full), and the bots tools are loaded, so "skip newsletters from now on" is written to the notebook and "run every weekday at 9 instead" changes the schedule. Unattended runs start from the mission and notebook, not the conversation, which is why the bot saves what you teach it there.
+Ask the bot what it found, tell it what to do differently or have it work while you watch. Each message gives the bot its mission, notebook, schedule and recent reports, including up to 12,000 characters of the newest one. Gizmo marks shortened reports. Open **Recent reports** in **Tasks** to read the full text while the run is still in history, even if it has no saved conversation.
 
-Teach in chat opens the bot's chat with a request to run the mission with you watching, so the bot can ask questions and take corrections before it works alone. Telling Wingman in any other chat how a bot should work ("tell the inbox bot to skip newsletters") also updates its notebook. A notebook write from a chat, the bot's own included, follows that chat's approval mode: in Asks first you approve it; only the bot's own unattended runs save their notebook without asking.
+“Skip newsletters from now on” can update the notebook. “Run every weekday at 9 instead” can change the schedule. Unattended runs start from the mission and notebook, so corrections need to reach the notebook.
 
-A bot has one chat and keeps its conversation: closing the chat (the × beside Notebook and settings) and opening the bot again continues where you left off, also after a restart. The newest conversation of each bot is exempt from History's budget. History lists neither a bot's conversation nor the saved sessions of its runs while the bot exists: they are with the bot, and Recent runs on the Bots page opens everything a run did as a chat of its own. Deleting a bot closes its chat; its conversation and the saved sessions of its runs then appear in History as ordinary ones. A run in progress is stopped with it and leaves no run record or notification.
+To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat.
 
-### Run reports
+**End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
 
-What a bot does unattended comes back to its chat. Every run still announces itself with a notification, and its report is placed in the bot's chat as a Run report: at once when the chat is open (after the reply, when the bot is busy there), otherwise when the chat next opens. Until then the bot's sidebar row says "New report"; in an open chat you are not looking at, it says "New in chat".
+### Finding earlier work
 
-A report is part of the conversation: it is still there after a restart, and when you reply to one the bot has it as its own earlier message. A chat you only read keeps the newest 20 reports nobody replied to (older ones stay under Recent runs), so it does not grow until it can no longer be saved; a report you replied to is kept. A report is placed only once the conversation holding it has been saved; when that fails it stays owed and is placed later. A chat that missed many runs gets the newest five and says how many it left out (a chat that was never given a report gets the newest one). `~/.wingman/bots/<id>.reported` records the newest run the chat was given.
+Look in the bot’s chat for reports from its scheduled tasks. Reports arrive after a reply in progress or the next time you open the bot. You can reply directly to a report. Open a scheduled task for its **Recent reports**.
 
-A run that could not report (it was stopped at its time limit, its process crashed or could not start, or the scheduler stopped while it ran) is recorded by the scheduler instead, with a line saying what happened: it reaches the chat and sends its notification like any other run.
+To revisit earlier work, ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work. There’s no separate **Runs** list for the bot or **History** page to search.
 
-### Learning from the chat
+A specialist’s chat keeps its newest 20 reports without replies and reports you answered. Gizmo marks a report as delivered in `~/.orion/bots/<id>.reported` once its message is saved. It tries again if saving fails. The first delivery includes the most recent report. When many reports are waiting, the bot shows the newest five and a count of earlier ones.
 
-Bots also learn from their chat without being told to. Each exchange in a bot's chat is queued in `~/.wingman/bots/<id>.chat.json` (the last 12, each side cut to 1500 characters, with anything that looks like a credential redacted). Once the chat has been quiet for 90 seconds, one background model request reads the queue against the notebook and answers either NO CHANGE or with the complete updated notebook. An update is checked like any notebook write, keeps the previous version, and shows in the chat as "<bot> updated its notebook: ..." with View and Undo. Undo puts back the notebook that update replaced (an empty one, for a bot's first lesson); once the notebook has changed again it is refused, and Undo last change on the Bots page is the way.
+### Learning from messages
+
+Each exchange with a specialist is queued in `~/.orion/bots/<id>.chat.json` (the last 12, each side cut to 1500 characters, with anything that looks like a credential redacted). Once the bot has been quiet for 90 seconds, one background model request reads the queue against the notebook and answers either NO CHANGE or with the complete updated notebook. An update is checked like any notebook write, keeps the previous version, and shows in its messages as "<bot> updated its notebook: ..." with View and Undo. Undo puts back the notebook that update replaced (an empty one, for a bot's first lesson); once the notebook has changed again it is refused, and you can review earlier versions under **Notebook → Versions**.
 
 The review is told to keep only what should change future runs (corrections, preferences, what to skip, where things are) and to ignore small talk and one-off requests. It never runs alongside a turn of that chat, never replaces a notebook that changed while it worked, skips a turn in which the bot already saved its notebook, and does not run with `LEARNING=off`. Whatever is still queued when an unattended run starts is included in that run's first message, so the run follows it and records it when it rewrites the notebook; the queue is cleared once the run has done so.
 
-### How bots run
+### How scheduled work is stored
 
-Bots run through the scheduler, exactly like scheduled tasks (same process isolation, approvals denied, no clipboard, notifications). Runs are saved as "[Bot] <name>" sessions (the newest five per bot) and logged in `~/.wingman/schedule-runs/<id>`. An unattended run cannot create, change, run or delete bots, and may write only its own notebook. Subagents cannot manage bots. Bots are stored in `~/.wingman/schedule.json` as jobs of kind "bot"; the Bots page lists them with the scheduled tasks and says which is which.
+When a specialist runs its own instructions on a schedule, it uses the same process isolation, approvals and notifications as other tasks. Gizmo keeps the five newest sessions for those instructions and stores reports in `~/.orion/schedule-runs/<id>`. Unattended tasks cannot create, change, run or delete bots. A specialist can update its own notebook. Subagents cannot manage bots.
+
+For compatibility, each specialist has a profile in `~/.orion/schedule.json` with kind `bot`. Its additional tasks are stored under the profile. Earlier releases can still use the original profile and skip those additional tasks.

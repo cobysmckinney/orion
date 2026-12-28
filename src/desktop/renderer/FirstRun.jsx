@@ -1,27 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { LogoMark } from './Logo.jsx';
-import { CopyButton, Field } from './ui.jsx';
-import { CheckResult, ModelChoices, ClaudeCodeNote } from './ProvidersSettings.jsx';
-import { findPreset, hasResource, OTHER_PRESET } from '../../provider-presets.js';
+import { inputsFor, useSubmission } from './EditorForm.jsx';
+import { Button, FormError, CopyButton, Field } from './ui.jsx';
+import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, useModelQuery, useProviderCheck } from './ProvidersSettings.jsx';
+import { presetModel, findPreset, hasResource, isOtherService, otherService, serviceMenuValue, OTHER_PRESET, editConnection } from '../../provider-presets.js';
 import {
-  FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, missingForCheck, checkFields, saveFields, checkPassed,
-  NO_KEY_REQUEST, FIRST_RUN_MODES, DEFAULT_FIRST_RUN_MODE, PLANS_FIRST_NOTE,
+  FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, missingForCheck, checkFields, saveFields, checkPassed, connectionAddress, modelQueryReady,
+  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
 } from './first-run-view.js';
 
-const api = window.wingman;
+const api = window.orion;
 
-// First run in three screens (#755, board M5): what Wingman is, connecting a
-// model, and how much it asks. It takes the whole window until setup is
+// First run in three screens (#755, board M5): what Gizmo is, connecting a
+// model, and getting started. It takes the whole window until setup is
 // done; "Set up in Settings instead" leaves it for the full provider form
 // (Settings, Models), the path earlier releases had. Microsoft 365 and
 // browser sign-ins are not part of it: they are offered when first needed.
-
-function Steps({ at }) {
-  return <div className="first-run-steps" role="img" aria-label={`Step ${at} of 3`}>
-    {[1, 2, 3].map(step => <span key={step} className={step <= at ? 'on' : ''} />)}
-  </div>;
-}
 
 // The screen's heading takes the keyboard when the screen changes, so a
 // screen reader starts at the top of the new one.
@@ -31,20 +26,36 @@ function Heading({ children }) {
   return <h1 id="first-run-title" ref={heading} tabIndex={-1}>{children}</h1>;
 }
 
-function WelcomeScreen({ onNext }) {
+function WelcomeScreen({ onNext, onImport }) {
   return <>
-    <LogoMark size={48} small={false} />
-    <Heading>Welcome to Wingman</Heading>
-    <p className="first-run-lead">Wingman is a general-purpose AI agent that works for you on this computer: research, admin, documents, and tasks on websites.</p>
+    <Heading>Welcome to Gizmo</Heading>
+    <p className="first-run-lead">Research a question, prepare a document or handle a task on the web.</p>
     <ul className="first-run-list">
-      <li><Icon name="folder" size={18} /><span>Files and folders you point it to<small>What you attach to a chat, or a folder you choose for it.</small></span></li>
-      <li><Icon name="globe" size={18} /><span>Its own browser, beside the chat<small>You watch it work on websites and can take over at any time.</small></span></li>
-      <li><Icon name="shield" size={18} /><span>It asks first<small>Wingman asks before it changes anything, until you choose otherwise.</small></span></li>
+      <li><Icon name="folder" />Attach files or choose a folder to work in.</li>
+      <li><Icon name="globe" />Watch Gizmo browse and take over at any time.</li>
+      <li><Icon name="shield" />Gizmo handles routine changes and asks before sensitive actions.</li>
     </ul>
     <div className="first-run-actions">
-      <button id="first-run-start" type="button" className="primary-button" onClick={onNext}>Get started</button>
+      <Button id="first-run-start" variant="primary" onClick={onNext}>Get started</Button>
+      <Button id="first-run-import" onClick={onImport}>Import setup</Button>
     </div>
-    <Steps at={1} />
+  </>;
+}
+
+// The service, and for "Other" its API format: both formats are one choice.
+function FirstRunService({ service, hint, onChoose }) {
+  return <>
+    <Field label="AI service" hint={hint}>
+      <select id="first-run-service" value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
+        {FIRST_RUN_SERVICES.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+      </select>
+    </Field>
+    {isOtherService(service) && <Field label="API format">
+      <select id="first-run-format" value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
+        <option value="openai">OpenAI-compatible (chat completions)</option>
+        <option value="google">Google-compatible (Gemini API)</option>
+      </select>
+    </Field>}
   </>;
 }
 
@@ -53,111 +64,104 @@ function WelcomeScreen({ onNext }) {
 // (tool mode, system messages; #791) and makes it the default. savedId: the
 // provider an earlier Continue saved (null: none yet), and onSaved(id) when
 // one is: Back and Continue again edit it instead of adding a second one.
-// FirstRun keeps it, because Back leaves this screen and forgets its own
-// state (#997).
-function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onBack, onSettings }) {
-  const [values, setValues] = useState(BLANK_CONNECTION);
-  const [check, setCheck] = useState(null);
-  const [models, setModels] = useState(null);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const checks = useRef(0);
+// FirstRun keeps it and the non-secret fields when leaving this screen.
+function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onLeave, onSettings }) {
+  const [values, setValues] = useState(initial);
+  const { check, checking, models, resetCheck, testConnection } = useProviderCheck();
   const service = serviceOf(values.service);
   const preset = service.kind === 'api' ? findPreset(service.id) : null;
 
-  // Another service starts from nothing, so a key is never sent where it was not typed for.
-  const chooseService = id => { setValues({ ...BLANK_CONNECTION, service: id }); setCheck(null); setModels(null); setError(''); };
-  // The address or key changed: what an earlier check found no longer applies.
-  const changeConnection = (key, value) => { setValues(previous => ({ ...previous, [key]: value })); setCheck(null); setModels(null); };
+  const foundry = service.id === 'palantir' || service.id === 'envision-google';
 
-  // Lists the models (and, with a model, tries a tool call). The newest
-  // check wins. Returns its result, or null.
-  const runCheck = async (model = '') => {
-    const number = ++checks.current;
-    const missing = missingForCheck(values);
-    if (missing) { setCheck({ error: missing }); return null; }
-    setCheck({ running: model ? `Checking the connection with ${model}…` : 'Checking the connection…' });
-    try {
-      const result = await api.checkProvider(checkFields(values, model));
-      if (number !== checks.current) return null;
-      setCheck({ ...result, model });
-      if (result.models?.length) setModels(result.models);
-      return { ...result, model };
-    } catch (problem) {
-      if (number === checks.current) setCheck({ error: problem.message });
-      return null;
-    }
+  // Another service starts from nothing, so a key is never sent where it was
+  // not typed for. Another API format for the same "Other" server keeps it.
+  const chooseService = id => {
+    resetCheck();
+    setValues(previous => isOtherService(id) && isOtherService(previous.service) ? { ...previous, service: id }
+      : { ...BLANK_CONNECTION, service: id, model: presetModel(findPreset(id)) });
+    setError('');
+  };
+  // The models are listed as soon as the connection is complete.
+  const cancelListing = useModelQuery(modelQueryReady(values), JSON.stringify([values.service, connectionAddress(values), values.apiKey]),
+    () => testConnection(() => checkFields(values, ''), 'Listing the models…'));
+  const changeField = (key, value) => {
+    resetCheck(key);
+    setError('');
+    setValues(previous => editConnection(previous, key, value));
+  };
+  const connection = inputsFor(values, changeField);
+  const changeModel = model => changeField('model', model);
+
+  // Test the entered ID even when the service has no discovery endpoint.
+  const runCheck = (model = values.model.trim()) => {
+    cancelListing();
+    setError('');
+    return testConnection(() => checkFields(values, model), model ? `Checking the connection with ${model}…` : 'Checking the connection…', missingForCheck(values));
   };
   const pickModel = model => {
-    setValues(previous => ({ ...previous, model }));
-    setModels(null);
-    if (service.kind === 'api') runCheck(model);
+    changeModel(model);
+    if (model) runCheck(model);
   };
 
-  const submit = async event => {
-    event.preventDefault();
+  const rejected = Boolean(check?.model && check.model === values.model.trim() && checkFailed(check));
+  const { submit, error, setError, saving } = useSubmission(async () => {
     const model = values.model.trim();
-    setError('');
-    if (!model) { setError('Choose a model. Test lists the ones this service offers.'); return; }
-    setSaving(true);
-    try {
-      let checked = check?.model === model && checkPassed(check) ? check : null;
-      if (!checked && service.kind === 'api') {
-        checked = await runCheck(model);
-        if (!checkPassed(checked)) return;
-      }
-      const fields = saveFields(values, checked);
-      if (savedId) fields.id = savedId;
-      const saved = await api.saveProvider(fields);
-      const provider = savedId ? saved.providers.find(entry => entry.id === savedId) : saved.providers.at(-1);
-      if (!provider) throw new Error('The provider was not saved. Try again.');
-      onSaved(provider.id);
-      onConnected(await api.useModel(provider.id, model));
-    } catch (problem) { setError(problem.message); }
-    finally { setSaving(false); }
-  };
+    if (checking || rejected) return;
+    if (!model) throw new Error(foundry ? 'Enter the full Foundry model RID.' : 'Choose a model or enter its ID.');
+    let checked = check?.model === model && checkPassed(check) ? check : null;
+    if (!checked) {
+      checked = await runCheck(model);
+      if (!checkPassed(checked)) return;
+    }
+    const fields = saveFields(values, checked);
+    if (savedId) fields.id = savedId;
+    const saved = await api.saveProvider(fields);
+    const provider = savedId ? saved.providers.find(entry => entry.id === savedId) : saved.providers.at(-1);
+    if (!provider) throw new Error('The provider was not saved. Try again.');
+    onSaved(provider.id);
+    onConnected(await api.useModel(provider.id, model));
+  });
 
-  const checking = Boolean(check?.running);
-  return <form onSubmit={submit} aria-labelledby="first-run-title">
+  return <form onSubmit={submit} aria-labelledby="first-run-title" aria-busy={saving}>
     <Heading>Connect a model</Heading>
-    <p className="first-run-lead">Wingman needs an AI model service to think with. Choose yours.</p>
-    <div className="first-run-services" role="group" aria-label="Service">
-      {FIRST_RUN_SERVICES.map(entry => <button key={entry.id} type="button" className="first-run-service" data-service={entry.id}
-        aria-pressed={entry.id === values.service} onClick={() => chooseService(entry.id)}>{entry.name}</button>)}
-    </div>
-    {preset && <p className="first-run-hint">{preset.keyHint}</p>}
-    {service.id === OTHER_PRESET && <p className="first-run-hint">Any OpenAI-compatible server: its address and a key for it.</p>}
-    {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Wingman uses that sign-in. Test lists the available models.</p>}
-    {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
-    <div className="first-run-fields">
-      {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
-        <input id="first-run-resource" value={values.resource} onChange={event => changeConnection('resource', event.target.value)} placeholder="my-resource" autoComplete="off" spellCheck={false} />
-      </Field>}
-      {service.id === OTHER_PRESET && <Field label="Server address" hint="Its OpenAI-compatible base address. Most end in /v1.">
-        <input id="first-run-url" type="url" value={values.apiUrl} onChange={event => changeConnection('apiUrl', event.target.value)} placeholder="https://example.com/v1" autoComplete="off" spellCheck={false} />
-      </Field>}
-      {service.kind === 'api' && !preset?.keyless && <Field label="Key" hint="Kept on this computer, readable only by you. Sent only to this service.">
-        <input id="first-run-key" type="password" value={values.apiKey} onChange={event => changeConnection('apiKey', event.target.value)} autoComplete="off" placeholder="Paste the key" />
-      </Field>}
-    </div>
-    <div className="check-row first-run-check">
-      <button id="first-run-test" type="button" className="outline-button" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : 'Test'}</button>
-      <CheckResult check={check} />
-    </div>
-    <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
-      <input id="first-run-model" value={values.model} onChange={event => setValues(previous => ({ ...previous, model: event.target.value }))}
-        placeholder={models ? 'Type to search the list' : 'Model ID'} autoComplete="off" spellCheck={false} />
-      {models && <ModelChoices models={models} filter={values.model} onPick={pickModel} />}
-      <small>{models ? 'Choose a model; Wingman then checks that it can use tools.' : 'Test lists the models, or type an ID.'}</small>
-    </div>
-    {error && <p className="form-error" role="alert">{error}</p>}
-    <div className="first-run-actions">
-      <button id="first-run-continue" type="submit" className="primary-button" disabled={saving || checking}>{saving ? 'Connecting…' : 'Continue'}</button>
-      <button type="button" className="outline-button" onClick={onBack}>Back</button>
-      {service.kind === 'api' && <button id="first-run-no-key" type="button" className="text-button" onClick={onNoKey}>I don't have a key</button>}
-    </div>
-    <p className="first-run-foot"><button id="first-run-settings" type="button" className="text-button small-button" onClick={onSettings}>Set up in Settings instead</button></p>
-    <Steps at={2} />
+    <fieldset disabled={saving}>
+      <FirstRunService service={values.service} hint={preset?.keyHint} onChoose={chooseService} />
+      {service.kind === 'codex' && <p className="first-run-hint">Install Codex and run codex login on this computer. Gizmo uses that sign-in. Test lists the available models.</p>}
+      {service.kind === 'claude' && <div className="first-run-hint"><ClaudeCodeNote status={claudeCode} /></div>}
+      <div className="first-run-fields">
+        {hasResource(preset) && <Field label="Resource name" hint={`The name in your endpoint address, ${preset.apiUrl.replace('{resource}', 'name')}.`}>
+          <input id="first-run-resource" {...connection('resource')} placeholder="my-resource" autoComplete="off" spellCheck={false} />
+        </Field>}
+        {service.kind === 'api' && <ProviderAddress setup preset={preset} id="first-run-url" {...connection('apiUrl')} />}
+        {service.kind === 'api' && !preset?.keyless && <Field label={foundry ? 'Foundry token' : 'Key'} hint={KEY_STORAGE_HINT}>
+          <input id="first-run-key" type="password" {...connection('apiKey')} autoComplete="off" placeholder={foundry ? 'Paste the token' : 'Paste the key'} />
+        </Field>}
+      </div>
+      <div className="check-row wrap-row first-run-check">
+        <Button id="first-run-test" disabled={checking} onClick={() => runCheck()}>{checking ? 'Testing…' : checkFailed(check) ? 'Test again' : 'Test'}</Button>
+        <CheckResult check={check} setup hasKey={service.kind === 'api' && !preset?.keyless} />
+      </div>
+      <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
+        {preset?.models ? <>
+          <select id="first-run-model" {...connection('model')}>
+            {preset.models.map(model => <option key={model}>{model}</option>)}
+          </select>
+          <small>Text only. Tools use the text bridge. Test sends “Reply with OK” to this model.</small>
+        </> : <>
+        <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}
+          placeholder={foundry ? 'Model RID' : 'Model ID'} onPick={pickModel} onChange={changeModel} />
+        <small>{foundry ? 'Test checks streamed text and a simulated tool exchange for this RID.'
+          : service.kind !== 'api' ? 'Choose a model or enter its ID. Gizmo checks it with a short test message.'
+          : 'Choose a model or enter its ID. Gizmo checks its reply and tests tools with a simulated file listing.'}</small></>}
+      </div>
+      <FormError>{error}</FormError>
+      <div className="first-run-actions">
+        <Button id="first-run-continue" type="submit" variant="primary" disabled={saving || checking || rejected}>{saving ? 'Connecting…' : 'Continue'}</Button>
+        <Button onClick={() => onLeave('welcome', values)}>Back</Button>
+        {service.kind === 'api' && !preset?.keyless && <Button id="first-run-no-key" variant="text" onClick={() => onLeave('no-key', values)}>I don't have a key</Button>}
+      </div>
+      <p className="first-run-foot"><Button id="first-run-settings" variant="text" small onClick={onSettings}>Set up in Settings instead</Button></p>
+    </fieldset>
   </form>;
 }
 
@@ -165,60 +169,53 @@ function ConnectScreen({ claudeCode, savedId, onSaved, onConnected, onNoKey, onB
 function NoKeyScreen({ onBack }) {
   return <>
     <Heading>Ask for access</Heading>
-    <p className="first-run-lead">Wingman needs an AI model service. If someone runs one for you, send them this:</p>
+    <p className="first-run-lead">Gizmo needs an AI model service. If someone runs one for you, send them this:</p>
     <pre id="first-run-request" className="first-run-copy">{NO_KEY_REQUEST}</pre>
     <p className="first-run-hint">When you have the address and the key, go back and choose your service, or Other server.</p>
     <div className="first-run-actions">
       <CopyButton text={NO_KEY_REQUEST} label="Copy" className="primary-button first-run-copy-button" />
-      <button type="button" className="outline-button" onClick={onBack}>Back</button>
+      <Button onClick={onBack}>Back</Button>
     </div>
-    <Steps at={2} />
   </>;
 }
 
-// How much Wingman asks: Asks first is chosen for you (#751).
-function AskScreen({ onFinish }) {
-  const [mode, setMode] = useState(DEFAULT_FIRST_RUN_MODE);
+function ReadyScreen({ onFinish }) {
   const [finishing, setFinishing] = useState(false);
   const [error, setError] = useState('');
   const finish = async () => {
     setFinishing(true); setError('');
-    try { await onFinish(mode); } catch (problem) { setError(problem.message); setFinishing(false); }
+    try { await onFinish(); } catch (problem) { setError(problem.message); setFinishing(false); }
   };
   return <>
-    <Heading>How much should Wingman ask?</Heading>
-    <p className="first-run-lead">You can change this for any chat from the message box.</p>
-    <fieldset className="first-run-modes">
-      <legend className="sr-only">How much Wingman asks</legend>
-      {FIRST_RUN_MODES.map(entry => <label key={entry.id} className={`first-run-mode${entry.id === mode ? ' selected' : ''}`}>
-        <input type="radio" name="first-run-mode" value={entry.id} checked={entry.id === mode} onChange={() => setMode(entry.id)} />
-        <span><strong>{entry.label}</strong><small>{entry.description}</small></span>
-      </label>)}
-    </fieldset>
-    <p id="first-run-plans-note" className="first-run-hint">{PLANS_FIRST_NOTE}</p>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    <Heading>Ready to start</Heading>
+    <p className="first-run-lead">Gizmo works on its own and asks before sensitive actions. You can stop a task at any time.</p>
+    <p className="first-run-hint">Right-click a bot to manage its tasks, skills and memory.</p>
+    <FormError>{error}</FormError>
     <div className="first-run-actions">
-      <button id="first-run-finish" type="button" className="primary-button" disabled={finishing} onClick={finish}>{finishing ? 'Starting…' : 'Start using Wingman'}</button>
+      <Button id="first-run-finish" variant="primary" disabled={finishing} onClick={finish}>{finishing ? 'Starting…' : 'Start using Gizmo'}</Button>
     </div>
-    <Steps at={3} />
   </>;
 }
 
 // providers: the providers view (its claudeCode says whether Claude Code is
-// installed). onProvidersChanged(view) after Connect saved one; onFinish(mode)
+// installed). onProvidersChanged(view) after Connect saved one; onFinish()
 // ends setup (a promise; its failure is shown); onUseSettings leaves for
-// Settings, Models.
+// the selected Settings tab.
 export function FirstRun({ providers, onProvidersChanged, onFinish, onUseSettings }) {
   const [screen, setScreen] = useState('welcome');
+  const step = screen === 'welcome' ? 1 : screen === 'ready' ? 3 : 2;
   const [savedId, setSavedId] = useState(null);
-  const connected = view => { onProvidersChanged(view); setScreen('ask'); };
+  const [draft, setDraft] = useState(BLANK_CONNECTION);
+  const leave = (next, values) => { setDraft(connectionDraft(values)); setScreen(next); };
+  const connected = view => { onProvidersChanged(view); setScreen('ready'); };
   return <main className="first-run" aria-labelledby="first-run-title" data-screen={screen}>
     <div className="first-run-card">
-      {screen === 'welcome' && <WelcomeScreen onNext={() => setScreen('connect')} />}
-      {screen === 'connect' && <ConnectScreen claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected} onNoKey={() => setScreen('no-key')}
-        onBack={() => setScreen('welcome')} onSettings={onUseSettings} />}
+      <div className="first-run-steps spread subtext"><LogoMark size={36} />Step {step} of 3</div>
+      {screen === 'welcome' && <WelcomeScreen onNext={() => setScreen('connect')} onImport={() => onUseSettings('system')} />}
+      {screen === 'connect' && <ConnectScreen initial={draft} claudeCode={providers?.claudeCode} savedId={savedId} onSaved={setSavedId} onConnected={connected}
+        onLeave={leave} onSettings={() => onUseSettings('models')} />}
       {screen === 'no-key' && <NoKeyScreen onBack={() => setScreen('connect')} />}
-      {screen === 'ask' && <AskScreen onFinish={onFinish} />}
+      {screen === 'ready' && <ReadyScreen onFinish={onFinish} />}
     </div>
   </main>;
 }

@@ -10,7 +10,7 @@ import { partialOutcome, isSuccess } from "../outcomes.js";
 // request is aborted (a tool or model call that never returns).
 export const DEADLINE_GRACE_MS = 5 * 60_000;
 
-// A request's time budget (REQUEST_DEADLINE_MS), counted only while Wingman
+// A request's time budget (REQUEST_DEADLINE_MS), counted only while Gizmo
 // works. work() marks a unit of work in flight (a frame's model round, a
 // tool call; src/agent/turn-loop.js, src/agent/tool-dispatch.js) and hold()
 // a prompt waiting on the user (an approval, a plan, ask_user); each returns
@@ -20,19 +20,26 @@ export const DEADLINE_GRACE_MS = 5 * 60_000;
 // wraps up at its next round boundary (frame policy, src/agent/turn-loop.js).
 // Only if the request is still running graceMs of working time later is it
 // aborted.
-export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = Date.now } = {}) {
+export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.min(DEADLINE_GRACE_MS, deadlineMs), now = () => performance.now() } = {}) {
   const minutes = Math.max(1, Math.round(deadlineMs / 60_000));
-  let used = 0, since = now(), holds = 0, working = 0, paused = false, timer = null, expired = false, done = false;
-  const elapsed = () => used + (paused ? 0 : now() - since);
+  let remaining = deadlineMs, since = 0, holds = 0, working = 0, paused = false, timer = null, expired = false, done = false;
   function schedule() {
     clearTimeout(timer);
     timer = null;
     if (done || paused) return;
-    timer = setTimeout(fire, Math.max(0, (expired ? deadlineMs + graceMs : deadlineMs) - elapsed()));
+    since = now();
+    timer = setTimeout(fire, Math.max(0, Math.ceil(remaining)));
     timer.unref?.();
   }
   function fire() {
-    if (!expired) { expired = true; schedule(); return; }
+    if (!expired) {
+      // A late timer (for example after sleep) must still give the engine
+      // the full grace period from when it first knows to wrap up.
+      expired = true;
+      remaining = graceMs;
+      schedule();
+      return;
+    }
     done = true;
     controller.abort(new DOMException(`The request passed its ${minutes}-minute deadline (REQUEST_DEADLINE_MS) and a step ` +
       "still had not finished; inspect any in-flight action before retrying.", "TimeoutError"));
@@ -41,7 +48,7 @@ export function createRequestDeadline(controller, deadlineMs, { graceMs = Math.m
   function update() {
     const waiting = holds > 0 && holds >= working;
     if (waiting === paused) return;
-    if (waiting) { used += now() - since; clearTimeout(timer); timer = null; } else since = now();
+    if (waiting) remaining -= now() - since;
     paused = waiting;
     schedule();
   }
@@ -75,10 +82,15 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 // How a task turn ended, from its evidence. A subagent that did not report
 // complete leaves part of the task undone (src/agent/root-frame.js). This is
 // the one outcome the terminal, the desktop chat and a scheduled run's
-// report all show.
+// report all show. A request the round limit or the time budget wrapped up
+// (cutShort) stopped because a limit was reached, not because the work was
+// done: it is Partial at best, unless the wrap-up reply itself marked the
+// request finished (mark_done, #911).
 function taskTurnOutcome(current, evidence) {
   const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
-  return current.helpersPartial ? partialOutcome(outcome) : outcome;
+  if (current.skillSaveBlocked && outcome !== "Unknown") return "Blocked";
+  const cutShort = Boolean(current.cutShort) && current.doneSignal !== true;
+  return current.helpersPartial || cutShort ? partialOutcome(outcome) : outcome;
 }
 
 export function installRequests(ctx) {
@@ -88,7 +100,7 @@ export function installRequests(ctx) {
   // refused plain text goes back to the input so it is not lost.
   function refuseWhenBusy(raw, isCommand) {
     if (!ctx.operation) return false;
-    display("Busy", "A request is active. Use /stop to cancel it or /new to start fresh.");
+    display("Busy", "A request is active. Use /stop to cancel it and keep earlier messages. Use /new to clear the active message history.");
     if (!isCommand) ui.restoreInput(raw);
     return true;
   }
@@ -142,19 +154,23 @@ export function installRequests(ctx) {
     ui.activity(`Request ${current.id}: ${detail}`, cancelled || pausedUntil ? "info" : "error");
   }
 
-  // The recovery checkpoint when a request ends. Never throws: reading the
-  // config can fail here too, and the operation must still end after it.
+  // A checkpoint failure must never prevent the operation from ending.
   function checkpointAfter(current) {
-    try { ctx.checkpoint(current.tunables ?? readTunables().tunables); }
+    try { ctx.checkpoint(); }
     catch (err) { ui.activity(`Request ${current.id}: recovery checkpoint not saved: ${err.message}`, "warning"); }
   }
 
-  // request: { kind, state, run(current), taskTurn, checkpointAfter, userMessage }
+  // request: { kind, state, run(current), taskTurn, checkpointAfter, userMessage, linkedTaskId }
   //   kind: telemetry/incident label ("turn", "models", "tool_test", "author_skill", "learn").
   //   taskTurn: the outcome comes from the task's evidence.
   //   checkpointAfter: save recovery when the request ends.
   //   userMessage: a plain user message (adds the incomplete-reply note).
   async function startRequest(request) {
+    // Only a continuation will read the paused task's follow-up. A new
+    // task or a maintenance request also ends with a desktop "finished"
+    // event, which would otherwise return that text after unrelated work.
+    const returned = !request.linkedTaskId && ctx.openTask?.outcome === "Paused" &&
+      typeof ui.followUp === "function" && ctx.cancelUnreadFollowUp();
     const current = beginOperation();
     const { controller } = current;
     ui.beginRun?.();
@@ -187,12 +203,20 @@ export function installRequests(ctx) {
       if (isCurrent(current)) {
         // Whether the chat's next plain message continues this task.
         if (request.taskTurn || current.turn) ctx.noteTaskOutcome(outcome);
-        if (request.checkpointAfter) checkpointAfter(current);
+        // A host with a follow-up composer hands unread text back when the
+        // run ends. Other hosts keep it for /continue, as after a crash.
+        if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
+        if (request.checkpointAfter || returned) checkpointAfter(current);
         ctx.operation = null;
         ui.setState("Ready");
         // done: the model marked the work finished and the request ended as a
         // success (src/agent/mark-done.js); the desktop decides the rest.
-        ui.endRun?.(outcome, current.doneSignal === true && isSuccess(outcome) ? { done: true } : {});
+        const evidence = (request.taskTurn || current.turn) && ctx.activeTaskEvidence;
+        const hasActions = evidence && evidence.records().some(record => record.actions.length || record.archived.length);
+        ui.endRun?.(outcome, {
+          ...(current.doneSignal === true && isSuccess(outcome) && { done: true }),
+          ...(hasActions && { hasActions: true }),
+        });
         ui.focusInput();
       }
       // Background work after the request (the learning loop); never awaited.

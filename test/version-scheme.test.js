@@ -2,17 +2,17 @@
 // a copy chooses between its channels' releases.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { compareReleaseVersions, displayVersion, isCalendarVersion, lineOrVersion, outranksAcrossChannels, parseVersion, preferredRelease, versionLine } from "../src/update/version-scheme.js";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
-import { activateVersion, isUpdate, latestForChannel, selectChannel } from "../src/update/updater.js";
+import { activateVersion, checkChannel, isUpdate, latestForChannel, selectChannel } from "../src/update/updater.js";
 import { readActive, versionPath } from "../src/update/versions.js";
 import { displayVersion as installerDisplay, latestRelease, preferredRelease as installerPreferred } from "../site/public/install.mjs";
 import { TOUR_STEPS, newsSince, startupTour } from "../src/desktop/renderer/tour-steps.js";
 import { releaseDetails, releaseName, updateStatus } from "../src/desktop/renderer/updates-view.js";
+import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const at = (day) => `${day}T12:00:00Z`;
 
@@ -171,16 +171,51 @@ test("the website installer's copy chooses and shows versions as the app does", 
   assert.equal(chosen.version, "27.2.0-beta.20270415");
 });
 
+function stageFixture(root, commit, stamp) {
+  const directory = versionPath(root, commit);
+  mkdirSync(join(directory, "src"), { recursive: true });
+  writeFileSync(join(directory, "src", "main.js"), "");
+  writeFileSync(join(directory, "release.json"), JSON.stringify({ commit, ...stamp }));
+  writeFileSync(join(directory, ".complete"), "");
+}
+
+test("a beta copy on a withdrawn stable release receives the rollback, then resumes beta", async (t) => {
+  const root = temporaryFolder("orion-version-rollback-", t);
+  const resultPath = join(root, "last.json");
+  const withdrawn = { channel: "stable", version: "27.2.0", commit: "aaaaaaaaaaaa", releasedAt: at("2027-04-18") };
+  const stable = { channel: "stable", version: "27.1.1", commit: "bbbbbbbbbbbb", releasedAt: at("2027-04-20") };
+  const beta = { channel: "beta", version: "27.2.0-beta.20270415", commit: "dddddddddddd", releasedAt: at("2027-04-15") };
+  const options = served({ stable, beta });
+  for (const stamp of [withdrawn, stable, beta]) stageFixture(root, stamp.commit, stamp);
+  selectChannel(root, "beta");
+  activateVersion(root, "beta", withdrawn, { resultPath });
+  const sameBuild = served({ stable, beta: { ...beta, commit: withdrawn.commit } });
+  const unchanged = await checkChannel(root, "beta", sameBuild);
+  assert.equal(unchanged.available, false, "the live beta still offers this commit, so avoid two restarts back to it");
+  assert.equal((await checkChannel(root, "stable", sameBuild)).available, true, "stable still takes its rollback");
+  const rollback = await checkChannel(root, "beta", options);
+  assert.equal(rollback.available, true);
+  assert.equal(rollback.latest.commit, stable.commit);
+  activateVersion(root, "beta", rollback.latest, { resultPath });
+  const next = await checkChannel(root, "beta", options);
+  assert.equal(next.available, true);
+  assert.equal(next.latest.commit, beta.commit);
+  activateVersion(root, "beta", next.latest, { resultPath });
+  assert.equal((await checkChannel(root, "beta", options)).available, false);
+  assert.equal(readActive(root).beta, beta.commit);
+  assert.equal(readActive(root).stable, stable.commit);
+
+  // The user can also have switched back to stable before the rollback.
+  activateVersion(root, "beta", withdrawn, { resultPath });
+  selectChannel(root, "stable");
+  activateVersion(root, "stable", stable, { resultPath });
+  assert.equal(readActive(root).beta, null, "a mirrored stable pointer must follow the rollback");
+  assert.equal(readActive(root).previous.beta, withdrawn.commit);
+});
+
 test("a beta release that stable outranks stops being beta's; one that outranks stable stays", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "wingman-version-overtaken-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const staged = (commit, stamp) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, "release.json"), JSON.stringify({ commit, ...stamp }));
-    writeFileSync(join(directory, ".complete"), "");
-  };
+  const root = temporaryFolder("orion-version-overtaken-", t);
+  const staged = (commit, stamp) => stageFixture(root, commit, stamp);
   const resultPath = join(root, "last.json");
   staged("aaaaaaaaaaaa", { version: "27.2.0-beta.20270415", releasedAt: at("2027-04-15"), channel: "beta" });
   staged("bbbbbbbbbbbb", { version: "27.1.1", releasedAt: at("2027-04-20"), channel: "stable" });
@@ -204,8 +239,8 @@ test("the tour and the splash treat a line's nightlies, release and fixes as one
   const steps = [{ id: "a", since: "27.1.0", title: "A" }, { id: "b", since: "27.2.0", title: "B" }];
   assert.deepEqual(newsSince("6.4.0", "27.1.0-beta.20261215", steps).map((step) => step.id), ["a"], "a nightly toward 27.1 shows 27.1's news");
   assert.deepEqual(newsSince("27.1.0-beta.20261215", "27.1.2", steps), [], "seen on beta: the release and its fixes add nothing");
-  assert.match(startupTour({ version: "27.1.0", seenVersion: "6.4.0" }).steps[0].title, /^What's new in Wingman 27\.1$/);
-  assert.equal(startupTour({ version: "27.1.2", seenVersion: "6.4.0" }).steps[0].title, "What's new in Wingman 27.1", "a fix still names its line");
+  assert.match(startupTour({ version: "27.1.0", seenVersion: "6.4.0" }).steps[0].title, /^What's new in Gizmo 27\.1$/);
+  assert.equal(startupTour({ version: "27.1.2", seenVersion: "6.4.0" }).steps[0].title, "What's new in Gizmo 27.1", "a fix still names its line");
   // The splash intro (Splash.jsx) keys on lineOrVersion.
   assert.equal(lineOrVersion("27.2.0-beta.20270415"), "27.2");
   assert.equal(lineOrVersion("27.2.0-beta.20270416.2"), "27.2", "the intro plays once per line, not per nightly");
@@ -217,13 +252,13 @@ test("the tour and the splash treat a line's nightlies, release and fixes as one
 });
 
 test("Settings, Updates names releases as people read them, with everything on the details line", () => {
-  assert.equal(releaseName({ version: "27.1.0" }), "Wingman 27.1");
-  assert.equal(releaseName({ version: "27.2.0-beta", checkout: true, commit: "abc1234def56" }), "Wingman 27.2 dev (abc1234)");
+  assert.equal(releaseName({ version: "27.1.0" }), "Gizmo 27.1");
+  assert.equal(releaseName({ version: "27.2.0-beta", checkout: true, commit: "abc1234def56" }), "Gizmo 27.2 dev (abc1234)");
   assert.equal(releaseDetails({ version: "27.1.2", channel: "stable", commit: "ebf3893fa4621234" }), "27.1.2 · stable · ebf3893fa462");
   assert.equal(releaseDetails({ version: "27.1.2", commit: "ebf3893fa462" }, "beta"), "27.1.2 · beta · ebf3893fa462", "the followed channel when release.json does not say");
   const view = { phase: "idle", current: { version: "27.1.0", commit: "aaaaaaaaaaaa" }, ready: { version: "27.2.0-beta.20270415", commit: "bbbbbbbbbbbb" },
     latest: { version: "27.2.0-beta.20270415", commit: "bbbbbbbbbbbb", notes: "- Faster" } };
   const status = updateStatus(view);
-  assert.equal(status.title, "Wingman 27.2 beta (Apr 15) is ready");
+  assert.equal(status.title, "Gizmo 27.2 beta (Apr 15) is ready");
   assert.equal(status.notes.version, "27.2 beta (Apr 15)");
 });

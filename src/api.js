@@ -1,3 +1,6 @@
+import { checkEnvisionToken, isEnvisionAddress, apiDialect, executeEnvision, envisionTimeout } from "./envision.js";
+import { googleHeaders, googleModelPath, googleRequest, googleChunks, googleReplyResponses, googleModelEntries, googleToolHistoryAsText } from "./google-api.js";
+import { palantirDialect, ENVISION_MODELS, GOOGLE_API_URL } from "./provider-presets.js";
 import { isRecord } from "./is-record.js";
 import { localReply, localModels } from "./model-runtimes/index.js";
 import { runtimeKind, TURN_TAIL } from "./model-runtimes/common.js";
@@ -6,7 +9,7 @@ import {
   RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, MAX_RETRY_AFTER_MS, DEFAULT_REQUEST_RETRIES,
 } from "./constants.js";
 import { TOOL_DEFINITIONS, providerToolDefinitions } from "./tool-definitions.js";
-import { normalizeToolMode, normalizeConfigValue, saveConfig, isOpenAiEndpoint } from "./config.js";
+import { normalizeToolMode, normalizeModelId, saveConfig, isOpenAiEndpoint } from "./config.js";
 import { isUsageLimitError } from "./usage-limits.js";
 import { requestSignal } from "./request-signal.js";
 import { abortableSleep } from "./abortable-sleep.js";
@@ -38,7 +41,13 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
   let noticeTimer = null;
   let started = false;
   let silentMs = 0;
-  const expire = (message) => { clearTimeout(noticeTimer); controller.abort(new DOMException(message, "TimeoutError")); };
+  let stalled = false;
+  function expire(message, idle = false) {
+    if (controller.signal.aborted) return;
+    stalled = idle;
+    clearTimeout(noticeTimer);
+    controller.abort(new DOMException(message, "TimeoutError"));
+  }
   function notice() {
     silentMs += noticeMs;
     try { onSilence(silentMs); } catch { /* a status line must not end the reply */ }
@@ -50,7 +59,7 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
     if (output) started = true;
     const limit = started ? Math.min(gapMs, idleMs) : idleMs;
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => expire(`The model sent nothing for ${Math.round(limit / 1000)} seconds.`), limit);
+    idleTimer = setTimeout(() => expire(`The model sent nothing for ${Math.round(limit / 1000)} seconds.`, true), limit);
     idleTimer.unref?.();
     if (!onSilence || !(noticeMs > 0)) return;
     clearTimeout(noticeTimer);
@@ -67,6 +76,7 @@ export function streamDeadline(signal, idleMs, totalMs = idleMs * OVERALL_TIMEOU
   return {
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     touch,
+    get stalled() { return stalled; },
     // Ends this attempt only (a hedged request that lost the race).
     cancel() { clearTimeout(noticeTimer); controller.abort(new DOMException("Another provider answered first.", "AbortError")); },
     get cancelled() { return controller.signal.aborted && controller.signal.reason?.name === "AbortError"; },
@@ -106,9 +116,7 @@ function isStreamTransportError(error) {
   return error instanceof TypeError || typeof error?.code === "string";
 }
 
-// Only genuinely transient failures are retried: rate limits, lock timeouts,
-// and server-side errors. Anything else (400, 401, 404, 422) is a request the
-// provider will keep rejecting, so it is reported immediately.
+// Only transient failures warrant sending the same request again.
 export function isRetryableStatus(status) {
   return status === 408 || status === 409 || status === 425 || status === 429 ||
     (status >= 500 && status <= 599);
@@ -131,7 +139,7 @@ export function parseRetryAfter(header, now = Date.now()) {
   return null;
 }
 
-// Exponential backoff with jitter, so several Wingman instances retrying at once
+// Exponential backoff with jitter, so several Gizmo instances retrying at once
 // do not synchronize on the same delay.
 export function retryDelay(attempt, retryAfterMs = null) {
   if (retryAfterMs !== null) return retryAfterMs;
@@ -189,7 +197,7 @@ export function checkFinishReason(reason) {
     throw new Error("The model reached its output limit; the reply is incomplete.");
   }
   if (reason === "content_filter") {
-    throw new Error("The provider stopped the reply with a content filter.");
+    throw Object.assign(new Error("The provider stopped the reply with a content filter."), { failureKind: "content_filter" });
   }
   throw new Error(`Unsupported finish_reason: ${JSON.stringify(reason)}.`);
 }
@@ -200,7 +208,7 @@ export function finishReply(message, finishReason) {
     throw new Error("API response is missing an assistant message.");
   }
   if (message.function_call) {
-    throw new Error("Received legacy function_call data. Wingman expects tool_calls or /tools bridge.");
+    throw new Error("Received legacy function_call data. Gizmo expects tool_calls or /tools bridge.");
   }
   for (const field of ["content", "refusal"]) {
     if (message[field] != null && typeof message[field] !== "string") {
@@ -223,7 +231,7 @@ export function finishReply(message, finishReason) {
   const text = (message.content || "") + (message.refusal || "");
   if (!text.trim() && !calls.length) throw new Error("The API returned no assistant text or tool calls.");
   if (JSON.stringify(message).length > MAX_RESPONSE_CHARS) {
-    throw new Error("Reply exceeds Wingman's response size limit.");
+    throw new Error("Reply exceeds Gizmo's response size limit.");
   }
   const saved = { role: "assistant", content: message.content ?? null };
   for (const field of ["refusal", "tool_calls", "extra_content", "reasoning_content", "reasoning_details"]) {
@@ -239,7 +247,7 @@ export async function readChatStream(chunks, onText = () => {}, onReasoning = ()
   let totalSize = 0;
   let usage = null;
 
-  // The SDK decodes SSE; Wingman validates/assembles its agent message format.
+  // The SDK decodes SSE; Gizmo validates/assembles its agent message format.
   for await (const chunk of chunks) {
     if (chunk?.error || chunk?.type === "error") {
       throw new Error(`API stream error: ${getApiErrorMessage(chunk, "Unknown error")}`);
@@ -257,7 +265,7 @@ export async function readChatStream(chunks, onText = () => {}, onReasoning = ()
     if (!isRecord(delta)) throw new Error("Invalid assistant delta.");
     if (delta.function_call) throw new Error("Legacy function_call streaming is not supported.");
     totalSize += JSON.stringify(delta).length;
-    if (totalSize > MAX_RESPONSE_CHARS * 2) throw new Error("API stream exceeds Wingman's size limit.");
+    if (totalSize > MAX_RESPONSE_CHARS * 2) throw new Error("API stream exceeds Gizmo's size limit.");
 
     for (const field of ["content", "refusal", "reasoning_content"]) {
       const text = delta[field];
@@ -350,7 +358,7 @@ function requestTargets(options) {
   const routes = Array.isArray(options.routes) ? options.routes : [];
   if (routes.length && options.balancer) return options.balancer.order(routes, options.affinity);
   if (options.endpoint) return [options.endpoint];
-  return [{ apiUrl: process.env.API_URL, apiKey: process.env.API_KEY, model: process.env.MODEL }];
+  return [{ dialect: process.env.API_DIALECT, apiUrl: process.env.API_URL, apiKey: process.env.API_KEY, model: process.env.MODEL }];
 }
 
 // A usage limit is reported (options.onUsageLimit switches the provider off)
@@ -367,22 +375,38 @@ function providerLabel(target) {
   try { return new URL(target?.apiUrl || OPENAI_API_URL).host; } catch { return "the provider"; }
 }
 
+// What the last fit before an Envision request (src/envision.js) left out.
+function envisionFitNotice(dropped, shortened) {
+  const parts = [];
+  if (dropped) parts.push(`left out ${dropped} earlier message${dropped === 1 ? "" : "s"}`);
+  if (shortened) parts.push(`shortened ${shortened} long message${shortened === 1 ? "" : "s"}`);
+  return `To stay within Envision's 256 KiB request limit, Gizmo ${parts.join(" and ")} in this request. The saved conversation is unchanged.`;
+}
+
 function isRetryableNetworkError(error) {
-  return isSdkError(error, "APIConnectionError") && !isSdkError(error, "APIConnectionTimeoutError");
+  return error.transient === true || (isSdkError(error, "APIConnectionError") && !isSdkError(error, "APIConnectionTimeoutError"));
 }
 
 // Where a request goes when no endpoint is configured.
 const OPENAI_API_URL = "https://api.openai.com/v1";
 
-function createClient(apiUrl, apiKey, timeoutMs) {
+// The one model client, for either dialect it carries: OpenAI's, or Google's
+// Gemini API (src/google-api.js), with endpoint-specific authentication.
+function createClient(apiUrl, apiKey, timeoutMs, dialect = "openai") {
+  const google = dialect === "google";
+  const foundry = palantirDialect(apiUrl);
+  if (foundry) checkEnvisionToken(apiKey);
   return new OpenAI({
-    baseURL: apiUrl || OPENAI_API_URL,
+    baseURL: apiUrl || (google ? GOOGLE_API_URL : OPENAI_API_URL),
     apiKey,
+    // Foundry uses the SDK's Bearer header. Never follow redirects with either credential.
+    ...(google || foundry ? { fetchOptions: { redirect: "error", credentials: "omit" } } : {}),
+    ...(google && !foundry ? { defaultHeaders: googleHeaders(apiKey) } : {}),
     // Do not inherit unrelated SDK environment settings when switching endpoints.
     organization: null,
     project: null,
     timeout: timeoutMs,
-    // One retry budget, owned by Wingman so it can report backoff and never replay
+    // One retry budget, owned by Gizmo so it can report backoff and never replay
     // a response after text/reasoning has reached the user.
     maxRetries: 0,
     logLevel: "off",
@@ -396,13 +420,28 @@ function createClient(apiUrl, apiKey, timeoutMs) {
 //   target: { name, apiUrl, model } of the endpoint that failed.
 //   usageLimit: the provider reported its usage limit (src/usage-limits.js).
 function apiError(error, mode, target = {}, { usageLimit = false } = {}) {
-  if (!isSdkError(error, "APIError")) return error;
+  const foundry = palantirDialect(target.apiUrl);
+  if (!isSdkError(error, "APIError")) {
+    if (foundry && error instanceof SyntaxError) {
+      return Object.assign(new Error("Foundry returned malformed response data."), { failureKind: "malformed_stream" });
+    }
+    if (foundry && error.message?.includes(target.apiKey)) return new Error("Foundry returned an invalid reply.");
+    return error;
+  }
   const failure = usageLimit ? { ...classifyRequestFailure(error), kind: "usage_limit" } : classifyRequestFailure(error);
-  const hint = mode === "native" && [400, 422, 501].includes(error.status) && failure.kind !== "context_overflow"
-    ? " Check that the gateway forwards tools/tool_choice and tool-role messages. For gateways that hide provider tools, select /tools bridge."
-    : "";
+  let hint = "";
+  if (mode === "native" && [400, 422, 501].includes(error.status) && failure.kind !== "context_overflow") {
+    hint = foundry === "google"
+      ? " Try /tools bridge and continue, or choose another model."
+      : " Check that the gateway forwards tools/tool_choice and tool-role messages. For gateways that hide provider tools, select /tools bridge.";
+  }
   const named = { name: target.name, apiUrl: target.apiUrl || OPENAI_API_URL, model: target.model };
-  const result = new Error(`${redactKey(describeRequestFailure(failure, error, named), target.apiKey)}${hint}`, { cause: error });
+  // Foundry errors can echo the bearer token. Omit the raw response and
+  // cause, including when the SDK would truncate a long credential.
+  const description = foundry === "google" && failure.kind === "bad_request"
+    ? `${providerLabel(named)} refused the request (HTTP ${error.status}).`
+    : describeRequestFailure(failure, foundry ? {} : error, named);
+  const result = new Error(`${redactKey(description, target.apiKey)}${hint}`, foundry ? {} : { cause: error });
   result.status = error.status;
   result.failureKind = failure.kind;
   if (failure.limit) result.statedLimit = failure.limit;
@@ -446,6 +485,15 @@ function withoutRuntimeMarks(messages) {
     : message);
 }
 
+// The generateContent body for a Google-dialect request: the same messages,
+// tools and tuning as buildCompletionRequest, in Gemini's format.
+export function buildGoogleRequest(messages, mode, options = {}) {
+  return googleRequest(withoutRuntimeMarks(messages), mode, {
+    tools: mode === "native" ? providerToolDefinitions(options.tools ?? TOOL_DEFINITIONS) : [],
+    toolChoice: options.toolChoice, tuning: options.tuning,
+  });
+}
+
 // options.apiUrl: the endpoint the request is sent to.
 export function buildCompletionRequest(messages, mode, options = {}) {
   const request = { model: options.model ?? process.env.MODEL, messages: withoutRuntimeMarks(messages), stream: true };
@@ -460,7 +508,7 @@ export function buildCompletionRequest(messages, mode, options = {}) {
 // Ends an opened response that is no longer needed.
 function closeResponse(handle) {
   handle.deadline.cancel();
-  handle.stream.controller.abort();
+  handle.stream?.controller.abort();
   if (!handle.response.bodyUsed) handle.response.body?.cancel().catch(() => {});
   handle.deadline.dispose();
   handle.release();
@@ -504,6 +552,14 @@ function pickTarget(targets, tried, balancer) {
 
 const REST_CAUSES = { rateLimit: "rate limited", server: "server error", network: "connection error" };
 
+function retryReason(error, failed, next, balanced) {
+  const status = error.status ? `HTTP ${error.status}` : "";
+  const reason = error.usageLimit ? (status ? `Usage limit (${status})` : "Usage limit") : status || "Connection error";
+  if (!balanced) return reason;
+  const action = next.target === failed ? "retrying" : next.waitMs ? "every provider is busy, waiting for" : "trying";
+  return `${reason} from ${failed.name}; ${action} ${next.target.name}`;
+}
+
 // How a failure counts for the balancer's rest period; null when it says
 // nothing about the provider (a request it rejects as malformed, an error
 // raised before anything was sent), so the provider is not rested for it.
@@ -511,7 +567,7 @@ function failureKind(error) {
   if (error.usageLimit || isProviderSpecificStatus(error.status)) return "provider";
   if (error.status === 429) return "rateLimit";
   if (error.status) return isRetryableStatus(error.status) ? "server" : null;
-  return error instanceof OpenAI.APIConnectionError || error.name === "TimeoutError" ? "network" : null;
+  return error.transient || isSdkError(error, "APIConnectionError") || error.name === "TimeoutError" ? "network" : null;
 }
 
 export async function executeLlmCall(messages, onText = () => {}, signal, options = {}) {
@@ -519,33 +575,25 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   const onUsage = typeof options.onUsage === "function" ? options.onUsage : () => {};
   const onRetry = typeof options.onRetry === "function" ? options.onRetry : () => {};
   const onNotice = typeof options.onNotice === "function" ? options.onNotice : () => {};
+  // A short label only. A hedge may start and then lose to the first
+  // provider, so name the winner again if it differs from the last attempt.
+  let processing = "";
+  function processingProvider(target) {
+    if (!options.onProvider) return;
+    const label = String(target?.name || options.providerName || providerLabel(target)).replace(/\s+/g, " ").trim().slice(0, 80);
+    if (label && label !== processing) options.onProvider(label);
+    processing = label;
+  }
   // { provider, seconds } after SILENCE_NOTICE_MS and every such span with
   // nothing from the provider; null once it is heard from again.
   const onSilence = typeof options.onSilence === "function" ? options.onSilence : null;
+  const silenceFor = (provider) => onSilence && ((ms) => onSilence(ms === null ? null : { provider, seconds: Math.round(ms / 1000) }));
   // options.endpoint: a chat's own provider; otherwise the configured default.
   const endpoint = options.endpoint ?? null;
   const mode = normalizeToolMode(options.mode ?? endpoint?.toolMode ?? process.env.TOOL_MODE ?? "bridge");
   const timeoutMs = options.timeoutMs ?? CHAT_TIMEOUT_MS;
   const kind = runtimeKind(endpoint?.kind ?? (process.env.MODEL_RUNTIME || 'api'));
   const routed = Boolean(options.balancer) && Array.isArray(options.routes) && options.routes.length > 0;
-  if (kind !== 'api' && !routed) {
-    const deadline = streamDeadline(signal, timeoutMs);
-    const touching = (sink) => (text) => { deadline.touch(); sink(text); };
-    try {
-      const result = await localReply(kind, messages, touching(onText), deadline.signal,
-        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning: touching(onReasoning) });
-      const reply = finishReply({ role: 'assistant', content: result.text }, 'stop');
-      if (result.usage) onUsage(result.usage);
-      return { ...reply, usage: result.usage };
-    } catch (error) {
-      throw !deadline.signal.aborted && isUsageLimitError(error) ? usageLimitReached(error, endpoint, options) : error;
-    } finally { deadline.dispose(); }
-  }
-  await loadModelSdk();
-  const maxRetries = Number.isInteger(options.retries) && options.retries >= 0
-    ? options.retries
-    : DEFAULT_REQUEST_RETRIES;
-
   // Retries only happen before any text reaches the transcript, so a retried
   // request can never append a second copy of an answer that already streamed.
   let emitted = false;
@@ -558,42 +606,111 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     onReasoning(text);
   };
 
+  // A named quota backup stays out of ordering, rests, hedging and
+  // ordinary retries. It receives a request only after a quota failure.
+  const backup = !routed && options.quotaFallback;
+  let runtimeLimited = false;
+  if (kind !== 'api' && !routed) {
+    const name = endpoint?.name || options.providerName || (kind === 'codex' ? 'Codex' : 'Claude Code');
+    processingProvider({ name });
+    const deadline = streamDeadline(signal, timeoutMs, undefined, { onSilence: silenceFor(name) });
+    try {
+      const result = await localReply(kind, messages, textSink, deadline.signal,
+        { ...options, mode, model: endpoint?.model ?? options.model, onReasoning: reasoningSink, onActivity: deadline.touch });
+      const reply = finishReply({ role: 'assistant', content: result.text }, 'stop');
+      if (result.usage) onUsage(result.usage);
+      return { ...reply, usage: result.usage };
+    } catch (error) {
+      if (deadline.signal.aborted || !isUsageLimitError(error)) throw error;
+      usageLimitReached(error, endpoint, options);
+      if (emitted || !backup) throw error;
+      runtimeLimited = true;
+      onNotice(`${name} reached its usage limit. Trying ${backup.name}.`);
+    } finally { deadline.dispose(); }
+  }
+  const maxRetries = Number.isInteger(options.retries) && options.retries >= 0
+    ? options.retries
+    : DEFAULT_REQUEST_RETRIES;
+
   // Balanced requests go to the provider expected to answer soonest and move
   // to another on a failure, within the same retry budget.
-  const targets = requestTargets(options);
+  const targets = runtimeLimited ? [backup] : requestTargets(options);
+  if (backup && !runtimeLimited) targets.push(backup);
+  const dialect = apiDialect(targets[0].apiUrl, targets[0].dialect);
+  if (targets.some((target) => apiDialect(target.apiUrl, target.dialect) !== dialect)) throw new Error("Cannot mix API dialects.");
+  const envision = dialect === "envision";
+  const google = dialect === "google";
+  if (!envision) await loadModelSdk();
+  // Keep target credentials off errors that may leave the model client.
+  const failedTargets = new WeakMap();
   const balancer = routed ? options.balancer : null;
-  const balanced = targets.length > 1;
+  const balanced = routed && targets.length > 1;
+  // A short Retry-After can run out before the next provider replies.
+  // Remember every quota failure for this request, including a hedge's.
+  const exhausted = new Set();
+  function recordFailure(error, target) {
+    if (!emitted && isUsageLimitError(error)) {
+      exhausted.add(target);
+      usageLimitReached(error, target, options);
+      // Other chats may already have picked their routes. Keep the normal
+      // provider rest even when the gateway also sent a short Retry-After.
+      balancer?.failed(target, { kind: "provider" });
+      return;
+    }
+    const kind = failureKind(error);
+    if (kind) balancer?.failed(target, { kind, retryAfterMs: parseRetryAfter(error.headers?.get?.("retry-after")), headers: error.headers });
+  }
   const clients = new Map();
   const clientFor = (target) => {
-    if (!clients.has(target)) clients.set(target, createClient(target.apiUrl, target.apiKey, timeoutMs));
+    if (!clients.has(target)) clients.set(target, createClient(target.apiUrl, target.apiKey, timeoutMs, dialect));
     return clients.get(target);
   };
+  let historyRetryTarget = null;
+  // Opens the streamed reply: chat completions, or Gemini's
+  // streamGenerateContent through the same client (SSE, errors, no retries).
+  const request = (target, signal) => google
+    ? clientFor(target).post(googleModelPath(target.model, "streamGenerateContent"), {
+      body: buildGoogleRequest(target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages, mode, options),
+      query: { alt: "sse" }, stream: true,
+      signal, headers: { Accept: "text/event-stream, application/json" },
+    })
+    : clientFor(target).chat.completions.create(
+      buildCompletionRequest(messages, mode, { ...options, model: target.model, apiUrl: target.apiUrl }),
+      { signal, headers: { Accept: "text/event-stream, application/json" } },
+    );
 
   // Sends the request to one provider; resolves once its response starts.
   // A failure is recorded for the balancer here, so a hedged attempt that
   // fails counts too.
   function open(target) {
-    const silence = onSilence && ((ms) => onSilence(ms === null ? null : { provider: providerLabel(target), seconds: Math.round(ms / 1000) }));
-    const deadline = streamDeadline(signal, timeoutMs, undefined, { gapMs: STREAM_GAP_TIMEOUT_MS, onSilence: silence });
+    processingProvider(target);
+    const silence = silenceFor(providerLabel(target));
+    const limit = envision ? Math.min(timeoutMs, envisionTimeout(target.timeoutSeconds) * 1000) : timeoutMs;
+    const deadline = streamDeadline(signal, limit, undefined, { gapMs: STREAM_GAP_TIMEOUT_MS, onSilence: silence });
     const release = balancer?.begin(target) ?? (() => {});
     const started = Date.now();
     const promise = (async () => {
       try {
-        const { data: stream, response } = await clientFor(target).chat.completions.create(
-          buildCompletionRequest(messages, mode, { ...options, model: target.model, apiUrl: target.apiUrl }),
-          { signal: deadline.signal, headers: { Accept: "text/event-stream, application/json" } },
-        ).withResponse();
+        if (envision) {
+          const { response, text, dropped, shortened, usage } = await executeEnvision(target, messages, deadline.signal);
+          if (dropped || shortened) onNotice(envisionFitNotice(dropped, shortened));
+          onUsage(usage);
+          const reply = { ...finishReply({ role: "assistant", content: text }, "stop"), usage };
+          deadline.touch(true);
+          balancer?.responded(target, Date.now() - started, response.headers);
+          return { target, reply, response, deadline, release };
+        }
+        const { data: stream, response } = await request(target, deadline.signal).withResponse();
         balancer?.responded(target, Date.now() - started, response.headers);
         return { target, stream, response, deadline, release };
       } catch (error) {
         deadline.dispose();
         release();
-        if (deadline.cancelled || signal?.aborted) throw Object.assign(error, { target, cancelled: true });
+        if (deadline.cancelled || signal?.aborted) throw deadline.signal.reason;
         const failure = deadline.signal.aborted ? deadline.signal.reason : error;
-        if (!emitted && isUsageLimitError(failure)) usageLimitReached(failure, target, options);
-        const kind = failureKind(failure);
-        if (kind) balancer?.failed(target, { retryAfterMs: parseRetryAfter(failure.headers?.get?.("retry-after")), headers: failure.headers, kind });
-        throw Object.assign(failure, { target });
+        recordFailure(failure, target);
+        failedTargets.set(failure, target);
+        throw failure;
       }
     })();
     return { promise, cancel: () => deadline.cancel() };
@@ -604,6 +721,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // whichever starts first.
   async function openHedged(target, tried) {
     const first = open(target);
+    // Never duplicate a blocking query or a route-specific history retry.
+    if (envision || target === historyRetryTarget) return first.promise;
     const alternate = balanced && balancer ? targets.find((other) => other !== target && !tried.has(other) && balancer.isAvailable(other)) : null;
     if (!alternate) return first.promise;
     let timer;
@@ -631,51 +750,80 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     let handle;
     try {
       handle = await openHedged(target, tried);
+      processingProvider(handle.target);
       const { response, stream, deadline } = handle;
       const contentType = response.headers.get("content-type") || "";
       const format = detectResponseFormat(contentType);
+      if (options.requireStream && format !== "sse") {
+        throw new Error("Expected a server-sent event stream.");
+      }
       // Some compatible gateways return JSON even when stream:true is sent.
       // withResponse exposes the same response without a second model request.
-      const reply = format === "json"
-        ? readJsonReply(await response.json(), textSink, reasoningSink, onUsage)
+      // A Google reply becomes chat-completion chunks first, so both dialects
+      // pass the same checks.
+      const reply = handle.reply ?? (format === "json"
+        ? google
+          ? await readChatStream(googleChunks(googleReplyResponses(await response.json())), textSink, reasoningSink, onUsage)
+          : readJsonReply(await response.json(), textSink, reasoningSink, onUsage)
         : format === "sse"
-          ? await readChatStream(touchEach(stream, deadline.touch), textSink, reasoningSink, onUsage)
-          : null;
+          ? await readChatStream(touchEach(google ? googleChunks(stream) : stream, deadline.touch), textSink, reasoningSink, onUsage)
+          : null);
       deadline.signal.throwIfAborted();
+      if (handle.reply) textSink(reply.text);
       if (!reply) throw new Error(`Expected an SSE or JSON response, received ${contentType}.`);
-      if (!routed) return reply;
-      balancer.succeeded(handle.target, options.affinity);
+      if (!routed && handle.target !== backup) return reply;
+      balancer?.succeeded(handle.target, options.affinity);
       return { ...reply, provider: handle.target.name };
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (handle?.deadline.signal.aborted && !handle.deadline.cancelled) throw handle.deadline.signal.reason;
+      if (handle?.deadline.signal.aborted) {
+        // open() already accounts for timeouts before headers. A silent body
+        // rests the answering provider too, without replaying the request.
+        if (handle.deadline.stalled) balancer?.failed(handle.target, { kind: "network", stalled: true });
+        throw handle.deadline.signal.reason;
+      }
       if (error.name === "TimeoutError") throw error;
-      const failed = error.target ?? handle?.target ?? target;
-      // A failure after the response opened was not recorded by open().
-      const lateKind = handle ? failureKind(error) : null;
-      if (lateKind) balancer?.failed(failed, { kind: lateKind });
+      const failed = failedTargets.get(error) ?? handle?.target ?? target;
+      // The SDK wraps SSE error events without an HTTP status. Gemini
+      // includes the equivalent status in the error object.
+      if (google && handle && isSdkError(error, "APIError") && !error.status && Number.isInteger(error.error?.code)) {
+        error.status = error.error.code;
+      }
+      // A gateway can also send a quota error in the stream after an HTTP 200.
+      if (handle) recordFailure(error, failed);
       // A usage limit will not clear soon: never retried on the same provider.
       const limited = !emitted && error.usageLimit === true;
-      const retryable = !limited && (isRetryableStatus(error.status) || isRetryableNetworkError(error));
-      const untried = targets.some((other) => !tried.has(other));
-      const movable = balanced && (limited || isProviderSpecificStatus(error.status)) && untried;
+      // Change the history representation once, on the rejecting route only.
+      const retryHistory = google && mode === "native" && !limited && !historyRetryTarget && error.status === 422 &&
+        palantirDialect(failed.apiUrl) === "google" && classifyRequestFailure(error).kind === "bad_request" &&
+        messages.some(message => message.role === "tool");
+      const transientStatus = envision ? error.status === 429 || (error.status >= 500 && error.status <= 599) : isRetryableStatus(error.status);
+      const retryable = !limited && (retryHistory || transientStatus || isRetryableNetworkError(error));
+      const choices = backup && !limited ? [failed] : targets.filter((other) => !exhausted.has(other));
+      const untried = choices.filter((other) => !tried.has(other));
+      const movable = untried.length > 0 && (backup ? limited : !envision && balanced && (limited || isProviderSpecificStatus(error.status)));
       if ((!retryable && !movable) || emitted || (attempt >= maxRetries && !(limited && movable))) {
         throw limited ? Object.assign(apiError(error, mode, failed, { usageLimit: true }), { usageLimit: true }) : apiError(error, mode, failed);
       }
-      const next = pickTarget(targets, tried, balancer);
-      if (!(limited && movable)) attempt++;
-      let reason = limited ? `Usage limit (HTTP ${error.status})` : error.status ? `HTTP ${error.status}` : "Connection error";
-      if (balanced) reason += ` from ${failed.name}; ${next.waitMs ? `every provider is busy, waiting for ${next.target.name}` : `trying ${next.target.name}`}`;
-      // A provider not yet tried, or another free one, is asked at once;
-      // the same provider again waits a backoff (or its retry-after).
-      const delay = next.waitMs || (next.target !== failed && balanced ? 0 : retryDelay(attempt - 1, parseRetryAfter(error.headers?.get?.("retry-after"))));
-      onRetry({ attempt: Math.max(attempt, 1), maxRetries, delay, reason });
+      // Only a move to a new provider is free of the retry budget.
+      const next = retryHistory ? { target: failed, waitMs: 0 } : pickTarget(limited ? untried : choices, tried, balancer);
+      if (!limited) attempt++;
+      if (retryHistory) historyRetryTarget = failed;
+      const reason = retryHistory ? "HTTP 422. Retrying with prior tool calls and results as text"
+        : retryReason(error, failed, next, balanced);
+      // A retry on the same provider follows its Retry-After or our backoff.
+      // The balancer's longer rest governs other requests.
+      const delay = !retryHistory && next.target === failed
+        ? retryDelay(attempt - 1, parseRetryAfter(error.headers?.get?.("retry-after")))
+        : next.waitMs;
+      if (limited && backup) onNotice(`${processing || providerLabel(failed)} reached its usage limit. Trying ${backup.name}.`);
+      else onRetry({ attempt: Math.max(attempt, 1), maxRetries, delay, reason });
       await abortableSleep(delay, signal);
       target = next.target;
       continue;
     } finally {
       if (handle) {
-        handle.stream.controller.abort();
+        handle.stream?.controller.abort();
         // Cancelling an aborted body rejects with AbortError, which must not
         // replace the error that ended the request.
         if (!handle.response.bodyUsed) await handle.response.body?.cancel().catch(() => {});
@@ -686,17 +834,38 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   }
 }
 
+// Anthropic lists at most 20 models by default. Its model catalog uses
+// versioned requests, with the same Bearer authentication as the SDK.
+// Do not pass these options to proxies or other compatible services.
+function listSdkModels(client, signal) {
+  if (/^https:\/\/api\.anthropic\.com\/v1\/?$/i.test(client.baseURL)) {
+    return client.models.list({ signal, query: { limit: 1000 }, headers: { "anthropic-version": "2026-10-21" },
+      fetchOptions: { redirect: "error", credentials: "omit" } });
+  }
+  return client.models.list({ signal });
+}
+
 // kind defaults to the configured runtime; explicit endpoint arguments
 // (setup, provider tests) pass kind 'api' or the runtime being set up.
 export async function fetchAvailableModels(signal, apiUrl = process.env.API_URL, apiKey = process.env.API_KEY, timeoutMs = 15000,
-  kind = process.env.MODEL_RUNTIME || 'api') {
+  kind = process.env.MODEL_RUNTIME || 'api', dialect = apiUrl === process.env.API_URL ? process.env.API_DIALECT : undefined) {
   kind = runtimeKind(kind);
   if (kind !== 'api') return localModels(kind, requestSignal(signal, timeoutMs));
+  const transport = apiDialect(apiUrl, dialect);
+  if (transport === "envision") {
+    signal?.throwIfAborted();
+    return [...ENVISION_MODELS];
+  }
+  // Foundry exposes generation by RID, without a provider model list.
+  if (palantirDialect(apiUrl)) { signal?.throwIfAborted(); return []; }
   const combinedSignal = requestSignal(signal, timeoutMs);
   try {
     await loadModelSdk();
-    const client = createClient(apiUrl, apiKey, timeoutMs);
-    const page = await client.models.list({ signal: combinedSignal });
+    const client = createClient(apiUrl, apiKey, timeoutMs, transport);
+    if (transport === "google") {
+      return [...new Set((await googleModels(client, combinedSignal)).map((entry) => entry.id))].sort();
+    }
+    const page = await listSdkModels(client, combinedSignal);
     if (!Array.isArray(page.data) || page.data.some(entry => typeof entry?.id !== "string" || !entry.id.trim())) {
       throw new Error('Unexpected /models response: expected {"data":[{"id":"..."}]}. Use /model <model-id> to switch manually.');
     }
@@ -717,16 +886,25 @@ export async function fetchAvailableModels(signal, apiUrl = process.env.API_URL,
 // The raw entries of an endpoint's model listing, with whatever fields it adds
 // (context windows: src/context-window.js). Short timeout: this only refines
 // the request budget and must not hold up a request for long.
-export async function fetchModelListing(apiUrl, apiKey, signal, timeoutMs = 5000) {
+//   dialect: the endpoint's API dialect (a Google listing gives each model's
+//   window as max_input_tokens).
+export async function fetchModelListing(apiUrl, apiKey, signal, timeoutMs = 5000, dialect = "openai") {
+  if (isEnvisionAddress(apiUrl) || palantirDialect(apiUrl)) { signal?.throwIfAborted(); return []; }
   await loadModelSdk();
-  const client = createClient(apiUrl, apiKey, timeoutMs);
-  const page = await client.models.list({ signal: requestSignal(signal, timeoutMs) });
+  const client = createClient(apiUrl, apiKey, timeoutMs, dialect);
+  if (dialect === "google") return googleModels(client, requestSignal(signal, timeoutMs));
+  const page = await listSdkModels(client, requestSignal(signal, timeoutMs));
   return Array.isArray(page.data) ? page.data : [];
 }
 
+// A Google-dialect endpoint's models, every page of GET /models.
+function googleModels(client, signal) {
+  return googleModelEntries((query) => client.get("/models", { query, signal }));
+}
+
 export function changeModel(modelId) {
-  const model = normalizeConfigValue("MODEL", modelId.trim());
-  if (!model || /[\s\x00-\x1f\x7f]/.test(model)) {
+  const model = normalizeModelId(modelId.trim(), process.env.API_DIALECT);
+  if (process.env.API_DIALECT !== "envision" && (!model || /[\s\x00-\x1f\x7f]/.test(model))) {
     throw new Error("Usage: /model <model-id> (no spaces or control characters).");
   }
 

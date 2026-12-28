@@ -11,30 +11,29 @@
 // check and shape are [name, options?]; prepare is a preload-only step that
 // turns what the page passed into what is sent (dropped files into paths).
 
-// The bridge's names: the renderer's window.wingman and its channels (#766;
+// The bridge's names: the renderer's window.orion and its channels (#766;
 // there is no alias under the old name). They are written nowhere else.
-export const BRIDGE_NAME = 'wingman';
-export const CHANNEL_PREFIX = 'wingman:';
-export const EVENT_CHANNEL = 'wingman:event';
+export const BRIDGE_NAME = 'orion';
+export const CHANNEL_PREFIX = 'orion:';
+export const EVENT_CHANNEL = 'orion:event';
 
 // Id formats. test/desktop-ipc-parity.test.js pins them to the main
 // process's own (src/desktop/ids.js, src/artifacts/store.js).
 export const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 export const BOT_ID = /^[a-f0-9]{8}$/;
-export const SCRIPT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-export const CHANGE_ID = /^CHG-\d{8}-\d{3,}$/;
 export const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 export const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
+// An artifact or the opaque reference of a saved attachment copy.
+export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
 export const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 export const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 export const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
 export const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
-export const IMPORT_TOKEN = /^[0-9a-f]{32}$/;
 export const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 export const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 export const ID_PATTERNS = Object.freeze({
-  CHAT_ID, BOT_ID, SCRIPT_NAME, CHANGE_ID, TAB_ID, ARTIFACT_ID, BOOKMARK_ID, DOWNLOAD_ID,
-  CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, IMPORT_TOKEN, PERMISSION_RULE_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
 // A dictation recording: 16 kHz mono samples, at most five minutes.
@@ -44,7 +43,7 @@ export const MAX_BOUNDS = 20000;
 // The fields a bookmark's editor sets, with their longest length.
 export const BOOKMARK_FIELDS = Object.freeze({ title: 200, note: 300, folder: 60 });
 export const RENDERER_ERROR_KINDS = ['component', 'script', 'rejection'];
-export const SIGN_IN_CLOUDS = ['Global', 'USGov', 'USGovDoD'];
+export const SIGN_IN_CLOUDS = ['Global', 'USGov', 'USGovDedicated', 'USGovDoD'];
 export const SIGN_IN_METHODS = ['browser', 'device_code'];
 // What Restart hands the next window: the open chat and its message box's
 // text, at most this long (src/desktop/restart-restore-store.js).
@@ -56,6 +55,8 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
+  appScopes: value => Array.isArray(value) && value.length > 0 && value.length <= 20 &&
+    new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id)),
   boolean: value => typeof value === 'boolean',
   // options: min/max length, nonBlank (more than white space), pattern (a name in ID_PATTERNS).
   string: (value, { min, max, nonBlank, pattern } = {}) => typeof value === 'string'
@@ -87,8 +88,8 @@ export const CHECKS = Object.freeze({
   errorReport: value => Boolean(value) && typeof value === 'object' && RENDERER_ERROR_KINDS.includes(value.kind)
     && typeof value.area === 'string' && ERROR_AREA.test(value.area)
     && typeof value.name === 'string' && value.name.length <= 40 && validFrames(value.frames) && validFrames(value.components),
-  scriptImport: value => Boolean(value) && typeof value === 'object' && typeof value.name === 'string' && SCRIPT_NAME.test(value.name)
-    && typeof value.description === 'string' && value.description.length <= 2000,
+  botInvites: (ids, max) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length
+    && ids.every(id => id === 'main' || (typeof id === 'string' && BOT_ID.test(id))),
   samples: value => value instanceof Float32Array && value.length > 0 && value.length <= MAX_DICTATION_SAMPLES,
   // What Restart hands the next window: null, or { chatId, text }.
   restartRestore: value => value === null || (isPlainObject(value) && typeof value.chatId === 'string' && CHAT_ID.test(value.chatId)
@@ -102,7 +103,6 @@ export const SHAPES = Object.freeze({
   bounds: value => (value === null ? null : { x: value.x, y: value.y, width: value.width, height: value.height }),
   credential: value => (value === null ? null : { username: value.username, password: value.password }),
   errorReport: value => ({ kind: value.kind, area: value.area, name: value.name, frames: [...value.frames], components: [...value.components] }),
-  scriptImport: value => ({ name: value.name, description: value.description, overwrite: value.overwrite === true }),
   dictationOptions: value => ({ draft: value?.draft === true }),
   restartRestore: value => (value === null ? null : { chatId: value.chatId, text: value.text }),
   // Text of at most max characters, or null for anything else.

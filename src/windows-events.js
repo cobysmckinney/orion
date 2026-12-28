@@ -5,6 +5,7 @@
 import { runPowerShellJson } from "./powershell-json.js";
 import { isLocalHostName } from "./hosts.js";
 import { listMemories } from "./memory.js";
+import { redactText } from "./learning/redact.js";
 
 export const LEVELS = { critical: 1, error: 2, warning: 3, information: 4 };
 const LEVEL_NAMES = { 0: "information", 1: "critical", 2: "error", 3: "warning", 4: "information", 5: "verbose" };
@@ -24,10 +25,24 @@ function levelName(level) {
   return LEVEL_NAMES[Number(level)] ?? "information";
 }
 
+// Only the start of a long message can show in the result. A query can hold
+// 20,000 messages of several KB, so a start that is long enough is normalized
+// alone. It is cut at a space, and the margin covers a date and its time cut apart.
+const CUT_MARGIN_CHARS = 32;
+
+export function normalizeMessage(message, limit = MESSAGE_CHARS) {
+  const raw = String(message ?? "");
+  const from = limit * 3;
+  const space = raw.length > from ? raw.slice(from).search(/\s/) : -1;
+  let text = collapseVariableParts(space < 0 ? raw : raw.slice(0, from + space));
+  if (space >= 0 && text.length <= limit + CUT_MARGIN_CHARS) text = collapseVariableParts(raw);
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
 // Collapses the variable parts of an event message (GUIDs, numbers, hex,
 // addresses, times, SIDs, quoted values) so similar messages group together.
-export function normalizeMessage(message, limit = MESSAGE_CHARS) {
-  const text = String(message ?? "")
+function collapseVariableParts(message) {
+  return message
     .replace(/\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?/gi, "<guid>")
     .replace(/\bS-1-\d+(?:-\d+)+\b/g, "<sid>")
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, "<time>")
@@ -39,7 +54,6 @@ export function normalizeMessage(message, limit = MESSAGE_CHARS) {
     .replace(/\b\d+(?:[.,]\d+)*\b/g, "<n>")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 
 function groupKey(event, groupBy) {
@@ -109,8 +123,8 @@ export function knownFixesFor(groups, memories = listMemories()) {
   const fixes = [];
   for (const memory of memories) {
     if (memory.status !== "active" || !wanted.has(memory.application)) continue;
-    fixes.push({ event: wanted.get(memory.application), memory: memory.name, description: memory.description,
-      preview: String(memory.content ?? "").replace(/\s+/g, " ").slice(0, 300) });
+    fixes.push({ event: wanted.get(memory.application), memory: memory.name, description: redactText(memory.description),
+      preview: redactText(memory.content).replace(/\s+/g, " ").slice(0, 300) });
   }
   return fixes.slice(0, 20);
 }
@@ -148,8 +162,8 @@ export function normalizeQuery(args = {}) {
   let start;
   let end = null;
   if (args.start !== undefined || args.end !== undefined) {
-    start = args.start !== undefined ? parseTime(args.start, "start") : new Date(Date.now() - DEFAULT_SINCE_HOURS * 3_600_000);
     if (args.end !== undefined) end = parseTime(args.end, "end");
+    start = args.start !== undefined ? parseTime(args.start, "start") : new Date(end.getTime() - DEFAULT_SINCE_HOURS * 3_600_000);
     if (end && end <= start) throw new Error("end must be after start.");
   } else {
     const hours = args.since_hours === undefined ? DEFAULT_SINCE_HOURS : Number(args.since_hours);
@@ -221,7 +235,12 @@ function parseEventLines(text) {
   const events = [];
   for (const line of String(text ?? "").split(/\r?\n/)) {
     if (!line.trim()) continue;
-    try { events.push(JSON.parse(line)); } catch { /* skip a damaged line */ }
+    let event;
+    try { event = JSON.parse(line); } catch { return null; }
+    if (!Number.isInteger(event?.id) || !Number.isInteger(event.level) || !Number.isInteger(event.record_id) ||
+        typeof event.provider !== "string" || typeof event.log !== "string" || typeof event.time !== "string" ||
+        typeof event.message !== "string") return null;
+    events.push(event);
   }
   return events;
 }
@@ -249,11 +268,19 @@ export async function fetchEvents(query, { signal, run, remote } = {}) {
   const value = result.value ?? {};
   if (value.__error) return { error: value.__error, needs_admin: Boolean(value.__denied) || undefined };
   if (value.status === "denied") {
-    return { error: `Reading the ${query.logs.join(", ")} log needs administrator rights. Run Wingman as administrator (elevated) to read it.`, needs_admin: true };
+    return { error: `Reading the ${query.logs.join(", ")} log needs administrator rights. Run Gizmo as administrator (elevated) to read it.`, needs_admin: true };
   }
   if (value.status === "no_log") return { error: `No event log named ${query.logs.join(", ")} on this computer. Use event_log_list to find log names.` };
   if (value.status === "error") return { error: value.detail || "Get-WinEvent failed." };
-  const events = value.status === "empty" ? [] : parseEventLines(result.files["events.jsonl"]);
+  // A missing or partly transferred file must never produce a healthy
+  // event_errors report. The collector counts the lines it wrote.
+  const text = result.files["events.jsonl"];
+  const events = parseEventLines(text);
+  if (!events || events.length !== value.count || !["ok", "empty"].includes(value.status) ||
+      (value.status === "ok" && text == null) ||
+      (value.status === "empty" && events.length)) {
+    return { error: "The Windows event log result was incomplete or unreadable. Try a shorter time range or fewer events." };
+  }
   return { events, truncated: events.length >= query.maxEvents, status: value.status };
 }
 

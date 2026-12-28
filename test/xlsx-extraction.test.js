@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOL_REGISTRY } from '../src/tools.js';
@@ -9,11 +8,11 @@ import { xlsxZip } from './fixtures/xlsx-package.js';
 import { readFileSync } from 'node:fs';
 import { zipParts } from '../src/ooxml-package.js';
 import { docxZip } from './fixtures/docx-package.js';
-const root = mkdtempSync(join(tmpdir(), 'edith-xlsx-'));
+import { temporaryFolder, fileWriter } from './helpers/fixture-home.js';
+const root = temporaryFolder('orion-xlsx-');
 // The moved tests name this folder workspace (file()) or fixture.
 const workspace = root;
 const fixture = root;
-test.after(() => rmSync(root, { recursive: true, force: true }));
 const XML = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PKGREL = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -53,6 +52,30 @@ test('XLSX empty sheets and shared strings have explicit provenance', () => {
   assert.deepEqual(empty.items, []); assert.equal(empty.complete, true);
 });
 
+test('ISO dates and empty formula caches survive extraction without changing zeros or text', () => {
+  const body = '<row r="1">' +
+    '<c r="A1" t="d"><v>2026-12-17</v></c><c r="B1" t="d"><v>2026-12-17T08:30:12.125</v></c>' +
+    '<c r="C1"><f>SUM(A2:A5)</f><v/></c><c r="D1" t="b"><f>A2&gt;1</f></c>' +
+    '<c r="E1" t="s"><f>A2</f><v></v></c><c r="F1" t="n"><v/></c>' +
+    '<c r="G1" t="b"><v>0</v></c><c r="H1"><f>2-2</f><v>0</v></c>' +
+    '<c r="I1" t="str"><f>""</f><v/></c><c r="J1" t="d"><f>NOW()</f><v>2026-12-17T08:00:00Z</v></c></row>';
+  const result = TOOL_REGISTRY.extract_document({ path: source('dates-and-formulas.xlsx', xlsxZip([body])) });
+  assert.equal(result.complete, true, JSON.stringify(result));
+  assert.deepEqual(result.items[0].cells, {
+    A: '2026-12-17', B: '2026-12-17T08:30:12.125', C: { formula: 'SUM(A2:A5)', cached_value: null },
+    D: { formula: 'A2>1', cached_value: null }, E: { formula: 'A2', cached_value: null },
+    G: false, H: { formula: '2-2', cached_value: '0' }, I: { formula: '""', cached_value: '' },
+    J: { formula: 'NOW()', cached_value: '2026-12-17T08:00:00Z' },
+  });
+  assert.ok(result.warnings.some(warning => /no cached value/i.test(warning)));
+  for (const [type, value] of [['s', '999'], ['b', '2'], ['n', 'not-a-number'], ['other', '1']]) {
+    const invalid = xlsxZip([`<row r="1"><c r="A1" t="${type}"><f>1+1</f><v>${value}</v></c></row>`]);
+    const rejected = TOOL_REGISTRY.extract_document({ path: source(`bad-cache-${type}.xlsx`, invalid) });
+    assert.equal(rejected.handle, undefined);
+    assert.equal(rejected.complete, false);
+  }
+});
+
 test('library-generated styled XLSX extracts cells without interpreting styles', () => {
   const path = join(import.meta.dirname, 'fixtures/openpyxl-styled.xlsx');
   const result = TOOL_REGISTRY.extract_document({ path });
@@ -60,6 +83,23 @@ test('library-generated styled XLSX extracts cells without interpreting styles',
   assert.deepEqual(result.items, [{ sheet: 'Styled', row: 2, cells: { B: 'Library cell', C: '42' } }]);
   assert(result.warnings.some(w => /format|date/i.test(w)));
 });
+test('workbook, worksheet, styles and property relationships can name exact paths from the package root', () => {
+  const zip = zipParts(readFileSync(join(import.meta.dirname, 'fixtures/openpyxl-styled.xlsx')), () => {});
+  const parts = Object.fromEntries(zip.names.map(name => [name, zip.read(name)]));
+  for (const [file, prefix] of [['_rels/.rels', '/'], ['xl/_rels/workbook.xml.rels', '/xl/']]) {
+    parts[file] = parts[file].replaceAll(/Target="(?!\/)/g, `Target="${prefix}`);
+  }
+  const extract = (name, changes = {}) => TOOL_REGISTRY.extract_document({ path: source(name, docxZip({ ...parts, ...changes })) });
+  const result = extract('absolute-targets.xlsx');
+  assert.equal(result.complete, true, JSON.stringify(result));
+  assert.deepEqual(result.items, [{ sheet: 'Styled', row: 2, cells: { B: 'Library cell', C: '42' } }]);
+  for (const [index, replacement] of ['//xl/workbook.xml', '../xl/workbook.xml', '/xl/../xl/workbook.xml'].entries()) {
+    const invalid = extract(`invalid-root-${index}.xlsx`, { '_rels/.rels': parts['_rels/.rels'].replace('/xl/workbook.xml', replacement) });
+    assert.equal(invalid.handle, undefined);
+    assert.equal(invalid.complete, false);
+  }
+});
+
 test('library-generated XLSX cannot launder macro or external-link relationship into accepted styles', () => {
   const base = readFileSync(join(import.meta.dirname, 'fixtures/openpyxl-styled.xlsx'));
   const zip = zipParts(base, () => {});
@@ -137,11 +177,7 @@ const PACKAGE_REL = "http://schemas.openxmlformats.org/package/2006/relationship
 
 const CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types";
 
-function file(name, content) {
-  const path = join(workspace, name);
-  writeFileSync(path, content);
-  return path;
-}
+const file = fileWriter(workspace);
 
 function excelLikeWorkbook({ drawing = false } = {}) {
   const types = `<Types xmlns="${CONTENT_TYPES}"><Default Extension="xml" ContentType="application/xml"/>` +

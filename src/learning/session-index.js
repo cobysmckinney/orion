@@ -2,12 +2,10 @@
 // ~/.edith/index/sessions.json (term counts per session file), refreshed
 // incrementally by file size and modification time, and ranked with BM25.
 // Snippets are read from the session file at query time and redacted.
-import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { SESSION_DIR } from "../constants.js";
-import { loadSession } from "../sessions.js";
+import { loadSession, recallCandidates } from "../sessions.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
+import { recallFilter } from "./recall.js";
 import { redactText } from "./redact.js";
 import { tokenize, termMatches } from "../search-terms.js";
 
@@ -28,7 +26,7 @@ const textOf = (content) => typeof content === "string" ? content
 const toolText = (text) => redactText(text).slice(0, MAX_TOOL_TEXT);
 
 // The text of each searchable message as it was saved, not yet redacted:
-// what the user and Wingman wrote, plus tool results. Images and internal
+// what the user and Gizmo wrote, plus tool results. Images and internal
 // notes are skipped.
 function rawMessageTexts(messages = []) {
   const out = [];
@@ -61,8 +59,10 @@ export function unresolvedActions(taskEvidence) {
     subrecords.reduce((sum, record) => sum + unresolvedActions(record), 0);
 }
 
-function indexDocument(id, stats) {
-  const session = loadSession(id);
+const readForRecall = id => loadSession(id, { redactTitle: redactText });
+
+function indexDocument(id, key) {
+  const session = readForRecall(id);
   const counts = new Map();
   let length = 0;
   for (const { text } of messageTexts(session.messages)) {
@@ -70,51 +70,83 @@ function indexDocument(id, stats) {
   }
   for (const term of tokenize(session.title)) { counts.set(term, (counts.get(term) ?? 0) + 2); length += 2; }
   const tf = Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_TERMS_PER_DOC));
-  return { mtimeMs: stats.mtimeMs, size: stats.size, title: session.title, savedAt: session.savedAt,
-    conversationId: session.conversationId || id, scheduled: Boolean(session.scheduled), recovery: session.recovery === true,
+  return { key, title: session.title, savedAt: session.savedAt,
+    conversationId: session.conversationId || id, botChat: session.botChat, scheduled: session.scheduled,
+    scheduledBot: session.scheduledBot, recovery: session.recovery === true,
     unresolved: unresolvedActions(session.taskEvidence), length, tf };
 }
 
-// Brings the index in line with the session folder: new and changed files
-// (by size and modification time) are (re)indexed, newest first and at most
-// maxReindex per call; removed ones are dropped (src/sessions.js already
-// drops a session it deletes or prunes; this covers files removed any other
-// way). Returns { index, changed, pending }, pending being the changed
-// sessions left for a later refresh.
-export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH } = {}) {
+// The listing is in save order. Give each visible conversation a place
+// before any second checkpoint, regardless of the file's name or prefix.
+// Spare places can keep other bots' unchanged entries warm between searches.
+function selectSessions(sessions, docs, allowed, maxDocs) {
+  const newest = [], earlier = [], spare = [];
+  const seen = new Set();
+  for (const session of sessions) {
+    if (!allowed(session)) {
+      if (docs[session.id]?.key === session.key) spare.push(session.id);
+      continue;
+    }
+    const conversation = session.conversationId || session.id;
+    (seen.has(conversation) ? earlier : newest).push(session);
+    seen.add(conversation);
+  }
+  const selected = [...newest, ...earlier].slice(0, maxDocs);
+  const retained = new Set(spare.slice(0, maxDocs - selected.length));
+  return { selected, retained, omitted: newest.length + earlier.length - selected.length };
+}
+
+// Pending counts only changed records this bot can read. A cold listing
+// may have records of unknown ownership: never report their count.
+export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, allowed = () => true } = {}) {
   const index = readIndex();
-  let names = [];
-  try { names = readdirSync(SESSION_DIR).filter((name) => name.endsWith(".json")).sort().slice(-MAX_DOCS); } catch {}
-  const present = new Set();
+  const { sessions, incomplete } = recallCandidates(maxReindex);
+  const { selected, retained, omitted } = selectSessions(sessions, index.docs, allowed, maxDocs);
+  // A read can fail briefly while the file stays unchanged. Retry after
+  // new and changed sessions so a busy file cannot monopolize the budget.
+  const fresh = [], retry = [];
+  for (const session of selected) {
+    retained.add(session.id);
+    const doc = index.docs[session.id];
+    if (doc?.key !== session.key) fresh.push(session);
+    else if (doc.invalid) retry.push(session);
+  }
   let changed = 0, reindexed = 0, pending = 0;
-  for (const name of names.reverse()) {
-    const id = name.slice(0, -5);
-    present.add(id);
-    let stats;
-    try { stats = statSync(join(SESSION_DIR, name)); } catch { continue; }
+  for (const { id, key } of [...fresh, ...retry]) {
     const doc = index.docs[id];
-    if (doc && doc.mtimeMs === stats.mtimeMs && doc.size === stats.size) continue;
-    if (reindexed >= maxReindex) { pending++; continue; }
+    if (reindexed >= maxReindex) {
+      if (doc?.key === key) continue;
+      // Do not rank a pending entry under its old title or bot.
+      if (doc) { delete index.docs[id]; changed++; }
+      pending++;
+      continue;
+    }
     reindexed++;
-    try { index.docs[id] = indexDocument(id, stats); }
-    catch { index.docs[id] = { mtimeMs: stats.mtimeMs, size: stats.size, invalid: true, length: 0, tf: {} }; }
+    try { index.docs[id] = indexDocument(id, key); }
+    catch {
+      if (doc?.key === key) continue;
+      index.docs[id] = { key, invalid: true, length: 0, tf: {} };
+    }
     changed++;
   }
-  for (const id of Object.keys(index.docs)) if (!present.has(id)) { delete index.docs[id]; changed++; }
+  for (const id of Object.keys(index.docs)) if (!retained.has(id)) { delete index.docs[id]; changed++; }
   if (changed) writeIndex(index);
-  return { index, changed, pending };
+  return { index, changed, pending, omitted, incomplete };
 }
 
 // BM25 over the indexed sessions.
-export function rankSessions(index, query, { k1 = 1.2, b = 0.75 } = {}) {
-  const terms = [...new Set(tokenize(query))];
-  const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid);
+export function rankSessions(index, query, options) {
+  return rankEntries(Object.entries(index.docs).filter(([, doc]) => !doc.invalid), [...new Set(tokenize(query))], options);
+}
+
+function rankEntries(docs, terms, { k1 = 1.2, b = 0.75 } = {}) {
   if (!terms.length || !docs.length) return [];
   const average = docs.reduce((sum, [, doc]) => sum + doc.length, 0) / docs.length || 1;
   // Own entries only: "constructor" is a word in a query, not Object's.
   const count = (doc, term) => (Object.hasOwn(doc.tf, term) ? doc.tf[term] : 0);
   const idf = new Map(terms.map((term) => {
-    const frequency = docs.filter(([, doc]) => count(doc, term)).length;
+    let frequency = 0;
+    for (const [, doc] of docs) if (count(doc, term)) frequency++;
     return [term, Math.log(1 + (docs.length - frequency + 0.5) / (frequency + 0.5))];
   }));
   const scored = [];
@@ -130,23 +162,36 @@ export function rankSessions(index, query, { k1 = 1.2, b = 0.75 } = {}) {
   return scored.sort((x, y) => y.score - x.score || String(y.doc.savedAt).localeCompare(String(x.doc.savedAt)));
 }
 
+// Look up whole indexed words, including plurals and compatibility forms.
+// Take the offset before normalization, which can change a word's length.
+function snippetOffset(text, terms) {
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)) {
+    if (tokenize(match[0]).some((term) => terms.has(term))) return match.index;
+  }
+  return -1;
+}
+
 // Only a message that holds a term is redacted, and its snippet is cut from
 // the redacted text (#526): a long session is not redacted whole for one line.
-function snippets(id, query, limit = 3) {
-  const terms = tokenize(query);
+function snippets(id, terms, allowed) {
   let texts;
-  try { texts = rawMessageTexts(loadSession(id).messages); } catch { return []; }
+  try {
+    const session = loadSession(id);
+    if (!allowed(session)) return null;
+    texts = rawMessageTexts(session.messages);
+  } catch { return null; }
   const found = [];
-  const mentions = (text) => { const lower = text.toLowerCase(); return terms.some((term) => lower.includes(term)); };
-  // What the user and Wingman said first; tool output only if nothing else matches.
+  const wanted = new Set(terms);
+  const mentions = (text) => { const lower = text.normalize("NFKC").toLowerCase(); return terms.some((term) => lower.includes(term)); };
+  // What the user and Gizmo said first; tool output only if nothing else matches.
   for (const roles of [["user", "assistant"], ["tool"]]) {
     for (const entry of texts) {
-      if (found.length >= limit || !roles.includes(entry.role) || !mentions(entry.text)) continue;
+      if (found.length === 3) return found;
+      if (!roles.includes(entry.role) || !mentions(entry.text)) continue;
       const { role } = entry;
       const text = redactedText(entry);
-      const lower = text.toLowerCase();
-      const at = terms.map((term) => lower.indexOf(term)).filter((position) => position >= 0).sort((x, y) => x - y)[0];
-      if (at === undefined) continue;
+      const at = snippetOffset(text, wanted);
+      if (at < 0) continue;
       const start = Math.max(0, at - 100);
       found.push({ role, text: `${start ? "…" : ""}${text.slice(start, at + 200).replace(/\s+/g, " ").trim()}${at + 200 < text.length ? "…" : ""}` });
     }
@@ -159,51 +204,28 @@ function snippets(id, query, limit = 3) {
 export function searchSessions(query, limit = 5) {
   if (typeof query !== "string" || !query.trim() || query.length > 500) throw new Error("query must be 1-500 characters.");
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5;
-  const { index, pending } = refreshSessionIndex();
+  const allowed = recallFilter();
+  const { index, pending, omitted, incomplete } = refreshSessionIndex({ allowed });
+  // Filter before scoring, deduplication and limits, so other bots' matches
+  // cannot affect this bot's rankings or crowd its results out.
+  const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));
+  const terms = [...new Set(tokenize(query))];
   const seen = new Set();
   const results = [];
-  for (const { id, doc, score } of rankSessions(index, query)) {
+  for (const { id, doc, score } of rankEntries(docs, terms)) {
     if (seen.has(doc.conversationId)) continue;
+    const excerpts = snippets(id, terms, allowed);
+    if (!excerpts) continue;
     seen.add(doc.conversationId);
     results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(score.toFixed(3)),
-      ...(doc.scheduled ? { scheduled: true } : {}), ...(doc.unresolved ? { unresolved: doc.unresolved } : {}), snippets: snippets(id, query) });
+      ...(doc.scheduled ? { scheduled: true } : {}), ...(doc.unresolved ? { unresolved: doc.unresolved } : {}), snippets: excerpts });
     if (results.length >= count) break;
   }
-  return { query, results, indexed: Object.keys(index.docs).length,
+  return { query, results, indexed: docs.length,
     ...(results.some((result) => result.unresolved) ? { note: "unresolved: task actions in that session never verified; the task may be unfinished (session_read to check)." } : {}),
-    ...(pending ? { pending, pending_note: `${pending} older sessions are not indexed yet; search again to include them.` } : {}) };
-}
-
-// History's search (the desktop): the conversations whose saved text holds
-// every word of the query, best first, each with one redacted snippet.
-// group(id) names the History row a session belongs to, or null for one
-// History does not list (a bot's chat or runs); sessions of one row count
-// once. Each call indexes at most maxReindex changed sessions, so a search
-// over a large history does not hold the thread for long; pending says how
-// many are left for the next call.
-export const HISTORY_SEARCH_LIMIT = 20;
-export const HISTORY_REINDEX_PER_SEARCH = 25;
-export function searchConversations(query, { group = (id) => id, limit = HISTORY_SEARCH_LIMIT, maxReindex = HISTORY_REINDEX_PER_SEARCH } = {}) {
-  if (typeof query !== "string" || !query.trim() || query.length > 500) throw new Error("Search for 1 to 500 characters.");
-  const { index, pending } = refreshSessionIndex({ maxReindex });
-  const terms = [...new Set(tokenize(query))];
-  if (!terms.length) return { results: [], pending };
-  const scores = new Map(rankSessions(index, query).map(({ id, score }) => [id, score]));
-  const holds = (doc, term) => Object.hasOwn(doc.tf, term) || Object.keys(doc.tf).some((word) => termMatches(term, word));
-  const found = Object.entries(index.docs)
-    .filter(([, doc]) => !doc.invalid && terms.every((term) => holds(doc, term)))
-    .map(([id, doc]) => ({ id, doc, score: scores.get(id) ?? 0 }))
-    .sort((x, y) => y.score - x.score || String(y.doc.savedAt).localeCompare(String(x.doc.savedAt)));
-  const results = [];
-  const seen = new Set();
-  for (const { id } of found) {
-    const row = group(id);
-    if (!row || seen.has(row)) continue;
-    seen.add(row);
-    results.push({ id: row, snippet: snippets(id, query, 1)[0]?.text ?? "" });
-    if (results.length >= limit) break;
-  }
-  return { results, pending };
+    ...(pending ? { pending } : {}),
+    ...(pending || incomplete ? { pending_note: "More saved sessions are being checked. Search again to include newly indexed sessions." } : {}),
+    ...(omitted ? { omitted, omitted_note: "The search limit excludes some older records. The newest save of each conversation has priority." } : {}) };
 }
 
 // session_read: an excerpt of one saved session's messages, redacted and
@@ -232,7 +254,10 @@ export function readSessionExcerpt(sessionId, { query, offset } = {}) {
   if (query !== undefined && (typeof query !== "string" || query.length > 500)) throw new Error("query must be at most 500 characters.");
   if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) throw new Error("offset must be a message index (0 or more).");
   let session;
-  try { session = loadSession(sessionId); } catch { throw new Error(`No readable saved session ${JSON.stringify(sessionId.slice(0, 160))}.`); }
+  try {
+    session = readForRecall(sessionId);
+    if (!recallFilter()(session)) throw new Error("Unavailable session.");
+  } catch { throw new Error(`No readable saved session ${JSON.stringify(sessionId.slice(0, 160))}.`); }
   const texts = messageTexts(session.messages);
   let start = offset ?? 0;
   let note;

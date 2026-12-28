@@ -4,11 +4,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { temporaryFolder } from "./helpers/fixture-home.js";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { elevatedPowerShellHost, knownMachineFolders, machineFolders, powerShellHost, powerShellPath, powerShell7, readMachineFolders, readWindowsFolder, standardMachineFolders,
+import { elevatedPowerShellHost, knownMachineFolders, machineFolders, powerShellHost, powerShellPath, powerShell7, readMachineFolders, readMachineFoldersAsync, readWindowsFolder, standardMachineFolders,
   windowsFolder, windowsPowerShell, windowsSystemTool } from "../src/windows-system.js";
 import { windowsSystemTool as installerSystemTool } from "../site/public/install.mjs";
 
@@ -83,8 +83,7 @@ test("the installer finds System32 the same way", () => {
 });
 
 test("%SystemRoot% and %windir% do not move System32, in Wingman or the installer", (t) => {
-  const planted = mkdtempSync(join(tmpdir(), "wingman-systemroot-"));
-  t.after(() => rmSync(planted, { recursive: true, force: true }));
+  const planted = temporaryFolder("wingman-systemroot-", t);
   const script = `
     const system = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src", "windows-system.js")).href)});
     const installer = await import(${JSON.stringify(pathToFileURL(join(ROOT, "site", "public", "install.mjs")).href)});
@@ -107,10 +106,10 @@ test("on Windows the folder read from the kernel holds the system's own files", 
 });
 
 // Code that starts a Windows program never builds its path from an
-// environment variable (install-wingman.cmd has no other way and runs only from
+// environment variable (install-orion.cmd has no other way and runs only from
 // the user's own prompt; command-safety reads the names, it starts nothing).
 test("no code builds a System32 path from %SystemRoot%, %windir% or %ComSpec%", () => {
-  const allowed = new Set(["scripts/install-wingman.cmd", "src/command-safety.js"]);
+  const allowed = new Set(["scripts/install-orion.cmd", "src/command-safety.js"]);
   const files = [];
   const walk = (folder) => {
     for (const entry of readdirSync(join(ROOT, folder), { withFileTypes: true })) {
@@ -180,8 +179,7 @@ test("on Windows the folders read from the registry are the system's own, whatev
   assert.ok(read.programFiles && read.programData, "Windows says where they are");
   assert.deepEqual(machineFolders(), read);
   assert.ok(statSync(read.programFiles).isDirectory() && statSync(read.programData).isDirectory());
-  const planted = mkdtempSync(join(tmpdir(), "wingman-programfiles-"));
-  t.after(() => rmSync(planted, { recursive: true, force: true }));
+  const planted = temporaryFolder("wingman-programfiles-", t);
   const script = `
     const system = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src", "windows-system.js")).href)});
     console.log(JSON.stringify(system.machineFolders()));`;
@@ -191,13 +189,101 @@ test("on Windows the folders read from the registry are the system's own, whatev
   assert.deepEqual(JSON.parse(result.stdout.trim()), read);
 });
 
+// --- The desktop launcher's warm-up of those reads (warmMachineFolders) ------
+
+// regAnswer as execFile answers: a non-zero exit is an error.
+const regAnswerAsync = (values, { asked = [], held = null } = {}) => (program, args, options, done) => {
+  asked.push({ program, args, options });
+  const answer = () => {
+    const result = regAnswer(values)(program, args);
+    done(result.status === 0 ? null : Object.assign(new Error(result.stderr), { code: result.status }), result.stdout, result.stderr);
+  };
+  if (held) held.push(answer); else setImmediate(answer);
+};
+const REG_VALUES = { ProgramFilesDir: ["REG_SZ", "D:\\Program Files"], ProgramData: ["REG_EXPAND_SZ", "%SystemDrive%\\ProgramData"] };
+
+test("the folders are also read without blocking: the same reg.exe, values and checks, both at once", async () => {
+  const asked = [], held = [];
+  const reading = readMachineFoldersAsync({ runAsync: regAnswerAsync(REG_VALUES, { asked, held }), platform: "win32", windows: "D:\\WinNT" });
+  const sync = [];
+  readMachineFolders({ run: (program, args, options) => { sync.push({ program, args, options }); return regAnswer(REG_VALUES)(program, args); },
+    platform: "win32", windows: "D:\\WinNT" });
+  assert.equal(held.length, 2, "both started before either answers");
+  held.forEach((answer) => answer());
+  assert.deepEqual(await reading, { programFiles: "D:\\Program Files", programData: "D:\\ProgramData" });
+  assert.deepEqual(asked, sync);
+});
+
+test("a read without blocking that is not complete and plain is no answer, and elsewhere nothing is asked", async () => {
+  const read = (runAsync) => readMachineFoldersAsync({ runAsync, platform: "win32", windows: "C:\\Windows" });
+  assert.equal(await read(regAnswerAsync({ ProgramFilesDir: REG_VALUES.ProgramFilesDir })), null, "one missing");
+  assert.equal(await read(regAnswerAsync({ ...REG_VALUES, ProgramData: ["REG_SZ", "%USERPROFILE%\\Data"] })), null, "not plain");
+  assert.equal(await read((program, args, options, done) => done(null, "unexpected\r\n")), null, "unexpected output");
+  assert.equal(await read(() => { throw new Error("reg.exe missing"); }), null);
+  assert.equal(await read((program, args, options, done) => done(new Error("timed out"))), null);
+  assert.equal(await readMachineFoldersAsync({ runAsync: () => assert.fail("must not be asked"), platform: "linux" }), null);
+});
+
+// Each case in a process of its own: the warm-up runs once per process.
+function warmupCase(body) {
+  const script = `
+    const system = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src", "windows-system.js")).href)});
+    const regAnswer = ${regAnswer.toString()};
+    const regAnswerAsync = ${regAnswerAsync.toString()};
+    const REG_VALUES = ${JSON.stringify(REG_VALUES)};
+    ${body}`;
+  const guard = pathToFileURL(join(ROOT, "test", "helpers", "machine-guard.js")).href;
+  const result = spawnSync(process.execPath, ["--import", guard, "--input-type=module", "-e", script], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim());
+}
+
+test("a complete warm-up fills machineFolders() once, and only once a process", () => {
+  const out = warmupCase(`
+    const asked = [];
+    const options = { runAsync: regAnswerAsync(REG_VALUES, { asked }), platform: "win32", windows: "D:\\\\WinNT" };
+    const first = system.warmMachineFolders(options);
+    const again = system.warmMachineFolders(options);
+    const filled = await first;
+    console.log(JSON.stringify({ filled, same: first === again, folders: system.machineFolders(), frozen: Object.isFrozen(system.machineFolders()),
+      asked: asked.length, later: await system.warmMachineFolders(options), askedLater: asked.length }));`);
+  assert.deepEqual(out, { filled: true, same: true, folders: { programFiles: "D:\\Program Files", programData: "D:\\ProgramData" }, frozen: true,
+    asked: 2, later: true, askedLater: 2 });
+});
+
+test("off Windows the warm-up starts nothing, and a failed one fills nothing", () => {
+  const out = warmupCase(`
+    const asked = [];
+    const elsewhere = await system.warmMachineFolders({ runAsync: regAnswerAsync(REG_VALUES, { asked }), platform: "linux" });
+    const after = await system.warmMachineFolders({ runAsync: regAnswerAsync(REG_VALUES, { asked }), platform: "win32", windows: "C:\\\\Windows" });
+    console.log(JSON.stringify({ elsewhere, after, asked: asked.length }));`);
+  assert.deepEqual(out, { elsewhere: false, after: false, asked: 0 });
+  // Wrong or missing answers leave machineFolders() to read for itself.
+  for (const values of [{}, { ...REG_VALUES, ProgramFilesDir: ["REG_SZ", "\\\\server\\share"] }]) {
+    assert.deepEqual(warmupCase(`
+      const filled = await system.warmMachineFolders({ runAsync: regAnswerAsync(${JSON.stringify(values)}), platform: "win32", windows: "C:\\\\Windows" });
+      console.log(JSON.stringify({ filled }));`), { filled: false });
+  }
+});
+
+test("a warm-up that answers after machineFolders() read for itself changes nothing", { skip: process.platform !== "win32" }, () => {
+  const out = warmupCase(`
+    const held = [];
+    const warming = system.warmMachineFolders({ runAsync: regAnswerAsync(REG_VALUES, { held }), platform: "win32", windows: "D:\\\\WinNT" });
+    const read = system.machineFolders();
+    held.forEach((answer) => answer());
+    console.log(JSON.stringify({ filled: await warming, kept: system.machineFolders() === read }));`);
+  assert.equal(out.filled, false);
+  assert.equal(out.kept, true);
+});
+
 // Code that may run as an administrator or SYSTEM (the update path, what the
 // elevated update runs, uninstalling, the installers' elevated steps) finds
 // Program Files and ProgramData through Windows (#945). install.ps1's
 // Find-Node runs as the user, for a release's setup from before #565.
 test("no update, uninstall or installer code finds Program Files or ProgramData through the environment", () => {
   const files = readdirSync(join(ROOT, "src", "update")).filter((name) => name.endsWith(".js")).map((name) => `src/update/${name}`);
-  files.push("src/desktop/launch.js", "site/public/install.mjs", "site/public/install.ps1", "scripts/install-wingman.ps1");
+  files.push("src/desktop/launch.js", "site/public/install.mjs", "site/public/install.ps1", "scripts/install-orion.ps1");
   const pattern = /(?:env\.|env\[["']|\$env:|readEnv\([^)]*["'])(?:ProgramFiles|ProgramW6432|ProgramData|ALLUSERSPROFILE)\b/i;
   const found = [];
   for (const file of files) {
@@ -220,15 +306,15 @@ test("the admin session and the administrator-prompt installers choose PowerShel
     assert.doesNotMatch(code, /\b(?:powerShellHost|powerShellPath)\(/, file);
     assert.doesNotMatch(code, /\bpowerShell7\(\)/, file);
   }
-  const cmd = readFileSync(join(ROOT, "scripts", "install-wingman.cmd"), "utf8").split(/\r?\n/);
+  const cmd = readFileSync(join(ROOT, "scripts", "install-orion.cmd"), "utf8").split(/\r?\n/);
   const commands = cmd.filter((line) => line.trim() && !/^\s*rem\b/i.test(line));
   assert.deepEqual(commands.filter((line) => /%(?:ProgramFiles|ProgramW6432|ProgramFiles\(x86\))%/i.test(line)), []);
   // Program Files is ProgramFilesDir in HKLM's 64-bit view, as machineFolders reads it.
   const query = commands.find((line) => /reg\.exe" query /i.test(line));
-  assert.ok(query, "install-wingman.cmd reads Program Files from the registry");
+  assert.ok(query, "install-orion.cmd reads Program Files from the registry");
   assert.match(query, /"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion" \/v ProgramFilesDir \/reg:64/);
-  assert.match(query, /set "WINGMAN_PROGRAM_FILES=%%B"/);
-  const unread = commands.findIndex((line) => /^if not defined WINGMAN_PROGRAM_FILES/i.test(line));
+  assert.match(query, /set "ORION_PROGRAM_FILES=%%B"/);
+  const unread = commands.findIndex((line) => /^if not defined ORION_PROGRAM_FILES/i.test(line));
   assert.ok(unread > commands.indexOf(query) && commands.slice(unread).some((line) => /exit \/b 1/i.test(line)), "an unreadable registry stops the install");
-  assert.ok(commands.findIndex((line) => line.includes("%WINGMAN_PROGRAM_FILES%\\PowerShell\\7\\pwsh.exe")) > unread);
+  assert.ok(commands.findIndex((line) => line.includes("%ORION_PROGRAM_FILES%\\PowerShell\\7\\pwsh.exe")) > unread);
 });

@@ -2,9 +2,10 @@
 // src/tui/controller.js. Nothing here decides anything; keys and pastes go
 // straight back to the controller. Plain React.createElement keeps this file
 // runnable by Node without a build step.
-import React, { useEffect, useSyncExternalStore } from "react";
-import { Box, Static, Text, useAnimation, useApp, useInput, usePaste, useWindowSize } from "ink";
+import React, { useSyncExternalStore } from "react";
+import { Box, Static, Text, useAnimation, useInput, usePaste, useWindowSize } from "ink";
 import { elapsedLabel } from "../repl-style.js";
+import { characterEnd } from "./editor.js";
 
 const h = React.createElement;
 const ACCENT = "cyan";
@@ -12,14 +13,14 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const MAX_COMPOSER_LINES = 8;
 
 const ROLE_STYLES = {
-  WINGMAN: { glyph: "◆", label: "Wingman", color: ACCENT, bold: true },
+  ORION: { glyph: "◆", label: "Gizmo", color: ACCENT, bold: true },
   THINKING: { glyph: "∴", label: "Thinking", dim: true },
   ERROR: { glyph: "✗", label: "Error", color: "red", bold: true },
   CANCELLED: { glyph: "■", label: "Cancelled", color: "red" },
   SYSTEM: { glyph: "•", label: "System", color: "yellow" },
   SETUP: { glyph: "•", label: "Setup", color: "yellow" },
   BTW: { glyph: "↳", label: "By the way", color: ACCENT },
-  "WINGMAN ASKS": { glyph: "?", label: "Wingman asks", color: ACCENT, bold: true },
+  "GIZMO ASKS": { glyph: "?", label: "Gizmo asks", color: ACCENT, bold: true },
   TOOL: { glyph: "·", label: "Tool", dim: true },
   "TOOL HISTORY": { glyph: "·", label: "Tool history", dim: true },
 };
@@ -43,7 +44,7 @@ const PLAN_MARKS = {
 function Banner({ item }) {
   const { columns } = useWindowSize();
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor: "gray", paddingX: 2, marginTop: 1, width: Math.min(columns, 76) },
-    h(Text, null, h(Text, { color: ACCENT, bold: true }, "◆ "), h(Text, { bold: true }, "W I N G M A N")),
+    h(Text, null, h(Text, { color: ACCENT, bold: true }, "◆ "), h(Text, { bold: true }, "O R I O N")),
     h(Text, { dimColor: true, wrap: "truncate-end" }, `${item.model || "Choose a model in /settings"} · ${item.toolMode} tools`),
     h(Text, { dimColor: true, wrap: "truncate-middle" }, item.workspace),
     h(Text, null, " "),
@@ -135,8 +136,6 @@ function Button({ label, active, color, disabled }) {
 }
 
 function ApprovalCard({ card }) {
-  // Redraws until the arm delay has passed, so the buttons light up.
-  useAnimation({ interval: 150, isActive: !card.armed });
   const labels = { yes: "Yes", no: "No", always: "Always" };
   const color = card.tone === "warn" ? "yellow" : ACCENT;
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor: color, paddingX: 1, marginTop: 1 },
@@ -190,12 +189,12 @@ function CommandPicker({ picker }) {
 }
 
 // The draft with a block cursor; long drafts show the lines around the cursor.
-function draftLines(text, cursor, secret) {
-  const shown = secret ? "•".repeat(text.length) : text;
+function draftLines(shown, cursor) {
   const before = shown.slice(0, cursor);
-  const at = shown[cursor];
-  const after = shown.slice(cursor + 1);
-  const atCursor = at === undefined || at === "\n" ? " " : at;
+  const end = characterEnd(shown, cursor);
+  const at = shown.slice(cursor, end);
+  const after = shown.slice(end);
+  const atCursor = !at || at === "\n" ? " " : at;
   const marked = `${before}\u0000${atCursor}\u0001${at === "\n" ? "\n" : ""}${after}`;
   let lines = marked.split("\n");
   const cursorLine = lines.findIndex((line) => line.includes("\u0000"));
@@ -216,7 +215,7 @@ function DraftLine({ line, active }) {
 }
 
 function Composer({ composer, busy }) {
-  const { lines, hidden } = draftLines(composer.text, composer.cursor, composer.secret);
+  const { lines, hidden } = draftLines(composer.text, composer.cursor);
   const borderColor = !composer.active ? "gray" : composer.label ? "yellow" : busy ? "gray" : ACCENT;
   const prompt = composer.label ? `${composer.label}${composer.secret ? " (hidden)" : ""} › ` : "› ";
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor, paddingX: 1, marginTop: 1 },
@@ -242,7 +241,7 @@ function StatusBar({ snapshot }) {
   const keys = busy
     ? "Esc stop · Enter queues · /update steers · /btw side question"
     : "Enter send · Alt+Enter newline · / commands · Ctrl+O activity · Ctrl+T reasoning · Ctrl+C quit";
-  const right = [meta.model || "no model", `${meta.toolMode} tools`, meta.guidanceEnabled ? "" : "guidance off",
+  const right = [meta.model || "no model", `${meta.toolMode} tools`,
     meta.activityVisible ? "activity on" : "", usage].filter(Boolean).join(" · ");
   return h(Box, { flexDirection: "column", paddingX: 1 },
     h(Box, { justifyContent: "space-between", gap: 2 },
@@ -261,8 +260,6 @@ function Queued({ queued, count }) {
 
 export function App({ controller }) {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  const { suspendTerminal } = useApp();
-  useEffect(() => controller.attach({ suspend: (callback) => suspendTerminal(callback) }), [controller, suspendTerminal]);
   useInput((input, key) => controller.handleKey(input, key));
   usePaste((text) => controller.handlePaste(text));
   const { committed } = snapshot;

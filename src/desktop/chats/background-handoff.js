@@ -1,5 +1,5 @@
 // --- Background work ------------------------------------------------------
-// After the window closes (or Wingman restarts into an update), chats that
+// After the window closes (or Gizmo restarts into an update), chats that
 // have a task (hasTask) keep going in this process; the others quit at
 // once. Each finished chat is saved, released (its recovery record can then
 // be resumed elsewhere) and reported to the registry; a newer window opens it.
@@ -13,13 +13,13 @@
 //   ensureStarted(chat), run(chat, work), restoreConversation(chat)
 //   isConfigured(), activeChatId(), markQuitting()
 import { HEARTBEAT_MS } from "../background.js";
-import { NEEDS_ATTENTION, bounded } from "./shared.js";
+import { NEEDS_ATTENTION, bounded, quitChat } from "./shared.js";
 
 // What the next window tells the user about a task cut short without one.
 export const BACKGROUND_NOTES = {
-  needs_answer: "The task stopped because it needed your answer after Wingman's window closed. Your next message continues it.",
+  needs_answer: "The task stopped because it needed your answer after Gizmo's window closed. Your next message continues it.",
   stopped: "The task was stopped. Your next message continues it.",
-  exited: "The background task ended without finishing (Wingman exited). The conversation is restored up to its last step; your next message continues it.",
+  exited: "The background task ended without finishing (Gizmo exited). The conversation is restored up to its last step; your next message continues it.",
 };
 
 export function createBackgroundHandoff({
@@ -35,6 +35,7 @@ export function createBackgroundHandoff({
   // while that process still runs or once this window has closed (#498).
   let draining = null, watchTimer = null;
   const consumed = new Set();
+  const pending = new Map();
 
   const working = (chat) => isWorking(chat) || chat.ui.prompting;
 
@@ -48,7 +49,7 @@ export function createBackgroundHandoff({
     // ends with its prompt and leaves nothing to tell.
     if (chat.agent.busy) entry.reason ??= reason;
     chat.ui.cancelModal();
-    chat.agent.cancel(false, reason === "needs_answer" ? "Wingman closed (needs an answer)" : "another window");
+    chat.agent.cancel(false, reason === "needs_answer" ? "Gizmo closed (needs an answer)" : "another window");
   }
 
   async function finishInBackground(chat) {
@@ -61,7 +62,7 @@ export function createBackgroundHandoff({
     else {
       try { entry.sessionId = chat.agent.persistConversation?.() ?? entry.sessionId; } catch { /* the last checkpoint stands */ }
     }
-    await bounded(chat.agent.quit(), 5000);
+    await bounded(quitChat(chat), 5000);
     entry.done = true;
     publishDrain();
     reportRun({ type: "finished", chatId: chat.id, title: titleOf(chat), outcome: chat.lastOutcome, background: true, reason: entry.reason });
@@ -109,12 +110,12 @@ export function createBackgroundHandoff({
     keepIdleConversations();
     persistList();
     markQuitting();
-    clearInterval(watchTimer);
+    stopWatching();
     draining = { entries: new Map(), onDone, timer: null, finished: false, heartbeatMs, publishedAt: 0 };
     for (const chat of chats.values()) {
       if (!chat.background && !chat.closing && hasTask(chat)) {
         draining.entries.set(chat.id, { id: chat.id, sessionId: chat.agent.recoveryId ?? null, done: false, reason: null, finishing: false });
-      } else bounded(chat.agent.quit(), 5000);
+      } else bounded(quitChat(chat), 5000);
     }
     recordChat("background_start");
     publishDrain();
@@ -139,6 +140,7 @@ export function createBackgroundHandoff({
 
   // What a finished (or ended) background task leaves for the next start.
   function noteHandoff(chat, handoff) {
+    pending.set(chat.id, handoff.pid);
     chat.backgroundNote = handoff.reason && BACKGROUND_NOTES[handoff.reason] ? handoff.reason : !handoff.done ? "exited" : null;
     chat.unseen = chat.id !== activeChatId();
     chat.lastOutcome = chat.backgroundNote && chat.backgroundNote !== "stopped" ? NEEDS_ATTENTION : null;
@@ -147,41 +149,48 @@ export function createBackgroundHandoff({
   // This window: open each chat another process finished.
   function checkBackground() {
     const records = background.others();
+    const ready = [];
     for (const chat of chats.values()) {
       if (!chat.background || chat.closing) continue;
       const record = records.find((item) => item.pid === chat.background.pid);
       const entry = record?.chats.find((item) => item.id === chat.id);
       if (record?.alive && entry && !entry.done) continue;
       chat.background = null;
-      if (record?.alive && entry) take(record.pid, chat.id);
-      else if (record?.alive) consumed.add(record.pid);
       chat.restoreSessionId = handoffSession(entry, chat.restoreSessionId);
-      noteHandoff(chat, entry ? { ...entry, done: entry.done } : { done: false });
+      noteHandoff(chat, entry ? { ...entry, pid: record.pid } : { done: false });
       chat.lastActivity = now();
+      ready.push(chat);
+    }
+    commitHandoffs(records);
+    for (const chat of ready) {
       if (chat.agent.ready) run(chat, () => restoreConversation(chat));
       else if (isConfigured()) ensureStarted(chat).catch(() => {});
-      persistList();
     }
-    for (const pid of consumed) {
-      const record = records.find((item) => item.pid === pid);
-      const waiting = [...chats.values()].some((chat) => chat.background?.pid === pid);
-      if (!record || (!record.alive && !waiting)) { if (record) background.remove(pid); consumed.delete(pid); }
+    if (ready.length) emitStatus();
+    if (!watching()) stopWatching();
+  }
+
+  // The owner's record may be the only link to a completed task, especially
+  // with recovery off. Save all its results in the open list first. Leave
+  // failed writes for another poll, even if the owner has already exited.
+  function commitHandoffs(records) {
+    if (pending.size && !persistList()) return;
+    const live = new Set(records.filter(record => record.alive).map(record => record.pid));
+    for (const [chatId, pid] of pending) {
+      if (live.has(pid)) {
+        consumed.add(pid);
+        try { background.markTaken(pid, chatId); } catch { continue; }
+      }
+      pending.delete(chatId);
     }
+    for (const pid of consumed) if (!live.has(pid)) consumed.delete(pid);
     for (const record of records) {
-      const waiting = [...chats.values()].some((chat) => chat.background?.pid === record.pid);
-      if (!record.alive && !waiting) background.remove(record.pid);
+      if (record.alive || [...chats.values()].some(chat => chat.background?.pid === record.pid)) continue;
+      try { background.remove(record.pid); } catch { consumed.add(record.pid); } // Retry a busy file.
     }
-    emitStatus();
-    if (!watching()) { clearInterval(watchTimer); watchTimer = null; }
   }
 
-  // This window opened chatId, whose task the live process pid finished.
-  function take(pid, chatId) {
-    consumed.add(pid);
-    try { background?.markTaken(pid, chatId); } catch { /* applied again by a later window at worst */ }
-  }
-
-  const watching = () => consumed.size > 0 || [...chats.values()].some((chat) => chat.background);
+  const watching = () => pending.size > 0 || consumed.size > 0 || [...chats.values()].some((chat) => chat.background);
 
   function watchBackground() {
     if (watchTimer || !background || !watching()) return;
@@ -189,12 +198,16 @@ export function createBackgroundHandoff({
     watchTimer.unref?.();
   }
 
+  function stopWatching() {
+    clearInterval(watchTimer);
+    watchTimer = null;
+  }
+
   return {
-    drain, stopInBackground, handoffSession, noteHandoff, watchBackground,
+    drain, stopInBackground, handoffSession, noteHandoff, watchBackground, stopWatching,
     // This window took the results of a process still running (restoreList).
     consume: (pid) => { consumed.add(pid); },
-    // This window took a finished chat's result from a process still running.
-    take,
+    commitHandoffs,
     // Whether this process finishes chats without a window, and that chat.
     get draining() { return Boolean(draining); },
     drainingChat: (chatId) => Boolean(draining?.entries.has(chatId)),

@@ -1,22 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { removeTreeSync } from "../src/core/remove-tree.js";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, basename, dirname } from "node:path";
 import { createServer } from "node:http";
+import { fixtureHome, spyOnFs } from "./helpers/fixture-home.js";
 
-const home = mkdtempSync(join(tmpdir(), "edith-web-memory-"));
-process.env.HOME = home; process.env.USERPROFILE = home;
+const { home } = fixtureHome("web-memory");
 const { htmlToText, parseDuckDuckGoResults, webFetchTool, webSearchTool, clearWebFetchCache, decodeBody, pagePassages } = await import("../src/web.js");
 const { isPrivateAddress } = await import("../src/web-guard.js");
 const { sanitizeFilename, documentExtension, saveDocument } = await import("../src/web-downloads.js");
 const { extractDocument } = await import("../src/document-extraction.js");
-const { memorySaveTool, memorySearchTool, memoryDeleteTool, memoryIndexText, listMemories, memorySnapshot } = await import("../src/memory.js");
-test.after(() => rmSync(home, { recursive: true, force: true }));
-
+const { memorySaveTool, memorySearchTool, memoryDeleteTool, memoryIndexText, listMemories, memorySnapshot, memorySnapshotHolds, memoryChangesText } = await import("../src/memory.js");
 const publicLookup = async () => [{ address: "93.184.215.14", family: 4 }];
 
 function withFetch(handler, run) {
@@ -130,6 +129,17 @@ test("web_fetch with a query returns the page's matching passages and where each
   });
 });
 
+test("page passages retain source offsets for Windows line endings and adjacent Markdown headings", () => {
+  const text = "# Hours\r\n\r\nOpen daily.\r\n \r\n## Pickup\r\nBring a receipt.\r\n\r\nAt the front desk.";
+  const passages = pagePassages(text);
+  assert.deepEqual(passages.map(({ heading, text }) => [heading, text]), [
+    ["Hours", "# Hours\r\n\r\nOpen daily."],
+    ["Pickup", "## Pickup\r\nBring a receipt."],
+    ["Pickup", "At the front desk."],
+  ]);
+  for (const passage of passages) assert.equal(text.slice(passage.start, passage.end), passage.text);
+});
+
 test("a long paragraph is split in time linear in its length, at line ends when there are any (#994)", () => {
   // 5 MB on one line (minified JSON, text): each cut used to scan back to
   // the paragraph's start, about 3 s here, with the window frozen.
@@ -194,6 +204,35 @@ test("web_fetch saves PDF, Office and CSV documents for extract_document", async
   assert.equal(documentExtension("text/html", "https://example.test/a.pdf"), "");
 });
 
+test("a repeat download leaves an edited copy alone and returns the requested bytes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orion-download-"));
+  try {
+    const options = { url: "https://example.test/data.csv", extension: ".csv", dir };
+    const bytes = Buffer.from("first");
+    const old = saveDocument(bytes, options);
+    writeFileSync(old, "edits");
+    const current = saveDocument(bytes, options);
+    assert.equal(readFileSync(current, "utf8"), "first");
+    assert.equal(readFileSync(old, "utf8"), "edits");
+    assert.equal(saveDocument(bytes, options), current);
+  } finally { removeTreeSync(dir, { maxRetries: 5 }); }
+});
+
+test("the retained download counts toward the limit even after a clock change", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orion-download-"));
+  try {
+    const future = new Date(Date.now() + 60_000);
+    for (let i = 0; i < 40; i++) {
+      const path = join(dir, String(i));
+      writeFileSync(path, "prior");
+      fs.utimesSync(path, future, future);
+    }
+    const saved = saveDocument(Buffer.from("new"), { url: "https://example.test/new.csv", extension: ".csv", dir });
+    assert.equal(readFileSync(saved, "utf8"), "new");
+    assert.equal(readdirSync(dir).length, 40);
+  } finally { removeTreeSync(dir, { maxRetries: 5 }); }
+});
+
 test("the downloads folder keeps only the newest files", () => {
   const dir = mkdtempSync(join(tmpdir(), "edith-downloads-"));
   try {
@@ -205,7 +244,7 @@ test("the downloads folder keeps only the newest files", () => {
     const kept = readdirSync(dir);
     assert.equal(kept.length, 40);
     assert.ok(kept.some((name) => name.endsWith("-f44.csv")) && !kept.some((name) => name.endsWith("-f0.csv")));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTreeSync(dir, { maxRetries: 5 }); }
 });
 
 test("web_fetch pages from a bounded, expiring cache instead of downloading again", async (t) => {
@@ -382,6 +421,90 @@ test("memory refuses credentials and malformed names", () => {
   assert.match(memorySaveTool({ name: "ok", description: "x", type: "diary", content: "x" }).error, /type/);
 });
 
+const readMemoryFile = (name) => { try { return readFileSync(join(home, ".edith", "memory", `${name}.md`), "utf8"); } catch { return null; } };
+
+test("memory refuses the secrets the learning loop's check finds, in the body and the whole description", () => {
+  const refused = (fields) => memorySaveTool({ name: "nas-login", type: "reference", ...fields }).error;
+  assert.match(refused({ description: "NAS login", content: "Sign in to the NAS with password = hunter2" }), /credential/);
+  assert.match(refused({ description: "NAS login", content: "admin password: Tr0ub4dor&3" }), /credential/);
+  assert.match(refused({ description: "NAS password = hunter2", content: "Sign in as admin." }), /credential/);
+  // Past the 200 characters the index keeps: checked before it is cut.
+  assert.match(refused({ description: `${"NAS details ".repeat(20)}password = hunter2`, content: "Sign in as admin." }), /credential/);
+  assert.match(refused({ description: "Old key", content: "sk-" + "abcdefghijklmnopqrstuvwxyz123456" }), /credential/);
+  assert.equal(readMemoryFile("nas-login"), null, "nothing refused reaches the disk");
+  // Prose that says where a secret is kept, and placeholders, stay savable.
+  for (const content of ["The NAS password is in 1Password.", "Connect with -Password <your password>.", "Reset the password at the portal."]) {
+    assert.equal(memorySaveTool({ name: "nas-login", description: "Where the NAS password is kept", type: "reference", content }).error, undefined, content);
+  }
+  memoryDeleteTool({ name: "nas-login" });
+});
+
+test("a memory saved before the check keeps its secret on disk but never shows it to the model", () => {
+  const file = "---\nname: legacy-wifi\ndescription: Wifi password = hunter2\ntype: fact\nupdated: 2025-01-01T00:00:00.000Z\n---\n\nHome wifi: password = hunter2, router in the hall.\n";
+  writeFileSync(join(home, ".edith", "memory", "legacy-wifi.md"), file);
+  assert.match(memoryIndexText(), /- legacy-wifi \(fact\): Wifi password = <redacted>/);
+  assert.doesNotMatch(memoryIndexText(), /hunter2/);
+  const [shown] = memorySearchTool({ name: "legacy-wifi" }).memories;
+  assert.equal(shown.redacted, true);
+  assert.equal(shown.content, "Home wifi: password = <redacted>, router in the hall.");
+  assert.doesNotMatch(JSON.stringify(memorySearchTool({ query: "wifi router" })), /hunter2/);
+  // Saving the redacted copy back would erase what the user kept.
+  assert.match(memorySaveTool({ name: "legacy-wifi", description: "Wifi password = <redacted>", type: "fact", content: shown.content }).error, /Memory page/);
+  assert.equal(readMemoryFile("legacy-wifi"), file, "the legacy file is left as it was");
+  // Memories without a secret are not marked, and forgetting it still works.
+  memorySaveTool({ name: "plain-fact", description: "Plain", type: "fact", content: "Nothing hidden." });
+  assert.equal(memorySearchTool({ name: "plain-fact" }).memories[0].redacted, undefined);
+  assert.equal(memoryDeleteTool({ name: "legacy-wifi" }).action, "memory_deleted");
+  memoryDeleteTool({ name: "plain-fact" });
+});
+
+test("a memory snapshot holds while memories are only added, and not once a listed entry changes", () => {
+  const save = (name, fields = {}) => memorySaveTool({ name, description: `About ${name}`, type: "fact", content: `${name} body`, ...fields });
+  save("snap-edit"); save("snap-delete"); save("snap-replace"); save("snap-scope"); save("snap-hand");
+  const holds = () => memorySnapshotHolds(snapshot);
+  let snapshot = memorySnapshot();
+  assert.equal(holds(), true);
+  save("snap-new");
+  assert.equal(holds(), true, "an addition leaves the snapshot in place");
+  assert.match(memoryChangesText(snapshot), /snap-new \(fact\): About snap-new \[new\]/);
+  const changes = [
+    () => save("snap-edit", { description: "Edited" }),
+    () => memoryDeleteTool({ name: "snap-delete" }),
+    () => save("snap-replacement", { replaces: "snap-replace" }),
+    () => save("snap-scope", { project: "alpha" }),
+    // A hand edit that leaves the `updated` header alone.
+    () => {
+      const path = join(home, ".edith", "memory", "snap-hand.md");
+      writeFileSync(path, readFileSync(path, "utf8").replace("About snap-hand", "Hand edit"));
+    },
+  ];
+  for (const change of changes) {
+    snapshot = memorySnapshot();
+    change();
+    assert.equal(holds(), false, change.toString());
+  }
+  assert.equal(memorySnapshotHolds(null), false);
+  for (const name of ["snap-edit", "snap-replacement", "snap-replace", "snap-scope", "snap-hand", "snap-new"]) memoryDeleteTool({ name });
+});
+
+test("a cached scope summary expires when its count or label changes and new scopes stay discoverable", () => {
+  const first = { name: "one", status: "active", project: "summit", application: "mail" };
+  const second = { ...first, name: "two" };
+  const other = { ...first, name: "three", project: "coast" };
+  const snapshot = memorySnapshot([first, second]);
+  assert.match(snapshot.text, /2 memories for project=summit, application=mail/);
+  assert.equal(memorySnapshotHolds(snapshot, [first]), false);
+  assert.equal(memorySnapshotHolds(snapshot, [first, { ...second, status: "replaced" }]), false);
+  assert.equal(memorySnapshotHolds(snapshot, [first, second, other]), true);
+  const changes = memoryChangesText(snapshot, [first, second, other]);
+  assert.match(changes, /1 memory for project=coast, application=mail/);
+  assert.doesNotMatch(changes, /summit/);
+  const last = memorySnapshot([first]);
+  assert.equal(memorySnapshotHolds(last, []), false);
+  assert.equal(memorySnapshotHolds(last, [{ ...first, project: "coast" }]), false);
+  assert.equal(memorySnapshotHolds(last, [{ ...first, application: "calendar" }]), false);
+});
+
 test("scoped memory persists provenance, replacement and selective discovery", () => {
   const data = { name: "project-selector", description: "Project selector", type: "project", content: "Use selector #old", provenance: "inferred", project: "alpha", application: "portal", observed_at: "2026-09-01T00:00:00.000Z" };
   assert.equal(memorySaveTool(data).action, "memory_created");
@@ -430,6 +553,132 @@ test("every earlier link of a replacement chain stays retired, whatever the name
   assert.match(deleted.note, /tz-berlin.*current again/);
   assert.deepEqual(statusOf("tz-"), { "tz-berlin": "active" });
   assert.deepEqual(memoryDeleteTool({ name: "tz-berlin" }), { action: "memory_deleted", name: "tz-berlin" });
+});
+
+test("reusing a deleted memory's name does not let its old successor retire the new memory", () => {
+  const earlier = { name: "reuse-old", description: "Office hours", content: "Nine to five" };
+  const later = { name: "reuse-new", description: "Changed hours", content: "Eight to four", replaces: earlier.name };
+  assert.equal(memorySaveTool(earlier).action, "memory_created");
+  assert.equal(memorySaveTool(later).action, "memory_created");
+  const path = listMemories().find(memory => memory.name === later.name).path;
+  const customized = readFileSync(path, "utf8").replace("name:", "future_field: kept\nname:") + "replaces: in the body\n";
+  writeFileSync(path, customized);
+  assert.equal(memoryDeleteTool({ name: earlier.name }).action, "memory_deleted");
+  assert.equal(readFileSync(path, "utf8"), customized.replace("replaces: reuse-old\n", ""));
+  assert.equal(memorySaveTool({ ...earlier, content: "Use this name for a different office" }).action, "memory_created");
+  assert.deepEqual(statusOf("reuse-"), { "reuse-old": "active", "reuse-new": "active" });
+  assert.equal(memorySearchTool({ name: later.name }).memories[0].replaces, undefined);
+  assert.equal(memoryDeleteTool({ name: later.name }).reactivated, undefined);
+  memoryDeleteTool({ name: earlier.name });
+});
+
+test("a memory's saved status follows a successor only in the same scope", () => {
+  const previous = { name: "scope-previous", description: "Hours", content: "Open at nine" };
+  const next = { name: "scope-next", description: "Summer hours", content: "Open at eight" };
+  assert.equal(memorySaveTool(previous).action, "memory_created");
+  assert.equal(memorySaveTool({ ...next, replaces: previous.name }).action, "memory_created");
+  assert.equal(memorySaveTool({ ...previous, content: "Open at nine daily" }).action, "memory_updated");
+  assert.equal(memorySaveTool({ ...next, project: "another" }).action, "memory_updated");
+  assert.equal(memorySearchTool({ name: previous.name }).memories[0].status, "active");
+  memoryDeleteTool({ name: next.name });
+  memoryDeleteTool({ name: previous.name });
+});
+
+test("a memory save cannot overwrite an explicit edit made before the writer took the lock", (t) => {
+  const fields = { name: "edit-race", description: "Lunch", content: "Noon", provenance: "inferred" };
+  assert.equal(memorySaveTool(fields).action, "memory_created");
+  const path = listMemories().find(item => item.name === fields.name).path;
+  const explicit = readFileSync(path, "utf8").replace("provenance: inferred", "provenance: user-explicit").replace("Noon", "One");
+  const write = fs.writeFileSync;
+  let changed = false;
+  const mock = t.mock.method(fs, "writeFileSync", (file, ...args) => {
+    if (file === `${path}.lock` && !changed) { changed = true; write(path, explicit); }
+    return write(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = memorySaveTool({ ...fields, content: "Two" });
+    assert.equal(changed, true);
+    assert.match(result.error, /changed elsewhere/);
+    assert.equal(readFileSync(path, "utf8"), explicit);
+  } finally {
+    mock.mock.restore(); syncBuiltinESMExports();
+    memoryDeleteTool({ name: fields.name });
+  }
+});
+
+test("two pending saves cannot both claim the same new memory", async () => {
+  const { saveMemoryAsync } = await import("../src/memory.js");
+  const fields = { name: "two-creates", description: "Lunch", content: "Noon" };
+  const first = saveMemoryAsync({ ...fields, provenance: "user-explicit" });
+  const second = saveMemoryAsync({ ...fields, provenance: "inferred", content: "Two" });
+  await Promise.all([first, assert.rejects(second, { code: "ESTALE" })]);
+  assert.equal(memorySearchTool({ name: fields.name }).memories[0].content, "Noon");
+  memoryDeleteTool({ name: fields.name });
+});
+
+test("only one proposed successor can retire an active memory", async (t) => {
+  const { saveMemory, saveMemoryAsync, readMemory } = await import("../src/memory.js");
+  const original = { name: "race-origin", description: "Meeting day", content: "Friday" };
+  const proposed = { ...original, name: "race-one", replaces: original.name, content: "Saturday" };
+  const other = { ...proposed, name: "race-two", content: "Sunday" };
+  t.after(() => { for (const { name } of [other, proposed, original]) if (readMemory(name)) memoryDeleteTool({ name }); });
+  saveMemory(original);
+  const outcomes = await Promise.allSettled([saveMemoryAsync(proposed), saveMemoryAsync(other)]);
+  assert.equal(outcomes.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(outcomes.find(result => result.status === "rejected").reason.code, "ESTALE");
+  const winner = readMemory(original.name).replaced_by;
+  assert.ok([proposed.name, other.name].includes(winner));
+  assert.equal(readMemory(winner).status, "active");
+  assert.equal(readMemory(winner === proposed.name ? other.name : proposed.name), null);
+});
+
+test("a queued replacement cannot retire a newer explicit edit or a deleted record", async (t) => {
+  const { saveMemory, saveMemoryAsync, readMemory, deleteMemory } = await import("../src/memory.js");
+  for (const remove of [false, true]) {
+    const original = { name: remove ? "late-gone" : "late-edit", description: "Meeting day", content: "Tuesday" };
+    const next = { ...original, name: original.name + "-next", content: "Wednesday", replaces: original.name };
+    t.after(() => { for (const { name } of [next, original]) if (readMemory(name)) memoryDeleteTool({ name }); });
+    saveMemory(original);
+    const pending = saveMemoryAsync(next);
+    if (remove) deleteMemory(original.name);
+    else saveMemory({ ...original, provenance: "user-explicit", content: "Monday" });
+    await assert.rejects(pending, { code: "ESTALE" });
+    assert.equal(readMemory(next.name), null);
+    if (!remove) assert.equal(readMemory(original.name).status, "active");
+  }
+});
+
+test("a queued Forget does not orphan the successor added before it acquired the lock", async (t) => {
+  const { saveMemory, readMemory, deleteMemoryAsync } = await import("../src/memory.js");
+  const original = { name: "forget-active", description: "Meeting day", content: "Friday" };
+  const next = { ...original, name: "forget-active-next", content: "Saturday", replaces: original.name };
+  t.after(() => { for (const { name } of [next, original]) if (readMemory(name)) memoryDeleteTool({ name }); });
+  saveMemory(original);
+  const pending = deleteMemoryAsync(original.name);
+  saveMemory(next);
+  await assert.rejects(pending, { code: "ESTALE" });
+  assert.equal(readMemory(original.name).replaced_by, next.name);
+  assert.equal(readMemory(next.name).replaces, original.name);
+});
+
+test("memory search notices a replacement with the same size and modification time", () => {
+  const fields = { name: "copied-choice", description: "Colour", content: "Blue" };
+  assert.equal(memorySaveTool(fields).action, "memory_created");
+  const path = listMemories().find(item => item.name === fields.name).path;
+  const when = 1_600_000_000;
+  fs.utimesSync(path, when, when);
+  assert.equal(memorySearchTool({ name: fields.name }).memories[0].content, "Blue");
+  const matches = query => memorySearchTool({ query }).memories.some(memory => memory.name === fields.name);
+  assert.equal(matches("blue"), true);
+  const temporary = `${path}.incoming`;
+  writeFileSync(temporary, readFileSync(path, "utf8").replace("Blue", "Gold"));
+  fs.utimesSync(temporary, when, when);
+  fs.renameSync(temporary, path);
+  assert.equal(memorySearchTool({ name: fields.name }).memories[0].content, "Gold");
+  assert.equal(matches("gold"), true);
+  assert.equal(matches("blue"), false);
+  memoryDeleteTool({ name: fields.name });
 });
 
 test("a retired memory that was edited since follows its successor the same way", () => {
@@ -552,6 +801,57 @@ test("the Memory page's Add refuses a name that is taken instead of replacing th
   for (const name of ["home-address", "parents-address"]) memoryDeleteTool({ name });
 });
 
+test("a stale Memory page cannot confirm, edit or forget a newer fact, or recreate a deleted one", async () => {
+  const { saveMemoryFromDesktop, deleteMemoryFromDesktop, memoriesView } = await import("../src/desktop/data.js");
+  const original = { name: "office-days", description: "Office days", type: "fact", content: "Monday" };
+  memorySaveTool(original);
+  const find = () => memoriesView([]).find(item => item.name === original.name);
+  const { revision } = find();
+  assert.match(revision, /^[a-f0-9]{64}$/);
+  await saveMemoryFromDesktop({ ...original, revision, content: "Tuesday" }, []);
+  const updated = find();
+  assert.equal(updated.content, "Tuesday");
+  assert.notEqual(updated.revision, revision);
+  await assert.rejects(saveMemoryFromDesktop({ ...original, revision }, []), /changed elsewhere/);
+  await assert.rejects(deleteMemoryFromDesktop(original.name, [], revision), /changed elsewhere/);
+  assert.deepEqual(find(), updated);
+  await deleteMemoryFromDesktop(original.name, [], updated.revision);
+  await assert.rejects(saveMemoryFromDesktop({ ...original, revision: updated.revision }, []), /changed elsewhere/);
+  assert.equal(find(), undefined);
+});
+
+test("an edit racing with Forget cannot partially relink a replacement chain", async () => {
+  const { deleteMemoryFromDesktop, memoriesView } = await import("../src/desktop/data.js");
+  const fact = (name, content, replaces) => memorySaveTool({ name, type: "fact", description: "Office location", content, ...(replaces ? { replaces } : {}) });
+  const entry = name => memoriesView([]).find(item => item.name === name);
+  const first = "location-one", second = "location-two", third = "location-three";
+  try {
+    fact(first, "First");
+    fact(second, "Second", first);
+    fact(third, "Third", second);
+    const forgetting = deleteMemoryFromDesktop(second, [], entry(second).revision);
+    fact(second, "Edited while waiting");
+    await assert.rejects(forgetting, /changed elsewhere/);
+    assert.equal(entry(second).content, "Edited while waiting");
+    assert.equal(entry(second).status, "replaced");
+    assert.equal(entry(third).replaces, second);
+    await deleteMemoryFromDesktop(second, [], entry(second).revision);
+    assert.equal(entry(third).replaces, first);
+    assert.equal(entry(first).status, "replaced");
+  } finally {
+    for (const name of [third, second, first]) memoryDeleteTool({ name });
+  }
+});
+
+test("two simultaneous desktop creates cannot silently overwrite the same memory", async () => {
+  const { saveMemoryFromDesktop } = await import("../src/desktop/data.js");
+  const fields = { name: "office-race", description: "Office days", type: "fact", create: true };
+  const results = await Promise.allSettled(["Monday", "Tuesday"].map(content => saveMemoryFromDesktop({ ...fields, content }, [])));
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.match(results.find(r => r.status === "rejected").reason.message, /already exists|changed elsewhere/);
+  memoryDeleteTool({ name: fields.name });
+});
+
 test("process killed immediately after replacement rename restores both logical links", () => {
   const old = { name: 'crash-source', description: 'Old', type: 'fact', content: 'Prior', project: 'crash' };
   assert.equal(memorySaveTool(old).action, 'memory_created');
@@ -586,13 +886,7 @@ test("model text cannot invalidate a memory without exact host source and value 
   assert.equal(memorySearchTool({ name: 'hand-status' }).memories[0].status, 'active');
 });
 
-const windows = process.platform === "win32";
 
-function spyOn(t, name) {
-  const spy = t.mock.method(fs, name);
-  syncBuiltinESMExports();
-  return { spy, restore() { spy.mock.restore(); syncBuiltinESMExports(); } };
-}
 
 test("web_fetch caps a page below the result budget and pages without gaps", async () => {
   const text = Array.from({ length: 100_000 }, (_, i) => String.fromCharCode(97 + (i % 26))).join("");
@@ -649,7 +943,7 @@ test("memory_search caps its own output and marks previews", () => {
 test("listMemories reuses parsed files until a memory changes", (t) => {
   memorySaveTool({ name: "cache-one", description: "First", type: "fact", content: "one" });
   listMemories();
-  const reads = spyOn(t, "readFileSync");
+  const reads = spyOnFs(t, "readFileSync");
   try {
     listMemories();
     listMemories();

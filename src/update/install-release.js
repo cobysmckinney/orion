@@ -9,19 +9,19 @@
 // release it runs: installRelease's options and result are a contract
 // (INSTALLER_CONTRACT). Add to them; never change what one means.
 //
-// Imports Node.js built-ins and Wingman's own files only: the release has no
+// Imports Node.js built-ins and Gizmo's own files only: the release has no
 // node_modules yet when this runs (test/installer-update.test.js checks).
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, writeSync } from "node:fs";
 import { removeTreeSync } from "../core/remove-tree.js";
-import { join, resolve } from "node:path";
-import { currentRelease } from "./release.js";
-import { activateVersion, addModules, channelRoot, isUpdate, latestForChannel, lockFingerprint, pruneVersions, selectChannel, stageVersion,
+import { dirname, join, resolve } from "node:path";
+import { activateVersion, addModules, checkChannel, latestForChannel, lockFingerprint, pruneVersions, selectChannel, stageVersion,
   writeReleaseFiles, writeReleaseStamp, installModules } from "./updater.js";
-import { lockStaging, readActive, writeActive, CHANNELS } from "./versions.js";
+import { folderId, lockStaging, readActive, writeActive, CHANNELS } from "./versions.js";
 import { downloadBuffer, retrieve } from "./transport.js";
 import { curlDownload, curlDownloadBuffer, findCurl } from "./curl.js";
 import { renameWithRetry } from "../store-file.js";
-import { envPair } from "../env-names.js";
+import { childEnv } from "../env-names.js";
 import { launcherNodeVersion, releaseNodeHold } from "../node-floor.js";
 
 export const INSTALLER_CONTRACT = 1;
@@ -96,18 +96,34 @@ function missingReleaseFile(folder, manifest) {
   return manifest.files.find((file) => !existsSync(join(folder, ...file.path.split("/"))))?.path ?? null;
 }
 
+// Downloads can take minutes. Only remove the original empty folder, and
+// let the file system refuse if anything was added while we were working.
+function releaseEmptyTarget(target, original) {
+  if (!lstatSync(target, { throwIfNoEntry: false })) return;
+  const changed = () => new Error(`The install folder ${target} changed or is no longer empty. Choose another folder.`);
+  if (!original || folderId(target) !== original) throw changed();
+  try { rmdirSync(target); }
+  catch (error) {
+    if (error.code === "ENOTEMPTY" || error.code === "EEXIST") throw changed();
+    throw error;
+  }
+}
+
 // A new copy at target: the release's files, its node_modules (not shared:
 // the install folder's own), release.json and versions/active.json, put in
 // place in one step. Nothing is left behind when anything fails.
 async function installNew(target, channel, common) {
   const { report, platformKey } = common;
-  if (existsSync(target) && readdirSync(target).length) throw new Error(`${target} already exists and is not a Wingman install. Choose another folder.`);
+  const original = folderId(target);
+  if (lstatSync(target, { throwIfNoEntry: false }) && (!original || readdirSync(target).length)) {
+    throw new Error(`${target} already exists and is not a Gizmo install. Choose another folder.`);
+  }
   const latest = await latestForChannel(channel, common);
   const held = releaseNodeHold(latest, common.nodeVersion, { installing: true });
   if (held) throw new Error(held);
-  const staging = `${target}.partial-${process.pid}`;
-  removeTreeSync(staging, { maxRetries: 5, retryDelay: 200 });
-  mkdirSync(staging, { recursive: true });
+  const staging = `${target}.partial-${randomUUID()}`;
+  mkdirSync(dirname(target), { recursive: true });
+  mkdirSync(staging);
   try {
     await writeReleaseFiles(latest, staging, common);
     const fingerprint = lockFingerprint(join(staging, "package-lock.json"));
@@ -119,7 +135,7 @@ async function installNew(target, channel, common) {
     writeReleaseStamp(staging, latest);
     // The updater and the launcher follow the chosen channel.
     writeActive(staging, { channel, stable: null, beta: null });
-    if (existsSync(target)) removeTreeSync(target);
+    releaseEmptyTarget(target, original);
     // Windows can briefly refuse to rename a folder it is still scanning.
     renameWithRetry(staging, target);
     return { status: "installed", directory: target, version: latest.version, commit: latest.commit, dependencies: modules };
@@ -131,30 +147,35 @@ async function installNew(target, channel, common) {
 
 // The installed copy at root brought up to date, as Settings, Updates does
 // it: the newer release staged beside it in versions/<commit> (never over
-// files a running Wingman may use), made the channel's release, and
+// files a running Gizmo may use), made the channel's release, and
 // releases nothing uses removed. channel: the one asked for, which the copy
 // then follows; null keeps its own.
 async function updateInstalled(root, channel, common) {
   const { report, platformKey, prepareRuntime, pruneRuntimes, keep = [] } = common;
   const unlock = lockStaging(root);
-  if (!unlock) throw new Error("Wingman is downloading an update into this folder right now. Run this again when it has finished.");
+  if (!unlock) throw new Error("Gizmo is downloading an update into this folder right now. Run this again when it has finished.");
   try {
-    const followed = channel ?? readActive(root).channel;
-    const latest = await latestForChannel(followed, common);
-    const current = currentRelease(channelRoot(root, followed));
-    if (!isUpdate(latest, current)) {
+    const before = readActive(root, { forUpdate: true });
+    const followed = channel ?? before.channel;
+    const { latest, installed: current, held, available } = await checkChannel(root, followed, common);
+    // Nothing is downloaded for a release this Node.js could not start (#833).
+    if (held) throw new Error(held);
+    if (!available) {
       selectChannel(root, followed);
       return { status: "up-to-date", directory: root, channel: followed, version: current.version ?? latest.version, commit: current.commit };
     }
-    // Nothing is downloaded for a release this Node.js could not start (#833).
-    const held = releaseNodeHold(latest, common.nodeVersion);
-    if (held) throw new Error(held);
     const staged = await stageVersion(latest, { ...common, root, trees: [root], record: () => {}, prepareRuntime });
     if (!staged.reused) reportStaged(report, latest, staged.modules, platformKey);
     selectChannel(root, followed);
-    activateVersion(root, followed, latest, common.resultPath ? { resultPath: common.resultPath } : {});
-    const remaining = pruneVersions(root, { keep });
-    try { pruneRuntimes?.([...remaining, root].map((directory) => join(directory, "src", "desktop", "electron-runtime.json"))); } catch { /* next time */ }
+    activateVersion(root, followed, latest, { resultPath: common.resultPath });
+    // A managed update can run while no user is signed in. If the outgoing
+    // release never started, its predecessor may be the only working copy.
+    // Keep it through this update without reading any user's boot records.
+    const reserve = common.retainRollback && before.previous[followed];
+    const remaining = pruneVersions(root, { keep: reserve ? [...keep, reserve] : keep });
+    if (remaining) {
+      try { pruneRuntimes?.([...remaining, root].map((directory) => join(directory, "src", "desktop", "electron-runtime.json"))); } catch { /* next time */ }
+    }
     return { status: "updated", directory: root, channel: followed, version: latest.version, commit: latest.commit, from: current.version ?? null,
       dependencies: staged.reused ? "on disk" : staged.modules };
   } finally { unlock(); }
@@ -183,19 +204,20 @@ async function desktopRuntime(runtimeDirectory = null) {
 //   node         the Node.js that runs npm ci (default: this one)
 //   runtimeDirectory  where a new desktop runtime goes (default: this user's own folder)
 //   keep         commits of releases to keep although no channel names them
-// Tests also pass nodeVersion (the Node.js Wingman would start on), platformKey, install (npm ci), downloads, prepareRuntime,
+//   retainRollback  keep the outgoing channel's predecessor for one more update
+// Tests also pass nodeVersion (the Node.js Gizmo would start on), platformKey, install (npm ci), downloads, prepareRuntime,
 // pruneRuntimes, resultPath and now.
 // Returns { status: "installed" | "updated" | "up-to-date", directory,
 // channel?, version, commit, from?, dependencies? }.
 export async function installRelease({ directory, installed, channel = null, base, publicKeys, cached, sourceArchive = null, report = quiet,
   node = process.execPath, platformKey = `${process.platform}-${process.arch}`, install = installModules, downloads = installerDownloads({ cached }),
-  prepareRuntime, pruneRuntimes, resultPath, now, runtimeDirectory = null, keep = [], nodeVersion = launcherNodeVersion() } = {}) {
+  prepareRuntime, pruneRuntimes, now, runtimeDirectory = null, resultPath = runtimeDirectory ? null : undefined, keep = [], retainRollback = false, nodeVersion = launcherNodeVersion() } = {}) {
   if (channel !== null && !CHANNELS.includes(channel)) throw new Error("--channel must be stable or beta.");
   const target = resolve(directory);
   const runtime = installed && prepareRuntime === undefined ? await desktopRuntime(runtimeDirectory) : { prepareRuntime, pruneRuntimes };
   const common = { baseUrl: base, publicKeys, download: downloads.download, downloadFile: downloads.downloadFile, retrieve: downloads.retrieve,
-    sourceArchive, report, platformKey, install, node, env: { ...process.env, ...envPair("NODE", node) }, onProgress: progressReporter(report),
-    prepareRuntime: runtime.prepareRuntime ?? null, pruneRuntimes: runtime.pruneRuntimes ?? null, resultPath, keep, nodeVersion, ...(now ? { now: now() } : {}) };
+    sourceArchive, report, platformKey, install, node, env: { ...process.env, ...childEnv("NODE", node) }, onProgress: progressReporter(report),
+    prepareRuntime: runtime.prepareRuntime ?? null, pruneRuntimes: runtime.pruneRuntimes ?? null, resultPath, keep, retainRollback, nodeVersion, ...(now ? { now: now() } : {}) };
   try {
     return installed ? await updateInstalled(target, channel, common) : await installNew(target, channel ?? "stable", common);
   } finally { report.stop(); }

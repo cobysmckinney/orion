@@ -4,8 +4,8 @@
 // channel's release, so the next launch runs it. "Restart to update" starts
 // it now; chats still working finish in the background first.
 //
-// Where only administrators can change the install folder (Wingman is
-// installed under Program Files), the Wingman Update task installs updates
+// Where only administrators can change the install folder (Gizmo is
+// installed under Program Files), the Gizmo Update task installs updates
 // (src/update/system-task.js): this process downloads the release's files
 // into the update inbox, each checked against the signed manifest
 // (src/update/update-inbox.js), starts the task, and shows the progress it
@@ -32,6 +32,7 @@ import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, 
 import { queryUpdateTask, readTaskStatus, startUpdateTask } from "../update/system-task.js";
 import { envelopeChannel, inboxForDesktop, putInboxBlob, putInboxEnvelope, removeOwnInboxFiles } from "../update/update-inbox.js";
 import { clearFallback, fallbackInEffect, markFallbackNoticed } from "../update/boot-guard.js";
+import { pause } from "../core/wait.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { downloadBuffer, retrieve } from "../update/transport.js";
 import { curlDownload, curlDownloadBuffer, findCurl } from "../update/curl.js";
@@ -40,7 +41,7 @@ import { detectionUpdateLines } from "../update/detection.js";
 import { latestProgress } from "../update/progress-lines.js";
 import { canChangeFolder } from "../update/uninstall.js";
 import { isElectronExecutable } from "../launcher-executable.js";
-import { envPair, envSource, readEnv } from "../env-names.js";
+import { childEnv, envSource, readEnv } from "../env-names.js";
 import { launcherNodeVersion, nextNodeNotice } from "../node-floor.js";
 
 const FIRST_CHECK_MS = 20_000;
@@ -60,10 +61,10 @@ const TASK_CLOCK_MS = 5_000;
 const READY_POLL_MS = 60_000;
 
 // The update task and its inbox as the desktop uses them (tests replace them).
-function machineUpdateTask(root, env, platform) {
+function machineUpdateTask(root, platform) {
   return {
-    query: () => queryUpdateTask({ env, platform }),
-    start: () => startUpdateTask({ env, platform }),
+    query: () => queryUpdateTask({ platform }),
+    start: () => startUpdateTask({ platform }),
     status: () => readTaskStatus(root),
     inbox: () => inboxForDesktop(),
     putBlob: putInboxBlob,
@@ -71,13 +72,6 @@ function machineUpdateTask(root, env, platform) {
     removeOwn: removeOwnInboxFiles,
   };
 }
-
-const pause = (ms, signal) => new Promise((done, fail) => {
-  if (signal?.aborted) { fail(signal.reason); return; }
-  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); done(); }, ms);
-  const stop = () => { clearTimeout(timer); fail(signal.reason); };
-  signal?.addEventListener("abort", stop, { once: true });
-});
 
 // How updates are downloaded. On Windows: curl.exe from System32 (Windows'
 // own TLS and certificate store). Otherwise, or without curl.exe: fetch with
@@ -125,16 +119,16 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   env = process.env, downloads = updateDownloads(), check = checkChannel, stage = stageVersion, prepareRuntime = null, pruneRuntimes = () => {},
   firstCheckMs = FIRST_CHECK_MS, intervalMs = CHECK_INTERVAL_MS, progressIntervalMs = PROGRESS_INTERVAL_MS, now = Date.now,
   machineRuntime = null, platform = process.platform, canChange = canChangeFolder, elevate = runElevated, bootRecords,
-  updateTask = machineUpdateTask(root, env, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
+  updateTask = machineUpdateTask(root, platform), taskPollMs = TASK_POLL_MS, taskStartMs = TASK_START_MS, taskLimitMs = TASK_LIMIT_MS,
   readyPollMs = READY_POLL_MS, platformKey = `${process.platform}-${process.arch}` } = {}) {
   const current = currentRelease(packageRoot);
-  const blocker = installBlocker(currentRelease(root), env);
+  const blocker = installBlocker(resolve(root) === resolve(packageRoot) ? current : currentRelease(root), env);
   const records = bootRecords ? { dataDir: bootRecords } : {};
   // The notice shows in this window only: the decision records it as shown.
   const fallbackAtStart = fallbackInEffect(packageRoot, records);
   let fallbackNotice = Boolean(fallbackAtStart && !fallbackAtStart.noticeShown);
   if (fallbackNotice) markFallbackNoticed(records);
-  // The Node.js that starts Wingman (macOS and Linux): a release that needs a
+  // The Node.js that starts Gizmo (macOS and Linux): a release that needs a
   // newer one waits (held), and one notice says what the next release needs.
   const nodeVersion = launcherNodeVersion({ platform, env });
   const nodeNotice = nextNodeNotice(nodeVersion, { platform });
@@ -178,7 +172,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     } catch { return "missing"; }
   }
 
-  // The release server an elevated update may be given: WINGMAN_UPDATE_URL
+  // The release server an elevated update may be given: ORION_UPDATE_URL
   // (or EDITH_UPDATE_URL) only when it is https://, since an administrator
   // runs what comes from it (signatures are checked either way). Passed on
   // under both names, for a release that reads only the old one (#826).
@@ -192,7 +186,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       throw new Error(`${envSource(env, "UPDATE_URL")} is not an https:// address, so an update that runs as an administrator does not use it. ` +
         "Remove it, or set an https:// address, and try again.");
     }
-    return envPair("UPDATE_URL", url);
+    return childEnv("UPDATE_URL", url);
   }
 
   // Why this release runs in place of the active one, or null.
@@ -227,6 +221,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   function prune() {
     const running = releaseCommitOf(packageRoot);
     const remaining = pruneVersions(root, { keep: running ? [running] : [] });
+    if (!remaining) return;
     try { pruneRuntimes([...remaining, root, packageRoot].map(runtimeManifest)); } catch { /* next time */ }
   }
 
@@ -250,8 +245,9 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       await stage(latest, { root, trees: [packageRoot], baseUrl: updateBaseUrl(env), env, signal: controller.signal,
         retrieve: downloads.retrieve, downloadFile: downloads.downloadFile ?? null, prepareRuntime,
         onProgress: (progress) => { if (!disposed) setProgress(progress); } });
+      if (disposed) return;
       // Kept on disk either way; only the channel still chosen is switched.
-      if (readActive(root).channel === channel) activateVersion(root, channel, latest);
+      if (readActive(root, { forUpdate: true }).channel === channel) activateVersion(root, channel, latest);
       prune();
       recordDiagnostic("update_install", { ok: true, duration_ms: Date.now() - started, mode: channel });
       set({ phase: "idle", available: false, progress: null });
@@ -280,15 +276,15 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
 
   // Leaves in the inbox what the task needs for latest: the release
   // envelopes the check read, and its files, each checked against the signed
-  // manifest. Returns the names placed. Best effort: what is not there the
-  // task downloads itself.
-  async function fillInbox(inbox, latest, envelopes, signal) {
-    const placed = [];
+  // manifest. Record each file as we go so cancellation can clean up even
+  // a partial transfer. The task downloads any missing files itself.
+  async function fillInbox(inbox, latest, envelopes, signal, placed) {
     try { updateTask.removeOwn(inbox); } catch { /* the task clears it */ }
     for (const [channel, bytes] of envelopes) {
       try { placed.push(updateTask.putEnvelope(inbox, channel, bytes)); } catch { /* the task reads the server */ }
     }
     for (const file of inboxFiles(latest)) {
+      signal.throwIfAborted();
       try {
         placed.push(await updateTask.putBlob(inbox, file, { baseUrl: updateBaseUrl(env), retrieve: downloads.retrieve, downloadFile: downloads.downloadFile ?? null, signal,
           onProgress: (progress) => { if (!disposed) setProgress(progress); } }));
@@ -297,7 +293,6 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
         recordDiagnostic("update_inbox", { ok: false, error });
       }
     }
-    return placed;
   }
 
   // Starts the task and follows its status file until the run it started
@@ -308,12 +303,13 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     let requestedAt = now(), restarted = false, sawEarlier = false;
     const start = () => {
       const started = updateTask.start();
-      if (!started.started) throw Object.assign(new Error(`Windows did not start the Wingman Update task: ${started.error}`), { notStarted: true });
+      if (!started.started) throw Object.assign(new Error(`Windows did not start the Gizmo Update task: ${started.error}`), { notStarted: true });
     };
     start();
     for (;;) {
       await pause(taskPollMs, signal);
-      if (now() - begun > taskLimitMs) throw new Error("The Wingman Update task did not finish in time.");
+      signal.throwIfAborted();
+      if (now() - begun > taskLimitMs) throw new Error("The Gizmo Update task did not finish in time.");
       const status = updateTask.status();
       const startedAt = Date.parse(status?.startedAt ?? "");
       const ours = Number.isFinite(startedAt) && startedAt >= requestedAt - TASK_CLOCK_MS;
@@ -331,7 +327,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
         start();
         continue;
       }
-      if (now() - requestedAt > taskStartMs) throw Object.assign(new Error("The Wingman Update task did not start."), { notStarted: true });
+      if (now() - requestedAt > taskStartMs) throw Object.assign(new Error("The Gizmo Update task did not start."), { notStarted: true });
     }
   }
 
@@ -343,16 +339,20 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     const started = Date.now();
     controller = new AbortController();
     const { signal } = controller;
-    let placed = [], inbox = null, taskRunning = false;
+    const placed = [];
+    let inbox = null, taskRunning = false;
     set({ phase: "updating", error: "", progress: { phase: "downloading", received: 0, total: 0 } });
     try {
+      channel ??= readActive(root, { forUpdate: true }).channel;
       inbox = updateTask.inbox();
-      if (inbox) placed = await fillInbox(inbox, latest, envelopes, signal);
+      if (inbox) await fillInbox(inbox, latest, envelopes, signal, placed);
+      signal.throwIfAborted();
       setProgress({ phase: "updating", step: null, percent: null });
+      signal.throwIfAborted();
       taskRunning = true;
       const status = await followTask(signal);
       taskRunning = false;
-      if (status.state === "failed") throw new Error(`The Wingman Update task did not install it: ${status.message || "it stopped"}`);
+      if (status.state === "failed") throw new Error(`The Gizmo Update task did not install it: ${status.message || "it stopped"}`);
       recordDiagnostic("update_install", { ok: true, duration_ms: Date.now() - started, mode: channel, source: "task" });
       if (!disposed) set({ phase: "idle", available: false, needsAdmin: null, progress: null });
     } catch (error) {
@@ -371,9 +371,12 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // the background. Returns the view at once; the renderer follows progress.
   async function checkNow() {
     if (BUSY.has(state.phase) || disposed) return view();
-    const channel = readActive(root).channel;
+    let channel;
+    const checking = new AbortController();
+    controller = checking;
     set({ phase: "checking", error: "", progress: null });
     try {
+      channel = readActive(root, { forUpdate: true }).channel;
       // The release envelopes the check reads (and verifies), for the inbox.
       const envelopes = new Map();
       const keepEnvelopes = async (url, options) => {
@@ -382,9 +385,8 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
         if (named && bytes instanceof Uint8Array) envelopes.set(named, bytes);
         return bytes;
       };
-      const result = await check(root, channel, { baseUrl: updateBaseUrl(env), download: keepEnvelopes, nodeVersion });
-      // The window closed during the check: dispose() had no download to
-      // stop yet, so none may start now. A new window checks for itself.
+      const result = await check(root, channel, { baseUrl: updateBaseUrl(env), download: keepEnvelopes, nodeVersion, signal: checking.signal });
+      // A new window checks for itself, even if the old check resolved.
       if (disposed) return view();
       const automatic = automaticState();
       const needsAdmin = result.available ? adminNeeded() : null;
@@ -398,8 +400,12 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       if (result.available && !blocker && viaTask) updateThroughTask(result.latest, channel, envelopes).catch(failed);
       else if (result.available && !blocker && !needsAdmin) download(result.latest, channel).catch(failed);
     } catch (error) {
+      if (disposed) return view();
       set({ phase: "error", error: error.message });
       recordDiagnostic("update_check", { ok: false, mode: channel, error });
+    } finally {
+      // A download started above now owns its own controller.
+      if (controller === checking) controller = null;
     }
     return view();
   }
@@ -409,15 +415,17 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // the channel is installed as Settings would, its runtime under Program
   // Files too. Keeps the release this process runs. Both the program and
   // the script are in folders only administrators can change.
-  async function installAsAdministrator(channel = readActive(root).channel) {
+  async function installAsAdministrator(channel) {
     if (blocker) throw new Error(blocker);
     if (BUSY.has(state.phase) || disposed) return view();
     const started = Date.now();
     set({ phase: "installing", error: "", progress: { phase: "installing" } });
     try {
+      const active = readActive(root, { forUpdate: true });
+      channel ??= active.channel;
       const program = readEnv(env, "NODE");
       if (!inside(program, machineRuntime)) {
-        throw new Error("Wingman's desktop runtime is not under Program Files, so the update cannot run as an administrator. Run the install command again to update.");
+        throw new Error("Gizmo's desktop runtime is not under Program Files, so the update cannot run as an administrator. Run the install command again to update.");
       }
       const running = releaseCommitOf(packageRoot);
       const updateUrl = elevatedUpdateUrl();
@@ -457,7 +465,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // no prompt; a release already waiting is installed through it at once.
   async function turnOnAutomatic() {
     if (blocker) throw new Error(blocker);
-    if (!adminNeeded()) throw new Error("Wingman updates itself here; automatic updates are for a copy under Program Files.");
+    if (!adminNeeded()) throw new Error("Gizmo updates itself here; automatic updates are for a copy under Program Files.");
     if (BUSY.has(state.phase) || disposed) return view();
     const started = Date.now();
     set({ phase: "installing", error: "", progress: { phase: "turning-on" } });
@@ -465,7 +473,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     try {
       const program = readEnv(env, "NODE");
       if (!inside(program, machineRuntime)) {
-        throw new Error("Wingman's desktop runtime is not under Program Files, so automatic updates cannot be turned on. Run the install command again.");
+        throw new Error("Gizmo's desktop runtime is not under Program Files, so automatic updates cannot be turned on. Run the install command again.");
       }
       const result = await elevate({ program, env: isElectronExecutable(program) ? { ELECTRON_RUN_AS_NODE: "1" } : {},
         args: [join(root, "src", "main.js"), "update-task", "on", "--runtime-dir", machineRuntime] });
@@ -484,7 +492,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     // The release this window found waits for no one now.
     if (on && !disposed && state.available && state.latest && state.automatic === "on") {
       set({ needsAdmin: null });
-      updateThroughTask(state.latest, readActive(root).channel).catch((error) => recordDiagnostic("update_install", { ok: false, source: "task", error }));
+      updateThroughTask(state.latest).catch((error) => recordDiagnostic("update_install", { ok: false, source: "task", error }));
     }
     return view();
   }
@@ -504,6 +512,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // switched (and its release installed) as one.
   async function setChannel(channel) {
     if (!CHANNELS.includes(channel)) throw new Error("Choose stable or beta.");
+    if (disposed) return view();
     if (blocker) throw new Error(blocker);
     if (BUSY.has(state.phase)) throw new Error("Wait for the current update check or download to finish.");
     if (platform === "win32" && !canChange(root)) {
@@ -545,7 +554,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   }
 
   function start() {
-    if (blocker || disposed) return;
+    if (blocker || disposed || timers.length) return;
     const tick = () => { checkNow().catch(() => {}); };
     const first = setTimeout(tick, firstCheckMs);
     const every = setInterval(tick, intervalMs);
@@ -565,7 +574,7 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     disposed = true;
     cancelPendingProgress();
     for (const timer of timers) { clearTimeout(timer); clearInterval(timer); }
-    controller?.abort(new DOMException("Wingman closed.", "AbortError"));
+    controller?.abort(new DOMException("Gizmo closed.", "AbortError"));
   }
 
   return { view, checkNow, setChannel, install, turnOnAutomatic, restart: restartNow, retryRelease, dismissFallbackNotice, start, dispose };

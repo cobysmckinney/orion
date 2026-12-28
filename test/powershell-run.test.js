@@ -7,12 +7,17 @@ import { syncBuiltinESMExports } from "node:module";
 
 // runPowerShellScript needs powershell.exe, so a fake child process stands in
 // for it: it writes the given output and exits with the given code.
-function fakeChild({ stdout = "", stderr = "", code = 0 }) {
+function manualChild() {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.killed = false;
   child.kill = () => { child.killed = true; };
+  return child;
+}
+
+function fakeChild({ stdout = "", stderr = "", code = 0 }) {
+  const child = manualChild();
   setImmediate(() => {
     child.stdout.end(stdout);
     child.stderr.end(stderr);
@@ -45,10 +50,38 @@ test("runPowerShellScript returns stdout, reports stderr on failure, and stops o
 
   assert.deepEqual((await run({ stderr: "  boom  ", code: 1 })).result, { error: "boom" });
   assert.deepEqual((await run({ code: 2 })).result, { error: "powershell exited with code 2" });
+  assert.deepEqual((await run({ code: null })).result, { error: "PowerShell ended without an exit code.", outcome_unknown: true });
   assert.deepEqual((await run({ stdout: "x".repeat(16_001) })).result,
     { error: "PowerShell output exceeded its limit.", outcome_unknown: true });
   assert.deepEqual((await run({ stderr: "y".repeat(16_001), code: 1 })).result,
     { error: "PowerShell output exceeded its limit.", outcome_unknown: true });
+});
+
+test("a failed script reports its message, not PowerShell's CLIXML envelope", async () => {
+  const envelope = (body) => `#< CLIXML\r\n<Objs Version="1.1.0.1">${body}</Objs>`;
+  const progress = '<Obj S="progress" RefId="0"><MS><I64 N="SourceId">1</I64></MS></Obj>';
+  assert.deepEqual((await run({ stderr: envelope(`${progress}<S S="Error">bad &lt;x&gt;_x000D__x000A_</S>`), code: 1 })).result, { error: "bad <x>" });
+  assert.deepEqual((await run({ stderr: envelope(progress), code: 4 })).result, { error: "powershell exited with code 4" });
+});
+
+test("PowerShell 7 error labels and Unicode survive without terminal colours", async () => {
+  const coloured = "\x1b[31;1mException: \x1b[31;1mé ü 日本 🚀\x1b[0m";
+  const plain = { error: "Exception: é ü 日本 🚀" };
+  assert.deepEqual((await run({ stderr: coloured, code: 1 })).result, plain);
+  const xml = '#< CLIXML\r\n<Objs><S S="Error">_x001B_[31;1mException: é ü 日本 🚀_x001B_[0m</S></Objs>';
+  assert.deepEqual((await run({ stderr: xml, code: 1 })).result, plain);
+  assert.deepEqual((await run({ stdout: coloured })).result, { stdout: coloured });
+});
+
+test("scripts report non-ASCII output and errors unchanged", { skip: process.platform !== "win32", timeout: 60_000 }, async () => {
+  const { runPowerShellScript } = await import("../src/powershell-run.js");
+  const text = "é ü 日本 🚀";
+  const [output, failure] = await Promise.all([runPowerShellScript(`[Console]::Out.Write('${text}')`), runPowerShellScript(`throw '${text}'`)]);
+  assert.deepEqual(output, { stdout: text });
+  // PowerShell 7 can prefix the first line with a localized exception label.
+  const [firstLine] = failure.error.split(/\r?\n/, 1);
+  assert.ok(firstLine.trimEnd().endsWith(text), failure.error);
+  assert.ok(!failure.error.includes("\x1b"), failure.error);
 });
 
 test("runPowerShellScript does not start when already cancelled", async () => {
@@ -57,4 +90,52 @@ test("runPowerShellScript does not start when already cancelled", async () => {
   const { result, spawn } = await run({}, 10_000, controller.signal);
   assert.deepEqual(result, { error: "PowerShell operation cancelled.", not_executed: true });
   assert.equal(spawn.mock.callCount(), 0);
+});
+
+async function controlledRun(t) {
+  const { runPowerShellScript } = await import("../src/powershell-run.js");
+  const child = manualChild();
+  const spawn = mock.method(childProcess, "spawn", () => child);
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const result = runPowerShellScript("Write-Output ok", 200, controller.signal);
+  return { child, result, controller };
+}
+
+test("a script that exited before its deadline keeps the last output from its pipes", async (t) => {
+  const { child, result } = await controlledRun(t);
+  child.emit("exit", 0);
+  t.mock.timers.tick(300);
+  child.stdout.write("ok\n");
+  child.emit("close", 0);
+  assert.deepEqual(await result, { stdout: "ok\n" });
+});
+
+test("Stop after exit cannot cancel a completed script while a pipe is open", async (t) => {
+  const { child, result, controller } = await controlledRun(t);
+  child.emit("exit", 0);
+  controller.abort();
+  t.mock.timers.tick(1_100);
+  assert.deepEqual(await result, { stdout: "" });
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+});
+
+test("output limits still apply while the last bytes drain after exit", async (t) => {
+  const { child, result } = await controlledRun(t);
+  child.emit("exit", 0);
+  child.stdout.write("x".repeat(16_001));
+  child.emit("close", 0);
+  assert.deepEqual(await result, { error: "PowerShell output exceeded its limit.", outcome_unknown: true });
+});
+
+test("a stopped script that never exits cannot hold the caller or pipes forever", async (t) => {
+  const { child, result, controller } = await controlledRun(t);
+  controller.abort();
+  t.mock.timers.tick(6_000);
+  const outcome = await Promise.race([result, new Promise((resolve) => { setImmediate(resolve); })]);
+  assert.equal(outcome?.outcome_unknown, true);
+  assert.match(outcome.error, /cancelled/);
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
 });

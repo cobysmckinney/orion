@@ -1,6 +1,6 @@
 // The full-screen terminal interface (Ink). It speaks the same UI contract
 // as the readline REPL (src/repl.js), which stays the interface for piped
-// input, dumb terminals and WINGMAN_CLASSIC_CLI=1. src/cli.js picks one.
+// input, dumb terminals and ORION_CLASSIC_CLI=1. src/cli.js picks one.
 import { readEnv } from "../env-names.js";
 import React from "react";
 import { render } from "ink";
@@ -34,12 +34,22 @@ export function createTuiUI({ stdin = process.stdin, stdout = process.stdout, ho
     try { instance.unmount(); } catch {}
     stdin.setRawMode?.(false);
   }, host);
+  // Ink reads keystrokes but doesn't end the app when the terminal goes
+  // away. Stop waiting for input and let the agent cancel any active work.
+  function inputEnded() {
+    controller.ui.close();
+    controller.ui.onExit();
+  }
+  stdin.once("end", inputEnded);
+  stdin.once("close", inputEnded);
   controller.attach({
     close() {
-      unhookExit();
+      stdin.off("end", inputEnded);
+      stdin.off("close", inputEnded);
       // Let the last frame reach the terminal before Ink lets go of it.
       setImmediate(() => {
         try { instance.unmount(); } catch {}
+        unhookExit();
         stdin.pause?.();
       });
     },

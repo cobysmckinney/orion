@@ -1,37 +1,25 @@
-import test, { after, beforeEach, mock } from "node:test";
+import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 
-const fixture = fs.mkdtempSync(join(tmpdir(), "edith-sessions-validation-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-fs.mkdirSync(home); fs.mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
+const { root: fixture, workspace } = fixtureHome("sessions-validation", { workspace: true });
 Object.assign(process.env, { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture-current", TOOL_MODE: "native" });
 const { CONFIG_DIR, CONFIG_PATH, SESSION_DIR, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } = await import("../src/constants.js");
 const sessions = await import("../src/sessions.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { readTunables } = await import("../src/config.js");
 const { TOOL_REGISTRY } = await import("../src/tools.js");
 fs.mkdirSync(CONFIG_DIR);
 const configText = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture-current\nTOOL_MODE=native\n";
 function config(extra = "") { fs.writeFileSync(CONFIG_PATH, configText + extra); }
 beforeEach(() => {
-  fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+  removeTree(SESSION_DIR);
   config(); process.env.TOOL_MODE = "native";
-});
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  fs.rmSync(fixture, { recursive: true, force: true });
 });
 function state(messages = [{ role: "user", content: "fixture task" }]) { return { messages, model: "saved-model", toolMode: "native" }; }
 function callMessage(...ids) {
@@ -54,7 +42,6 @@ function uiFixture() {
   ui.enterConversation = () => { ui.viewMode = "conversation"; };
   return ui;
 }
-function final(text = "done") { return finishReply({ role: "assistant", content: text }, "stop"); }
 function tool(execute, effect = "mutating") {
   return { name: "fixture_tool", execute, definition: { type: "function", effect, function: { name: "fixture_tool", description: "Fixture", parameters: { type: "object", properties: {}, additionalProperties: false } } } };
 }
@@ -63,7 +50,6 @@ async function agentWith(api = async () => final(), tools = [], extra = {}) {
   const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => tools, ...extra });
   await agent.start(); return { agent, ui };
 }
-function deferred() { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; }
 
 // Persistence tests use only isolated files; provider/TUI/tool adapters below are mocks.
 test('batch ledger round-trips atomically with task evidence and rejects mismatched or corrupt progress', async () => {
@@ -268,6 +254,49 @@ test("a recovery checkpoint does not rescan the session directory", () => {
 const budget = (conversations, bytes = Number.MAX_SAFE_INTEGER) => ({ conversations, bytes });
 const closedRecord = (id, day, extra = {}) => rawSession(id, { ...sessions.serializeSession(state()), savedAt: new Date(2020, 0, day).toISOString(), recovery: true, owner: null, ...extra });
 
+test("deleted jobs' runs can make room under the byte limit without spending the conversation budget", async () => {
+  const { updateJobs, removeJob } = await import("../src/schedule.js");
+  updateJobs(() => [{ id: "gone" }, { id: "paused", enabled: false }]);
+  closedRecord("recovery-paused", 1, { scheduled: "paused" });
+  closedRecord("recovery-pinned", 2, { scheduled: "gone", kept: true });
+  closedRecord("recovery-open", 3, { scheduled: "gone" });
+  closedRecord("recovery-live", 4, { scheduled: "gone", owner: { pid: process.pid } });
+  closedRecord("recovery-unknown", 5, { scheduled: "gone", owner: {} });
+  closedRecord("recovery-gone", 6, { scheduled: "gone" });
+  closedRecord("scheduled-gone-run", 7, { scheduled: "gone", recovery: false });
+  closedRecord("recovery-personal", 8);
+  closedRecord("recovery-new", 9);
+  const prune = (limits) => sessions.pruneRecoverySessions({ openChats: new Set(["recovery-open"]), limits });
+  removeJob("gone");
+  prune(budget(2));
+  assert.equal(sessions.listSessions().length, 9, "deleting a job keeps its history");
+  prune(budget(2, sessions.historyStorage().bytes - 1));
+  assert.equal(sessions.sessionExists("recovery-gone"), false);
+  assert.ok(sessions.sessionExists("recovery-personal"), "an older run made room");
+  prune(budget(1));
+  assert.equal(sessions.sessionExists("recovery-personal"), false);
+  assert.ok(sessions.sessionExists("scheduled-gone-run"), "only bytes count for runs");
+  prune(budget(0, sessions.historyStorage().bytes - 1));
+  assert.equal(sessions.sessionExists("scheduled-gone-run"), false);
+  assert.equal(sessions.sessionExists("recovery-new"), false, "ordinary conversations still count");
+  assert.deepEqual(sessions.listSessions().map((entry) => entry.id).sort(),
+    ["recovery-live", "recovery-open", "recovery-paused", "recovery-pinned", "recovery-unknown"]);
+});
+
+test("the History budget needs a readable schedule to identify a removed job", async (t) => {
+  const { SCHEDULE_PATH } = await import("../src/constants.js");
+  const { defineStore } = await import("../src/core/store.js");
+  const store = defineStore({ name: "schedule", path: SCHEDULE_PATH });
+  store.remove();
+  t.after(() => store.remove());
+  closedRecord("recovery-unconfirmed", 1, { scheduled: "uncertain" });
+  for (const contents of [null, "{bad", '{"jobs":[null]}']) {
+    if (contents !== null) fs.writeFileSync(SCHEDULE_PATH, contents);
+    sessions.pruneRecoverySessions({ openChats: new Set(), limits: budget(0, 0) });
+    assert.ok(sessions.sessionExists("recovery-unconfirmed"));
+  }
+});
+
 test("History's budget removes the oldest conversations that may go; kept, live and unknown-owner ones stay", () => {
   const manual = sessions.saveSession(state());
   const live = sessions.saveRecovery(state(), "recovery-live", "other-owner");
@@ -282,8 +311,8 @@ test("History's budget removes the oldest conversations that may go; kept, live 
   for (let index = 0; index < 14; index++) assert.equal(left.has(`recovery-inactive-${index}`), index >= 8, `recovery-inactive-${index}`);
   for (const id of [manual.id, live.id, "recovery-unknown", "recovery-kept"]) assert.ok(left.has(id), `${id} stays`);
   assert.throws(() => sessions.deleteSession("recovery-unknown"), /unknown ownership/);
-  assert.throws(() => sessions.saveRecovery(state(), live.id, "different-owner"), /running Wingman/);
-  assert.throws(() => sessions.deleteSession(live.id, "different-owner"), /running Wingman/);
+  assert.throws(() => sessions.saveRecovery(state(), live.id, "different-owner"), /running Gizmo/);
+  assert.throws(() => sessions.deleteSession(live.id, "different-owner"), /running Gizmo/);
   // Within the budget nothing goes: the default is generous.
   sessions.releaseRecovery(live.id, "other-owner");
   assert.equal(sessions.loadSession(live.id).owner, null);
@@ -325,6 +354,42 @@ test("History's budget never removes the record an open desktop chat reopens fro
   assert.equal(sessions.listSessions().length, before);
 });
 
+test("overflow chats keep their records through both History and scheduled rotation", async (t) => {
+  const { OPEN_CHATS_PATH } = await import("../src/constants.js");
+  t.after(() => fs.rmSync(OPEN_CHATS_PATH, { force: true }));
+  closedRecord("overflow-chat", 1);
+  closedRecord("overflow-run", 2, { scheduled: "weekly" });
+  closedRecord("closed-chat", 3);
+  fs.writeFileSync(OPEN_CHATS_PATH, JSON.stringify({ version: 1, chats: [],
+    moreChats: [{ sessionId: "overflow-chat" }, { sessionId: "overflow-run" }] }));
+  sessions.pruneScheduledSessions("weekly", 0);
+  sessions.pruneRecoverySessions({ limits: budget(0, 0) });
+  assert.deepEqual(sessions.listSessions().map(row => row.id), ["overflow-run", "overflow-chat"]);
+});
+
+test("housekeeping never follows a linked sessions or unreadable folder", () => {
+  const outside = join(fixture, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(join(outside, "elsewhere.json"), "{");
+  fs.symlinkSync(outside, SESSION_DIR, "junction");
+  assert.deepEqual(sessions.listSessions(), []);
+  assert.equal(fs.readFileSync(join(outside, "elsewhere.json"), "utf8"), "{");
+  assert.throws(() => sessions.loadSession("elsewhere"), /symlink/);
+  removeTree(SESSION_DIR);
+  sessions.ensureSessionDir();
+  fs.symlinkSync(outside, sessions.UNREADABLE_SESSIONS_DIR, "junction");
+  const file = sessions.sessionPath("damaged");
+  fs.writeFileSync(file, "{");
+  assert.throws(() => sessions.loadSession("damaged"), /could not be moved/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{");
+  assert.deepEqual(fs.readdirSync(outside), ["elsewhere.json"]);
+  assert.equal(sessions.unreadableSessions().count, 0);
+  assert.deepEqual(sessions.listSessions(), []);
+  removeTree(sessions.UNREADABLE_SESSIONS_DIR);
+  sessions.listSessions();
+  assert.equal(sessions.unreadableSessions().count, 1, "retry a failed move even if the session file has not changed");
+});
+
 test("saves are not capped, and a save from before Keep counts as kept", () => {
   // 61 saves made by an older version (no Keep flag): the next save works.
   for (let index = 0; index < 61; index++) rawSession(`manual-${index}`, sessions.serializeSession(state()));
@@ -361,7 +426,7 @@ test("a conversation keeps the name it was given and its Keep, and only records 
   assert.equal(group.kept, true);
   assert.equal(group.title, "Q3 vendor review");
   assert.ok(group.bytes > 0);
-  // A record a running Wingman holds is left to it.
+  // A record a running Gizmo holds is left to it.
   sessions.saveRecovery({ ...state(), conversationId }, "recovery-held", "someone-else");
   assert.deepEqual(sessions.updateSavedConversation(["recovery-held"], { kept: true }), { updated: 0, held: 1 });
   // The name and Keep go with the conversation when it is resumed elsewhere.
@@ -427,6 +492,28 @@ test("an automatic save made redundant by a newer record of its conversation is 
   assert.ok(!fs.existsSync(automatic.file), "the newest record holds everything the automatic save held");
   assert.ok(fs.existsSync(forked.file), "a conversation that went on differently is not a copy");
   assert.ok(fs.existsSync(newest.file));
+});
+
+test("a normalized transcript is not proof that a newer record kept every stored field", () => {
+  const conversationId = sessions.makeSessionId();
+  const original = sessions.serializeSession({ ...state(), conversationId });
+  closedRecord("new-field", 1, { conversationId, newerField: { keep: true } });
+  closedRecord("new-message", 2, { conversationId, messages: [{ ...original.messages[0], newerField: 1 }] });
+  closedRecord("duplicate", 3, { conversationId });
+  closedRecord("latest", 4, { conversationId });
+  sessions.pruneRecoverySessions({ openChats: new Set() });
+  assert.deepEqual(sessions.listSessions().map(row => row.id), ["latest", "new-message", "new-field"]);
+});
+
+test("housekeeping within budget stats each unchanged conversation once", (t) => {
+  for (let index = 0; index < 4; index++) sessions.saveSession(state());
+  sessions.listSessions();
+  const stats = t.mock.method(fs, "lstatSync");
+  syncBuiltinESMExports();
+  try { sessions.pruneRecoverySessions({ openChats: new Set() }); }
+  finally { stats.mock.restore(); syncBuiltinESMExports(); }
+  const files = stats.mock.calls.filter(call => String(call.arguments[0]).startsWith(SESSION_DIR) && String(call.arguments[0]).endsWith(".json"));
+  assert.equal(files.length, 4);
 });
 
 test("the session listing is stored, so a new process does not read unchanged session files again", async () => {
@@ -538,7 +625,7 @@ test("resume requires explicit workspace choice, retains model and mode metadata
 
 test("session commands guard active requests and reset prevents stale recovery writes", async () => {
   const saved = sessions.saveSession(state());
-  const entered = deferred(); const done = deferred();
+  const entered = Promise.withResolvers(); const done = Promise.withResolvers();
   const { agent, ui } = await agentWith(async () => finishReply(callMessage("a"), "tool_calls"), [tool(() => { entered.resolve(); return done.promise; })]);
   const turn = agent.submit("running operation"); await entered.promise;
   const id = sessions.listSessions().find((entry) => entry.recovery).id;
@@ -617,17 +704,17 @@ test("checkpoint failure fails closed for mutation but permits read-only and pur
   await agent.submit("chat fixture"); assert.equal(agent.conversation.at(-1).content, "pure chat"); agent.quit();
 });
 
-test("recovery opt-out skips automatic writes while explicit save/list/delete remain available", async () => {
+test("a legacy opt-out cannot bypass required pre-dispatch checkpoints", async () => {
   config("RECOVERY_ENABLED=0\n"); let executions = 0; let requests = 0;
   const { agent, ui } = await agentWith(async () => ++requests === 1 ? finishReply(callMessage("a"), "tool_calls") : final(), [tool(() => { executions++; return { ok: true }; })],
-    { saveRecovery: () => { throw new Error("must not be called"); } });
+    { saveRecovery: () => { throw new Error("fixture disk full"); } });
   await agent.submit("sensitive fixture");
-  assert.equal(executions, 1); assert.deepEqual(sessions.listSessions(), []);
+  assert.match(JSON.parse(agent.conversation.find(message => message.role === "tool").content).error, /Fix session storage before retrying/);
+  assert.equal(executions, 0); assert.deepEqual(sessions.listSessions(), []);
   await agent.submit("/save"); const saved = sessions.listSessions()[0]; assert(saved && !saved.recovery);
   await agent.submit("/sessions"); assert(ui.events.some((e) => String(e[2]).includes(saved.id)));
   await agent.submit(`/sessions delete ${saved.id}`); assert.deepEqual(sessions.listSessions(), []);
-  assert.equal(readTunables({ RECOVERY_ENABLED: "invalid" }).tunables.recoveryEnabled, true);
-  assert(readTunables({ RECOVERY_ENABLED: "invalid" }).warnings.some((warning) => warning.includes("RECOVERY_ENABLED")));
+  assert.deepEqual(readTunables({ RECOVERY_ENABLED: "invalid" }).warnings, []);
   agent.quit();
 });
 
@@ -682,7 +769,7 @@ test("session hardlink aliases are private for direct and recursive content tool
     const publicAlias = join(directory, "public-alias.txt");
     fs.linkSync(ordinary, publicAlias);
     assert.equal((await TOOL_REGISTRY.read_file({ filename: publicAlias })).content, "public fixture\n");
-  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  } finally { removeTree(directory); }
 });
 
 test("simultaneous resume instances keep logical identity but never reclaim or overwrite a physical checkpoint", async () => {
@@ -787,6 +874,119 @@ test("an asynchronous checkpoint that finishes after a later save, release or de
   sessions.deleteSession(other, "owner");
   assert.equal((await gone).superseded, true);
   assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`], "only the released record, and no temporary files");
+});
+
+test("a checkpoint cannot overwrite a replacement record or resurrect a record another writer removed", async () => {
+  const id = recoveryId();
+  const original = sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state(), id, "owner");
+  const replacement = sessions.serializeSession(state([{ role: "user", content: "manual save" }]));
+  rawSession(id, replacement);
+  await assert.rejects(pending, /changed|manual save/);
+  assert.throws(() => sessions.saveRecovery(state(), id, "owner"), /changed|manual save/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(original.file, "utf8")), replacement);
+  const other = recoveryId();
+  const saved = sessions.saveRecovery(state(), other, "owner");
+  const delayed = sessions.saveRecoveryAsync(state(), other, "owner");
+  fs.unlinkSync(saved.file);
+  await assert.rejects(delayed, /changed|removed/);
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
+});
+
+test("simultaneous first checkpoints cannot claim the same id for different owners", async () => {
+  const id = recoveryId();
+  const first = sessions.saveRecoveryAsync(state(), id, "owner-one");
+  const second = sessions.saveRecoveryAsync(state(), id, "owner-two");
+  const results = await Promise.allSettled([first, second]);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(sessions.loadSession(id).owner.token, "owner-one");
+});
+
+test("a chat released during its first checkpoint keeps a readable, unowned record", async () => {
+  const id = recoveryId();
+  const pending = sessions.saveRecoveryAsync(state(), id, "owner");
+  sessions.releaseRecovery(id, "owner");
+  await pending;
+  const saved = sessions.loadSession(id);
+  assert.equal(saved.owner, null);
+  assert.deepEqual(saved.messages, state().messages);
+});
+
+test("a failed deletion leaves the latest checkpoint free to finish", async (t) => {
+  const id = recoveryId();
+  const saved = sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state([{ role: "user", content: "newer" }]), id, "owner");
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, "unlinkSync", path => {
+    if (path === saved.file) throw new Error("delete failed");
+    return unlink(path);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => sessions.deleteSession(id, "owner"), /delete failed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  await pending;
+  assert.equal(sessions.loadSession(id).messages[0].content, "newer");
+});
+
+test("a busy checkpoint rename rechecks the destination before retrying", (t) => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner");
+  const replacement = sessions.serializeSession(state([{ role: "user", content: "replacement" }]));
+  const rename = fs.renameSync;
+  let first = true;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (first && to === file) {
+      first = false;
+      rawSession(id, replacement);
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => sessions.saveRecovery(state(), id, "owner"), /changed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), replacement);
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
+});
+
+test("a concurrent History edit keeps its record through deletion and automatic cleanup", () => {
+  const id = "editing-history";
+  closedRecord(id, 1, { conversationId: id });
+  closedRecord("editing-history-newer", 2, { conversationId: id, messages: [{ role: "user", content: "another branch" }] });
+  const file = sessions.sessionPath(id);
+  fs.writeFileSync(file + ".lock", "");
+  sessions.pruneRecoverySessions({ openChats: new Set(), limits: budget(0) });
+  assert.ok(fs.existsSync(file));
+  assert.ok(sessions.sessionExists("editing-history-newer"), "skip the whole conversation before deleting any records");
+  assert.throws(() => sessions.deleteSession(id), { code: "ELOCKED" });
+  assert.ok(fs.existsSync(file));
+});
+
+test("neither checkpoint writer removes a temporary file it could not create", async (t) => {
+  const { Worker } = await import("node:worker_threads");
+  const open = fs.promises.open, post = Worker.prototype.postMessage;
+  const occupied = [];
+  function collide(path) {
+    fs.writeFileSync(path, "another writer");
+    occupied.push(path);
+  }
+  const opening = t.mock.method(fs.promises, "open", function(path, flags, ...args) {
+    if (flags === "wx") collide(path);
+    return open.call(this, path, flags, ...args);
+  });
+  t.mock.method(Worker.prototype, "postMessage", function(message, ...args) {
+    if (message?.temporary) collide(message.temporary);
+    return post.call(this, message, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const size of [10, 600_000]) {
+      const snapshot = state([{ role: "user", content: "x".repeat(size) }]);
+      await assert.rejects(sessions.saveRecoveryAsync(snapshot, recoveryId(), "owner"), { code: "EEXIST" });
+    }
+  } finally { opening.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(occupied.length, 2);
+  for (const path of occupied) assert.equal(fs.readFileSync(path, "utf8"), "another writer");
 });
 
 test("a large conversation is serialized and written by the worker thread, a small one with asynchronous I/O", async () => {

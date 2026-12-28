@@ -9,16 +9,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fixtureHome } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
 // HOME and the workspace are set before src/ is imported; after the tests
 // the harness runs the teardowns below, restores the environment and
 // removes the folder with retries (a child can still hold it on Windows).
 const harness = fixtureHome("script-check", { workspace: true });
-const { root: fixture, home, workspace } = harness;
+const { root: fixture, workspace } = harness;
 for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { decideApproval, preflightShell } = await import("../src/approvals.js");
 const { classifyCommand, classifyParsedCommands } = await import("../src/command-safety.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
@@ -49,23 +50,10 @@ const categories = (findings) => findings.map((finding) => finding.category);
 const labels = (findings) => findings.map((finding) => finding.label);
 
 function mockUi() {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
+  const ui = recordingUi();
   ui.approvals = [];
   ui.confirmTool = async (tool, options) => { ui.approvals.push({ tool, options }); return false; };
   return ui;
-}
-function callsWith(name, args) {
-  return finishReply({ role: "assistant", content: null, tool_calls: [{ id: "id-0", type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
-}
-const final = () => finishReply({ role: "assistant", content: "done" }, "stop");
-function scripted(...replies) {
-  let count = 0;
-  return async () => replies[Math.min(count++, replies.length - 1)];
 }
 async function runTool(name, args, ui = mockUi()) {
   rmSync(marker, { force: true });
@@ -187,7 +175,7 @@ test("& $v with a name the script builds, aliases, default parameters and shadow
     assert.ok((await found(command)).includes("Redefines commands or their defaults"), command);
   }
   for (const command of ["& $exe --version", "$exe = 'C:\\Program Files\\Git\\cmd\\git.exe'; & $exe status",
-    "foreach ($t in 'git', 'node') { & $t --version }", "function Get-WingmanFixtureSize { 1 }; Get-WingmanFixtureSize",
+    "foreach ($t in 'git', 'node') { & $t --version }", "function Get-OrionFixtureSize { 1 }; Get-OrionFixtureSize",
     "$exe = 'C:\\tools\\x.exe'; if (Test-Path $exe) { & $exe }"]) {
     assert.deepEqual(await found(command), [], command);
   }
@@ -345,6 +333,34 @@ test("the gate waits longer for the worker's first start, then keeps its short d
     assert.equal(busy.available, false, "a running worker gets the short deadline");
     assert.ok(Date.now() - started < 3_000);
   }, { ...CORE, readyDelayMs: 600, gateTimeoutMs: 100, startGateTimeoutMs: 10_000 });
+});
+
+test("a worker that never becomes ready is replaced independently of short request timeouts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await withFakeWorker(async () => {
+    const first = parsePowerShell("Get-Date", { timeoutMs: 100 });
+    const { pid } = parseWorkerInfo();
+    t.mock.timers.tick(100);
+    assert.equal((await first).timeout, true);
+    assert.equal(parseWorkerInfo().pid, pid, "a short request cannot cut off a slow startup");
+    t.mock.timers.tick(60_000);
+    assert.equal(parseWorkerInfo().running, false);
+    const next = parsePowerShell("Get-Date", { timeoutMs: 100 });
+    assert.ok(parseWorkerInfo().running);
+    assert.notEqual(parseWorkerInfo().pid, pid);
+    t.mock.timers.tick(100);
+    assert.equal((await next).timeout, true);
+  }, { readyDelayMs: 120_000 });
+});
+
+test("disposing a worker while a parse is queued does not start a replacement", async () => {
+  await withFakeWorker(async () => {
+    const queued = parsePowerShell("Get-Date");
+    assert.equal(parseWorkerInfo().queued, 1);
+    disposeScriptCheck();
+    assert.equal((await queued).available, false);
+    assert.equal(parseWorkerInfo().running, false);
+  }, { readyDelayMs: 120_000 });
 });
 
 test("the host decides the default target; #Requires decides what a script needs", () => {
@@ -531,13 +547,13 @@ test("the parse worker is started without the provider's API keys", async () => 
 test("the worker describes a module's command without importing (running) the module", windowsOnly, async () => {
   const modules = join(fixture, "modules");
   const marker = join(fixture, "module-ran.txt");
-  mkdirSync(join(modules, "WingmanProbe"), { recursive: true });
-  writeFileSync(join(modules, "WingmanProbe", "WingmanProbe.psm1"), [
+  mkdirSync(join(modules, "OrionProbe"), { recursive: true });
+  writeFileSync(join(modules, "OrionProbe", "OrionProbe.psm1"), [
     `Set-Content -LiteralPath '${marker}' -Value ran`,
-    "function Invoke-WingmanProbe { [CmdletBinding(SupportsShouldProcess)] param([string]$X) }",
-    "function Get-WingmanProbe { [CmdletBinding()] param() }",
-    "Set-Alias -Name iwp -Value Invoke-WingmanProbe",
-    "Export-ModuleMember -Function Invoke-WingmanProbe, Get-WingmanProbe -Alias iwp",
+    "function Invoke-OrionProbe { [CmdletBinding(SupportsShouldProcess)] param([string]$X) }",
+    "function Get-OrionProbe { [CmdletBinding()] param() }",
+    "Set-Alias -Name iwp -Value Invoke-OrionProbe",
+    "Export-ModuleMember -Function Invoke-OrionProbe, Get-OrionProbe -Alias iwp",
   ].join("\r\n"));
   const savedModulePath = process.env.PSModulePath;
   process.env.PSModulePath = `${modules};${savedModulePath}`;
@@ -545,20 +561,19 @@ test("the worker describes a module's command without importing (running) the mo
   // old module path, and PowerShell keeps what it found: start a new one.
   disposeScriptCheck();
   try {
-    const parsed = await parsePowerShell("Invoke-WingmanProbe -X 1; iwp; Get-WingmanProbe; Get-ChildItem; Set-Content x y; whoami", { resolveTypes: true, readOnly: true, timeoutMs: 60_000 });
+    const parsed = await parsePowerShell("Invoke-OrionProbe -X 1; iwp; Get-OrionProbe; Get-ChildItem; Set-Content x y; whoami", { resolveTypes: true, readOnly: true, timeoutMs: 60_000 });
     assert.equal(parsed.ok, true);
     const byName = Object.fromEntries(parsed.commands.map((command) => [command.name, command]));
-    assert.equal(byName["Invoke-WingmanProbe"].kind, "function");
-    assert.equal(byName["Invoke-WingmanProbe"].whatif, true, "-WhatIf is read by parsing the module, not importing it");
+    assert.equal(byName["Invoke-OrionProbe"].kind, "function");
+
     // An alias a module exports names no target until the module is imported:
     // Windows PowerShell 5.1 finds it in the .psm1 and describes it as a
     // command; PowerShell 7 does not see it at all (unknown, so refused as
-    // read-only). Either way it conservatively has no -WhatIf.
+    // read-only).
     assert.equal(byName.iwp.kind, parsed.parser === "7" ? "unknown" : "cmdlet");
-    assert.equal(byName.iwp.whatif, false);
-    assert.equal(byName["Get-WingmanProbe"].whatif, false);
     assert.equal(byName["Get-ChildItem"].kind, "cmdlet");
-    assert.equal(byName["Set-Content"].whatif, true, "built-in modules still answer -WhatIf");
+    assert.equal(byName["Set-Content"].kind, "cmdlet");
+    assert.equal(byName["Get-OrionProbe"].kind, "function");
     assert.equal(byName.whoami.kind, "application");
     assert.equal(existsSync(marker), false, "the module's code never ran");
   } finally {
@@ -705,7 +720,7 @@ test("check_script reads a UTF-16 script in its own encoding and refuses bytes t
   await assert.rejects(checkScript({ path: join(dir, "no-bom.ps1") }), /is not readable text/);
 });
 
-test("check_script refuses Wingman's private files and resolves relative paths in the chat's folder", async () => {
+test("check_script refuses Gizmo's private files and resolves relative paths in the chat's folder", async () => {
   const { PROVIDERS_PATH } = await import("../src/constants.js");
   const { runInWorkspace } = await import("../src/workspace.js");
   mkdirSync(CONFIG_DIR, { recursive: true });
@@ -720,7 +735,7 @@ test("check_script refuses Wingman's private files and resolves relative paths i
     if (!hadConfig) rmSync(CONFIG_PATH);
     rmSync(PROVIDERS_PATH);
   }
-  // A chat with its own folder: the name is looked up there, not where Wingman was started.
+  // A chat with its own folder: the name is looked up there, not where Gizmo was started.
   const chatFolder = join(fixture, "chat-folder");
   mkdirSync(chatFolder);
   await assert.rejects(runInWorkspace({ directory: chatFolder }, () => checkScript({ path: "deploy.ps1" })),

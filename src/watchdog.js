@@ -1,4 +1,4 @@
-// The watchdog of a long-running Wingman process: the desktop, the
+// The watchdog of a long-running Gizmo process: the desktop, the
 // scheduler daemon and a scheduled run. Everything there runs on one
 // thread, so a block (a synchronous call, a huge parse) freezes it all.
 //
@@ -51,11 +51,13 @@ export function startWatchdog({ phase, facts = () => ({}), slept = () => false,
   tickMs = TICK_MS, settleMs = SETTLE_MS, healthEveryMs = HEALTH_EVERY_MS } = {}) {
   if (running) return running;
   setWatched(true);
+  let stopped = false;
   let stallsSinceHealth = 0;
   let last = performance.now();
   let lastCpu = process.cpuUsage();
 
   function judge({ durationMs, cpuMs, endedAt, tool, count }) {
+    if (stopped) return;
     if (durationMs >= SLEEP_GAP_MS && cpuMs < durationMs * SLEEP_CPU_SHARE) return;
     try { if (slept(endedAt - durationMs - tickMs, Date.now())) return; } catch { /* judged as a stall */ }
     noteStall(durationMs, endedAt);
@@ -101,6 +103,8 @@ export function startWatchdog({ phase, facts = () => ({}), slept = () => false,
   running = {
     recordHealth,
     stop() {
+      if (stopped) return;
+      stopped = true;
       clearInterval(ticker);
       clearInterval(health);
       delay.disable();

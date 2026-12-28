@@ -1,33 +1,29 @@
 name: CI
 
 # Runs on pull requests (#803):
-#   - changes: what the pull request touches decides what Windows runs
-#     (scripts/ci-changes.js). Documentation, designs and the website's pages
+#   - A short Linux job checks the merge diff to decide which suites run
+#     (scripts/ci-changes.js). Documentation, artwork and static site pages
 #     run nothing on Windows; the Windows PowerShell 5.1 lane runs only for
 #     what starts PowerShell (shell, PowerShell, update, install and Windows
 #     admin code, and how the tests run), or with the windows-full label
 #     (add it, then re-run the jobs).
 #   - Linux: the test suite, then a check that the committed builds of the
 #     renderer (src/desktop/dist) and of the website's live demo
-#     (site/public/demo) match the source,
-#   - Windows (the primary platform), after Linux passes: the test suite on
-#     the desktop runtime's own Node (ELECTRON_RUN_AS_NODE=1 electron.exe),
-#     as Wingman runs on Windows, then the desktop smoke test: the real
-#     Electron window with an isolated home and a local fake provider
-#     (test/desktop-smoke.js).
+#     (site/public/demo) match the source.
+#   - Windows runs alongside Linux. Each test shard uses the desktop
+#     runtime's own Node (ELECTRON_RUN_AS_NODE=1 electron.exe). The smoke
+#     tests use real Electron windows on separate runners. One required
+#     check collects the result of every selected Windows job.
 #
 # - Pushes to next and master are not re-tested: each merge was tested on its
 #   pull request. Every night the nightly (nightly.yml) runs the whole Windows
 #   suite on next three times, on both PowerShell editions, and a green
 #   nightly starts the nightly beta (release.yml).
-# - Draft pull requests and changes that only touch Markdown are skipped.
-# - The Windows job waits for the Linux job, so a failing change does not
-#   also start Windows.
+# - Draft pull requests are skipped. For documentation-only Markdown changes,
+#   Linux checks the manual and release notes so required jobs can still report.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - '**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -39,7 +35,7 @@ concurrency:
 
 jobs:
   changes:
-    name: What changed
+    name: Select CI suites
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -47,56 +43,66 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      linux: ${{ steps.classify.outputs.linux }}
       windows: ${{ steps.classify.outputs.windows }}
-      powershell: ${{ steps.classify.outputs.powershell }}
+      jobs: ${{ steps.classify.outputs.jobs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The pull request's merge commit and its first parent, the base:
+          # used for both suite selection and the release-note check.
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+          package-manager-cache: false
       # The labels are read now, not from the event, so a re-run after adding
       # windows-full runs everything. A list that cannot be read runs everything.
       - id: classify
-        name: Decide what runs on Windows
+        name: Decide which suites to run
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          if [ -z "$PR" ]; then node scripts/ci-changes.js; exit 0; fi
-          gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed.txt" \
-            || rm -f "$RUNNER_TEMP/changed.txt"
-          labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '[.[].name] | join(",")') || labels=windows-full
-          node scripts/ci-changes.js --files "$RUNNER_TEMP/changed.txt" --labels "$labels"
+          labels=windows-full
+          if [ -n "$PR" ]; then
+            labels=$(gh api --paginate "repos/$REPO/issues/$PR/labels?per_page=100" --jq '.[] | select(.name == "windows-full") | .name') || labels=windows-full
+          fi
+          unset GH_TOKEN
+          node scripts/ci-changes.js --merge --labels "$labels"
+      # A warning only: a change people notice should add a release-note
+      # fragment (docs/releases/unreleased/, scripts/release-notes.js).
+      - name: Release note
+        run: node scripts/release-notes.js pr-check HEAD^1 HEAD
 
   test-linux:
     name: Tests (ubuntu-latest)
-    if: ${{ !github.event.pull_request.draft }}
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The pull request's merge commit and its first parent, the base:
-          # what the release-note check compares.
-          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-          cache: npm
-      # A warning only: a change people notice should add a release-note
-      # fragment (docs/releases/unreleased/, scripts/release-notes.js).
-      - name: Release note
-        run: node scripts/release-notes.js pr-check HEAD^1 HEAD
-      - run: npm ci
-      - run: npm test
+          cache: ${{ needs.changes.outputs.linux != 'false' && 'npm' || '' }}
+      - name: Check the manual and release notes
+        if: needs.changes.outputs.linux == 'false'
+        run: npm run docs:check
+      - if: needs.changes.outputs.linux != 'false'
+        run: npm ci --prefer-offline
+      - if: needs.changes.outputs.linux != 'false'
+        run: npm test
       # Builds src/desktop/dist and site/public/demo, both from the renderer.
       - name: Build the renderer and the site demo
+        if: needs.changes.outputs.linux != 'false'
         run: npm run build
       - name: Check the committed builds match the source
+        if: needs.changes.outputs.linux != 'false'
         run: |
           stale=0
           for output in src/desktop/dist site/public/demo; do
@@ -108,25 +114,29 @@ jobs:
           done
           exit $stale
 
-  test-windows:
-    name: Tests and desktop smoke test (windows-latest)
-    needs: [changes, test-linux]
-    if: needs.changes.outputs.windows == 'true'
+  windows:
+    name: Windows ${{ matrix.lane }} ${{ matrix.shard }}
+    needs: changes
+    if: needs.changes.outputs.windows != 'false'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.jobs) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Node.js for npm ci and the runtime check; the tests run on the
-      # desktop runtime's own Node, as Wingman does on Windows.
+      # desktop runtime's own Node, as Gizmo does on Windows.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci
-      # The pinned desktop runtime (158 MB) is downloaded from Wingman's release
-      # server and checked against the size and SHA-256 in
+      - run: npm ci --prefer-offline
+      # The pinned desktop runtime (158 MB) comes from Gizmo's GitHub
+      # Releases. Check it against the size and SHA-256 in
       # electron-runtime.json. Keep the unpacked copy between runs.
       - name: Restore the desktop runtime
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -136,11 +146,12 @@ jobs:
       - name: Prepare the desktop runtime
         run: node src/desktop/launch.js --check --every-percent
       - name: Find the desktop runtime
+        if: matrix.shard
         run: |
           $electron = node -e "import('./src/desktop/launch.js').then(m => console.log(m.preparedDesktopRuntime() ?? ''))"
           if (-not $electron) { throw 'The desktop runtime is not prepared.' }
-          "WINGMAN_TEST_ELECTRON=$electron" >> $env:GITHUB_ENV
-      # The runner has PowerShell 7 and Windows PowerShell 5.1. Wingman starts
+          "ORION_TEST_ELECTRON=$electron" >> $env:GITHUB_ENV
+      # The runner has PowerShell 7 and Windows PowerShell 5.1. Gizmo starts
       # PowerShell 7 from Program Files when it is installed
       # (src/windows-system.js, powerShellHost), so these tests run its
       # PowerShell children, and the installer tests run in both. Windows
@@ -148,10 +159,13 @@ jobs:
       # electron.exe is a Windows GUI program: PowerShell runs one without
       # waiting, and without its exit code, unless its output is piped.
       - name: Tests on the desktop runtime's Node
+        if: matrix.lane == 'main' || matrix.lane == 'process'
         env:
           ELECTRON_RUN_AS_NODE: '1'
+          LANE: ${{ matrix.lane }}
+          SHARD: ${{ matrix.shard }}
         run: |
-          & $env:WINGMAN_TEST_ELECTRON scripts/run-tests.js | Out-Host
+          & $env:ORION_TEST_ELECTRON scripts/run-tests.js --lane $env:LANE "--test-shard=$env:SHARD" | Out-Host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Machines without PowerShell 7 fall back to Windows PowerShell 5.1: the
       # files that start PowerShell (the powershell lane, test/helpers/lanes.js),
@@ -164,45 +178,77 @@ jobs:
       # looks under the Program Files Windows names (#945), so this lane does
       # not hide PowerShell 7 from it; its tests pass stand-ins. This step starts from pwsh 7 too, so it also covers
       # dropping pwsh 7's module folders for the 5.1 children. Only when the
-      # pull request touches what starts PowerShell (the changes job).
+      # pull request touches what starts PowerShell or requests the full suite.
       - name: Tests that start PowerShell, on Windows PowerShell 5.1
-        if: needs.changes.outputs.powershell == 'true'
+        if: matrix.lane == 'powershell'
         env:
           ELECTRON_RUN_AS_NODE: '1'
+          SHARD: ${{ matrix.shard }}
           ProgramW6432: ${{ runner.temp }}\no-powershell-7
         run: |
           New-Item -ItemType Directory -Force -Path $env:ProgramW6432 | Out-Null
-          & $env:WINGMAN_TEST_ELECTRON scripts/run-tests.js --lane powershell | Out-Host
+          & $env:ORION_TEST_ELECTRON scripts/run-tests.js --lane powershell "--test-shard=$env:SHARD" | Out-Host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The smoke test saves a picture of the window at each stage in
-      # WINGMAN_TEST_SCREENSHOT_DIR; they are uploaded when it fails. Nothing
+      # ORION_TEST_SCREENSHOT_DIR; they are uploaded when it fails. Nothing
       # else on the runner takes the focus, so --os-focus also checks what
       # needs it (the system clipboard, typing into a page).
       - name: Desktop smoke test
+        if: matrix.lane == 'desktop'
         env:
-          WINGMAN_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\wingman-desktop-screenshots
+          ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
         run: npm run test:desktop -- --os-focus
       # The same app from a home with no configuration: first-run setup.
       - name: Desktop smoke test (first-run setup)
+        if: matrix.lane == 'setup'
         env:
-          WINGMAN_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\wingman-desktop-screenshots
+          ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
         run: npm run test:desktop -- --setup --os-focus
+      - name: Review scheduled runs, undo a file change and preview a schedule
+        if: matrix.lane == 'review'
+        env:
+          ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
+        run: npm run test:desktop -- --review
       # axe-core on every screen of the built demo, which is the renderer
       # replaying recorded runs, in both themes, at 200% zoom and by keyboard
       # (#759). Offline: the demo is served from the checkout on 127.0.0.1.
       - name: Accessibility check
+        if: matrix.lane == 'review'
         run: npm run test:a11y
+      - name: Check the design gallery
+        if: matrix.lane == 'review'
+        run: npm run design:review -- --check
       # The app killed mid-task and started again: one "closed unexpectedly"
       # notice and incident, the cut-short command shown as outcome unknown,
       # a local crash dump, and nothing after a clean quit (#774).
       - name: Desktop kill stage
+        if: matrix.lane == 'review'
         run: npm run test:desktop:kill
       - name: Upload the screenshots
-        if: failure()
+        if: failure() && !matrix.shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-smoke-screenshots
-          path: ${{ runner.temp }}\wingman-desktop-screenshots
+          name: desktop-smoke-screenshots-${{ matrix.lane }}
+          path: ${{ runner.temp }}\orion-desktop-screenshots
           if-no-files-found: ignore
           retention-days: 7
+
+  # Branch protection requires this exact name. A failed selector must also
+  # fail this check, even though both of its dependent suites will be skipped.
+  test-windows:
+    name: Tests and desktop smoke test (windows-latest)
+    needs: [changes, windows]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check every selected Windows job passed
+        env:
+          SELECTION: ${{ needs.changes.result }}
+          EXPECTED: ${{ needs.changes.outputs.windows == 'false' && 'skipped' || 'success' }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          echo "Suite selection: $SELECTION. Windows: $WINDOWS (expected $EXPECTED)."
+          [[ "$SELECTION" == success && "$WINDOWS" == "$EXPECTED" ]]
 

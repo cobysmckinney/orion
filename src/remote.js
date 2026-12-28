@@ -14,7 +14,7 @@
 // falls back to Windows PowerShell 5.1's "Microsoft.PowerShell" only when the
 // host has no PowerShell.7 configuration (nothing has run then). Sessions are
 // cached per endpoint choice, and every result says which endpoint and
-// edition ran. Commands may meet either edition, so what Wingman generates
+// edition ran. Commands may meet either edition, so what Gizmo generates
 // for them stays valid on both.
 //
 // SSH: ssh.exe/ssh (OpenSSH client) with BatchMode=yes (key auth only, never
@@ -32,14 +32,17 @@ import { classifyCommand, classifyParsedCommands, mergeFindings } from "./comman
 import { parsePowerShell, formatParseErrors, syntaxErrorsFor } from "./script-check.js";
 import { readOnlyCommandProblem, parsedReadOnlyProblem, bashReadOnlyProblem, READ_ONLY_PARSE } from "./read-only-commands.js";
 import { encodePowerShellCommand, validateShellCommand } from "./shell.js";
+import { watchChild } from "./child-completion.js";
 import { MAX_SHELL_TIMEOUT_MS, MAX_INTERNAL_TIMEOUT_MS } from "./constants.js";
 import { isValidAddress, resolveTargets, readHosts, isLocalHostName } from "./hosts.js";
+import { connectionLabel } from "./remote-approval.js";
 import { credentialPath, credentialStamp } from "./credentials.js";
 import { runPowerShellJson, PS_JSON_READER, PS_PLAIN_TEXT } from "./powershell-json.js";
 import { psQuote, psEmbeddedText } from "./powershell-quote.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { mapLimit } from "./map-limit.js";
 import { chatPowerShellSession } from "./ps-session.js";
+import { refuseLiveRemoteUnderTests } from "./test-remote-guard.js";
 
 const DEFAULT_REMOTE_TIMEOUT_MS = 60_000;
 const DEFAULT_PARALLEL = 8;
@@ -110,7 +113,7 @@ export async function assessRemoteCommand(args = {}, { headless = false, signal,
       mergeFindings(findings, classifyParsedCommands(parsed).findings);
       problems.push(readOnlyCommandProblem(command, suffix), parsedReadOnlyProblem(parsed, suffix));
     } else {
-      problems.push(readOnlyCommandProblem(command, suffix), `Refused: Wingman could not parse the command to confirm it is read-only. ${suffix}`);
+      problems.push(readOnlyCommandProblem(command, suffix), `Refused: Gizmo could not parse the command to confirm it is read-only. ${suffix}`);
     }
   }
   if (shells.has("bash")) problems.push(bashReadOnlyProblem(command, suffix));
@@ -118,7 +121,8 @@ export async function assessRemoteCommand(args = {}, { headless = false, signal,
   const readOnly = !findings.length && !readOnlyProblem;
   const view = {
     count: targets.length,
-    hosts: targets.slice(0, 100).map((host) => ({ name: host.name, transport: host.transport, production: host.production, read_only: host.read_only })),
+    hosts: targets.slice(0, 100).map((host) => ({ name: host.name, transport: host.transport, production: host.production, read_only: host.read_only,
+      destination: `${host.address} · ${connectionLabel(host)}` })),
   };
   const protectedHosts = targets.filter((host) => host.read_only);
   if (protectedHosts.length && !readOnly) {
@@ -127,7 +131,7 @@ export async function assessRemoteCommand(args = {}, { headless = false, signal,
   }
   if (headless && !readOnly) {
     return refuse("Not executed: unattended (scheduled) runs may only run read-only commands on remote hosts, and this command is not read-only. "
-      + "Tell the user so they can run it in an interactive Wingman session.");
+      + "Tell the user so they can run it in an interactive Gizmo session.");
   }
   const reasons = [];
   const production = targets.filter((host) => host.production);
@@ -146,7 +150,7 @@ export async function assessRemoteCommand(args = {}, { headless = false, signal,
 // whether errors were written. ErrorActionPreference Continue keeps the
 // output of a command that writes non-terminating errors.
 const REMOTE_COMMAND_BLOCK = String.raw`
-param($__edithCommand, $__edithData)
+param($__edithCommand)
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 __PLAIN_TEXT__
@@ -154,8 +158,7 @@ $global:LASTEXITCODE = 0
 $__fatal = $null
 $__items = @()
 try {
-  if ($__edithData) { $__items = @(& ([scriptblock]::Create($__edithCommand)) $__edithData 2>&1) }
-  else { $__items = @(& ([scriptblock]::Create($__edithCommand)) 2>&1) }
+  $__items = @(& ([scriptblock]::Create($__edithCommand)) 2>&1)
 } catch { $__fatal = $_.ToString() }
 $__errorCount = @($__items | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count
 $__text = [string]($__items | Out-String -Width 400)
@@ -282,7 +285,7 @@ try {
     while ($__queue.Count -gt 0 -and $__running.Count -lt [int]$__spec.parallel) {
       $__h = $__queue.Dequeue()
       try {
-        $__job = Invoke-Command -Session $global:EdithRemoteSessions[[string]$__h.name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command), ([string]$__spec.data) -AsJob -ErrorAction Stop
+        $__job = Invoke-Command -Session $global:EdithRemoteSessions[[string]$__h.name] -ScriptBlock $__block -ArgumentList ([string]$__spec.command) -AsJob -ErrorAction Stop
         $__running[$__job.Id] = @{ name = [string]$__h.name; job = $__job; started = [DateTime]::UtcNow }
         $__results[[string]$__h.name].started = $true
       } catch {
@@ -307,7 +310,15 @@ try {
         Stop-Job -Job $__job -ErrorAction SilentlyContinue
       } else {
         $__jobErrors = $null
-        $__out = @(Receive-Job -Job $__job -ErrorAction SilentlyContinue -ErrorVariable __jobErrors)
+        try {
+          $__out = @(Receive-Job -Job $__job -ErrorAction SilentlyContinue -ErrorVariable __jobErrors)
+        } catch {
+          # A local job store error can terminate Receive-Job even with
+          # SilentlyContinue. It does not mean the user stopped the run.
+          $__out = @()
+          $__r.outcome_unknown = $true
+          $__jobErrors = 'Gizmo could not read the WinRM result. The command may have run. Check the host before retrying.'
+        }
         $__value = $__out | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['edith_result'] } | Select-Object -Last 1
         if ($null -ne $__value) {
           $__r.output = [string]$__value.output
@@ -317,6 +328,7 @@ try {
           if ($__value.error) { $__r.error = [string]$__value.error }
           if ($__value.output_truncated) { $__r.output_truncated = $true }
         } else {
+          $__r.outcome_unknown = $true
           $__reason = $null
           foreach ($__child in @($__job.ChildJobs)) { if ($null -ne $__child.JobStateInfo.Reason) { $__reason = $__child.JobStateInfo.Reason.Message } }
           if (-not $__reason -and $null -ne $__job.JobStateInfo.Reason) { $__reason = $__job.JobStateInfo.Reason.Message }
@@ -400,21 +412,22 @@ export function winRmRunBudget(hostCount, parallel, timeoutMs) {
 // Returns the WinRM transport: (request) => per-host results. `sessionFor`
 // maps the chat's feature state to its PowerShellSession.
 export function createWinRmTransport({ sessionFor, credentialDir } = {}) {
-  return async function runWinRm({ hosts, command, data, timeoutMs, parallel, signal, state }) {
+  return async function runWinRm({ hosts, command, timeoutMs, parallel, signal, state }) {
     const session = sessionFor?.(state);
-    if (!session) return hosts.map((host) => ({ host: host.name, error: "WinRM needs Wingman running on Windows." }));
-    const directory = mkdtempSync(join(tmpdir(), "wingman-remote-"));
+    if (!session) return hosts.map((host) => ({ host: host.name, error: "WinRM needs Gizmo running on Windows." }));
+    const directory = mkdtempSync(join(tmpdir(), "orion-remote-"));
     try {
-      const spec = { hosts: hosts.map((host) => winRmHostSpec(host, { credentialDir })), command, ...(data ? { data } : {}), timeout_ms: timeoutMs, parallel, open_timeout_ms: OPEN_TIMEOUT_MS, result_dir: directory };
+      const spec = { hosts: hosts.map((host) => winRmHostSpec(host, { credentialDir })), command, timeout_ms: timeoutMs, parallel, open_timeout_ms: OPEN_TIMEOUT_MS, result_dir: directory };
       const budget = winRmRunBudget(hosts.length, parallel, timeoutMs);
       const run = await session.run({ command: buildWinRmScript(spec), timeout_ms: budget }, { signal, maxTimeoutMs: budget });
       const saved = readHostResults(directory, hosts);
       if (saved.some(Boolean)) {
         return hosts.map((host, index) => (saved[index] ? completeHostResult(saved[index], run)
-          : { host: host.name, error: "No result was reported for this host.", ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) }));
+          : { host: host.name, error: "No result was reported for this host.", outcome_unknown: true, ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) }));
       }
       const reason = run.error || String(run.stderr || "").trim().split(/\r?\n/).slice(-3).join(" ") || "The WinRM run reported no results.";
-      return hosts.map((host) => ({ host: host.name, error: reason.slice(0, 500), ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) }));
+      return hosts.map((host) => ({ host: host.name, error: reason.slice(0, 500), ...(run.not_executed ? { not_executed: true } : { outcome_unknown: true }),
+        ...(run.timed_out ? { timed_out: true } : {}), ...(run.cancelled ? { cancelled: true } : {}) }));
     } finally {
       removeTreeSync(directory);
     }
@@ -497,46 +510,41 @@ export async function runSsh(host, command, options = {}) {
 }
 
 function runSshWith(host, command, { timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, signal, spawnProcess = spawn, onOutput, shell } = {}) {
+  if (spawnProcess === spawn) refuseLiveRemoteUnderTests("SSH");
   return new Promise((resolve) => {
     const started = Date.now();
     let args;
     try { args = sshArguments(host, command, shell ? { shell } : {}); } catch (error) { resolve({ host: host.name, error: error.message, duration_ms: 0 }); return; }
-    if (signal?.aborted) { resolve({ host: host.name, error: "Cancelled before execution.", cancelled: true, duration_ms: 0 }); return; }
+    if (signal?.aborted) { resolve({ host: host.name, error: "Cancelled before execution.", not_executed: true, cancelled: true, duration_ms: 0 }); return; }
     let child;
     try { child = spawnProcess(SSH_EXECUTABLE, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
     catch (error) { resolve({ host: host.name, error: `Could not start ssh: ${error.message}`, duration_ms: 0 }); return; }
     let stdout = "";
     let stderr = "";
-    let stopped = null;
     let truncated = false;
     const append = (current, chunk) => {
-      if (current.length >= MAX_HOST_OUTPUT_CHARS) { truncated = true; return current; }
+      if (current.length + chunk.length > MAX_HOST_OUTPUT_CHARS) truncated = true;
       return current + chunk.slice(0, MAX_HOST_OUTPUT_CHARS - current.length);
     };
     const live = (chunk) => { try { onOutput?.(chunk); } catch { /* display only */ } };
     child.stdout?.setEncoding("utf8").on("data", (chunk) => { stdout = append(stdout, chunk); live(chunk); });
     child.stderr?.setEncoding("utf8").on("data", (chunk) => { stderr = append(stderr, chunk); live(chunk); });
-    const stop = (reason) => { stopped ??= reason; try { child.kill(); } catch {} };
-    const timer = setTimeout(() => stop("timed_out"), timeoutMs);
-    const onAbort = () => stop("cancelled");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const finish = (code, spawnError) => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
+    // Return the buffered output before withHostTimeout's outer grace expires.
+    watchChild(child, { timeoutMs, signal, terminate: child => child.kill(), stopGraceMs: 500, onFinish: finish });
+    function finish({ code, stopped, error: spawnError }) {
       const result = { host: host.name, output: stdout, duration_ms: Date.now() - started };
       if (stderr.trim()) result.stderr = stderr;
       if (truncated) result.output_truncated = true;
       if (spawnError) result.error = `Could not start ssh: ${spawnError.message}`;
-      else if (stopped === "timed_out") { result.timed_out = true; result.error = `Timed out after ${timeoutMs} ms; ssh was stopped.`; }
-      else if (stopped === "cancelled") { result.cancelled = true; result.error = "Cancelled; the remote command's outcome is unknown."; }
+      else if (stopped === "timed_out") { result.timed_out = true; result.outcome_unknown = true; result.error = `Timed out after ${timeoutMs} ms. The remote outcome is unknown.`; }
+      else if (stopped === "cancelled") { result.cancelled = true; result.outcome_unknown = true; result.error = "Cancelled. The remote outcome is unknown."; }
+      else if (code == null) { result.outcome_unknown = true; result.error = "SSH ended without an exit code. The remote outcome is unknown."; }
       else {
         result.exit_code = code;
-        if (code === 255) result.error = `ssh could not connect or authenticate: ${stderr.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "exit 255"}. Wingman uses key authentication only (BatchMode); the host key must already be known.`;
+        if (code === 255) result.error = `ssh could not connect or authenticate: ${stderr.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 300) || "exit 255"}. Gizmo uses key authentication only (BatchMode); the host key must already be known.`;
       }
       resolve(result);
-    };
-    child.on("error", (error) => finish(null, error));
-    child.on("close", (code) => finish(code, null));
+    }
   });
 }
 
@@ -562,17 +570,27 @@ export function prefixLines(onOutput, prefix) {
 // Enforces the per-host timeout around any SSH transport (including
 // injected ones): aborts it and reports timed_out.
 async function withHostTimeout(host, timeoutMs, signal, run) {
+  // A worker may have been queued behind another host when Stop was pressed.
+  if (signal?.aborted) return { host: host.name, cancelled: true, not_executed: true, error: "Cancelled before this host's turn." };
   const controller = new AbortController();
-  const onAbort = () => controller.abort();
+  const expired = Promise.withResolvers();
+  let timer = setTimeout(() => {
+    expired.resolve({ host: host.name, timed_out: true, outcome_unknown: true, error: `Timed out after ${timeoutMs} ms.`, duration_ms: timeoutMs });
+    controller.abort();
+  }, timeoutMs + 1_000);
+  const cancelled = { host: host.name, cancelled: true, outcome_unknown: true, error: "Cancelled. The remote outcome is unknown." };
+  const onAbort = () => {
+    // Leave a responsive transport time to return any output it collected.
+    clearTimeout(timer);
+    timer = setTimeout(() => expired.resolve(cancelled), 1_000);
+    controller.abort();
+  };
   signal?.addEventListener("abort", onAbort, { once: true });
-  let timer;
-  const expired = new Promise((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      resolve({ host: host.name, timed_out: true, error: `Timed out after ${timeoutMs} ms.`, duration_ms: timeoutMs });
-    }, timeoutMs + 1_000);
-  });
-  try { return await Promise.race([run(controller.signal), expired]); }
+  try { return await Promise.race([run(controller.signal), expired.promise]); }
+  catch (error) {
+    if (signal?.aborted) return cancelled;
+    throw error;
+  }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); }
 }
 
@@ -586,11 +604,12 @@ function clip(text, budget) {
 function rowFor(result, host, budget) {
   const output = String(result.output ?? "");
   const stderr = String(result.stderr ?? "");
-  const ok = !result.error && !result.timed_out && !result.cancelled && result.exit_code === 0 && !result.had_errors;
+  const ok = !result.error && !result.outcome_unknown && !result.timed_out && !result.cancelled && result.exit_code === 0 && !result.had_errors;
   const row = { host: host.name, transport: host.transport, ok, exit_code: result.exit_code ?? null, duration_ms: result.duration_ms ?? null };
   if (host.transport === "winrm") row.had_errors = Boolean(result.had_errors);
   if (result.error) row.error = String(result.error).slice(0, 500);
   for (const flag of ["timed_out", "cancelled", "not_executed", "connect_failed", "session_broken", "output_truncated"]) if (result[flag]) row[flag] = true;
+  if (result.outcome_unknown || (!result.not_executed && (result.started || host.transport === "ssh") && (result.timed_out || result.cancelled))) row.outcome_unknown = true;
   if (result.session) row.session = result.session;
   // Which PowerShell ran: the WinRM endpoint, the SSH shell, the edition.
   for (const field of ["endpoint", "shell", "ps_edition", "ps_version"]) if (result[field]) row[field] = String(result[field]).slice(0, 40);
@@ -602,11 +621,12 @@ function rowFor(result, host, budget) {
 }
 
 function fullOutputText(rows, results, targets) {
-  const sections = [`Wingman run_remote full output, saved ${new Date().toISOString()}`, `hosts: ${targets.length}`, ""];
+  const sections = [`Gizmo run_remote full output, saved ${new Date().toISOString()}`, `hosts: ${targets.length}`, ""];
   targets.forEach((host, index) => {
     const result = results[index] ?? {};
     const row = rows[index];
-    sections.push(`===== ${host.name} (${host.transport}, ${row.ok ? "ok" : "failed"}, exit ${row.exit_code ?? "none"}, ${row.duration_ms ?? "?"} ms) =====`);
+    const status = row.outcome_unknown ? "outcome unknown" : row.ok ? "ok" : "failed";
+    sections.push(`===== ${host.name} (${host.transport}, ${status}, exit ${row.exit_code ?? "none"}, ${row.duration_ms ?? "?"} ms) =====`);
     if (result.error) sections.push(`error: ${result.error}`);
     sections.push(String(result.output ?? ""));
     if (String(result.stderr ?? "").trim()) sections.push("----- stderr -----", String(result.stderr));
@@ -616,13 +636,10 @@ function fullOutputText(rows, results, targets) {
 }
 
 // run_remote. `deps`: { winrm(request), ssh(host, command, options), hosts, writeOutput }.
-// `data` (internal callers only, never a tool argument) is a string passed to
-// the remote command as its first argument through Invoke-Command
-// -ArgumentList: data, never code (see runRemoteScript, runRemoteChild).
 // onOutput(text): ssh hosts' output as it arrives (the user's live view),
 // each line led by "[host] " when there are several. WinRM hosts report
 // only when they finish.
-export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh, hosts, writeOutput, data, onOutput } = {}) {
+export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh, hosts, writeOutput, onOutput } = {}) {
   let targets, command, timeoutMs, parallel;
   try {
     targets = resolveTargets(args.hosts, hosts ?? readHosts());
@@ -636,15 +653,15 @@ export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh,
   const sshHosts = targets.filter((host) => host.transport === "ssh");
   const [winrmResults, sshResults] = await Promise.all([
     winrmHosts.length
-      ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, ...(data ? { data } : {}), timeoutMs, parallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
-        .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message })))
+      ? Promise.resolve(winrm ? winrm({ hosts: winrmHosts, command, timeoutMs, parallel, signal, state }) : winrmHosts.map((host) => ({ host: host.name, error: "WinRM is unavailable." })))
+        .catch((error) => winrmHosts.map((host) => ({ host: host.name, error: error.message, outcome_unknown: true })))
       : [],
     mapLimit(sshHosts, parallel, (host) => withHostTimeout(host, timeoutMs, signal, (hostSignal) => ssh(host, command, { timeoutMs, signal: hostSignal,
-      ...(onOutput ? { onOutput: prefixLines(onOutput, targets.length > 1 ? `[${host.name}] ` : "") } : {}) }))
-      .catch((error) => ({ host: host.name, error: error.message }))),
+      ...(onOutput ? { onOutput: prefixLines(chunk => { if (!hostSignal.aborted) onOutput(chunk); }, targets.length > 1 ? `[${host.name}] ` : "") } : {}) }))
+      .catch((error) => ({ host: host.name, error: error.message, outcome_unknown: true }))),
   ]);
   const byName = new Map([...winrmResults, ...sshResults].filter(Boolean).map((result) => [result.host, result]));
-  const results = targets.map((host) => byName.get(host.name) ?? { host: host.name, error: "No result was reported for this host." });
+  const results = targets.map((host) => byName.get(host.name) ?? { host: host.name, outcome_unknown: true, error: "No result was reported for this host." });
   const budget = Math.max(200, Math.min(3_000, Math.floor(RESULT_TABLE_BUDGET / targets.length)));
   const rows = targets.map((host, index) => rowFor(results[index], host, budget));
   const summary = {
@@ -656,161 +673,27 @@ export async function runRemote(args = {}, { signal, state, winrm, ssh = runSsh,
     try { result.full_output_path = writeOutput({ kind: "run-remote", text: fullOutputText(rows, results, targets) }).path; }
     catch (error) { result.full_output_error = error.message; }
   }
-  if (summary.failed) result.error_summary = `${summary.failed} of ${summary.hosts} host${summary.hosts === 1 ? "" : "s"} failed.`;
-  // Every host failing is a failed step (later dependent steps stop);
-  // partial failure is reported per host.
-  if (!summary.ok) result.error = `The command failed on all ${summary.hosts} host${summary.hosts === 1 ? "" : "s"}; see results.`;
+  // Carry uncertainty to the tool receipt so a retry cannot repeat a
+  // possible change just because another host returned a result.
+  if (rows.some(row => row.outcome_unknown)) {
+    result.outcome_unknown = true;
+    result.error_summary = "The outcome is unknown on one or more hosts. Check those hosts before retrying.";
+  } else if (summary.failed) result.error_summary = `${summary.failed} of ${summary.hosts} host${summary.hosts === 1 ? "" : "s"} failed.`;
+  // A dependent step must not treat a partial rollout as a success. Keep
+  // all the individual results so a retry can leave successful hosts alone.
+  if (summary.ok && summary.failed) result.error = `${result.error_summary} Review each result. Do not repeat successful operations.`;
+  if (!summary.ok) result.error = result.outcome_unknown ? result.error_summary : `The command failed on all ${summary.hosts} host${summary.hosts === 1 ? "" : "s"}; see results.`;
   // Counts only: host names, commands and output never reach diagnostics.
   recordDiagnostic("remote_run", { count: summary.hosts, ok: summary.ok, dropped: summary.failed, duration_ms: summary.duration_ms });
   return result;
 }
 
 // ---------------------------------------------------------------------------
-// Scripts and programs on WinRM hosts (script_run host, safe changes)
-
-// The WinRM transport bound to a chat's persistent PowerShell session (the
-// same PSSession cache run_remote uses). `state` is the chat's shell-session
-// feature state.
-export const chatWinRm = createWinRmTransport({ sessionFor: (state) => (process.platform === "win32" && state ? chatPowerShellSession(state) : null) });
-
-export const REMOTE_FILE_BUDGET_BYTES = 1_200_000;
-const FILE_LINE = "EDITH-FILE:";
-const SKIPPED_LINE = "EDITH-SKIPPED:";
-
-// Runs on the remote host with one argument: JSON { files: { name: base64 },
-// collect, max_collect_bytes }. It writes the files into a private temp
-// folder, runs main.ps1 there in a child PowerShell of the endpoint's own
-// edition (pwsh.exe or powershell.exe from $PSHOME; the endpoint process
-// itself is wsmprovhost.exe) with -File, so `exit N` and terminating errors
-// give the same exit codes as a local run; the child's -ExecutionPolicy
-// Bypass affects only that process. A child that did not start is an error,
-// never exit 0. It then prints the files whose names start with `collect` as
-// EDITH-FILE:<name>:<base64> lines (bounded) and removes the folder. Nothing
-// from the data is ever turned into code here; main.ps1 is Wingman-generated.
-const REMOTE_CHILD_COMMAND = String.raw`
-param($__edithData)
-$ErrorActionPreference = 'Stop'
-${PS_JSON_READER}
-$__d = ConvertFrom-EdithJson $__edithData
-$__dir = Join-Path ([System.IO.Path]::GetTempPath()) ('wingman-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $__dir -Force | Out-Null
-try {
-  foreach ($__f in @($__d.files.PSObject.Properties)) {
-    if ([System.IO.Path]::GetFileName([string]$__f.Name) -ne [string]$__f.Name) { throw 'Invalid file name.' }
-    [System.IO.File]::WriteAllBytes((Join-Path $__dir ([string]$__f.Name)), [Convert]::FromBase64String([string]$__f.Value))
-  }
-  try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
-  $ErrorActionPreference = 'Continue'
-  $__exe = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' })
-  if (-not (Test-Path -LiteralPath $__exe -PathType Leaf)) { throw ('PowerShell was not found at ' + $__exe + '; nothing ran.') }
-  $global:LASTEXITCODE = $null
-  & $__exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $__dir 'main.ps1') 2>&1 | ForEach-Object { [string]$_ }
-  $__code = $global:LASTEXITCODE
-  if ($null -eq $__code) { throw ('PowerShell (' + $__exe + ') did not start; nothing ran.') }
-  if ($__d.collect) {
-    $__total = 0
-    foreach ($__item in @(Get-ChildItem -LiteralPath $__dir -File | Where-Object { $_.Name.StartsWith([string]$__d.collect) } | Sort-Object Name)) {
-      if ($__total + $__item.Length -gt [long]$__d.max_collect_bytes) { 'EDITH-SKIPPED:' + $__item.Name; continue }
-      $__total += $__item.Length
-      'EDITH-FILE:' + $__item.Name + ':' + [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($__item.FullName))
-    }
-  }
-  $global:LASTEXITCODE = $__code
-} finally {
-  Remove-Item -LiteralPath $__dir -Recurse -Force -ErrorAction SilentlyContinue
-}
-`;
-
-// Splits a child run's output into the program output and the collected
-// files ({ name: Buffer }) and skipped (over budget) file names.
-function parseChildOutput(text) {
-  const files = {};
-  const skipped = [];
-  const lines = [];
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (line.startsWith(FILE_LINE)) {
-      const rest = line.slice(FILE_LINE.length);
-      const colon = rest.indexOf(":");
-      if (colon > 0) files[rest.slice(0, colon)] = Buffer.from(rest.slice(colon + 1).trim(), "base64");
-    } else if (line.startsWith(SKIPPED_LINE)) skipped.push(line.slice(SKIPPED_LINE.length).trim());
-    else lines.push(line);
-  }
-  return { output: lines.join("\n").replace(/\n+$/, ""), files, skipped };
-}
-
-// runRemoteChild's callers are Wingman's own (safe changes): a change's
-// apply or rollback script keeps its timeout_seconds (up to an hour), unlike
-// run_remote's 300 s.
-function childTimeout(value) {
-  const ms = Number(value);
-  if (value === undefined || value === null || !Number.isFinite(ms) || ms <= 0) return DEFAULT_REMOTE_TIMEOUT_MS;
-  return Math.min(Math.round(ms), MAX_INTERNAL_TIMEOUT_MS);
-}
-
-// One WinRM (Windows) inventory host, or throws.
-export function winRmTarget(name, hosts) {
-  const targets = resolveTargets([name], hosts ?? readHosts());
-  if (targets.length !== 1) throw new Error(`${name} must name one inventory host, not a tag.`);
-  const host = targets[0];
-  if (host.transport !== "winrm" || host.os !== "windows") throw new Error(`${host.name} uses ${host.transport}; this needs a WinRM (Windows) host.`);
-  return host;
-}
-
-// Runs main.ps1 (in `files`, { name: string | Buffer }) on one WinRM host in
-// the chat's PSSession. Resolves { output, exit_code, files, skipped, error?,
-// timed_out?, cancelled?, connect_failed?, output_truncated?, duration_ms }.
-export async function runRemoteChild(host, { files, collect = "", maxCollectBytes = REMOTE_FILE_BUDGET_BYTES, timeoutMs = DEFAULT_REMOTE_TIMEOUT_MS, signal, state, winrm = chatWinRm } = {}) {
-  if (!files?.["main.ps1"]) throw new Error("runRemoteChild needs main.ps1.");
-  const encoded = Object.fromEntries(Object.entries(files).map(([name, value]) => [name, Buffer.from(value).toString("base64")]));
-  const data = JSON.stringify({ files: encoded, collect, max_collect_bytes: maxCollectBytes });
-  let results;
-  try {
-    results = await winrm({ hosts: [host], command: REMOTE_CHILD_COMMAND, data, timeoutMs: childTimeout(timeoutMs), parallel: 1, signal, state });
-  } catch (error) { results = [{ host: host.name, error: error.message }]; }
-  const result = (results ?? []).find((entry) => entry?.host === host.name) ?? { host: host.name, error: "No result was reported for this host." };
-  const parsed = parseChildOutput(result.output);
-  return { ...result, output: parsed.output, files: parsed.files, skipped: parsed.skipped };
-}
-
-// The child script for a saved script: parameters are read from params.json
-// next to it and splatted, exactly like the local buildRunCommand. A value
-// that looks like a date stays the text it was on PowerShell 7 too.
-const SCRIPT_LAUNCHER = String.raw`
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
-${PS_JSON_READER}
-$edithParams = @{}
-$edithJson = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'params.json'), [System.Text.Encoding]::UTF8)
-foreach ($edithProperty in @((ConvertFrom-EdithJson $edithJson).PSObject.Properties)) { $edithParams[$edithProperty.Name] = $edithProperty.Value }
-& (Join-Path $PSScriptRoot 'script.ps1') @edithParams
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-exit 0
-`;
-
-// Runs a saved script on WinRM inventory hosts with named parameters. The
-// script text and the parameter values travel as data (Invoke-Command
-// -ArgumentList, then files on the remote side); they are never pasted into
-// code. Resolves run_remote's per-host table ({ summary, results, ... }).
-// Policy checks (read_only, production, unattended) are the caller's job
-// (assessRemoteCommand on the script text).
-export async function runRemoteScript({ hosts: names, script, parameters = {}, timeoutMs, parallel } = {}, { signal, state, winrm = chatWinRm, hosts, writeOutput } = {}) {
-  let targets;
-  try {
-    targets = resolveTargets(typeof names === "string" ? [names] : names, hosts ?? readHosts());
-    const unsupported = targets.filter((host) => host.transport !== "winrm" || host.os !== "windows");
-    if (unsupported.length) throw new Error(`${unsupported.map((host) => host.name).join(", ")} ${unsupported.length === 1 ? "is not a WinRM (Windows) host" : "are not WinRM (Windows) hosts"}; saved scripts run on WinRM hosts only.`);
-    if (typeof script !== "string" || !script.trim()) throw new Error("script must be non-empty PowerShell.");
-  } catch (error) { return { error: `Not executed: ${error.message}`, not_executed: true }; }
-  const files = {
-    "main.ps1": Buffer.from(`﻿${SCRIPT_LAUNCHER}`, "utf8"),
-    "script.ps1": Buffer.from(`﻿${script}`, "utf8"),
-    "params.json": Buffer.from(JSON.stringify(parameters ?? {}), "utf8"),
-  };
-  const data = JSON.stringify({ files: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, value.toString("base64")])), collect: "" });
-  return runRemote({ hosts: targets.map((host) => host.name), command: REMOTE_CHILD_COMMAND, ...(timeoutMs ? { timeout_ms: timeoutMs } : {}), ...(parallel ? { parallel } : {}) },
-    { signal, state, winrm, hosts: targets, writeOutput, data });
-}
+// run_remote shares the chat's persistent PowerShell session.
+export const chatWinRm = createWinRmTransport({ sessionFor: (state) => {
+  refuseLiveRemoteUnderTests("WinRM");
+  return process.platform === "win32" && state ? chatPowerShellSession(state) : null;
+} });
 
 // ---------------------------------------------------------------------------
 // Connection splat for one-off remote collection (health, event logs, facts)
@@ -849,9 +732,9 @@ export function connectScript(host, { credentialDir } = {}) {
 
 // Shared by health_check_run and event_log_query: the hosts a `host`
 // argument names, as { name, remote } (remote undefined for this machine).
-export function remoteTargets(hostArgument) {
+export function remoteTargets(hostArgument, hosts) {
   if (hostArgument === undefined || hostArgument === null || hostArgument === "" || isLocalHostName(hostArgument)) return [{ name: "localhost" }];
-  return resolveTargets([hostArgument]).map((host) => {
+  return resolveTargets([hostArgument], hosts).map((host) => {
     try { return { name: host.name, remote: { name: host.name, connect: connectScript(host) } }; }
     catch (error) { return { name: host.name, error: error.message }; }
   });
@@ -934,6 +817,9 @@ const firstLine = (text) => String(text ?? "").replace(/<[^>]+>/g, " ").replace(
 
 // Read-only connectivity test. `deps` lets tests replace the probes.
 export async function hostTest(host, { signal, probe = tcpProbe, runJson = runPowerShellJson, ssh = runSsh, credentialDir } = {}) {
+  // Only the explicit loopback fixtures may use the machine's own services.
+  const loopback = ["localhost", "127.0.0.1", "::1"].includes(host.address);
+  if (!loopback && probe === tcpProbe) refuseLiveRemoteUnderTests("host test");
   const started = Date.now();
   const port = host.port ?? (host.transport === "ssh" ? 22 : host.use_ssl ? 5986 : 5985);
   const tcp = await probe(host.address, port);
@@ -942,6 +828,7 @@ export async function hostTest(host, { signal, probe = tcpProbe, runJson = runPo
     result.ok = false;
     result.error = `Port ${port} on ${host.address} is not reachable (${tcp.error ?? "closed"}).`;
   } else if (host.transport === "winrm") {
+    if (!loopback && runJson === runPowerShellJson) refuseLiveRemoteUnderTests("WinRM");
     const credential = host.auth === "credential" && host.credential_ref ? credentialPath(host.credential_ref, credentialDir) : null;
     const run = await runJson(WSMAN_SCRIPT, { params: { address: host.address, port: host.port ?? null, use_ssl: Boolean(host.use_ssl), credential_path: credential,
       endpoints: winRmEndpoints(host.endpoint), open_timeout_ms: OPEN_TIMEOUT_MS }, timeoutMs: 90_000, signal });

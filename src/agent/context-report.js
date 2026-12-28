@@ -22,13 +22,14 @@ export function installContextReport(ctx) {
   }
 
   // Called for each request of the conversation's own frame (not subagents).
-  function recordContextRequest(turn, build, measuredTools, chars) {
+  function recordContextRequest(turn, build, measuredTools) {
     if (turn.depth !== 0) return;
-    stats().request = { build, measuredTools, chars, budget: turn.tunables.contextBudget ?? null };
+    stats().request = { build, measuredTools, budget: turn.tunables.contextBudget ?? null };
   }
 
   function recordPromptTokens(turn, recorded) {
-    if (turn.depth === 0 && !turn.modelName && recorded?.input) stats().promptTokens = recorded.input;
+    // An estimate (src/envision.js) is not a measured prompt size.
+    if (turn.depth === 0 && !turn.modelName && recorded?.input && !recorded.estimated) stats().promptTokens = recorded.input;
   }
 
   function noteCompaction() { stats().compactions++; }

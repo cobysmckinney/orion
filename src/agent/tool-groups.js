@@ -10,9 +10,10 @@
 import { providerToolDefinitions } from "../tool-definitions.js";
 import { LOAD_TOOLS_NAME, normalizeToolGroups, toolGroup, toolGroupOf, visibleToolDefinitions } from "../toolsets.js";
 
-function describeGroup(id) {
+function describeGroup(id, available) {
   const group = toolGroup(id);
-  return { id, title: group.title, tools: group.tools, ...(group.guidance.length ? { guidance: group.guidance.join(" ") } : {}) };
+  const tools = group.tools.filter(name => available.has(name));
+  return { id, title: group.title, tools, ...(tools.length === group.tools.length && group.guidance.length ? { guidance: group.guidance.join(" ") } : {}) };
 }
 
 // toolset: { definitions, registry, groups, activeGroups(), activateGroups(ids),
@@ -47,12 +48,15 @@ export function createToolset({ getDefinitions, getRegistry, groups = new Set(),
   }
 
   function loadToolsHandler(args = {}) {
-    const requested = normalizeToolGroups(args.groups);
+    // A read-only or policy-limited frame must not advertise excluded
+    // handlers in the load result either.
+    const available = new Set(getDefinitions().map(tool => tool.function?.name));
+    const requested = normalizeToolGroups(args.groups).filter(id => toolGroup(id).tools.some(name => available.has(name)));
     if (!requested.length) return { error: "No known tool group was named. Use ids from TOOL GROUPS." };
     const added = activateGroups(requested);
     return {
       action: "tools_loaded",
-      loaded: added.map(describeGroup),
+      loaded: added.map(id => describeGroup(id, available)),
       ...(requested.length > added.length ? { already_loaded: requested.filter((id) => !added.includes(id)) } : {}),
       note: "These tools are available from your next step until the conversation is reset.",
     };
@@ -88,17 +92,19 @@ export function installToolGroups(ctx) {
   // The conversation's own toolset. Rebuilt when the loaded-group Set is
   // replaced (setToolGroups on resume or /new).
   let root = null;
-  function rootToolset() {
-    if (root?.groups !== ctx.activeToolGroups) {
-      root = createToolset({
-        // Plan mode adds propose_plan (src/agent/modes.js).
-        getDefinitions: () => ctx.modeDefinitions(ctx.combinedToolDefinitions),
-        getRegistry: () => ctx.combinedToolRegistry,
-        groups: ctx.activeToolGroups,
-        onLoaded: (added) => ui.activity(`Tool groups loaded: ${added.join(", ")}`),
-      });
-    }
-    return root;
+  function rootToolset(extra) {
+    if (!extra && root?.groups === ctx.activeToolGroups) return root;
+    // An invitation adds ask_bot for this turn and shares the loaded groups.
+    const name = extra?.definition.function.name;
+    const invited = extra && [...ctx.combinedToolDefinitions.filter(tool => tool.function.name !== name), extra.definition];
+    const tools = createToolset({
+      getDefinitions: () => invited ?? ctx.combinedToolDefinitions,
+      getRegistry: () => extra ? { ...ctx.combinedToolRegistry, [name]: extra.handler } : ctx.combinedToolRegistry,
+      groups: ctx.activeToolGroups,
+      onLoaded: added => ui.activity(`Tool groups loaded: ${added.join(", ")}`),
+    });
+    if (!extra) root = tools;
+    return tools;
   }
 
   function setToolGroups(ids) {

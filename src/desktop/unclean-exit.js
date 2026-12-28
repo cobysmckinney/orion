@@ -1,4 +1,4 @@
-// "Wingman closed unexpectedly" (#774). The boot guard's launch record
+// "Gizmo closed unexpectedly" (#774). The boot guard's launch record
 // (src/update/boot-guard.js) tells the next launch that the run before it
 // ended without a clean quit: killed, crashed hard, or the computer lost
 // power. The desktop then reports it once, as a previous_run_unclean event
@@ -32,7 +32,7 @@ export function uptimeMs(previous) {
 // to be alive (ISO); pack: the incident pack's name, or the newest pack's
 // when this one was not saved, or null; restored: chats were open, and
 // they open again now.
-export function reportUncleanExit(previous, { restored = false, events = () => readRecentEvents(400), record = recordDiagnostic,
+export function reportUncleanExit(previous, { restored = false, events = () => readRecentEvents(LAST_EVENTS, { run: previous.run }), record = recordDiagnostic,
   report = reportIncident, packs = listDebugPacks } = {}) {
   let names = [];
   try { names = lastEventNames(previous.run, events()); } catch { /* none to name */ }

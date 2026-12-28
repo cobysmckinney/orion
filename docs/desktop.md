@@ -1,120 +1,164 @@
 # Desktop app
 
-The desktop app is Wingman's main interface: `npm start desktop` from a checkout, or the Wingman shortcut an installer made. It uses the same configuration, workspace, tools, skills and saved conversations as the [terminal](terminal.md). The first launch takes three short screens: what Wingman is, connecting a model (pick a service and paste its key, or use Codex or Claude Code signed in on this computer; see [Providers and models](providers.md)), and how much it asks before acting: **Asks first** (chosen for you) or **Works on its own**, the same choices as Settings' "New chats start in"; **Plans first** is chosen in each chat's message box. **I don't have a key** shows a request you can copy and send to whoever runs the service, and **Set up in Settings instead** opens the full form in Settings, AI model; the banner it leaves offers **Set up step by step** to come back.
+Open the Gizmo shortcut, or run `npm start desktop` from a checkout. The desktop shares configuration, workspace, tools, skills and saved work with the [terminal](terminal.md).
+
+On first launch, choose a [model service](providers.md). Enter the address and key if your service needs them. Choose from the available models or type a model ID when the service can’t list them. You can also use a local Codex or Claude Code sign-in.
+
+**I don't have a key** offers a request you can send to whoever runs the service. **Set up in Settings instead** opens AI model in Settings. The banner there offers **Set up step by step** to return.
 
 ## The window
 
-The sidebar on the left holds, from the top:
+Start by messaging **Gizmo**. You can use this one bot for everything. If you want a specialist with its own instructions, notebook and optional schedule, choose **New bot** (Ctrl+N). See [Bots and scheduled tasks](bots-and-schedules.md).
 
-- **Search chats** (Ctrl+K), which opens History with its search ready, and **New chat**.
-- **Needs you**: chats waiting for your approval or answer, or stopped by a problem, and chats whose browser waits for you (a hand-off, a page's dialog, a certificate to choose). It shows only while one waits.
-- **Chats**: every other chat you are working with, pinned ones first, then newest. A spinner shows a chat at work and a check a result you have not read yet. Right-click a chat for Done, Pin and Rename.
-- **Bots**: each bot with what it is doing or when it runs next, and the scheduled tasks after them, marked with a clock. Click a bot to chat with it, or a task to see it on the Bots page; **All bots** opens the Bots page (create bots and scheduled tasks, run or teach them, read and edit what bots learned, and read recent runs) and **Upcoming** its list of what runs next. See [Bots and scheduled tasks](bots-and-schedules.md).
-- **Places**, each a labelled row: **Skills** (read every workflow, start one, or teach a new one; see [Skills and subagents](skills-and-subagents.md)), **Memory** (review, search, add, edit and forget memories; see [Web, memory and plans](web-and-memory.md)) and **History** (saved conversations, below), plus **Scripts** and **Changes** on Windows.
-- **Help** and **Settings** at the foot, and under them the update line when an update needs you (below).
+- Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches names, @handles and instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
+- Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with Gizmo. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
+- Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook** and **Duplicate bot**.
+- Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
+- Choose **Apps & skills** to manage [optional skills](skills-and-subagents.md#optional-skills) for a selected bot and [accounts](connected-apps.md) shared across bots. The **In use** filter shows active choices.
+- **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
 
-**Settings** has five tabs for everyday choices: **General** (appearance, chats, the window, bots and dictation), **Asking and safety** (how much a new chat asks, and the rules Always allow saved), **AI model** (model providers, the model new chats use, Claude Code, and the window of a model Wingman cannot detect), **Accounts** (Microsoft 365) and **Updates** (the running release, its notes, the channel and automatic updates). Under **Advanced**: **Model details** (long conversations, the context window for every model, token counts and prices), **Subagents**, **Web search**, **Rules** (the rule editor), **Tools and folders** (storage folders, moving to another computer, custom tools), **Usage** (tokens used by every chat, helper and scheduled run) and **Learning details**.
+Use **Find a setting** in **Settings**. Try “notifications”, “schedule”, “backup” or a key such as `MAX_WORKING_CHATS`. Press Enter for the first match, use the arrow keys to pick another or press Escape to clear your search. Search jumps directly to common controls and includes Advanced settings. The search uses a built-in list of names and terms. Saved values stay out of the search.
 
-The arrow keys, Home and End move along the tabs. A link to a tab from before 27.1 still opens the right place (Models is AI model, Connections is Accounts, Permissions is Rules, System is Tools and folders). When the settings file (`~/.wingman/config`) has a value Wingman cannot use, a key it does not know, or could not be read, Settings lists the problems above every tab and the Settings button in the sidebar has a dot; the chat no longer shows them. Saved API keys are never sent back to the window.
+- **General** changes the theme, avatar motion, text size, notifications, dictation and what happens when you close the window.
+- **Data and transfer** shows storage totals and includes **Move to another computer**. Use **Export…** to save your setup, then **Import…** on the destination computer to review what will change.
+- **Rules** controls which actions require your approval and which to block.
+- **AI model** manages providers, the default model, Claude Code and context windows Gizmo cannot detect.
+- **Accounts** lets you [connect apps](connected-apps.md), see what Gizmo can read, choose which accounts scheduled work may use and disconnect them. [GitHub CLI accounts](guide/getting-started.md#connect-github) are shared with your terminal.
+- **Updates** shows the running release, notes, channel and automatic updates.
 
-**The update line**, at the foot of the sidebar under Settings, is where an update waits for you; nothing appears above the conversation. It says one of: **Wingman 27.2 is ready** with **Restart** ("Working chats keep going."), **Wingman 27.2 is available** ("An administrator needs to install it.") with **Install…**, or **Updating to Wingman 27.2…** with its step and percent. It never takes the keyboard. Its **×** ("Remind me in 3 days") hides it for three days; a release ready for two days turns the line amber, and after seven days it has no ×. With a window open Wingman never restarts without your click; with no window open and nothing working, Wingman in the notification area restarts into the update by itself.
+Expand **Advanced** for **Behavior**, **Model details**, **Web search** and **Extensions**. **Behavior** lets you pause all scheduled tasks, change the default limit of eight concurrent tasks, set how Gizmo learns and show usage under replies. Pausing schedules leaves your bots available for messages.
 
-Restart (here or in Settings, Updates) brings back the open chat, the text in its message box and the side panel. After an update, a **What's new in Wingman 27.2** card on the welcome screen shows a few lines from the notes the release carries, with **Show me** when the release added tour steps and **All release notes** (Settings, Updates); × dismisses it for that release. No tour starts by itself: the very first launch offers the tour on the welcome screen instead. See [Updates](installing.md#updates) for how they arrive.
+Use the arrow keys, Home or End to move between tabs. If Gizmo detects a problem in `~/.orion/config`, a dot appears on **Settings** and a warning explains what needs attention. The window never receives saved API keys.
 
-A place opens in the middle of the window, in the chat's stead, and replaces the place shown before it. **Back to chat** at its top left, Escape or Ctrl+W bring the chat back.
+**The update line**, at the foot of the sidebar under Settings, is where an update waits for you; nothing appears above the conversation. It says one of: **Gizmo 27.2 is ready** with **Restart** ("Restart after tasks finish."), **Gizmo 27.2 is available** ("An administrator needs to install it.") with **Install…**, or **Updating to Gizmo 27.2…** with its step and percent. It never takes the keyboard. Its **×** ("Remind me in 3 days") hides it for three days; a release ready for two days turns the line amber, and after seven days it has no ×. With a window open Gizmo never restarts without your click; with no window open and nothing working, Gizmo in the notification area restarts into the update by itself.
 
-**Chats, Done, Pin, History and Delete.** A *chat* is a conversation you are working with; Needs you and Chats in the sidebar list them. *Done* (in the chat's header, or right-click it in the sidebar) says its work is finished: the chat leaves the sidebar, its conversation stays in History, and Wingman shows a new chat; Undo on the notice, or sending the Done chat a message, brings it back. A chat left idle for 7 days becomes Done by itself, never while it works, waits for you, has a result you have not read, is on screen or is pinned; Settings, General, Chats changes the days or turns it off. When Wingman judges that it has finished what you asked and nothing is pending, it may mark the chat Done too, but only after you have seen its reply (the chat was shown while Wingman's window was in front and focused) and then left the chat (picked another chat or a page, or closed the window); a notice offers Undo, which brings the chat back to Chats and leaves you where you are, and History says Done by Wingman.
+Restart (here or in Settings, Updates) brings back the selected bot, the text in its message box and the side panel. After an update, a **What's new in Gizmo 27.2** card on the welcome screen shows a few lines from the notes the release carries, with **Show me** when the release added tour steps and **All release notes** (Settings, Updates); × dismisses it for that release. No tour starts by itself: the very first launch offers the tour on the welcome screen instead. See [Updates](installing.md#updates) for how they arrive.
 
-It never does so for a pinned chat, a bot's chat, or one that is working, waits for you (an approval, a question, its browser) or has a reply you have not read, and a new message to the chat before you leave it cancels it. Settings, General, Chats has the switch "Wingman may mark finished chats Done". *Pin* (in the chat's ⋯ menu, the sidebar or History) keeps a chat at the top of Chats and its conversation in History for good. *History* lists every saved conversation; a row still in Chats says In Chats. *Delete* (in the chat's ⋯ menu, or in History) removes a conversation for good once you confirm; files Wingman saved in your folders stay. A bot's chat has none of these: it stays with its bot.
+### Working with a bot
 
-There is no tab strip: the sidebar is the only list of chats, and picking one shows it. The panel on the right shows the chat in view's **Browser** or its **Files** (the documents Wingman made in it), with a switch between the two at its top and a line saying whose they are. The Browser and Files buttons in the chat's header open it on either, or close it. It sits beside the chat (or a place) when the window is wide enough (the sidebar makes room if it has to); the expand button gives it the whole window, and **Chat** brings the conversation back. In a narrow window it always has the whole window. Switching chats switches what the panel shows; it never jumps to another chat. Closing the panel (its ×, or Ctrl+W) keeps the browser's pages open, and a chat keeps working. Whether the panel is open, on Browser or Files, and whether it has the whole window is kept across launches.
+An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, upcoming tasks and recent results when available. A specialist shows its instructions. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
 
-The chat's header shows its title and state, **Done**, **Browser**, **Files** (once the chat has documents, with how many), the **⋯** menu (Copy conversation, Pin, Rename, Activity and diagnostics, Usage, Delete) and, while it works, **Stop**. In a narrow window the buttons keep their names for screen readers and show only their icons.
+The header shows the bot’s name and status. **Stop** interrupts work. The **⋯** menu lets you copy messages, check activity and diagnostics, see usage or open this bot’s skills and memory. A specialist’s messages, notebook and reports stay with it when you end a session.
 
-Saved conversations are listed in History, pinned ones first, then by period, each with its folder, model and length; scheduled runs are marked with a clock. Search matches titles at once and, a moment later, words inside conversations, with a snippet of where they appear. A row can be renamed (renaming a chat names its conversation too), pinned or deleted; a row whose chat is still in Chats says In Chats, one that became Done by itself says so, and one Wingman marked Done says Done by Wingman. A resumed conversation is listed once, however many recovery records continue it; deleting it removes them all. Only the chat on screen starts at launch; the others open their conversation when you first show or use them.
+Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 
-An empty conversation greets you with the date and a short brief: the next scheduled task, what Wingman remembers and how many skills of your own you have (or a link to browse them), plus starters that fill the composer. Until you have taken it or said Not now, it also offers a one-minute tour of four steps: the message box, watching Wingman work, answering when it asks, and the sidebar. The tour never starts by itself; Settings, Updates, Take the tour replays it.
+Closing the panel with × or Ctrl+W keeps the pages open. Switching bots shows the selected bot's panel. Gizmo remembers the size and visibility of Browser and Files across launches.
+
+### Returning to earlier work
+
+Choose **History** in the bot’s header or press Ctrl+K. Search this bot’s conversations, including pinned or finished work, scheduled tasks, reports and files on this computer. Try a name, a date such as `2026-02-03`, or words from a message or report. Files match by title or filename. Searching doesn’t send a message to a model. Use **Search older items** to continue farther back.
+
+Use ↑ and ↓ to move between matches. Enter in the search field opens the first result. Escape clears the field, then returns to the bot. You can read a saved conversation without replacing your draft, view a report, or open a document in Files or its folder. You can also ask the bot to recall work for you.
+
+A bot waiting for an answer shows it in the sidebar. If a bot has other work open, use **⋯** on its row to switch to it. Open **Scheduled tasks** on that bot to check task reports.
+
+Open **Needs review** in the sidebar. **Waiting now** shows each live question, approval or browser request with its bot, chat and waiting time. **Open chat** goes to the question. **Open browser** brings the waiting tab into view. You still decide what to answer or approve. Answering or cancelling removes that request automatically.
+
+Below the live requests are scheduled runs that failed, skipped work or left a result uncertain. Filter by bot and choose **View report** for the saved result and any available action records. **Review in chat** drafts a question for the bot that owns the task. Gizmo uses a blank chat for a review. A specialist uses its own chat and leaves a draft or active task alone. Check the draft before sending it. If a report arrives during a break in an unfinished task, choose **Resume previous task** above the message box to continue it. A plain reply starts new work.
+
+Gizmo keeps the latest 50 reports per task. **Open report details** is available while the saved conversation still exists. When a report expires, the issue stays in **Needs review** without its text. Gizmo lists the latest 25 expired issues per task by date and outcome and groups earlier unresolved issues into a count. **Mark reviewed** clears the issue or group you selected. Choose **Undo** to put it back.
+
+On a completed reply, open **Reply actions → Repeat on a schedule** to turn the original request into an editable task. **Draft a skill** puts a request to capture the workflow in the message box. Remove details you only needed this time, review the name and send it when ready. You can also [set up a daily brief or watch one Outlook conversation](bots-and-schedules.md#scheduled-tasks) from **Tasks**.
+
+Choose **Action history** under the latest reply or in the chat’s **⋯** menu for the latest task’s recorded changes and any recent file edits or moves you can undo. Submitted means the tool reported the action. Verified means Gizmo also checked its effect. When the result is uncertain, inspect the target before trying again. See [Undo something](guide/undo-something.md).
+
+Gizmo saves progress automatically. For conversations with Gizmo, use **Pin** in the chat’s **⋯** menu to protect messages from cleanup. **Rename conversation** changes the title, and **Delete** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
 
 Help (at the foot of the sidebar, or `/help` and `/docs`) opens on a home page: a search box, six "How do I…" cards (ask for research, use a website, check my inbox each morning, teach it a procedure, undo something, what it can and cannot see), the other short guides, then Reference (commands, keyboard shortcuts and this manual by topic) and, folded at the end, the pages for administrators and developers. Type to narrow the topics and headings; **Help home** brings the home page back. The guides are the files in [docs/guide](guide/README.md).
 
-**Appearance.** Settings, General, Appearance chooses the theme (System follows your computer's light or dark setting; Light or Dark keeps one) and the text size (Small, Default, Large, Larger; Ctrl+= and Ctrl+- step between them). Both are kept across launches and apply from the splash screen on. When the chat is narrow, beside the browser or the sidebar as well as in a small window, its header and message box take their compact form.
+In Settings, General, **Appearance**, choose System, Light or Dark, change text size or turn off **Animate bot avatars**. Reduced motion on your computer also keeps the faces still. The theme and size apply from the splash screen onward. The message box and header become more compact when space is tight.
 
 ## Writing a message
 
-The composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you sent before in that chat; Down goes forward.
+After the first message, the composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
 
-The model picker beside Send switches provider and model for the next message (it is hidden only when there is one provider and its full model list, once loaded, has one model; a provider whose list was never loaded keeps it): it lists each provider's recent models, loads a provider's full list on request, and accepts a typed model ID. Each chat keeps its own provider and model.
+The model picker beside Send switches provider and model for the next message (it is hidden only when there is one provider and its full model list, once loaded, has one model; a provider whose list was never loaded keeps it): it lists each provider's recent models, loads a provider's full list on request, and accepts a typed model ID. Each session keeps its own provider and model.
 
-Attach files with the paperclip's Attach files…, by dropping them on the composer, or by pasting an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.wingman/attachments` (day folders older than 90 days are removed).
+Attach files with the paperclip's Attach files…, by dropping them on the composer, or by pasting an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.orion/attachments` (day folders older than 90 days are removed).
 
-The microphone under the message box dictates on this computer once you have downloaded the dictation model; audio and transcripts never leave the machine.
+The microphone under the message box turns your speech into a draft on this computer once you download the dictation model. Review or edit the draft before sending it. Your model provider receives the message you send.
 
-The mode chip under the message box sets the chat's [approval mode](approvals.md), also while a task runs: **Asks first** (Ask), **Works on its own** (Auto) or **Plans first** (Plan); its menu says what each does.
+If a send fails, the unsent message stays separate from the new draft in that chat. **Retry** sends the original text with its files and invited bots. **Restore** puts it back into an empty message box for editing. **Discard** removes only that unsent message and its staged files. Resolve any unsent messages before closing the chat or restarting Gizmo.
+
+For steps that need your approval, a card appears above the message box. Select **Review rules** beside the paperclip to open **Settings → Rules** and set limits. See [how approvals work](approvals.md).
 
 ## Working in a folder
 
-"Work in a folder…" in the paperclip's menu chooses a folder for that chat, and the folder shows as a chip under the message box. Wingman then works there: relative paths, `run_shell`, the model's workspace and AGENTS.md guidance all use the folder. The chip's × goes back to the default workspace, the directory Wingman was started from, which is also where a chat without a folder works.
+Choose **Work in a folder…** from the paperclip menu. The folder appears under the message box. Relative paths and shell commands then start there. Use **×** to return to the bot’s usual working folder.
 
-Each chat has its own folder; it is kept across restarts, `/new` and with the saved conversation, and it can change only while the chat is idle. Changing it ends the chat's shell session, so the next command starts in the new folder. Open (the folder's name, or Open Wingman's workspace without a chosen folder) in the paperclip's menu shows that folder in the file manager.
+The folder stays with the saved conversation across restarts and `/new`. You can only change it while the bot is idle. Changing it ends the current shell session, so the next command starts in the new folder. Open (the folder's name, or Open Gizmo's workspace without a chosen folder) in the paperclip's menu shows that folder in the file manager.
 
-## While Wingman works
+## While Gizmo works
 
 Each reply shows the work as it happens: one row per tool call with its status, result and duration from a second up (click for details), and a live status line that says "Thinking" while the model reasons. A file or folder shows by its name; its whole path is in the details. With "Show reasoning" on, each stretch of reasoning gets a row you can open. The plan has its own checklist, so updating it is not a row. When the reply finishes, the work folds into one line such as "Worked for 9s · 2 steps" above the answer; click it to review each step. Failed steps stay marked. For multi-step tasks, the model's plan shows as a checklist above the composer.
 
-Text typed while a task runs is sent as a follow-up (`/update`, without attachments): it shows as queued until Wingman reads it before its next action, several unread follow-ups are combined, and one the task never read (it was stopped first) goes back to the message box. `/btw <question>` asks a side question: the answer slides up from the message box (Esc or × closes it, which also stops a question still being answered) and is not added to the conversation.
+Text typed while a task runs is sent as a follow-up (`/update`, without attachments): it shows as queued until Gizmo reads it before its next action, several unread follow-ups are combined, and one the task never read (it was stopped first) goes back to the message box. `/btw <question>` asks a side question: the answer slides up from the message box (Esc or × closes it, which also stops a question still being answered) and is not added to the conversation.
 
-When Wingman needs one fact from you mid-task it asks with a question card, and the chat shows "Needs your answer". While a question or an approval waits, the status line says "Waiting for your answer" and the message box has no Send: answer the card above. Your answer goes back into the same task; skipping it lets Wingman go on with a stated assumption. Approval cards offer "Always allow", which saves a rule in `~/.wingman/approvals.json` (see [Approvals and modes](approvals.md)).
+If Gizmo needs information, it asks in the chat and marks the bot as waiting for you. Answer the card above the message box. Skipping a question lets the bot continue with a stated assumption. If you choose **Always allow…** on an approval, review the permission before saving it as a [rule](approvals.md#approval-rules).
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 
-A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown; Copy conversation in the chat's ⋯ menu copies your messages and the answers (not the work steps). Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
+A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown; Copy messages in the bot's ⋯ menu copies your messages and the answers (not the work steps). Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
 ## Activity and usage
 
-Activity and diagnostics, in the chat's ⋯ menu, opens a drawer: what Wingman did (the live log) first, then how full the context window is, token usage for the conversation, today and recent days, and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails; Save snapshot adds one now and Open shows `~/.wingman/debug` (see [Troubleshooting](troubleshooting.md)).
+Activity and diagnostics, in the bot's ⋯ menu, opens a drawer: what Gizmo did (the live log) first, then how full the context window is, token usage for the conversation, today and recent days, and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails; Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
 
-**Show usage and cost** (Settings, General, Chats) adds token figures to each finished reply's summary line and to Usage in the chat's ⋯ menu. It is off in a new installation and on in one that had Wingman before; when it is off, token and cost figures appear only in Settings and the Activity drawer. `/usage` shows tokens for the last request, the conversation, today and the last 7 and 30 days, with the cached share and cost estimates when the `PRICE_*` keys are set. Daily totals are kept in `~/.wingman/usage.json`.
+Choose **Usage** in the sidebar for totals across your work. To see token counts under replies and in a bot’s **⋯** menu, turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies**. This setting starts off.
 
-## Wingman's browser
+Add token prices in **Settings → Advanced → Model details** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
 
-Browser in the chat header opens the chat's own browser in the panel on the right, beside the chat, or with the whole window when it is narrow. It has its own page tabs, an address bar (a web address, or words to search for; your bookmarks are suggested as you type), back, forward and reload.
+## Gizmo's browser
 
-Keys in the browser: Ctrl+T opens a new tab, Ctrl+W closes the tab, Ctrl+Shift+T opens the tab closed last again (the last 10 are remembered while Wingman runs), Ctrl+PageDown and Ctrl+PageUp go to the next and previous tab, Ctrl+L goes to the address bar, Ctrl+R or F5 reloads, Alt+Left and Alt+Right go back and forward, and Ctrl+F finds text in the page (Enter and Shift+Enter go to the next and previous match, Esc closes it; the magnifier in the panel does the same). On macOS, Cmd works as Ctrl. A middle click on a tab closes it. Right-click in a page for its menu: open a link in a new tab or copy its address, copy or open an image, cut, copy and paste in a field (with spelling suggestions), search the web for the selected text, or back, forward, reload and copy the page's address. When a page cannot be opened (no connection, a site that does not exist or refuses, a certificate problem) the panel says why, keeps the address, and "Try again" loads it again.
+Open **Browser** in the selected bot’s header to browse beside your messages. On a narrow window, use the back arrow to return to the bot. Closing the panel leaves its tabs open. Switching bots changes which tabs you see.
 
-Each chat has its own browser: the panel shows the tabs of the chat you are viewing, and switching chats switches them. A tab you open belongs to the chat you are viewing, a tab Wingman opens to the chat that opened it, and a page's popup to its opener's chat; a chat never sees, reads or types into another chat's tabs. Wingman opening a page in a chat you are not viewing does not change what the panel shows. When such a chat needs you in its browser (a hand-off, a page's dialog, a certificate to choose), it moves to Needs you in the sidebar and waits there until you view it. Wingman opens at most 8 tabs in a chat; tabs you open yourself do not count toward that and are never refused by it.
+- **Find a page.** Enter a URL or a web search. Suggestions include the bot’s open tabs, shared bookmarks and pages visited in this profile. Choose **Ask** to put your words in the message box for review.
+- **Work on a page.** Choose **Ask about this page** below an idle page, finish your request and send it. The draft references the tab without copying its URL or text. Keep the tab open until the bot finishes.
+- **Take over.** Click or type in the page yourself. Use **Take over** to pause the bot on that tab, then **Hand back** with an optional note. When the bot asks you to sign in, select **Done, continue** or **I can’t do this**. A banner links to a request in another tab. Only you can choose a client certificate. For a smart card, the operating system asks for the PIN.
+- **Manage sign-ins.** Click the bot’s name at the top of Browser. New specialists start with separate profiles. **Computer settings** lets a specialist use the shared profile instead. **Clear browsing data** signs out of sites and clears history for every bot using the selected profile.
+- **Save a page.** Press the star to bookmark the current page or edit its name, note and folder. A new tab shows the four most recently saved pages. Search all bookmarks in the address bar or choose **Bookmarks** to filter by folder or by **Saved by a bot**. **Library** also holds tabs, history and downloads. The **Bot** label marks bookmarks saved by a bot. Check the site beneath each title. Bookmarks survive clearing a profile. A bot with its own folder keeps downloads in its Downloads subfolder. Other downloads go to your usual Downloads folder.
 
-To keep memory in check, at most 24 pages are loaded at once: past that, the least recently used tabs of chats that are idle and not in view are unloaded, keeping their address and title, and load again when you view that chat or Wingman uses them (what a page held, such as text typed into a form, is lost). A tab with a hand-off, a page dialog, a certificate request or a download in progress is never unloaded, nor are the tabs of a chat that is working. Marking a chat Done, closing or deleting it closes its tabs, and bringing it back does not reopen them. Tabs are not restored after Wingman restarts.
+Each bot sees its own tabs. Popups stay with their opener. Each session can have eight bot-created tabs plus the ones you open. After 24 loaded pages, Gizmo can unload idle background tabs. A tab with work, a request for help or an active download stays loaded. Unloaded tabs keep their address and title, but reloading can lose unsaved entries. Finishing a task with **Mark done**, ending a session, deleting it or restarting Gizmo closes its tabs.
 
-Sign in to a site there once and Wingman can work on it: the browser keeps its own profile in `~/.wingman/browser`, apart from your other browsers. The profile is one for all chats, so are the sign-ins and bookmarks: a site's account state is shared, and signing out of a site in one chat signs every chat out of it. Wingman works in the same tabs with the `browser` tool and you can watch it, and click and type yourself at any time; a tab Wingman is working in is marked. Wingman opening a page in the chat you are viewing opens the browser until you close the panel on it; the page tabs stay open either way and Wingman keeps working in them out of sight. A page's own alert, confirm or prompt appears in the panel, for you or Wingman to answer. Downloads go to your Downloads folder. Browser options has "Clear browsing data", which signs you out of every site.
+Scheduled tasks use their bot’s sign-ins in fresh tabs when the open desktop app runs them. These tabs close when the run ends. The terminal and scheduler daemon have no browser. See [Tools](tools.md#browser).
 
-The star beside the address bar bookmarks the page you are on (press it again to remove the bookmark), and Bookmarks next to it lists the saved pages; with no tab open the list is on the panel itself. Opening one uses the tab you are on while it is blank, otherwise a new tab. Wingman saves pages to the same list when you ask it to keep a site for later, and can open them again; those are marked "Wingman". Each bookmark shows the site it leads to under its title. Bookmarks are kept in `~/.wingman/bookmarks.json`, apart from the sign-ins, so clearing browsing data keeps them.
+| Action | Shortcut |
+| --- | --- |
+| New, close or reopen tab | Ctrl+T, Ctrl+W or Ctrl+Shift+T |
+| Next or previous tab | Ctrl+PageDown or Ctrl+PageUp |
+| Go to the address | Ctrl+L |
+| Back or forward | Alt+Left or Alt+Right |
+| Reload | Ctrl+R or F5 |
+| Find in page | Ctrl+F, then Enter or Shift+Enter. Esc closes Find. |
+| Bookmark or open Library | Ctrl+D or Ctrl+H |
+| Take over or hand back | Ctrl+Shift+P |
 
-When Wingman needs you in a tab (a sign-in, a CAPTCHA, a code) it shows the tab with a banner saying what it needs and waits; press "Done, continue" when you have done it, or "I can't do this". A site that asks for a client certificate (a smart card such as a CAC) waits for you to choose it in the panel; Wingman never chooses one, and the card's PIN is asked by the operating system.
-
-The browser exists only in the desktop app. Scheduled tasks and bots the open desktop app runs use it too, in tabs of their own that close when the run ends; runs started by the terminal or the scheduler daemon do not have it. What the tool can do is in [Tools](tools.md#browser).
+On macOS, use Cmd for Ctrl. Middle-click a tab to close it. The last ten closed tabs can be reopened during this session. Right-click a page for link, image, text, search and navigation commands. If a page fails to load, check the address and press **Try again**.
 
 ### Browser hardening
 
-Wingman's browser is the Chromium inside Wingman's desktop runtime. That is Electron 44.4.5 with Chromium 152, which stays as it is on computers that allow only that approved build (see [Maintaining](maintaining.md#the-pinned-desktop-runtime)), so it falls behind Chromium's security fixes. It is meant for the work you do with Wingman. For sites you do not trust, use an up-to-date browser when you have one.
+Gizmo's browser is the Chromium inside Gizmo's desktop runtime. That is Electron 44.4.5 with Chromium 152, which stays as it is on computers that allow only that approved build (see [Maintaining](maintaining.md#the-pinned-desktop-runtime)), so it falls behind Chromium's security fixes. It is meant for the work you do with Gizmo. For sites you do not trust, use an up-to-date browser when you have one.
 
-To leave a page less to attack, Wingman's browser tabs and artifact pages go without web features Wingman does not use (`src/desktop/page-hardening.js`). Measured on Electron 44.4.5 (Chromium 152) on Windows 11, from a page on a local test server:
+To leave a page less to attack, Gizmo's browser tabs and artifact pages go without web features Gizmo does not use (`src/desktop/page-hardening.js`). Measured on Electron 44.4.5 (Chromium 152) on Windows 11, from a page on a local test server:
 
 | Option | Measured | Taken |
 | --- | --- | --- |
 | Sandbox and site isolation | Both on already: each page's renderer and a cross-site frame's own process report sandboxed, and the cross-site frame runs in a separate process. Every renderer is now sandboxed whatever its settings (`app.enableSandbox`). Nothing turns site isolation off, and a test checks that no code does. | Yes (kept, enforced) |
 | WebUSB, WebHID, Web Serial, Web Bluetooth, WebXR | Turned off per page (`disableBlinkFeatures`): `navigator.usb`, `.hid`, `.serial`, `.bluetooth` and `.xr` are gone. Device requests were already refused. | Yes |
-| WebGPU | Cannot be turned off per page: `navigator.gpu` stays with `disableBlinkFeatures` or `--disable-blink-features`. Without Chromium's WebGPU service (`--disable-features=WebGPUService`, set as the desktop starts) `requestAdapter()` finds no adapter, so sites fall back to WebGL, which still works. This applies to the whole app; Wingman's own window does not use WebGPU. | Yes |
-| JavaScript without the JIT (`--js-flags=--jitless`) | Applies to every renderer, Wingman's own window included; Electron cannot set it per page. Median of three runs: recursive fib(27) 4 → 29 ms, a 20-million-step loop 90 → 665 ms, regular expressions 115 → 630 ms, sorting 300,000 numbers 171 → 310 ms. JSON parsing and building 20,000 DOM nodes were unchanged. `WebAssembly` is undefined, which many sites need. | No |
+| WebGPU | Cannot be turned off per page: `navigator.gpu` stays with `disableBlinkFeatures` or `--disable-blink-features`. Without Chromium's WebGPU service (`--disable-features=WebGPUService`, set as the desktop starts) `requestAdapter()` finds no adapter, so sites fall back to WebGL, which still works. This applies to the whole app; Gizmo's own window does not use WebGPU. | Yes |
+| JavaScript without the JIT (`--js-flags=--jitless`) | Applies to every renderer, Gizmo's own window included; Electron cannot set it per page. Median of three runs: recursive fib(27) 4 → 29 ms, a 20-million-step loop 90 → 665 ms, regular expressions 115 → 630 ms, sorting 300,000 numbers 171 → 310 ms. JSON parsing and building 20,000 DOM nodes were unchanged. `WebAssembly` is undefined, which many sites need. | No |
 
 ## Files
 
-Wingman makes documents for you as real files (artifacts) and shows them beside the chat in the Files panel: an HTML page, a PDF, a PowerPoint presentation, or an Excel workbook. Ask for a report, a one-pager or a slide deck; the reply that made one shows a card for it, and the document opens in the panel's Files, beside the chat when there is room (the Files button in the chat header, which appears once a chat has documents and counts them, or the panel's switch). A row at the top of Files lists the chat's documents; Files always shows the chat in view's. A workbook Wingman saves with `write_document` opens there too.
+Saving a file and opening its preview are separate steps. If a preview takes a while or fails, Gizmo gives you the file path. Use **Reload from the file** to try the preview again without repeating the save. Switching files or closing the panel cancels a preview that is still loading.
 
-A page is shown live, a PDF in the built-in PDF viewer, and a presentation or workbook as a preview drawn from the file: slides with their text, tables, charts and pictures, or sheets as a grid with number formats and the results stored for formulas. The preview is simplified; Open shows a presentation, workbook or PDF in PowerPoint, Excel or your PDF reader; a page is shown only in the panel, never opened in another program. The panel also reloads the file, saves a copy where you choose, shows it in its folder, and lists every artifact of the chat. Ask Wingman to change a document and the panel shows the new version.
+Gizmo makes documents for you as real files (artifacts) and shows them beside the messages in the Files panel: an HTML page, a PDF, a PowerPoint presentation, or an Excel workbook. Ask for a report, a one-pager or a slide deck; the reply that made one shows a card for it, and the document opens in the panel's Files, beside the messages when there is room (the Files button in the bot header, which appears once the bot has documents and counts them, or the panel's switch). A row at the top of Files lists the documents for the current session. A workbook Gizmo saves with `write_document` opens there too.
 
-The panel's page is offline and separate from the app: it cannot load anything from the internet, reach Wingman or leave for another address. A link it follows is offered to you to open in Wingman's browser. The browser and Files take turns in the panel: whichever was asked for last is shown, and the switch at the top goes back to the other.
+A page is shown live, a PDF in the built-in PDF viewer, and a presentation or workbook as a preview drawn from the file: slides with their text, tables, charts and pictures, or sheets as a grid with number formats and the results stored for formulas. The preview is simplified; Open shows a presentation, workbook or PDF in PowerPoint, Excel or your PDF reader; a page is shown only in the panel, never opened in another program. The panel also reloads the file, saves a copy where you choose, shows it in its folder, and lists every artifact of this session. Ask Gizmo to change a document and the panel shows the new version.
 
-Files are saved in `~/.wingman/artifacts` unless you name a place or the chat works in a folder you chose, and they stay there when a chat is closed. The terminal and scheduled runs create the same files and say where they are. A resumed conversation lists its artifacts again in the panel, without their cards. What the tools take is in [Tools](tools.md#artifacts).
+The panel's page is offline and separate from the app: it cannot load anything from the internet, reach Gizmo or leave for another address. A link it follows is offered to you to open in Gizmo's browser. Use the switch at the top of the panel to return to Browser or Files.
+
+Files are saved in `~/.orion/artifacts` unless you name a place or the bot works in a folder you chose, and they stay there after the session ends. The terminal and scheduled runs create the same files and say where they are. A resumed conversation lists its artifacts again in the panel, without their cards. What the tools take is in [Tools](tools.md#artifacts).
 
 ## How replies are shown
 
@@ -122,15 +166,15 @@ Replies render basic Markdown as safe text: headings, emphasis, links, lists, in
 
 Model reasoning (streamed by providers that expose it) is shown for inspection only, hidden by default, and never treated as a tool request.
 
-## Closing the window while chats work
+## Closing the window while bots work
 
-Closing the window while chats have tasks running asks first: keep them working in the background, stop them and quit, or cancel. "Don't ask again" saves the answer as `ON_CLOSE` (Settings changes it). Restarting into an update does not ask.
+If you close the window during a task, Gizmo asks whether to keep working in the background, stop and quit, or cancel. "Don't ask again" saves the answer as `ON_CLOSE` (Settings changes it). Restarting into an update does not ask.
 
-On Windows and macOS, keeping them working hides the window and Wingman waits in the notification area (the menu bar on macOS), also when no chat works but a task or bot is scheduled ([Bots and scheduled tasks](bots-and-schedules.md#when-tasks-run)). Everything goes on in the same process: a chat that needs an approval or an answer waits for it and notifies you, and opening Wingman shows the window as it was. The rest of this section is about Linux, and about Restart to update, whose new window takes over while the old process finishes its chats.
+On Windows and macOS, keeping them working hides the window and Gizmo waits in the notification area (the menu bar on macOS), also when no bot is working but a task or bot is scheduled ([Bots and scheduled tasks](bots-and-schedules.md#when-tasks-run)). Everything goes on in the same process. A bot that needs an approval or an answer waits for it and notifies you, and opening Gizmo shows the window as it was. The rest of this section is about Linux, and about Restart to update, whose new window takes over while the old process finishes its tasks.
 
-In the background, working chats keep going in that process without a window; idle ones close at once. Wingman exits when the last one finishes. The next window (an update, or Wingman opened again) shows them as "Finishing in the background" and opens each conversation when its task ends, ready to continue. Stop there ends the task. A task that needs an approval or an answer stops instead of waiting, with a note to continue it. `~/.wingman/background` holds chat and recovery ids only. Ctrl+C in the launcher's console and Force quit still stop everything; to stop one task, press Stop in its chat.
+In the background, running tasks continue without a window and idle sessions close at once. Gizmo exits when the last one finishes. The next window (an update, or Gizmo opened again) shows them as "Finishing in the background" and opens each conversation when its task ends, ready to continue. Stop there ends the task. A task that needs an approval or an answer stops instead of waiting, with a note to continue it. `~/.orion/background` holds session and recovery ids only. Ctrl+C in the launcher's console and Force quit still stop everything; to stop one task, press Stop above its messages.
 
-Wingman's browser stays with the process that is finishing: tabs only you used close with the window, the tabs Wingman opened or worked in stay for its tasks, muted. Only one Wingman process can use the browser's sign-ins at a time, so if that process has used the browser, the next window's Browser panel says so and opens no tab until those tasks have finished.
+Gizmo's browser stays with the process that is finishing: tabs only you used close with the window, the tabs Gizmo opened or worked in stay for its tasks, muted. Only one Gizmo process can use the browser's sign-ins at a time, so if that process has used the browser, the next window's Browser panel says so and opens no tab until those tasks have finished.
 
 ## Keyboard shortcuts
 
@@ -138,15 +182,16 @@ Use Cmd instead of Ctrl on a Mac, except for Ctrl+Tab. Each works anywhere in th
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+N | New chat |
-| Ctrl+Tab | Next chat in the sidebar, Needs you first (Ctrl+Shift+Tab: previous) |
-| Ctrl+1 … Ctrl+9 | The first … ninth chat in the sidebar |
-| Ctrl+W | Go back to the chat from a place, or close the panel beside the chat (the chat keeps going); otherwise nothing |
+| Ctrl+N | New bot |
+| Ctrl+Tab | Next bot (Ctrl+Shift+Tab goes back one bot) |
+| Ctrl+1 … Ctrl+9 | Switch directly to a bot in sidebar order |
+| Ctrl+W | Return to the bot or close the side panel. Running work continues. |
 | Ctrl+J | Go to the message box |
-| Ctrl+. | Stop the shown chat's task |
+| Ctrl+. | Stop the current task |
 | Ctrl+B | Show or hide the sidebar |
-| Ctrl+Shift+B | Open or close this chat's browser |
-| Ctrl+K | Search chats (History) |
+| Ctrl+Shift+B | Open or close the bot’s browser |
+| Ctrl+K | Search this bot’s history |
+| Ctrl+Shift+K | Find a bot |
 | Ctrl+, | Settings |
 | Ctrl+/ | The list of shortcuts (Help) |
 | Ctrl+= / Ctrl+- | Larger or smaller text (kept across launches; also Settings, General, Appearance) |

@@ -15,11 +15,12 @@ import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
 import { createTaskEvidence, taskOutcome, isVerifiable, openActions, describeActions } from "../task-evidence.js";
-import { describeAttachments, attachmentRecord, imagePartsFor } from "../attachments.js";
-import { featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
+import { attachmentRecord, imagePartsFor } from "../attachments.js";
+import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
-import { frameState } from "./turn-loop.js";
+import { frameState, repetitionState } from "./turn-loop.js";
+import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
 
 // The final reply's note on what is still open, naming each action by tool
@@ -27,7 +28,7 @@ import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
 export function openActionsNotice(outcome, open) {
   const pick = (states) => open.filter((action) => states.includes(action.state));
   if (outcome === "Unknown") {
-    return `Effect unknown: ${describeActions(pick(["outcome_unknown"]))}. Look at it before trying again; Wingman will not repeat it automatically.`;
+    return `Effect unknown: ${describeActions(pick(["outcome_unknown"]))}. Look at it before trying again; Gizmo will not repeat it automatically.`;
   }
   if (outcome === "Blocked") {
     return `Failed or did not run: ${describeActions(pick(["failed", "not_executed"]))}. Later steps that succeeded do not make up for it.`;
@@ -46,6 +47,7 @@ export function installRootFrame(ctx) {
   function rootSink() {
     return {
       activity: (text, level) => ui.activity(text, level),
+      processingProvider: (label) => ui.processingProvider?.(label),
       setState: (text, busy) => ui.setState(text, busy),
       message: (role, text) => ui.message(role, text),
       toolStarted: (tool) => ui.toolStarted?.(tool),
@@ -75,23 +77,27 @@ export function installRootFrame(ctx) {
       maxRounds: () => ctx.maxToolRounds,
       // A delegation that did not end with a complete report, for whatever
       // reason, leaves the task at best Partial (src/agent/request.js).
-      onToolOutcome(tool, result) {
+      onToolOutcome(tool, result, failed) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
+        // save_skill checks its own writes and stays out of task evidence.
+        // A failed or denied authoring save still leaves the request blocked
+        // until a successful save clears the authorized name.
+        if (tool.name === "save_skill" && !result?.blocked_by_update && !result?.blocked_by_verification) {
+          current.skillSaveBlocked = failed && Boolean(ctx.skillAuthoringName);
+        }
       },
-      checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(turn.tunables, history, tools, resultStart, nextIndex, mode),
+      checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(history, tools, resultStart, nextIndex, mode),
       views: { response: () => createResponseView(ui, mode === "bridge"), thinking: () => createThinkingView(ui) },
       requestContext: () => ctx.rootRequestContext(turn),
       compact: (buildMessages, measuredTools) => ctx.compactRootHistory(turn, buildMessages, measuredTools),
       // The conversation is what sessions and recovery checkpoints save.
       storage: SESSION_LIMITS,
       policy: rootPolicy,
-      // Plan mode refuses changes before anyone is asked (src/agent/modes.js).
-      admit: (tool) => ctx.admitInMode(tool, turn),
     };
     return turn;
   }
 
-  async function runTurn(text, current, attachments = [], linkedTaskId = null) {
+  async function runTurn(text, current, { attachments, attachmentText, accepted, board }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
     if (!linkedTaskId) {
@@ -107,11 +113,12 @@ export function installRootFrame(ctx) {
       for (const name of carried) activeSkills.add(name);
       ui.setPlan?.(ctx.plan);
     }
+    applyFeatureMessage(ctx.featureStates, ctx.activeTaskEvidence.taskId, text);
     if (linkedTaskId && !ctx.taskWorkspace) ctx.taskWorkspace = { taskId: linkedTaskId, plan: [], methods: [] };
     if (!linkedTaskId) ctx.latestTaskUpdate = null;
     // Until the request ends (src/agent/continuation.js) the task counts as
     // unfinished, so a checkpoint taken meanwhile reopens it that way after
-    // Wingman exits mid-task.
+    // Gizmo exits mid-task.
     ctx.openTask = { taskId: ctx.activeTaskEvidence.taskId, outcome: "Needs attention" };
     current.tunables = ctx.readRequestTunables();
     const turn = Object.assign(createRootTurn(current), {
@@ -129,8 +136,9 @@ export function installRootFrame(ctx) {
       ui.enterConversation();
     }
 
-    turn.history.push({ role: "user", content: text + describeAttachments(attachments), sent_at: new Date().toISOString(),
+    turn.history.push({ role: "user", content: text + attachmentText, sent_at: new Date().toISOString(),
       ...(attachments.length ? { attachments: attachments.map(attachmentRecord) } : {}) });
+    accepted();
     // Where "earlier turns" end for this request: the task's first message,
     // so a continued (or automatically resumed) task keeps its own results
     // whole and only older tasks' results are shortened.
@@ -153,6 +161,12 @@ export function installRootFrame(ctx) {
     if (required.length) turn.userMessage.tool_groups = required;
     try {
       await refreshTurnContext(turn);
+      if (board) {
+        await startBotBoard(ctx, turn, board);
+        // Apply corrections received while guests were working before
+        // asking the lead for its first reply.
+        applyPendingUpdate(current, turn);
+      }
       await ctx.runRounds(turn);
     } finally {
       // Earlier turns never send reasoning again (see mapHistoryMessage), so
@@ -161,29 +175,20 @@ export function installRootFrame(ctx) {
     }
   }
 
-  // Extensions and guidance do not change within a turn; they are read once
+  // Extensions do not change within a turn. They are read once
   // per turn rather than once per model round. Provider tool definitions can
   // (load_tools), so buildTurnRequest asks the toolset on every request.
   async function refreshTurnContext(turn) {
     await ctx.refreshExtensions(turn.current);
     ctx.checkCurrent(turn.current);
-    ctx.refreshGuidance();
     await ctx.refreshContextBudget(turn);
   }
 
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
-    // A task update arrived: the reply is discarded and the round repeats
-    // with the update in history.
-    interrupt(turn, round, stage) {
-      if (!applyPendingUpdate(turn.current, turn)) return false;
-      if (stage === "reply" && round === ctx.maxToolRounds) throw updateBudgetError();
-      return true;
-    },
-    afterTools(turn, round) {
-      if (applyPendingUpdate(turn.current, turn) && round === ctx.maxToolRounds) throw updateBudgetError();
-    },
+    interrupt: applyRoundUpdate,
+    afterTools: applyRoundUpdate,
     // A final reply that also marks the work done (mark_done and nothing
     // else, with text): the call is taken off the stored reply and the round
     // ends the turn like any final reply, so the signal costs no extra round.
@@ -191,7 +196,12 @@ export function installRootFrame(ctx) {
     // work done is that reply, not a tool call past the limit (#911).
     acceptsLastCalls: (tools, turn, reply) => endsTurnWithDone(tools, reply, turn.mode),
     onCalls(turn, tools, round, reply) {
-      if (!endsTurnWithDone(tools, reply, turn.mode)) return null;
+      if (!endsTurnWithDone(tools, reply, turn.mode)) {
+        // Further tool work supersedes a previous signal. This batch can
+        // still set its own, including a bare mark_done before final text.
+        ctx.dropDoneSignal();
+        return null;
+      }
       turn.history[turn.history.length - 1] = withoutDoneCalls(turn.history.at(-1), turn.mode);
       ctx.signalDone();
       const next = rootPolicy.onFinal(turn, reply, round);
@@ -201,7 +211,7 @@ export function installRootFrame(ctx) {
       if (clarifyLocalAccess(turn, reply, round)) return { continue: true };
       if (needsVerificationFollowUp(turn, round)) {
         turn.verificationFollowUp = true;
-        turn.history.push({ role: 'user', content: `${CLIENT_NOTE_PREFIX}\nHost evidence has an unverified submitted action. You have one bounded follow-up within this request's remaining tool rounds. Use read-only operations to check an exact target and expected result where possible; do not submit, repeat, or modify anything. If verification is unavailable, report the gap honestly.` });
+        turn.history.push({ role: 'user', content: `${CLIENT_NOTE_PREFIX}\nHost evidence has an unverified submitted action. You have one bounded follow-up within this request's remaining tool rounds. Use read-only operations to check an exact target and expected result where possible; do not submit, repeat, or modify anything. If verification is unavailable, report the gap honestly. This verification phase ends if the user revises the task.` });
         return { continue: true };
       }
       reportFinalReply(turn, reply);
@@ -211,6 +221,10 @@ export function installRootFrame(ctx) {
     // ask for a wrap-up instead of more tool calls, so the work so far
     // reaches the user instead of a bare limit error.
     onLastRound(turn, reason = "rounds") {
+      // The limit, not the model, ended the work: the request ends Partial
+      // at best unless the wrap-up itself marks it done (request.js).
+      ctx.dropDoneSignal();
+      turn.current.cutShort = reason;
       const limit = reason === "deadline" ? "This request has used its time budget (REQUEST_DEADLINE_MS)."
         : "This is the last reply allowed for this request (MAX_TOOL_ROUNDS).";
       turn.history.push({ role: "user", content: `${CLIENT_NOTE_PREFIX}
@@ -233,11 +247,12 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
   function applyPendingUpdate(current, turn) {
     if (!current.pendingUpdate || !isCurrent(current) || current.controller.signal.aborted) return false;
     const update = current.pendingUpdate;
+    applyFeatureMessage(ctx.featureStates, update.taskId, update.text);
     const prior = ctx.latestTaskUpdate;
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
     turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString() });
-    if (!ctx.checkpoint(turn.tunables)) {
+    if (!ctx.checkpoint()) {
       turn.history.pop();
       ctx.latestTaskUpdate = prior;
       current.pendingUpdate = update;
@@ -245,6 +260,16 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     }
     update.status = 'applied';
     current.lastUpdate = update;
+    // A saved user revision supersedes the previous answer, its read-only
+    // check and any repetition stop from the old instructions. Keep the
+    // evidence, approvals and remaining budget.
+    ctx.dropDoneSignal();
+    turn.verificationFollowUp = false;
+    Object.assign(turn, repetitionState());
+    if (turn.boardNote) {
+      turn.boardNote = () => "The bot board closed when the user updated the request. No new invitations were sent.";
+      turn.toolset = ctx.rootToolset();
+    }
     // The follow-up joins the conversation as the user's message; the rest is
     // diagnostic detail.
     ctx.followUp('applied', update.text);
@@ -253,8 +278,17 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     return true;
   }
 
-  function updateBudgetError() {
-    return new Error('Task update applied, but the tool-round budget is exhausted. Send a message to continue this task.');
+  // Save the update before discarding an outdated reply. A follow-up in
+  // the wrap-up must not buy a new model request after either limit.
+  function applyRoundUpdate(turn, round) {
+    if (!applyPendingUpdate(turn.current, turn)) return false;
+    if (turn.finalRound === "deadline") {
+      throw new Error("Task update applied, but the request used its time budget (REQUEST_DEADLINE_MS). Send a message to continue this task.");
+    }
+    if (round >= ctx.maxToolRounds) {
+      throw new Error("Task update applied, but the tool-round budget is exhausted. Send a message to continue this task.");
+    }
+    return true;
   }
 
   function toolRoundLimitError() {
@@ -277,17 +311,17 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     }
     if (turn.mode !== "native") return;
     if (looksLikeDetachedToolRefusal(reply.text)) {
-      ui.message("SYSTEM", "This gateway appears to be hiding Wingman's API-level tool declarations from the model. Switch to /tools bridge.");
+      ui.message("SYSTEM", "This gateway appears to be hiding Gizmo's API-level tool declarations from the model. Switch to /tools bridge.");
     }
-    // "wingman:" counts only as a whole request (isHostRequestStart): a reply
-    // may open with "Wingman:" as prose.
+    // "gizmo:" counts only as a whole request (isHostRequestStart): a reply
+    // may open with "Gizmo:" as prose.
     if (/^(?:edith|tool):/i.test(reply.text.trimStart()) || isHostRequestStart(reply.text.trimStart().split(/\r?\n/, 1)[0])) {
-      ui.message("SYSTEM", "The endpoint printed a Wingman host request instead of returning a native tool call. Nothing executed in native mode. Use /tools bridge.");
+      ui.message("SYSTEM", "The endpoint printed a Gizmo host request instead of returning a native tool call. Nothing executed in native mode. Use /tools bridge.");
     }
   }
 
   // A bridge-mode model sometimes declines because it runs in the cloud,
-  // before any operation has run. Once per run, Wingman explains that it
+  // before any operation has run. Once per run, Gizmo explains that it
   // performs the operations itself and lets the model answer again.
   // Subagents use it too (src/agent/subagents.js).
   function clarifyLocalAccess(turn, reply, round) {
@@ -298,12 +332,12 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       role: "user",
       content:
         `${CLIENT_NOTE_PREFIX}\n` +
-        "You do not need access to the user's computer. Wingman is running on it now and " +
-        "performs host operations for you: reply with wingman: NAME({JSON}) lines and Wingman " +
-        "returns each result as a WINGMAN HOST RESULT. Continue the user's request that way. " +
+        "You do not need access to the user's computer. Gizmo is running on it now and " +
+        "performs host operations for you: reply with gizmo: NAME({JSON}) lines and Gizmo " +
+        "returns each result as a GIZMO HOST RESULT. Continue the user's request that way. " +
         "If the request needs nothing from the user's computer, answer it directly.",
     });
-    turn.sink.activity("The model said it has no local access; Wingman explained that it runs host operations and asked again.", "warning");
+    turn.sink.activity("The model said it has no local access; Gizmo explained that it runs host operations and asked again.", "warning");
     return true;
   }
 

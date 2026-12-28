@@ -20,9 +20,19 @@ export function isDateFormat(code) {
   return /[ymdhs]/i.test(bareCode(code).replace(/AM\/PM|A\/P/gi, ""));
 }
 
-// A date from its serial number (days since 1899-12-30), in UTC.
-const EPOCH = Date.UTC(1899, 11, 30);
-const dateFromSerial = (serial) => new Date(EPOCH + Math.round(serial * 86_400_000));
+// The 1900 system reserves day 60 for February 29, even though 1900 was
+// not a leap year. The 1904 system starts at zero and has no such gap.
+function calendarDate(serial, date1904) {
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  const date = new Date(epoch + Math.round(serial * 86_400_000));
+  // Excel counts weekdays through the extra day, including before March.
+  const weekday = date.getUTCDay();
+  if (!date1904 && serial < 60) date.setUTCDate(date.getUTCDate() + (serial < 1 ? 2 : 1));
+  let day = date.getUTCDate();
+  if (!date1904 && serial < 1) day = 0;
+  if (!date1904 && Math.floor(serial) === 60) day = 29;
+  return { date, day, weekday };
+}
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -39,9 +49,21 @@ function elapsed(token, serial) {
   return { unit: letters[0], text: pad(whole, letters.length) };
 }
 
-function formatDate(serial, code) {
-  if (!Number.isFinite(serial) || serial < 0 || serial > 2_958_465) return String(serial);
-  const date = dateFromSerial(serial);
+// A time is shown rounded to the smallest second it shows (1 s, or 0.1 s for
+// "ss.0"), as Excel shows it: 10:30:59.6 is 10:31:00, and as h:mm it is
+// 10:31, not 10:30. Minutes and hours are cut, not rounded. A code without
+// time parts keeps the whole milliseconds.
+function roundedToShown(serial, code) {
+  const bare = bareCode(code).replace(/AM\/PM|A\/P/gi, "");
+  if (!/[hs]/i.test(bare)) return serial;
+  const perDay = 86_400 * 10 ** Math.min(3, /s+\.(0+)/i.exec(bare)?.[1].length ?? 0);
+  return Math.round(serial * perDay) / perDay;
+}
+
+function formatDate(value, code, date1904) {
+  if (!Number.isFinite(value) || value < 0 || value >= (date1904 ? 2_957_004 : 2_958_466)) return String(value);
+  const serial = roundedToShown(value, code);
+  const { date, day, weekday } = calendarDate(serial, date1904);
   const twelveHour = /AM\/PM|A\/P/i.test(code);
   const hours = date.getUTCHours();
   let out = "", previous = "";
@@ -74,9 +96,9 @@ function formatDate(serial, code) {
       else if (lower.length === 5) out += MONTHS[date.getUTCMonth()][0];
       else out += MONTHS[date.getUTCMonth()];
     } else if (/^d+$/.test(lower)) {
-      if (lower.length === 1) out += String(date.getUTCDate());
-      else if (lower.length === 2) out += pad(date.getUTCDate());
-      else out += lower.length === 3 ? DAYS[date.getUTCDay()].slice(0, 3) : DAYS[date.getUTCDay()];
+      if (lower.length === 1) out += String(day);
+      else if (lower.length === 2) out += pad(day);
+      else out += lower.length === 3 ? DAYS[weekday].slice(0, 3) : DAYS[weekday];
     } else if (/^h+$/.test(lower)) {
       const shown = twelveHour ? (hours % 12 || 12) : hours;
       out += lower.length === 1 ? String(shown) : pad(shown);
@@ -99,11 +121,12 @@ export function formatGeneral(value) {
 const withThousands = (digits) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 // One section of a numeric format applied to a non-negative number.
+// Return null to fall back to the original signed value.
 function formatSection(value, section) {
   const literal = [];
   // Quoted text, escaped characters and currency markers ([$€-407]) are
-  // literal; colors and conditions are dropped.
-  let pattern = section.replace(/"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|_.|\*./g, (_match, quoted, escaped, currency) => {
+  // literal. Ignore color markers.
+  const pattern = section.replace(/"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|_.|\*./g, (_match, quoted, escaped, currency) => {
     const text = quoted ?? escaped ?? currency;
     if (text === undefined) return "";
     literal.push(text);
@@ -111,8 +134,12 @@ function formatSection(value, section) {
     return String.fromCharCode(0xe000 + literal.length - 1);
   });
   const restore = (text) => text.replace(/[-]/g, (mark) => literal[mark.charCodeAt(0) - 0xe000] ?? "");
+  if (/general|@/i.test(pattern)) return null;
   const core = /[0#?][0#?,]*(?:\.[0#?]*)?,*|\.[0#?]+,*/.exec(pattern);
-  if (!core) return restore(pattern);
+  if (!core) return restore(pattern) || null;
+  // We format one group of digits. A second group (as in a phone number)
+  // would otherwise appear as literal placeholder digits beside the value.
+  if (/[0#?]/.test(pattern.slice(core.index + core[0].length))) return null;
   // Each comma after the last digit place scales the number by a thousand.
   const scaling = /,+$/.exec(core[0])?.[0].length ?? 0;
   const number = (pattern.includes("%") ? value * 100 : value) / 1000 ** scaling;
@@ -140,16 +167,20 @@ const MAX_FORMAT_CODE_CHARS = 255;
 
 // A number as the format code shows it. Unsupported codes (fractions,
 // scientific notation, codes longer than Excel allows) show the plain number.
-export function formatNumber(value, code = "General") {
+export function formatNumber(value, code = "General", { date1904 = false } = {}) {
   if (typeof value !== "number" || !Number.isFinite(value)) return String(value ?? "");
   if (!code || code === "General" || code === "@" || code.length > MAX_FORMAT_CODE_CHARS) return formatGeneral(value);
   try {
-    if (isDateFormat(code)) return formatDate(value, code.split(";")[0]);
-    if (/E[+-]|\?\/|#\/|\/\d/.test(bareCode(code))) return formatGeneral(value);
+    // A condition chooses sections by comparison, not by sign. Using the
+    // wrong section can reverse a label or scale the value by a million.
+    if (code.includes("[") && /\[\s*[<>=]/.test(code.replace(/"[^"]*"|\\./g, ""))) return formatGeneral(value);
     const sections = code.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/);
-    if (value < 0 && sections.length > 1) return formatSection(-value, sections[1]);
-    if (value === 0 && sections.length > 2) return formatSection(0, sections[2]);
-    const text = formatSection(Math.abs(value), sections[0]);
-    return value < 0 ? `-${text}` : text;
+    const negative = value < 0 && sections.length > 1;
+    const section = negative ? sections[1] : value === 0 && sections.length > 2 ? sections[2] : sections[0];
+    if (isDateFormat(section)) return formatDate(value, section, date1904);
+    if (/e[+-]|\?\/|#\/|\/\d/i.test(bareCode(section))) return formatGeneral(value);
+    const text = formatSection(Math.abs(value), section);
+    if (text === null) return formatGeneral(value);
+    return value < 0 && !negative ? `-${text}` : text;
   } catch { return formatGeneral(value); }
 }

@@ -4,14 +4,16 @@
 // cloud's own Graph host.
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
+import { waitOrAbort } from "../abortable-sleep.js";
 import { requestSignal } from "../request-signal.js";
 import { readLimited, networkReason } from "../http-body.js";
 import { resolveAbsPath } from "../paths.js";
-import { isWingmanPrivateFile } from "../shareable-files.js";
+import { isOrionPrivateFile } from "../shareable-files.js";
 import { writeOutputFile } from "../output-files.js";
 import { dispositionFilename, documentExtension, saveDocument } from "../web-downloads.js";
 import { MAX_DOCUMENT_BYTES } from "../constants.js";
-import { classifyGraphRequest, HEADER_NAMES, normalizeMethod, parseGraphPath } from "./policy.js";
+import { cloudNamed, publicCloudName } from "./clouds.js";
+import { batchRequests, classifyGraphRequest, HEADER_NAMES, isGraphBatch, normalizeMethod, parseGraphPath, segmentName } from "./policy.js";
 import { SignInRequired } from "./session.js";
 import { lacksPermission, permissionDescription, requiredPermission } from "./permissions.js";
 
@@ -88,11 +90,11 @@ function queryString(query = {}) {
 }
 
 // Files the model may send to Microsoft 365: anything file tools may read,
-// except Wingman's own configuration (src/shareable-files.js).
+// except Gizmo's own configuration (src/shareable-files.js).
 function readUploadFile(path, limit) {
   if (typeof path !== "string" || !path.trim()) throw new Error("The file path is empty.");
   const full = resolveAbsPath(path.trim());
-  if (isWingmanPrivateFile(full)) throw new Error("Wingman's own configuration and session files are never uploaded.");
+  if (isOrionPrivateFile(full)) throw new Error("Gizmo's own configuration and session files are never uploaded.");
   let stats;
   try { stats = statSync(full); } catch { throw new Error(`No file at ${full}.`); }
   if (!stats.isFile()) throw new Error(`${full} is not a file.`);
@@ -255,16 +257,59 @@ function forbiddenHint(required, permissions) {
 // A request the sign-in cannot make is not sent: the result names what is
 // missing and how to ask the user for it. Only the user can grant it, on
 // Microsoft's consent page.
-function missingPermissionResult(required, grant) {
+function missingPermissionResult(required, cloudName) {
   const { permission } = required;
   const allows = permissionDescription(permission);
   return {
-    error: `Not sent: the Microsoft 365 sign-in does not include ${permission}, which this request needs${allows ? ` (it lets Wingman ${allows})` : ""}. ` +
+    error: `Not sent: the Microsoft 365 sign-in does not include ${permission}, which this request needs${allows ? ` (it lets Gizmo ${allows})` : ""}. ` +
       "Tell the user what it is for, then call graph_sign_in with sign_in_arguments: the account stays the same and the user approves the new " +
       `permission in their browser. Then retry.${required.shared ? " A path under /users/{id} is taken as another person's or a shared mailbox; use /me for the user's own data." : ""}`,
     missing_permission: permission, ...(allows ? { permission_allows: allows } : {}),
-    sign_in_arguments: { cloud: grant.cloud.name, scopes: [permission] }, not_executed: true,
+    sign_in_arguments: { cloud: publicCloudName(cloudName), scopes: [permission] }, not_executed: true,
   };
+}
+
+// Checks whether a sign-in with known permissions lacks what this request
+// needs. Returns the missing_permission result, or null when covered, unknown
+// or not safely decidable without sending.
+export function missingPermissionFor(args = {}, { effect, permissions, cloud, account } = {}) {
+  if (!Array.isArray(permissions) || !permissions.length || !cloud) return null;
+  let resolvedCloud;
+  let segments;
+  let resolvedEffect = effect;
+  try {
+    resolvedCloud = typeof cloud === "string" ? cloudNamed(cloud) : cloud;
+    segments = parseGraphPath(args.path, { origin: resolvedCloud.graph, version: args.version }).segments;
+    resolvedEffect ??= classifyGraphRequest(args).effect;
+    if (isGraphBatch(segments)) {
+      // Reject the whole batch before sending any of it. A permission
+      // failure in one subrequest need not stop Graph running the others.
+      for (const [index, item] of batchRequests(args.body).entries()) {
+        const subrequest = { method: item.method, path: item.url, body: item.body };
+        const inner = classifyGraphRequest(subrequest, { nested: true });
+        const missing = missingPermissionFor(subrequest, { effect: inner.effect, permissions, cloud: resolvedCloud, account });
+        if (missing) return { ...missing, batch_request: index + 1, error: `Batch request ${index + 1}. ${missing.error}` };
+      }
+      return null;
+    }
+  } catch { return null; }
+  // Without objectId (e.g. accountSummary), a non-UPN /users/{id} could be the
+  // signed-in user's own objectId; leave that check to sendGraphRequest.
+  const targetUser = segments[0]?.toLowerCase() === "users" ? segments[1] ?? "" : "";
+  const resolvedAccount = targetUser && !account?.objectId && !targetUser.includes("@") &&
+    targetUser.toLowerCase() !== String(account?.username ?? "").toLowerCase()
+    ? { username: "", objectId: "" }
+    : account;
+  const required = requiredPermission({ segments, effect: resolvedEffect }, resolvedAccount);
+  if (!lacksPermission(permissions, required)) return null;
+  return missingPermissionResult(required, resolvedCloud.name);
+}
+
+// A 408 or a 5xx says the server gave up or failed, not that it did nothing:
+// a write may have been applied. Any other refusal changed nothing. A single
+// request and each request of a batch are judged by this one rule.
+export function mayHaveBeenApplied(status) {
+  return status === 408 || status >= 500;
 }
 
 function failedResult(response, { json, text }, { effect, permissions, required }) {
@@ -275,32 +320,94 @@ function failedResult(response, { json, text }, { effect, permissions, required 
   const wait = retryAfterSeconds(response);
   if (wait) result.retry_after_seconds = wait;
   if (effect === "read") return result;
-  // A rejected request changed nothing; a server failure may have.
-  if (status >= 500) return { ...result, outcome_unknown: true, note: "The request may have been applied. Check the target before retrying." };
+  // A rejected request changed nothing; a timeout or server failure may have.
+  if (mayHaveBeenApplied(status)) return { ...result, outcome_unknown: true, note: "The request may have been applied. Check the target before retrying." };
   return { ...result, not_executed: true };
 }
 
-async function readAnswer(response) {
+// A direct file response can itself be text or a JSON collection. Keep the
+// original bytes even without a redirect, filename or media type.
+function fileContent(segments) {
+  const last = segments.at(-1)?.toLowerCase();
+  const parent = segments.at(-2) ?? "";
+  if (last === "$value") return segmentName(segments.at(-3) ?? "") === "attachments" ||
+    (parent.includes("(") && segmentName(parent) === "attachments");
+  if (last !== "content") return false;
+  if (segmentName(parent) === "driveitem") return true;
+  return segments.some((part, index) => {
+    const area = segmentName(part);
+    if (area !== "drive" && area !== "drives") return false;
+    const resource = index + (area === "drives" && !part.includes("(") ? 2 : 1);
+    return ["items", "root", "root:", "special"].includes(segmentName(segments[resource] ?? ""));
+  });
+}
+
+async function readAnswer(response, { download = false, getUrl, segments } = {}) {
   if (response.status === 204 || response.status === 205) return {};
   const type = mediaType(response);
   const { bytes, truncated } = await readLimited(response, MAX_DOCUMENT_BYTES);
   if (truncated) return { tooLarge: true };
+  const disposition = response.headers.get("content-disposition") ?? "";
+  // Files can be empty, or text (a OneDrive CSV must not be clipped to a
+  // tool reply). Error responses from the download host are still messages.
+  const file = getUrl && response.status === 200 &&
+    (fileContent(segments) || /^\s*attachment\s*(?:;|$)/i.test(disposition) ||
+      documentExtension(type, getUrl, disposition) || (type && !isJson(type) && !isText(type)));
+  if (response.ok && (download || file)) return { bytes, type, disposition };
   if (!bytes.length) return {};
   if (isJson(type)) {
     try { return { json: JSON.parse(bytes.toString("utf8")) }; } catch { return { text: bytes.toString("utf8") }; }
   }
   if (isText(type)) return { text: bytes.toString("utf8") };
-  return { bytes, type, disposition: response.headers.get("content-disposition") ?? "" };
+  return { bytes, type, disposition };
+}
+
+// The outer HTTP result reports delivery of the batch. Each request has
+// its own response, possibly out of order. Never count a missing, repeated
+// or malformed response as proof that a change ran.
+function batchOutcome(requests, responses) {
+  const byId = new Map();
+  let unexpected = false;
+  const expected = new Set(requests.map(item => item.id.toLowerCase()));
+  for (const response of Array.isArray(responses) ? responses : []) {
+    const id = typeof response?.id === "string" ? response.id.toLowerCase() : null;
+    if (!expected.has(id)) { unexpected = true; continue; }
+    byId.set(id, byId.has(id) ? null : response.status);
+  }
+  const batch = { total: requests.length, succeeded: 0, failed: 0, unconfirmed: 0 };
+  let uncertainWrite = false;
+  for (const request of requests) {
+    const status = byId.get(request.id.toLowerCase());
+    const valid = Number.isInteger(status) && status >= 200 && status < 600;
+    if (valid && status < 300) { batch.succeeded++; continue; }
+    if (!valid) batch.unconfirmed++;
+    else batch.failed++;
+    if (!valid || mayHaveBeenApplied(status)) {
+      const inner = { method: request.method, path: request.url, body: request.body };
+      if (classifyGraphRequest(inner, { nested: true }).effect !== "read") uncertainWrite = true;
+    }
+  }
+  if (!unexpected && batch.succeeded === batch.total) return { batch };
+  return { batch, error: `Microsoft 365 confirmed ${batch.succeeded} of ${batch.total} requests. `
+      + (unexpected ? "The response included unexpected results. " : "")
+      + "Check each response and inspect uncertain changes. Do not repeat the whole batch.",
+    ...(uncertainWrite ? { outcome_unknown: true } : {}) };
 }
 
 function successResult(response, answer, { effect, url, saveOutput, saveDownload }) {
   const { status } = response;
   const note = effect === "read" ? { content_note: CONTENT_NOTE } : {};
-  if (answer.tooLarge) return { error: `The response is larger than ${MAX_DOCUMENT_BYTES.toLocaleString("en-US")} bytes and was not kept.`, status };
+  if (answer.tooLarge) {
+    const message = `The response is larger than ${MAX_DOCUMENT_BYTES.toLocaleString("en-US")} bytes and was not kept.`;
+    if (effect === "read") return { error: message, status };
+    return { status, truncated: true, note: `Microsoft Graph accepted the request. ${message} Check the target and do not repeat the change.` };
+  }
   if (answer.json !== undefined) return { status, ...fitToBudget(shapeJson(answer.json), answer.json, saveOutput), ...note };
   if (answer.text !== undefined) {
-    const clipped = answer.text.length > RESULT_BUDGET_CHARS;
-    return { status, text: answer.text.slice(0, RESULT_BUDGET_CHARS), ...(clipped ? { truncated: true, note: `Showing the first ${RESULT_BUDGET_CHARS} of ${answer.text.length} characters.` } : {}), ...note };
+    if (answer.text.length <= RESULT_BUDGET_CHARS) return { status, text: answer.text, ...note };
+    const saved = saveOutput({ kind: "graph", text: answer.text, extension: "txt" });
+    return { status, text: answer.text.slice(0, RESULT_BUDGET_CHARS), truncated: true, full_output_path: saved.path,
+      note: `Showing the first ${RESULT_BUDGET_CHARS} of ${answer.text.length} characters. The full text is saved at full_output_path.`, ...note };
   }
   if (answer.bytes) {
     const path = saveDownload(answer.bytes, { url, disposition: answer.disposition, extension: downloadExtension(answer.type, url, answer.disposition) });
@@ -345,6 +452,7 @@ function discard(response) {
 async function followDownload(response, { fetch, signal }) {
   const location = response.headers.get("location");
   discard(response);
+  signal?.throwIfAborted();
   let target;
   try { target = new URL(location); } catch { throw new Error("Microsoft Graph redirected to an invalid address."); }
   if (target.protocol !== "https:") throw new Error("Microsoft Graph redirected to an address that is not https.");
@@ -362,24 +470,39 @@ function sameSignIn(first, second) {
 // cancellation, which the dispatcher reports.
 export async function sendGraphRequest(args = {}, {
   session, fetch = globalThis.fetch, signal, saveOutput = writeOutputFile, saveDownload = saveDocument, onRequest = () => {},
-  timeZone = localTimeZone(),
+  timeZone = localTimeZone(), expectedAccount, forReview = false,
 } = {}) {
+  signal?.throwIfAborted();
   let effect;
   try { effect = classifyGraphRequest(args).effect; } catch (error) { return { error: error.message, not_executed: true }; }
+  // A renewal can serve other requests. Stop only this caller's wait.
+  const accessToken = (force = false) => {
+    signal?.throwIfAborted();
+    return waitOrAbort(session.accessToken({ force, expectedAccount }), signal);
+  };
   let grant;
   let request;
   try {
-    grant = await session.accessToken();
+    grant = await accessToken();
+    signal?.throwIfAborted();
     request = buildGraphRequest(args, grant.cloud, { timeZone });
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof SignInRequired) return signInRequiredResult(error);
     return { error: error.message, not_executed: true };
   }
-  const permissions = Array.isArray(grant.permissions) ? grant.permissions : [];
+  let permissions = Array.isArray(grant.permissions) ? grant.permissions : [];
   const required = requiredPermission({ segments: request.segments, effect }, grant.account);
-  if (lacksPermission(permissions, required)) return missingPermissionResult(required, grant);
-  const send = (token) => fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
-    headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
+  const batch = isGraphBatch(request.segments);
+  const permissionGap = () => batch ? missingPermissionFor(args, { effect, permissions, cloud: grant.cloud, account: grant.account })
+    : lacksPermission(permissions, required) ? missingPermissionResult(required, grant.cloud.name) : null;
+  const missing = permissionGap();
+  if (missing) return missing;
+  const send = (token) => {
+    signal?.throwIfAborted();
+    return fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
+      headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
+  };
   const started = Date.now();
   let timeoutMs = REQUEST_TIMEOUT_MS;
   let response;
@@ -389,7 +512,7 @@ export async function sendGraphRequest(args = {}, {
     if (response.status === 401) {
       discard(response);
       let renewed;
-      try { renewed = await session.accessToken({ force: true }); }
+      try { renewed = await accessToken(true); }
       catch (error) {
         if (signal?.aborted || error instanceof SignInRequired) throw error;
         onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started, error });
@@ -402,24 +525,48 @@ export async function sendGraphRequest(args = {}, {
           not_executed: true };
       }
       grant = renewed;
+      permissions = Array.isArray(grant.permissions) ? grant.permissions : [];
+      const lost = permissionGap();
+      if (lost) return lost;
       response = await send(grant.token);
+    }
+    let answer = response.status === 400 ? await readAnswer(response) : null;
+    let timeZoneNote = {};
+    if (answer && refusedTimeZone(response, answer, request)) {
+      refusedTimeZones.add(request.offeredTimeZone);
+      timeZoneNote = { time_zone_note: `Microsoft 365 did not accept this computer's time zone (${request.offeredTimeZone}), so calendar times are in UTC. Convert them for the user.` };
+      // Retry the same bytes. Rebuilding from args would read a local file
+      // again after it could have changed.
+      request.headers.Prefer = preferences(request.headers.Prefer)
+        .filter(([name]) => name !== "outlook.timezone").map(([, value]) => value).join(", ");
+      response = await send(grant.token);
+      answer = null;
     }
     if (request.method === "GET" && response.status >= 300 && response.status < 400 && response.headers.get("location")) {
       timeoutMs = DOWNLOAD_TIMEOUT_MS;
       response = await followDownload(response, { fetch, signal });
+      answer = await readAnswer(response, { download: true });
     }
-    let answer = await readAnswer(response);
-    let timeZoneNote = {};
-    if (refusedTimeZone(response, answer, request)) {
-      refusedTimeZones.add(request.offeredTimeZone);
-      timeZoneNote = { time_zone_note: `Microsoft 365 did not accept this computer's time zone (${request.offeredTimeZone}), so calendar times are in UTC. Convert them for the user.` };
-      request = buildGraphRequest(args, grant.cloud, { timeZone });
-      response = await send(grant.token);
-      answer = await readAnswer(response);
-    }
-    onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started });
+    answer ??= await readAnswer(response, { getUrl: request.method === "GET" ? request.url : null, segments: request.segments });
+    signal?.throwIfAborted();
+    const outcome = batch && response.ok ? batchOutcome(batchRequests(args.body), answer.json?.responses) : {};
+    onRequest({ method: request.method, status: response.status, duration_ms: Date.now() - started,
+      ...(outcome.error ? { error: new Error("Incomplete Microsoft 365 batch") } : {}) });
     if (!response.ok) return failedResult(response, answer, { effect, permissions, required });
-    return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote };
+    // Internal metadata lookups never go to the model or an output file.
+    // Dropping a malformed continuation would make an incomplete read look
+    // complete, both in a daily brief and when checking a recipient list.
+    const next = answer.json?.["@odata.nextLink"];
+    const invalidPage = next != null && (typeof next !== "string" || !next.trim());
+    // Review the full recipient list even when the tool's text budget is small.
+    if (forReview && effect === "read") {
+      if (!answer.json || invalidPage) return { error: "The item could not be read for review." };
+      return { status: response.status, ...shapeJson(answer.json) };
+    }
+    if (effect === "read" && Array.isArray(answer.json?.value) && invalidPage) {
+      return { status: response.status, error: "Microsoft 365 returned an invalid link to the next page. Narrow the search and try again." };
+    }
+    return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error instanceof SignInRequired) return signInRequiredResult(error);

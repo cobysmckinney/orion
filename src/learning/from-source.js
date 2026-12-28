@@ -1,19 +1,21 @@
 // /learn: skills written from something the user points at (a folder of
 // SOPs, a document, a web page, a workflow they describe) rather than from
-// Wingman's own finished work. The command runs an ordinary turn; this module
+// Gizmo's own finished work. The command runs an ordinary turn; this module
 // holds what is specific to it: the standards the model follows while that
 // task runs, and the checks and storage behind save_skill for its skills.
-import { readBuiltInSkills } from "../built-in-skills.js";
+import { isDeepStrictEqual } from "node:util";
+import { readBundledSkills } from "../extensions.js";
 import { oneLine, firstProseParagraph } from "../plain-text.js";
 import { parseSkillMetadata } from "../skill-metadata.js";
 import { LEARNED_NAME, MAX_SKILL_CHARS, skillTextProblems, approvalBypassExcerpt } from "./safety.js";
+import { redactText } from "./redact.js";
 import { MAX_SOURCE_CHARS } from "./skill-file.js";
-import { readSkillFile, saveSkillText, skillPath } from "./skill-store.js";
+import { readSkillFile, saveSkillText, skillPath, skillSnapshot } from "./skill-store.js";
 
 export const LEARN_NOTE_TITLE = "Learning skills";
 const MAX_SOURCE_NOTE_CHARS = 2_000;
 
-// The standards for a /learn task. They go in WINGMAN TURN CONTEXT on every
+// The standards for a /learn task. They go in GIZMO TURN CONTEXT on every
 // step rather than in the conversation, so a long run over many documents
 // still has them after earlier steps were compacted away.
 export function learnStandards(source) {
@@ -37,7 +39,7 @@ export function learnStandards(source) {
     "6. Stay faithful to the source. Keep its order, roles, thresholds, deadlines, the exact names of systems, forms and fields, and every check, " +
       'approval or sign-off it requires; write each of those as a step where you stop ("Ask the user to confirm that the manager approved before ' +
       'sending"). Add nothing the source does not say: no invented steps, commands or values. Where it is vague, contradictory or out of date, say ' +
-      "so under Pitfalls. Write in your own words instead of copying passages, and name the Wingman tool for a step when it is clear which one " +
+      "so under Pitfalls. Write in your own words instead of copying passages, and name the Gizmo tool for a step when it is clear which one " +
       "applies. Never include passwords, keys or tokens: say where the user keeps them.",
     "7. Save each skill with save_skill (name, content). When a save is refused, fix what the error names and save again.",
     "8. Do not carry out the procedures now. Do not stop to ask questions unless the source cannot be found or read: make a reasonable choice and " +
@@ -48,7 +50,7 @@ export function learnStandards(source) {
 
 const PROBLEM_TEXT = {
   secret: "it contains what looks like a password, key or token. Remove it and say where the user keeps it instead",
-  wingman_settings: "it refers to Wingman's own settings or permission files, which a skill may not change",
+  orion_settings: "it refers to Gizmo's own settings or permission files, which a skill may not change",
   metadata_block: "it contains a skill metadata block, which /learn skills do not use",
   control_characters: "it holds control characters (such as terminal color codes). Remove them",
 };
@@ -63,7 +65,8 @@ function problemText(reason, content) {
 // the user gave /learn.
 function sourceOf(content, learnSource) {
   const lines = [...content.matchAll(/^\s*(?:\*\*)?Source:(?:\*\*)?\s*(.+)$/gim)];
-  return oneLine(lines.at(-1)?.[1] ?? learnSource, MAX_SOURCE_CHARS);
+  // The fallback comes from the command, outside the checked skill text.
+  return oneLine(lines.at(-1)?.[1] ?? redactText(learnSource), MAX_SOURCE_CHARS);
 }
 
 function refusal(name, problem) {
@@ -77,7 +80,7 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   if (!LEARNED_NAME.test(name)) {
     return refusal("", "the skill name must be 2 to 64 lowercase letters, digits or dashes, starting with a letter or digit (for example new-hire-onboarding)");
   }
-  if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === name)) {
+  if (readBundledSkills().some((skill) => skill.name.toLowerCase() === name)) {
     return refusal(name, "that name belongs to a built-in skill; choose a different name");
   }
   const content = typeof args.content === "string" ? args.content.replace(/\r\n/g, "\n").trim() : "";
@@ -95,17 +98,30 @@ export function checkSourceSkill(args = {}, { source = "" } = {}) {
   return { name, content: `${content}\n`, description, source: sourceOf(content, source), existing: readSkillFile(name) };
 }
 
+// ownToolArgs gives the approval and handler the same object. Bind both
+// the absence of a skill and the revision of an existing one to that call.
+const reviewed = new WeakMap();
+function reviewOf({ name, existing, source, content }) {
+  return { path: existing?.path ?? skillPath(name), expected: existing && skillSnapshot(existing), source, content };
+}
+
 // save_skill during a /learn task. A skill of the same name is updated: its
 // current text moves to history first, so /skills undo brings it back.
 export function saveSourceSkill(args = {}, { source = "", conversationId = "" } = {}) {
   const checked = checkSourceSkill(args, { source });
   if (checked.error) return checked;
   const { name, content, description, existing } = checked;
-  if (existing && existing.body.trim() === content.trim()) {
+  const current = reviewOf(checked);
+  if (reviewed.has(args) && !isDeepStrictEqual(reviewed.get(args), current)) {
+    return refusal(name, "the skill changed or could not be checked during approval. Review it again before saving");
+  }
+  // The source also protects the skill from automatic rewrites and merges.
+  if (existing && (!checked.source || checked.source === existing.meta?.source) && existing.body.replace(/\r\n?/g, "\n").trim() === content.trim()) {
     return { action: "skill_unchanged", name, path: existing.path, version: existing.meta?.version ?? 1, note: "This skill already has exactly this text." };
   }
   try {
-    const saved = saveSkillText({ name, description, body: content, source: checked.source, sessionId: conversationId, mode: existing ? "update" : "create" });
+    const saved = saveSkillText({ name, description, body: content, source: checked.source, sessionId: conversationId,
+      mode: existing ? "update" : "create", expected: current.expected });
     return { action: saved.action === "updated" ? "skill_updated" : "skill_learned", name, path: skillPath(name), version: saved.version,
       bytes_written: Buffer.byteLength(content, "utf8"),
       ...(saved.action === "updated" ? { note: `Replaced version ${saved.previousVersion}, which is kept in the skill's history (/skills undo ${name} restores it).` } : {}) };
@@ -116,9 +132,11 @@ export function saveSourceSkill(args = {}, { source = "", conversationId = "" } 
 
 // What the approval prompt says about a /learn save, above the skill's text.
 export function sourceSkillApprovalText(args = {}, { source = "" } = {}) {
+  reviewed.set(args, null);
   const checked = checkSourceSkill(args, { source });
   const content = typeof args.content === "string" ? args.content : "";
   if (checked.error) return `${checked.error}\n\n${content}`;
+  reviewed.set(args, reviewOf(checked));
   const heading = checked.existing
     ? `Update the skill ${checked.name} (replaces version ${checked.existing.meta?.version ?? 1}; the current text stays in its history)`
     : `Save the new skill ${checked.name}`;

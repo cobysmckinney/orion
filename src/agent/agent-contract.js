@@ -9,7 +9,7 @@
 // other function to itself. test/agent-contract.test.js checks that every
 // ctx.<name>(...) call in the agent modules names a function some module
 // shares, so a function renamed on one side only fails the tests instead of
-// silently switching off what it does (approval modes, the quota pause, the
+// silently switching off what it does (approval rules, the quota pause, the
 // learning loop, ...). Callers therefore call these functions directly,
 // never with optional chaining; `?.` is kept for optional UI methods and
 // for state that may be absent.
@@ -48,11 +48,11 @@ export function installAgentModules(ctx, modules) {
   for (const { name, install } of modules) {
     const shared = install(ctx);
     const names = Object.keys(shared ?? {});
-    if (!names.length) throw new Error(`The Wingman agent module ${name} shares no functions (src/agent/agent-contract.js).`);
+    if (!names.length) throw new Error(`The Gizmo agent module ${name} shares no functions (src/agent/agent-contract.js).`);
     const invalid = names.filter((key) => typeof shared[key] !== "function");
-    if (invalid.length) throw new Error(`The Wingman agent module ${name} shares ${invalid.join(", ")}, which are not functions.`);
+    if (invalid.length) throw new Error(`The Gizmo agent module ${name} shares ${invalid.join(", ")}, which are not functions.`);
     const taken = names.filter((key) => key in ctx);
-    if (taken.length) throw new Error(`The Wingman agent module ${name} shares ${taken.join(", ")}, which ctx already has.`);
+    if (taken.length) throw new Error(`The Gizmo agent module ${name} shares ${taken.join(", ")}, which ctx already has.`);
     Object.assign(ctx, shared);
     contract[name] = Object.freeze(names);
   }

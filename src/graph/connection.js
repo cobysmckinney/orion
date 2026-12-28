@@ -1,9 +1,9 @@
-// The Microsoft 365 connection of this Wingman process: the sign-in session
+// The Microsoft 365 connection of this Gizmo process: the sign-in session
 // plus what surrounds it for every caller (the graph tools, Settings and the
 // keep-alive): diagnostics, the one notification when a sign-in expires, and
 // the periodic refresh.
 //
-// The refresh renews the access token every few hours while Wingman runs. That
+// The refresh renews the access token every few hours while Gizmo runs. That
 // keeps the saved sign-in in use (an unused one lapses) and finds out early
 // that Microsoft wants the user again, so they hear about it from a
 // notification instead of from a bot that failed overnight. It cannot extend
@@ -20,7 +20,7 @@ import { openInBrowser } from "./open-browser.js";
 const REFRESH_INTERVAL_MS = 4 * 60 * 60_000;
 // The first check waits until startup is out of the way.
 const FIRST_REFRESH_DELAY_MS = 60_000;
-const EXPIRED_NOTICE = "Your Microsoft 365 sign-in has expired. Open Wingman Settings, Accounts, to sign in again.";
+const EXPIRED_NOTICE = "Your Microsoft 365 sign-in has expired. Open Gizmo Settings, Accounts, to sign in again.";
 
 // An optional setting: the environment first, then ~/.edith/config
 // (src/settings-registry.js).
@@ -50,11 +50,17 @@ export function createGraphConnection({
   let checking = null;
   let timers = null;
 
+  function resetChecks() {
+    checking = null;
+    lastCheck = null;
+    expiryNotified = false;
+  }
+
   // One notification per expiry, whoever notices it first.
   function noteExpired() {
     if (expiryNotified) return;
     expiryNotified = true;
-    Promise.resolve().then(() => notify({ title: "Wingman", message: EXPIRED_NOTICE })).catch(() => {});
+    Promise.resolve().then(() => notify({ title: "Gizmo", message: EXPIRED_NOTICE })).catch(() => {});
   }
 
   // `source` says who asked: "tool" (a chat) or "settings".
@@ -62,8 +68,7 @@ export function createGraphConnection({
     const method = options.method ?? "browser";
     try {
       const outcome = await session.signIn(options);
-      expiryNotified = false;
-      lastCheck = null;
+      resetChecks();
       recordDiagnostic("graph_auth", { action: "sign_in", kind: method, source, outcome: "ok" });
       return outcome;
     } catch (error) {
@@ -74,23 +79,27 @@ export function createGraphConnection({
 
   async function signOut(source = "tool") {
     const outcome = await session.signOut();
-    expiryNotified = false;
-    lastCheck = null;
+    resetChecks();
     recordDiagnostic("graph_auth", { action: "sign_out", source, outcome: outcome.signedOut ? "ok" : "none" });
     return outcome;
   }
 
   // Renews the sign-in now. Concurrent callers share one attempt.
   function refresh(source = "timer") {
-    checking ??= (async () => {
+    if (checking) return checking;
+    const attempt = (async () => {
       const outcome = await session.refresh();
+      // A sign-in or sign-out ended this check's relevance. Its caller
+      // still gets the answer, but only the current check updates Settings.
+      if (checking !== attempt) return outcome;
       lastCheck = { at: now(), state: outcome.state, message: outcome.message ?? "" };
       if (outcome.state === "expired") noteExpired();
       if (outcome.state === "ok") expiryNotified = false;
       // Nothing to say every few hours about a connection nobody set up.
       if (outcome.state !== "signed_out") recordDiagnostic("graph_auth", { action: "refresh", source, outcome: outcome.state });
       return outcome;
-    })().finally(() => { checking = null; });
+    })().finally(() => { if (checking === attempt) checking = null; });
+    checking = attempt;
     return checking;
   }
 

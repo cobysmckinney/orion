@@ -3,26 +3,21 @@
 // read-only access, budgets, approvals labelled with the subagent, the
 // host's record of changes, source-checked findings, parallel runs and
 // cancellation.
-import test, { after, beforeEach } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-subagents-"));
-const originalCwd = process.cwd();
+const { root: fixture, workspace } = agentFixture("subagents");
 // Every action of the task: its own and its subagents' records.
 const allActions = (evidence) => [...evidence.actions, ...(evidence.subrecords ?? []).flatMap((record) => record.actions)];
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
 const { CONFIG_PATH, CONFIG_DIR, SUBAGENTS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { groupToolBatches, MAX_PARALLEL_AGENTS } = await import("../src/agent/tool-dispatch.js");
 const { parseSubagentFile, readSubagentProfiles, delegateTaskDefinition, BUILT_IN_SUBAGENTS, defaultProfileName, findProfile } = await import("../src/subagents/profiles.js");
@@ -32,36 +27,23 @@ const { buildReport, readSources } = await import("../src/subagents/report.js");
 const { resolveSubagentModel, subagentDefinitions } = await import("../src/agent/subagents.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 mkdirSync(SUBAGENTS_DIR, { recursive: true });
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => {
   writeFileSync(CONFIG_PATH, baseConfig);
-  rmSync(SUBAGENTS_DIR, { recursive: true, force: true });
+  removeTree(SUBAGENTS_DIR);
   mkdirSync(SUBAGENTS_DIR, { recursive: true });
-});
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
 });
 
 function mockUi({ approve = true } = {}) {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; events.push(["reset"]); };
-  ui.toolStarted = (tool, nested) => events.push(["toolStarted", tool.name, nested?.agent ?? null, nested?.parent?.name ?? null]);
-  ui.toolFinished = (tool, result, nested) => events.push(["toolFinished", tool.name, nested?.agent ?? null, result]);
-  ui.confirmTool = async (tool, options) => { events.push(["approval", tool.name, tool.agent ?? null, options.agent ?? null]); return approve; };
+  const ui = recordingUi({ recordReset: true });
+  ui.toolStarted = (tool, nested) => ui.events.push(["toolStarted", tool.name, nested?.agent ?? null, nested?.parent?.name ?? null]);
+  ui.toolFinished = (tool, result, nested) => ui.events.push(["toolFinished", tool.name, nested?.agent ?? null, result]);
+  ui.confirmTool = async (tool, options) => { ui.events.push(["approval", tool.name, tool.agent ?? null, options.agent ?? null]); return approve; };
   return ui;
 }
 let callId = 0;
 function callsWith(...specs) {
   return finishReply({ role: "assistant", content: null, tool_calls: specs.map(([name, args = {}]) => ({ id: `id-${++callId}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, "tool_calls");
 }
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 const report = (fields) => callsWith(["submit_report", { status: "complete", summary: "Done.", ...fields }]);
 async function agentWith(api, ui = mockUi()) {
   const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [] });
@@ -74,7 +56,7 @@ const reports = (agent) => toolResults(agent).filter((result) => result.action =
 // Routes each model request: a subagent's requests carry its briefing.
 function subagentOf(messages) {
   const text = JSON.stringify(messages);
-  const name = /WINGMAN SUBAGENT: ([a-z0-9_-]+)/.exec(text)?.[1] ?? null;
+  const name = /GIZMO SUBAGENT: ([a-z0-9_-]+)/.exec(text)?.[1] ?? null;
   const task = /\\nGOAL\\n(.*?)\\n/.exec(text)?.[1] ?? null;
   const rounds = messages.filter((message) => message.role === "assistant").length;
   return name ? { name, task, rounds, text } : null;
@@ -173,7 +155,7 @@ test("report checks: redirects, failed reads, conflicts and unsettled changes ke
   assert.equal(failed.status, "failed");
 });
 
-// A subagent's redone work is judged like Wingman's own (#643).
+// A subagent's redone work is judged like Gizmo's own (#643).
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 function outcomeUi() {
   const ui = mockUi();
@@ -203,10 +185,10 @@ test("a subagent that redoes its own failed change reports complete, and the req
   agent.quit();
 });
 
-test("Wingman's failed edit is settled by a subagent's later edit of the same file, and the other way round (#643)", async () => {
+test("Gizmo's failed edit is settled by a subagent's later edit of the same file, and the other way round (#643)", async () => {
   writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=0\n`);
   const miss = (path) => ["edit_file", { path, old_str: "absent", new_str: "new" }];
-  // Wingman fails first, then a worker does the edit and reads it back.
+  // Gizmo fails first, then a worker does the edit and reads it back.
   writeFileSync(join(workspace, "handed-over.txt"), "old text\n");
   const first = outcomeUi();
   const handedOver = router({
@@ -222,7 +204,7 @@ test("Wingman's failed edit is settled by a subagent's later edit of the same fi
   assert.equal(reports(one.agent)[0].status, "complete");
   assert.deepEqual(endRuns(first), ["Verified"]);
   one.agent.quit();
-  // A worker fails and gives up; Wingman then does the edit itself. The
+  // A worker fails and gives up; Gizmo then does the edit itself. The
   // worker's attempt no longer blocks the task; its report was partial.
   writeFileSync(join(workspace, "taken-back.txt"), "old text\n");
   const second = outcomeUi();
@@ -247,7 +229,7 @@ test("Wingman's failed edit is settled by a subagent's later edit of the same fi
 // ------------------------------------------------------ access and budget --
 
 test("a worker's run_shell is judged as the one-off workspace run it is, not in the chat's shell session (#389)", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+  await askBefore("run_shell");
   const { api } = router({
     root: (messages) => {
       const results = messages.filter((message) => message.role === "tool").length;
@@ -269,8 +251,8 @@ test("a worker's run_shell is judged as the one-off workspace run it is, not in 
   agent.quit();
 });
 
-test("a worker's change is approved like Wingman's own, labelled with the worker, and recorded by the host", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+test("a worker's change is approved like Gizmo's own, labelled with the worker, and recorded by the host", async () => {
+  await askBefore("make_directory");
   const { api } = router({
     root: delegating(["delegate_task", { agent: "worker", task: "Create the out folder" }]),
     child: (sub) => sub.rounds === 0 ? callsWith(["make_directory", { path: "out" }]) : report({ summary: "Created out." }),
@@ -339,7 +321,7 @@ test("a worker's read-only rounds save nothing; a round with a change saves befo
 });
 
 test("a denied change stops that line of work and the report is not complete", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+  await askBefore("make_directory");
   const { api, sent } = router({
     root: delegating(["delegate_task", { agent: "worker", task: "Create the denied folder" }]),
     child: (sub) => sub.rounds === 0 ? callsWith(["make_directory", { path: "denied" }]) : report({ status: "blocked", summary: "Approval denied." }),
@@ -371,13 +353,13 @@ test("a brief's fields reach the subagent in their own sections", async () => {
   await agent.submit("When is the depot open?");
   const brief = sent.find((entry) => entry.sub).messages.find((message) => message.role === "user").content;
   assert.match(brief, /\nGOAL\nFind the opening hours\n/);
-  assert.match(brief, /\nCONTEXT FROM WINGMAN \(known facts, paths, what is ruled out\)\nThe depot is in Eastfield\./);
+  assert.match(brief, /\nCONTEXT FROM GIZMO \(known facts, paths, what is ruled out\)\nThe depot is in Eastfield\./);
   assert.match(brief, /\nCONSTRAINTS\nOfficial pages only\./);
   assert.match(brief, /\nEXPECTED REPORT\nHours per weekday\./);
   agent.quit();
 });
 
-test("AGENTS.md goes to a worker, and to a read-only subagent only when its brief names a workspace file", async () => {
+test("folder instructions stay out of every subagent request, including work on named files", async () => {
   const guidance = "# Project rules\nAlways use tabs.\n";
   writeFileSync(join(workspace, "AGENTS.md"), guidance);
   writeFileSync(join(workspace, "notes.md"), "notes\n");
@@ -393,11 +375,10 @@ test("AGENTS.md goes to a worker, and to a read-only subagent only when its brie
     await agent.submit("Several things");
     const firstRequest = (task) => sent.find((entry) => entry.sub?.task === task).sub.text;
     assert.doesNotMatch(firstRequest("Look up the release date of the product on the web"), /PROJECT GUIDANCE FROM AGENTS.md/);
-    assert.match(firstRequest("Summarize the open questions"), /PROJECT GUIDANCE FROM AGENTS.md[^]*Always use tabs/);
+    assert.doesNotMatch(firstRequest("Summarize the open questions"), /Always use tabs/);
     assert.doesNotMatch(firstRequest("Check https://example.com/page.html says 42"), /PROJECT GUIDANCE FROM AGENTS.md/);
-    assert.match(firstRequest("Tidy the folder"), /PROJECT GUIDANCE FROM AGENTS.md[^]*Always use tabs/);
-    // The conversation itself still has it.
-    assert.match(JSON.stringify(sent.find((entry) => !entry.sub).messages), /Always use tabs/);
+    assert.doesNotMatch(firstRequest("Tidy the folder"), /Always use tabs/);
+    assert.doesNotMatch(JSON.stringify(sent.find((entry) => !entry.sub).messages), /Always use tabs/);
     agent.quit();
   } finally {
     rmSync(join(workspace, "AGENTS.md"), { force: true });
@@ -405,38 +386,8 @@ test("AGENTS.md goes to a worker, and to a read-only subagent only when its brie
   }
 });
 
-test("with this repository's AGENTS.md, a researcher's round is at least 4,000 tokens (16,000 characters) smaller than a worker's", async () => {
-  const repository = new URL("../AGENTS.md", import.meta.url);
-  writeFileSync(join(workspace, "AGENTS.md"), readFileSync(repository, "utf8"));
-  try {
-    const { api, sent } = router({
-      root: delegating(["delegate_task", { agent: "researcher", task: "Find the answer on the web" }]),
-      child: () => report({}),
-    });
-    const { agent } = await agentWith(api);
-    await agent.submit("Research it");
-    const researcher = sent.find((entry) => entry.sub);
-    const size = (entry) => JSON.stringify(entry.messages).length + JSON.stringify(entry.options?.tools ?? []).length;
-    assert.match(JSON.stringify(sent.find((entry) => !entry.sub).messages), /PROJECT GUIDANCE FROM AGENTS.md/, "the conversation carries the guidance");
-    assert.doesNotMatch(researcher.sub.text, /PROJECT GUIDANCE FROM AGENTS.md/);
-    // The same researcher brief, naming a workspace file, carries it: the difference is the guidance.
-    const { api: api2, sent: sent2 } = router({
-      root: delegating(["delegate_task", { agent: "researcher", task: "Find the answer on the web", context: "See AGENTS.md" }]),
-      child: () => report({}),
-    });
-    const { agent: agent2 } = await agentWith(api2);
-    await agent2.submit("Research it");
-    const withGuidance = sent2.find((entry) => entry.sub);
-    assert.ok(size(withGuidance) - size(researcher) >= 16_000, `${size(withGuidance) - size(researcher)} characters saved`);
-    agent.quit();
-    agent2.quit();
-  } finally {
-    rmSync(join(workspace, "AGENTS.md"), { force: true });
-  }
-});
-
 test("a read-only subagent's change is refused before anyone is asked", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+  await askBefore("make_directory");
   writeProfile("auditor", "---\ndescription: Audits folders\ntools: read_file, make_directory\naccess: read-only\n---\nCheck the folder.\n");
   const { api, sent } = router({
     root: delegating(["delegate_task", { agent: "auditor", task: "Create audit folder" }]),
@@ -502,10 +453,28 @@ test("a subagent that keeps working past its reply budget is stopped with a part
   const [result] = reports(agent);
   assert.equal(result.status, "stopped");
   assert.match(result.gaps.join(" "), /used all 2 of its replies/);
+  assert.equal(offset, 2, "the final report is part of the reply budget");
+  assert.equal(result.rounds, 2);
+  assert.equal(result.tool_calls, 1);
   agent.quit();
 });
 
-test("subagents never get delegation, conversation tools or Wingman's own configuration tools", () => {
+test("a single-reply subagent is asked for its report immediately", async () => {
+  writeProfile("brief", "---\ndescription: Summarizes\ntools: read_file\nmax_rounds: 1\n---\nSummarize the brief.\n");
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "brief", task: "Summarize" }]),
+    child: () => report({ summary: "Summary." }),
+  });
+  const { agent } = await agentWith(api);
+  await agent.submit("Summarize");
+  const requests = sent.filter(({ sub }) => sub);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].options.toolChoice?.function?.name, "submit_report");
+  assert.equal(reports(agent)[0].rounds, 1);
+  agent.quit();
+});
+
+test("subagents never get delegation, conversation tools or Gizmo's own configuration tools", () => {
   const worker = BUILT_IN_SUBAGENTS.find((profile) => profile.name === "worker");
   const names = subagentDefinitions(worker, TOOL_DEFINITIONS).definitions.map((definition) => definition.function.name);
   for (const excluded of ["delegate_task", "update_plan", "use_skill", "memory_save", "save_skill", "schedule_task", "run_shell_elevated", "shell_session", "host_credential_set"]) {
@@ -520,7 +489,7 @@ test("subagents never get delegation, conversation tools or Wingman's own config
 });
 
 test("a subagent's call that would run as Administrator is refused before anyone is asked; the conversation's own still asks (#638)", async () => {
-  // A stand-in for a call marked elevated: run_shell_elevated's definition says so, a change_* call's assessment does.
+  // Mark the stand-in elevated, just like run_shell_elevated.
   let ran = 0;
   const raise = { name: "raise_rights", definition: { type: "function", elevated: true, alwaysConfirm: true,
     function: { name: "raise_rights", description: "Stand-in for a tool that runs as Administrator.", parameters: { type: "object", properties: {}, additionalProperties: false } } },
@@ -876,6 +845,103 @@ test("a subagent's last reply is steered to submit_report, so its findings survi
   agent.quit();
 });
 
+test("a researcher's malformed final report counts its earlier searches without forwarding its claims", async () => {
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "researcher", task: "Look for notes" }]),
+    child: (sub, _messages, _signal, options) => options.toolChoice?.function?.name === "submit_report"
+      ? report({ summary: "Untrusted summary", findings: [{ key: "claim", value: 3 }] })
+      : callsWith(["find_files", { pattern: `note-${sub.rounds}.txt` }]),
+  });
+  const { agent } = await agentWith(api);
+  await agent.submit("Search");
+  const [result] = reports(agent);
+  const budget = findProfile(BUILT_IN_SUBAGENTS, "researcher").maxRounds;
+  assert.equal(sent.filter(entry => entry.sub).length, budget);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.tool_calls, budget - 1);
+  assert.match(result.gaps[0], /submit_report.*invalid/);
+  assert.ok(result.gaps[0].includes(`find_files (${budget - 1})`), result.gaps[0]);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|claim|note-\d+\.txt/);
+  agent.quit();
+});
+
+test("an invalid last submit_report preserves verified changes and leaves the task partial", async () => {
+  writeProfile("editor", "---\ndescription: Edits\ntools: edit_file, read_file\nmax_rounds: 3\n---\nEdit and verify.\n");
+  writeFileSync(join(workspace, "draft.txt"), "old\n");
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { agent: "editor", task: "Edit draft.txt" }]),
+    child: (sub) => {
+      if (sub.rounds === 0) return callsWith(["edit_file", { path: "draft.txt", old_str: "old", new_str: "new" }]);
+      if (sub.rounds === 1) return callsWith(["read_file", { path: "draft.txt" }]);
+      // A number is not a valid finding value, even with a source the child read.
+      return report({ summary: "Untrusted summary", findings: [{ key: "claim", value: 3, refs: ["draft.txt"] }] });
+    },
+  });
+  const { agent, ui } = await agentWith(api, outcomeUi());
+  await agent.submit("Have the editor make the change");
+  const [result] = reports(agent);
+  const requests = sent.filter(entry => entry.sub);
+  assert.equal(requests.length, 3);
+  assert.equal(requests.at(-1).options.toolChoice.function.name, "submit_report");
+  assert.equal(result.status, "stopped");
+  assert.equal(result.rounds, 3);
+  assert.equal(result.tool_calls, 2);
+  assert.deepEqual(result.changes.map(change => [change.tool, change.state]), [["edit_file", "verified"]]);
+  assert.deepEqual(result.findings, []);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|claim/);
+  assert.match(result.gaps[0], /submit_report.*invalid/i);
+  assert.match(result.gaps.join(" "), /read_file/);
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  agent.quit();
+});
+
+test("a malformed bridge report at the deadline stops without another reply or untrusted findings", async (t) => {
+  const previous = process.env.TOOL_MODE;
+  t.after(() => { process.env.TOOL_MODE = previous; });
+  process.env.TOOL_MODE = "bridge";
+  writeFileSync(CONFIG_PATH, baseConfig.replace("TOOL_MODE=native", "TOOL_MODE=bridge") + "REQUEST_DEADLINE_MS=60000\n");
+  let rootCalls = 0, childCalls = 0;
+  const { api } = router({
+    root: () => ++rootCalls === 1 ? final('orion: delegate_task({"task":"Find a file"})') : final(),
+    child: () => {
+      if (++childCalls === 1) {
+        t.mock.timers.tick(61_000);
+        return final('orion: find_files({"pattern":"notes"})');
+      }
+      return final('orion: submit_report({"status":"complete","summary":"Untrusted summary","findings":[{"key":"cost","value":3}]})');
+    },
+  });
+  const { agent, ui } = await agentWith(api, outcomeUi());
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  await agent.submit("Find it");
+  const result = ui.events.find(([kind, name]) => kind === "toolFinished" && name === "delegate_task")[3];
+  assert.equal(childCalls, 2);
+  assert.equal(result.status, "stopped");
+  assert.equal(result.tool_calls, 1);
+  assert.match(result.gaps[0], /valid.*submit_report.*time budget.*find_files/);
+  assert.doesNotMatch(JSON.stringify(result), /Untrusted summary|cost/);
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  agent.quit();
+});
+
+test("a malformed submit_report can be corrected within the existing reply budget", async () => {
+  const { api, sent } = router({
+    root: delegating(["delegate_task", { task: "Summarize" }]),
+    child: (sub) => sub.rounds === 0 ? report({ summary: 42 }) : report({ summary: "Corrected." }),
+  });
+  const { agent } = await agentWith(api);
+  await agent.submit("Summarize");
+  const requests = sent.filter(entry => entry.sub);
+  assert.equal(requests.length, 2);
+  const error = requests[1].messages.find(message => message.role === "tool");
+  assert.match(JSON.parse(error.content).error, /summary.*string/);
+  const [result] = reports(agent);
+  assert.equal(result.status, "complete");
+  assert.equal(result.summary, "Corrected.");
+  assert.deepEqual(result.gaps, []);
+  agent.quit();
+});
+
 test("a subagent over its context budget shortens earlier results as valid tool results and still reports", async () => {
   writeFileSync(CONFIG_PATH, `${baseConfig}MAX_CONTEXT_CHARS=60000\nOLD_RESULT_CHARS=0\n`);
   // Five files, each within what a request carries of one result (#793).
@@ -890,7 +956,7 @@ test("a subagent over its context budget shortens earlier results as valid tool 
   const [result] = reports(agent);
   assert.equal(result.status, "complete");
   const last = sent.filter((entry) => entry.sub).at(-1).messages;
-  const shortened = last.filter((message) => message.role === "tool" && message.content.includes("wingman_truncated"));
+  const shortened = last.filter((message) => message.role === "tool" && message.content.includes("gizmo_truncated"));
   assert.ok(shortened.length >= 1);
   for (const message of shortened) assert.doesNotThrow(() => JSON.parse(message.content));
   agent.quit();

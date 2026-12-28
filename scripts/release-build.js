@@ -5,7 +5,7 @@
 //            published, stamps the version, and writes release/build/:
 //              stage.json         what was decided: channel, version, tag,
 //                                 commit, the previous release, dependencies
-//              tree/<path>        every file of the release (git archive)
+//              tree/<path>        the application bundle, entry points and assets
 //              modules/<name>     a dependencies archive built here (npm ci),
 //                                 when no published one fits the lockfile
 //              to-sign.txt        the PowerShell scripts (.ps1, .psm1, .psd1)
@@ -58,13 +58,13 @@
 //   EDITH_UPDATE_URL      where the published release is read back from
 //                         without --state (notes, files already published);
 //                         default the public server
-//   WINGMAN_RELEASE_MANIFESTS  the kept manifests without --state (default
+//   GIZMO_RELEASE_MANIFESTS  the kept manifests without --state (default
 //                         release/manifests; scripts/release-manifests.js)
 // A dependencies archive a published manifest lists for the same lockfile
 // and platform is reused, not built again (publishedModules).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -74,7 +74,7 @@ import { verifyRelease } from "../src/update/signing.js";
 import { CHANNEL_FORMAT, MAX_NOTES_CHARS, parseChannelManifest } from "../src/update/release.js";
 import { assetReference, readEnvelope } from "../src/update/release-envelope.js";
 import { lockFingerprint, updateBaseUrl } from "../src/update/updater.js";
-import { removeUnusedModules } from "../src/update/unused-modules.js";
+import { removeUnusedFiles, removeUnusedModules, trimPdfDistribution } from "../src/update/unused-modules.js";
 import { downloadBuffer } from "../src/update/transport.js";
 import { CHANNELS } from "../src/update/versions.js";
 import { windowsSystemTool } from "../src/windows-system.js";
@@ -83,15 +83,18 @@ import { openRelease, openSigned, readHistory } from "./release-manifests.js";
 import { channelNotes, stableNotes } from "./release-notes.js";
 import { zipFiles } from "./zip.js";
 import { stampForChannel } from "./release-version.js";
+import { APPLICATION, compileApplication, distributionFiles, readPrepared } from "./release-app.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const BUILD_DIRECTORY = join(root, "release", "build");
 const modulesCache = join(root, "release", "cache", "modules");
 // How an archive is made from a lockfile, in its cached name: a change to
-// what goes in (removeUnusedModules, #811) is not served from an older cache.
-const MODULES_RECIPE = "r2";
+// what goes in (removeUnusedModules, #811; removeUnusedFiles) is not served
+// from an older cache, nor from a published archive made the older way:
+// the recipe is in the name of the dependencies release too (depsTag).
+export const MODULES_RECIPE = "r4";
 const signedScriptsCache = join(root, "release", "cache", "signed");
-const historyDirectory = process.env.WINGMAN_RELEASE_MANIFESTS || join(root, "release", "manifests");
+const historyDirectory = process.env.GIZMO_RELEASE_MANIFESTS || process.env.ORION_RELEASE_MANIFESTS || process.env.WINGMAN_RELEASE_MANIFESTS || join(root, "release", "manifests");
 
 function argument(name, argv = process.argv) {
   const index = argv.indexOf(name);
@@ -263,7 +266,7 @@ export function isZipFile(path) {
 // exclude: paths inside the folder to leave out (zip only). A build for
 // another platform leaves out node_modules/.bin: its command shims are made
 // for the computer that ran npm (symlinks here, .cmd files on Windows), and
-// Wingman runs none of them. archive must end in .zip: Windows' tar.exe -a
+// Gizmo runs none of them. archive must end in .zip: Windows' tar.exe -a
 // picks the format from the name, and writes a tar under any other.
 export function zipDirectory(parent, name, archive, exclude = []) {
   const tar = windowsSystemTool("tar.exe");
@@ -276,41 +279,47 @@ export function zipDirectory(parent, name, archive, exclude = []) {
 // The fingerprint of HEAD's lockfile (lockFingerprint: its version left out).
 function modulesFingerprint(files) {
   const lock = files.find((file) => file.path === "package-lock.json");
-  const work = mkdtempSync(join(tmpdir(), "wingman-lock-"));
+  const work = mkdtempSync(join(tmpdir(), "orion-lock-"));
   try {
     writeFileSync(join(work, "package-lock.json"), lock.content);
     return lockFingerprint(join(work, "package-lock.json"));
   } finally { removeTreeSync(work); }
 }
 
+// Build beside the cache entry so a rename can publish it without copying
+// a second full archive. Windows tar.exe requires the .zip extension.
+export function ensureModulesArchive(cached, build) {
+  if (isZipFile(cached)) return;
+  mkdirSync(dirname(cached), { recursive: true });
+  const scratch = mkdtempSync(join(dirname(cached), ".building-"));
+  try {
+    const archive = join(scratch, "modules.zip");
+    build(archive);
+    if (!isZipFile(archive)) throw new Error(`The dependencies for ${cached} are not a zip archive. Nothing was uploaded.`);
+    renameSync(archive, cached);
+  } finally { removeTreeSync(scratch, { maxRetries: 3 }); }
+}
+
 // node_modules for HEAD's lockfile on one platform, cached by fingerprint.
 function buildModules(files, fingerprint, platform) {
-  const lock = files.find((file) => file.path === "package-lock.json");
-  const manifest = files.find((file) => file.path === "package.json");
-  const work = mkdtempSync(join(tmpdir(), "wingman-modules-"));
-  try {
-    writeFileSync(join(work, "package-lock.json"), lock.content);
-    writeFileSync(join(work, "package.json"), manifest.content);
-    const name = `${fingerprint}-${platform}-${MODULES_RECIPE}.zip`;
-    const cached = join(modulesCache, name);
-    // A cached archive that is not a zip (built as "<name>.zip.part", which
-    // Windows' tar.exe wrote as a tar) is built again.
-    if (!isZipFile(cached)) {
+  const name = `${fingerprint}-${platform}-${MODULES_RECIPE}.zip`;
+  const cached = join(modulesCache, name);
+  ensureModulesArchive(cached, (archive) => {
+    const work = mkdtempSync(join(tmpdir(), "orion-modules-"));
+    try {
+      for (const path of ["package-lock.json", "package.json"]) {
+        writeFileSync(join(work, path), files.find((file) => file.path === path).content);
+      }
       console.log(`Building dependencies for ${platform} (npm ci)...`);
       runNpm(work, platform);
       const removed = removeUnusedModules(join(work, "node_modules"));
-      if (removed.length) console.log(`Left out of the archive: ${removed.join(", ")}.`);
-      mkdirSync(modulesCache, { recursive: true });
-      const building = join(modulesCache, `building-${name}`);
-      rmSync(building, { force: true });
-      zipDirectory(work, "node_modules", building, platform === thisPlatform() ? [] : [".bin"]);
-      if (!isZipFile(building)) throw new Error(`The dependencies archive built for ${platform} is not a zip archive (${building}). Nothing was uploaded.`);
-      rmSync(cached, { force: true });
-      copyFileSync(building, cached);
-      rmSync(building, { force: true });
-    }
-    return { fingerprint, platform, name, path: cached };
-  } finally { removeTreeSync(work); }
+      trimPdfDistribution(join(work, "node_modules"));
+      const count = removeUnusedFiles(join(work, "node_modules"));
+      console.log(`Left out of the archive: ${[...removed, `${count} source maps and TypeScript files`].join(", ")}.`);
+      zipDirectory(work, "node_modules", archive, platform === thisPlatform() ? [] : [".bin"]);
+    } finally { removeTreeSync(work); }
+  });
+  return { fingerprint, platform, name, path: cached };
 }
 
 // The archive's name on the server. Two builds of one lockfile differ byte for
@@ -324,7 +333,7 @@ export function modulesFileName({ fingerprint, platform }, sha256) {
 // archive in the release's own tag, each dependencies archive in the
 // release of its lockfile's fingerprint, uploaded once.
 export const sourceAssetName = (hash) => `source-${hash}.zip`;
-export const depsTag = (fingerprint) => `deps-${fingerprint.slice(0, 12)}`;
+export const depsTag = (fingerprint) => `deps-${fingerprint.slice(0, 12)}-${MODULES_RECIPE}`;
 export const depsAssetName = (platform, hash) => `modules-${platform}-${hash.slice(0, 16)}.zip`;
 
 // Every entry's timestamp in the source archive: one constant, so the same
@@ -367,12 +376,14 @@ export async function assertRuntimePublished(runtime, { head = headRequest } = {
 // previous: the published manifests (publishedManifest), any of them null.
 // A build with a url (from a format-3 envelope) is checked there, and keeps
 // its asset; with requireAsset, a build without one is not reused (the
-// release workflow names every file by its GitHub release asset).
+// release workflow names every file by its GitHub release asset). An asset
+// of another dependencies release (an older MODULES_RECIPE) is not reused.
 export async function publishedModules(previous, fingerprint, platform, { base = updateBaseUrl(), head = headRequest, log = console.log, requireAsset = false } = {}) {
   const candidates = new Map();
   for (const manifest of previous) {
     const build = manifest?.modules?.fingerprint === fingerprint ? manifest.modules.builds?.[platform] : null;
-    if (build && (!requireAsset || build.asset) && !candidates.has(build.file)) candidates.set(build.file, build);
+    const current = !build?.asset || build.asset.startsWith(`${depsTag(fingerprint)}/`);
+    if (build && current && (!requireAsset || build.asset) && !candidates.has(build.file)) candidates.set(build.file, build);
   }
   for (const build of candidates.values()) {
     let response;
@@ -390,7 +401,7 @@ export async function publishedModules(previous, fingerprint, platform, { base =
 // modules.builds for the release: a published archive where one fits
 // (publishedModules), else one built here (build(platform) resolves to
 // { path, size, sha256 } of a local zip). local: where each new file is.
-// Every build names its GitHub release asset ("deps-<fingerprint:12>/...").
+// Every build names its GitHub release asset ("deps-<fingerprint:12>-<recipe>/...").
 export async function modulesBuilds(previous, fingerprint, platforms, { build, log = console.log, ...options }) {
   const builds = {}, local = {};
   for (const platform of platforms) {
@@ -409,10 +420,10 @@ export async function modulesBuilds(previous, fingerprint, platforms, { build, l
 }
 
 // Every beta version published or seen live, so a second build of a day
-// gets the next number. Unreadable kept manifests are skipped.
-function keptBetaVersions(directory = historyDirectory, open = openSigned) {
-  try { return readHistory(directory, "beta", undefined, { open }).map((entry) => entry.raw?.version).filter(Boolean); }
-  catch { return []; }
+// gets the next number. A kept manifest that cannot be used is skipped, and
+// only that one: the others' numbers stay taken.
+export function keptBetaVersions(directory = historyDirectory, open = openSigned, publicKeys = undefined) {
+  return readHistory(directory, "beta", publicKeys, { open, skipUnusable: true }).map((entry) => entry.raw.version).filter(Boolean);
 }
 
 // The version a release of channel gets (stampVersion), from package.json at
@@ -451,7 +462,8 @@ const treeFile = (out, path) => join(out, "tree", ...path.split("/"));
 
 // Step 1. Returns the stage record (also written to <out>/stage.json).
 // previous: what the channels serve now, when the caller has read it.
-export async function stageRelease({ channel, platforms, versioning = {}, state = null, tag = "", out = BUILD_DIRECTORY, head, previous = null, log = console.log }) {
+export async function stageRelease({ channel, platforms, versioning = {}, state = null, tag = "", out = BUILD_DIRECTORY,
+  prepared = null, head, previous = null, log = console.log }) {
   assertCommittedTree();
   await assertRuntimePublished(committedElectronManifest(), { head });
   // Before anything is built: a version the guards refuse stops the run, and
@@ -465,17 +477,20 @@ export async function stageRelease({ channel, platforms, versioning = {}, state 
   if (channel === "stable") stableNotes(stamp.version, git, MAX_NOTES_CHARS);
   removeTreeSync(out);
   const files = releaseFiles();
-  for (const file of files) {
+  const app = prepared ? readPrepared(prepared, files) : await compileApplication(files);
+  const shipped = distributionFiles(files, app);
+  for (const file of shipped) {
     const path = treeFile(out, file.path);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, file.content);
   }
-  writeFileSync(join(out, "to-sign.txt"), signingCatalog(files.map((file) => file.path)));
-  const fingerprint = modulesFingerprint(files);
+  const paths = shipped.map((file) => file.path);
+  writeFileSync(join(out, "to-sign.txt"), signingCatalog(paths));
+  const fingerprint = modulesFingerprint(shipped);
   const { builds, local } = await modulesBuilds(Object.values(previous), fingerprint, platforms, {
     ...(head ? { head } : {}), requireAsset: Boolean(state), log,
     build: async (platform) => {
-      const modules = buildModules(files, fingerprint, platform);
+      const modules = buildModules(shipped, fingerprint, platform);
       return { path: modules.path, size: statSync(modules.path).size, sha256: await sha256File(modules.path) };
     },
   });
@@ -486,7 +501,8 @@ export async function stageRelease({ channel, platforms, versioning = {}, state 
   const stage = {
     channel, version: stamp.version, commit: stamp.commit, tag, previousCommit: previous[channel]?.commit ?? null,
     notes: releaseNotes(channel, stamp.version, previous[channel]?.commit),
-    paths: files.map((file) => file.path), fingerprint, builds, built: Object.keys(local),
+    paths, fingerprint, builds, built: Object.keys(local), minimumNode: releaseNodeFloor(files),
+    applicationDigest: sha256(app.code),
   };
   writeFileSync(join(out, "stage.json"), `${JSON.stringify(stage, null, 2)}\n`);
   return stage;
@@ -536,9 +552,9 @@ export function releaseNodeFloor(files) {
 // The format-2 manifest of a staged release without its dates (signing sets
 // them), and the assets that hold its source and dependencies archives.
 export function unsignedRelease(stage, files, source) {
-  const minimumNode = releaseNodeFloor(files);
+  const minimumNode = stage.minimumNode ?? releaseNodeFloor(files);
   const manifest = {
-    // name "EDITH": what every installed copy checks for (Wingman was called EDITH before 5.5).
+    // name "EDITH": what every installed copy checks for (releases before 5.5 used this name).
     format: CHANNEL_FORMAT, name: "EDITH", channel: stage.channel, version: stage.version, commit: stage.commit,
     notes: stage.notes,
     // Read by 27.1 and later, which do not stage a release their Node.js cannot start; older copies ignore it.
@@ -562,7 +578,10 @@ export const FORMAT_THREE_READER = "src/update/release-envelope.js";
 export function sealRelease({ out = BUILD_DIRECTORY, mode = "auto", verify = null, log = console.log } = {}) {
   const stage = readStage(out);
   // Envelopes are published only for releases that read them (#877).
-  if (!stage.paths.includes(FORMAT_THREE_READER)) throw new Error(`This tree has no ${FORMAT_THREE_READER}: it cannot read the format-3 release it would be published as.`);
+  if (stage.paths.includes(APPLICATION)) {
+    // compileApplication requires the envelope reader in its module graph.
+    if (sha256(readFileSync(treeFile(out, APPLICATION))) !== stage.applicationDigest) throw new Error("The staged application bundle changed.");
+  } else if (!stage.paths.includes(FORMAT_THREE_READER)) throw new Error(`This tree has no ${FORMAT_THREE_READER}: it cannot read the format-3 release it would be published as.`);
   const scripts = stage.paths.filter(needsSignature);
   if (mode === "required") {
     let check = verify;
@@ -621,7 +640,7 @@ async function main(argv = process.argv) {
   if (argv.includes("--stage")) {
     const tag = argument("--tag", argv) ?? "";
     const stage = await stageRelease({ channel: channelArg(argv), platforms: parsePlatforms(argument("--platform", argv) ?? undefined),
-      versioning: versioningArgs(argv), state, tag, out });
+      versioning: versioningArgs(argv), state, tag, out, prepared: argument("--prepared", argv) });
     console.log(`Staged ${stage.version} (${stage.commit}) for ${stage.channel}${tag ? ` as ${tag}` : ""}: ${stage.paths.length} files in ${out}.`);
     console.log(`Sign the scripts ${join(out, "to-sign.txt")} lists, then run --seal.`);
     return;

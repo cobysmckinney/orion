@@ -5,13 +5,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { generateReleaseKeyPair, signRelease } from "../src/update/signing.js";
 import { currentRelease } from "../src/update/release.js";
 import { activateVersion, checkChannel, pruneVersions, selectChannel, stageVersion } from "../src/update/updater.js";
 import { activeVersionRoot, readActive, versionPath } from "../src/update/versions.js";
+import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const keys = generateReleaseKeyPair();
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -19,8 +20,7 @@ const signed = (bytes) => ({ bytes, signature: Buffer.from(signRelease(bytes, ke
 
 // An installed copy (the install folder) of the release `commit`.
 function installedCopy(t, { commit = "0123456789ab", releasedAt = "2026-11-01T00:00:00Z" } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-channels-"));
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const root = temporaryFolder("orion-update-channels-", t);
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(root, "package.json"), JSON.stringify({ version: "5.0.0" }));
   writeFileSync(join(root, "release.json"), JSON.stringify({ version: "5.0.0", commit, releasedAt }));
@@ -81,7 +81,7 @@ test("on beta, an expired manifest of one channel leaves the other channel's rel
   // Only expiry and absence are tolerated: a manifest that is not signed by
   // the release key still stops the check.
   const forged = { ...beta, "channels/beta.json.sig": stable["channels/stable.json.sig"] };
-  await assert.rejects(latest({ ...stable, ...forged }), /not signed by the Wingman release key/);
+  await assert.rejects(latest({ ...stable, ...forged }), /not signed by the Gizmo release key/);
 });
 
 // A complete release on disk under versions/<commit>.
@@ -144,6 +144,48 @@ test("choosing beta never starts a beta release that stable has overtaken", (t) 
   writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "eeeeeeeeeeee", beta: "ffffffffffff" }));
   selectChannel(root, "beta");
   assert.equal(readActive(root).beta, "ffffffffffff");
+});
+
+test("an unchanged selection leaves an older activation file alone and keeps newer fallback fields", (t) => {
+  const root = installedCopy(t);
+  const path = join(root, "versions", "active.json");
+  mkdirSync(join(root, "versions"));
+  const older = JSON.stringify({ channel: "stable", stable: "aaaaaaaaaaaa", beta: null });
+  writeFileSync(path, older);
+  selectChannel(root, "stable");
+  assert.equal(readFileSync(path, "utf8"), older, "an old file without previous keeps its restart reminder");
+  const previous = { beta: null, stable: "bbbbbbbbbbbb", later: "cccccccccccc" };
+  const newer = JSON.stringify({ ...JSON.parse(older), previous });
+  writeFileSync(path, newer);
+  selectChannel(root, "stable");
+  assert.equal(readFileSync(path, "utf8"), newer);
+  selectChannel(root, "beta");
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).previous, previous);
+  assert.deepEqual(readActive(root).previous, { stable: previous.stable, beta: null });
+});
+
+test("activation retries a briefly busy selection file and cleans up a permanent failure", (t) => {
+  const root = installedCopy(t);
+  const next = stagedRelease(root, { commit: "aaaaaaaaaaaa", version: "5.1.0", releasedAt: "2026-11-20T00:00:00Z" });
+  selectChannel(root, "stable");
+  const original = fs.renameSync;
+  let failures = ["EPERM", "EBUSY"];
+  const rename = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === join(root, "versions", "active.json") && failures.length) {
+      throw Object.assign(new Error("rename refused"), { code: failures.shift() });
+    }
+    return original(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    activateVersion(root, "stable", { ...next, channel: "stable" }, { resultPath: join(root, "last-update.json") });
+    assert.equal(readActive(root).stable, next.commit);
+    assert.deepEqual(failures, []);
+    failures = ["ENOSPC"];
+    assert.throws(() => selectChannel(root, "beta"), { code: "ENOSPC" });
+    assert.equal(readActive(root).channel, "stable");
+    assert.deepEqual(readdirSync(join(root, "versions")).filter(name => name.endsWith(".tmp")), []);
+  } finally { rename.mock.restore(); syncBuiltinESMExports(); }
 });
 
 // A stable release is a tested beta commit with a stable version (#925). A

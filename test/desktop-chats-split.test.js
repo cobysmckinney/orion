@@ -3,26 +3,18 @@
 // the session rules main.js's handlers call (resumeInto,
 // deleteConversation) and the provider rules (providers-controller.js).
 // No Electron: fakes, or real agents with mock model replies in an isolated home.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-chats-split-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { root: fixture } = agentFixture("chats-split");
 const { CONFIG_PATH, CONFIG_DIR, SESSION_DIR } = await import("../src/constants.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { listSessions, groupSessionsByConversation } = await import("../src/sessions.js");
 const chats = await import("../src/desktop/chats.js");
 const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
@@ -30,14 +22,7 @@ const { createChatListStore, validSelection } = await import("../src/desktop/cha
 const { createBotReports } = await import("../src/desktop/chats/bot-reports.js");
 const { createBackgroundHandoff, BACKGROUND_NOTES } = await import("../src/desktop/chats/background-handoff.js");
 const { createProvidersController } = await import("../src/desktop/providers-controller.js");
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
-const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
 async function until(condition, label = "condition") {
   for (let i = 0; i < 600; i++) { if (condition()) return; await new Promise((resolve) => setTimeout(resolve, 5)); }
   throw new Error(`Timed out waiting for ${label}`);
@@ -60,6 +45,17 @@ test("the replay buffer and list store are their own modules, still exported by 
   store.save({ activeChatId: "chat-0123456789ab", chats: [{ id: "chat-0123456789ab", title: "One", selection: { providerId: "local", model: " m " } }, { id: "bad" }] });
   assert.deepEqual(store.load().chats.map((chat) => [chat.id, chat.title, chat.selection]), [["chat-0123456789ab", "One", { providerId: "local", model: "m" }]]);
   assert.equal(JSON.parse(readFileSync(path, "utf8")).version, 1);
+});
+
+test("extra bot sessions survive an earlier desktop rewriting the list without doubling up", () => {
+  const path = join(fixture, "extra.json");
+  const row = i => ({ id: "chat-" + String(i).padStart(12, "0"), botId: String(i).padStart(8, "0") });
+  const common = row(1), active = row(2), first = { ...row(3), sessionId: "first" };
+  writeFileSync(path, JSON.stringify({ version: 1, activeChatId: active.id, chats: [common, first],
+    moreChats: [common, { ...row(4), botId: common.botId }, active, { ...row(5), sessionId: "first" }, null] }));
+  const restored = createChatListStore(path).load();
+  assert.equal(restored.activeChatId, active.id);
+  assert.deepEqual(restored.chats.map(chat => chat.id), [common.id, first.id, active.id]);
 });
 
 // A chat as the bot reports and background handoff see it.
@@ -87,7 +83,7 @@ test("bot run reports are placed in an idle bot chat, oldest first, and wait whi
   };
   const reports = createBotReports({ chats: open, bots, botChat: (id) => [...open.values()].find((item) => item.botId === id) ?? null,
     isWorking: () => working, isQuitting: () => false, activeChatId: () => "chat-bbbbbbbbbbbb", now: () => 42,
-    persistList: () => { persisted++; }, emitStatus: () => { statuses++; } });
+    persistList: () => { persisted++; return true; }, emitStatus: () => { statuses++; } });
   assert.equal(reports.deliverRunReports(chat), 0, "nothing while the chat works");
   working = false;
   assert.equal(reports.deliverBotReports(), 2);
@@ -145,25 +141,22 @@ const conversations = {
 };
 
 async function managerWithSessions() {
-  let sessionsChanged = 0;
   const manager = chats.createChatManager({
-    createAgent, send: () => {}, conversations, onSessionsChanged: () => { sessionsChanged++; },
+    createAgent, send: () => {}, conversations,
     agentDependencies: { executeLlmCall: async () => final("ok"), loadCustomTools: async () => [] },
   });
   const first = manager.start();
   await until(() => manager.configured && manager.get(first).agent.ready, "first chat start");
-  return { manager, first, changes: () => sessionsChanged };
+  return { manager, first };
 }
 
 test("Save, Resume and Delete keep their rules in the chat manager", async () => {
-  const { manager, first, changes } = await managerWithSessions();
+  const { manager, first } = await managerWithSessions();
   await manager.submit(first, "remember the blue folder").done;
-  const before = changes();
   const listed = new Set(conversations.all().map((item) => item.id));
   await manager.command(first, "/save", { housekeeping: true });
   const savedId = conversations.all().find((item) => !listed.has(item.id))?.id;
   assert.ok(savedId, "the new save is listed");
-  assert.ok(changes() > before, "History hears of it");
 
   // Resuming a session another chat shows activates that chat instead.
   const { id: second } = manager.create();
@@ -219,13 +212,14 @@ function providerFixture({ working = false, configured = true, inUse = { ids: []
     readProviders: () => ({ providers: [...providers.values()] }),
     setProviderCatalogAsync: async (id, models) => calls.push(["catalog", id, models]),
     setBalancingAsync: async (enabled) => calls.push(["balance", enabled]),
+    setQuotaFallbackAsync: async (id, backup) => calls.push(["fallback", id, backup]),
     setProviderWindowAsync: async (id, model, tokens) => calls.push(["window", id, model, tokens]),
   };
   const used = [];
   const settingsChat = { id: "chat-aaaaaaaaaaaa", agent: { useProvider: (provider) => used.push(provider) } };
   const chats = {
     configured,
-    assertNoneWorking: () => { if (working) throw new Error("Finish or stop the tasks in every chat first."); },
+    assertNoneWorking: () => { if (working) throw new Error("Finish or stop all active tasks first."); },
     providersInUse: ({ except = null } = {}) => ({ ids: new Set(inUse.ids), usesDefault: inUse.usesDefault && except !== inUse.defaultChat }),
     settingsChat: () => settingsChat,
     setModel: (chatId, selection) => calls.push(["setModel", chatId, selection]),
@@ -253,10 +247,10 @@ test("provider rules: validation, idle checks and keys", async () => {
   assert.deepEqual(calls, [["enable", "local"], ["after"]]);
   // The provider in use changes only while no chat works; another one any time.
   const busy = providerFixture({ working: true });
-  await assert.rejects(() => busy.controller.save({ id: "local", apiUrl: "http://127.0.0.1:3/v1" }), /Finish or stop the tasks in every chat first\./);
+  await assert.rejects(() => busy.controller.save({ id: "local", apiUrl: "http://127.0.0.1:3/v1" }), /Finish or stop all active tasks first\./);
   await busy.controller.save({ id: "keyless", apiKey: "new" });
   assert.deepEqual(busy.calls, [["save", "keyless"], ["after"]]);
-  await assert.rejects(() => busy.controller.useModel("local", "m2"), /Finish or stop the tasks/, "the default changes only while idle");
+  await assert.rejects(() => busy.controller.useModel("local", "m2"), /Finish or stop all active tasks/, "the default changes only while idle");
 });
 
 test("saving the provider in use applies it at once", async () => {
@@ -283,8 +277,8 @@ test("use-model: a chat's model saves the default too; without a chat the defaul
 
 test("a provider a working chat chose is neither edited nor deleted until that chat is idle (#901)", async () => {
   const busy = providerFixture({ inUse: { ids: ["keyless"], usesDefault: false } });
-  await assert.rejects(busy.controller.remove("keyless"), /A chat is working with Keyless. Finish or stop its task/);
-  await assert.rejects(busy.controller.save({ id: "keyless", apiUrl: "http://127.0.0.1:7/v1" }), /A chat is working with Keyless/);
+  await assert.rejects(busy.controller.remove("keyless"), /A bot is using Keyless. Finish or stop its task/);
+  await assert.rejects(busy.controller.save({ id: "keyless", apiUrl: "http://127.0.0.1:7/v1" }), /A bot is using Keyless/);
   assert.deepEqual(busy.calls, [], "nothing was saved or deleted");
   // Another provider, and a new one, are still saved while that chat works.
   await busy.controller.save({ name: "New", apiUrl: "http://127.0.0.1:8/v1" });
@@ -312,6 +306,24 @@ test("Settings, AI model sets one model's context window, checked first (#742)",
   await assert.rejects(controller.setWindow("local", "m1", "131072"), /Enter the window in tokens\./);
   await assert.rejects(controller.setWindow("local", "m1", 1.5), /Enter the window in tokens\./);
   assert.equal(calls.length, 4, "nothing saved for a refused value");
+});
+
+test("the provider controller validates quota choices and refuses to add destinations mid-task", async () => {
+  const { controller, calls } = providerFixture();
+  for (const args of [["../other", null], ["local", ""], ["local", undefined], ["local", 1], ["local", "Bad id"]]) {
+    await assert.rejects(controller.setQuotaFallback(...args), /Invalid provider/);
+  }
+  await assert.rejects(controller.setQuotaFallback("local", "local"), /different provider/);
+  await assert.rejects(controller.save({ id: "local", quotaFallbackId: "backup" }), /Invalid provider/);
+  assert.deepEqual(calls, []);
+  assert.equal((await controller.setQuotaFallback("local", "backup")).active, "local");
+  await controller.setQuotaFallback("local", null);
+  assert.deepEqual(calls, [["fallback", "local", "backup"], ["after"], ["fallback", "local", null], ["after"]]);
+  const busy = providerFixture({ working: true });
+  await assert.rejects(busy.controller.setQuotaFallback("local", "backup"), /Finish or stop/);
+  await assert.rejects(busy.controller.setBalancing(true), /Finish or stop/);
+  await busy.controller.setQuotaFallback("local", null);
+  assert.deepEqual(busy.calls, [["fallback", "local", null], ["after"]]);
 });
 
 test("model lists, load balancing and connection checks", async () => {

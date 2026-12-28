@@ -1,22 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Isolated home: debug packs and the event log are written below it.
-const home = mkdtempSync(join(tmpdir(), "edith-debug-"));
-// The stack frame tests: Wingman's own folder, and a folder outside it.
+const { home } = fixtureHome("debug", { env: { ORION_LOG: "1" } });
+// The stack frame tests: Gizmo's own folder, and a folder outside it.
 const root = fileURLToPath(new URL("../", import.meta.url));
-const fixture = home;
-process.env.HOME = home; process.env.USERPROFILE = home; process.env.EDITH_LOG = "1";
 const { safeConfig, encodeDebugPack, decodeDebugPack, collectDebugPack, buildDebugPack, formatDebugPack, parseDebugPackFile,
-  saveDebugPack, listDebugPacks, safeStackFrames, setDebugStateProvider } = await import("../src/debug.js");
+  saveDebugPack, savedDebugPackText, listDebugPacks, safeStackFrames, setDebugStateProvider, runDebugCli } = await import("../src/debug.js");
 const { recordDiagnostic, diagnosticEvents } = await import("../src/diagnostics.js");
 const { reportIncident } = await import("../src/incidents.js");
-const { readRecentEvents } = await import("../src/event-log.js");
-test.after(() => rmSync(home, { recursive: true, force: true }));
+const { appendEventLine, readRecentEvents } = await import("../src/event-log.js");
+const { DEBUG_DIR } = await import("../src/constants.js");
 
 test("configuration diagnostics exclude credentials, endpoint paths and arbitrary settings", () => {
   const safe = safeConfig("API_KEY=secret-key\nAPI_URL=https://user:password@example.com/private?token=secret\nMODEL=private-model\nARBITRARY=private-value\nSEARCH_API_KEY=secret-search\nSEARCH_PROVIDER=brave\nMAX_CONTEXT_CHARS=300000");
@@ -57,7 +55,7 @@ test("debug packs round-trip and snapshots include source/runtime diagnostics", 
   const pack = await collectDebugPack();
   const decoded = decodeDebugPack(encodeDebugPack(pack));
   assert.deepEqual(decoded, JSON.parse(JSON.stringify(pack)));
-  assert.equal(decoded.schema, "wingman-debug-v3");
+  assert.equal(decoded.schema, "gizmo-debug-v3");
   assert.ok(decoded.sources["src/agent.js"]);
   assert.equal(decoded.interface, "terminal");
   assert.ok(decoded.recent_log.length > 0);
@@ -65,7 +63,7 @@ test("debug packs round-trip and snapshots include source/runtime diagnostics", 
   assert.deepEqual(parseDebugPackFile(formatDebugPack(pack)), decoded);
 });
 
-test("stack frames keep Wingman-relative locations and drop the error message and outside paths", () => {
+test("stack frames keep Gizmo-relative locations and drop the error message and outside paths", () => {
   const error = new Error("secret message");
   error.stack = "Error: secret message\n    at run (/home/someone/private/app.js:1:2)\n    at step (" + join(process.cwd(), "src", "agent.js") + ":10:4)";
   const frames = safeStackFrames(error);
@@ -111,9 +109,7 @@ test("manual packs are listed newest first and bounded", () => {
   assert.ok(readdirSync(join(home, ".edith", "debug")).length <= 40);
 });
 
-test("a saved pack's text is read by its listed name, never by a path", async () => {
-  const { savedDebugPackText } = await import("../src/debug.js");
-  const { writeFileSync } = await import("node:fs");
+test("a saved pack's text is read by its listed name, never by a path", () => {
   const path = saveDebugPack({ ...buildDebugPack(), created_at: "2026-02-01T00:00:00.000Z" });
   const name = path.split(/[\\/]/).pop();
   const contents = savedDebugPackText(name, "contents");
@@ -128,8 +124,82 @@ test("a saved pack's text is read by its listed name, never by a path", async ()
   assert.throws(() => savedDebugPackText(name, "path"), /contents or its file/);
   // A file with a pack's name that holds no pack is refused, not shown.
   writeFileSync(join(home, ".edith", "debug", "edith-debug-2099-manual.txt"), "not a pack");
-  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "file"), /readable Wingman debug pack/);
-  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "contents"), /readable Wingman debug pack/);
+  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "file"), /readable Gizmo debug pack/);
+  assert.throws(() => savedDebugPackText("edith-debug-2099-manual.txt", "contents"), /readable Gizmo debug pack/);
+});
+
+test("only diagnostic metadata from older logs enters a new pack", () => {
+  const fields = { at: "2026-02-01T00:00:00.000Z", run: "abcdef12", elapsed_ms: 25, event: "historic_probe",
+    tool: "read_file", count: 3, failure: "permission_denied", error_code: "EACCES", error_fingerprint: "0123456789abcdef" };
+  appendEventLine({ ...fields, content: "private text", args: { path: "private" }, error: "private text" });
+  appendEventLine({ event: "malformed_probe", error_code: "PRIVATE", error_fingerprint: "private", run: "private", at: "private",
+    failure: "private text", tool: ["private"], source: "https://private", duration_ms: "private" });
+  const events = buildDebugPack().recent_log;
+  assert.deepEqual(events.find(entry => entry.event === "historic_probe"), fields);
+  assert.deepEqual(events.find(entry => entry.event === "malformed_probe"), { event: "malformed_probe" });
+});
+
+test("diagnostics keep event names and protocols bounded and cannot be changed by the caller", () => {
+  const event = recordDiagnostic("status\nprivate text", { count: 9 });
+  event.content = "private text";
+  const latest = diagnosticEvents().at(-1);
+  assert.equal(latest.event, "other");
+  assert.equal(latest.count, 9);
+  assert.equal(latest.content, undefined);
+  assert.doesNotMatch(JSON.stringify(readRecentEvents(1)), /private/);
+  const config = safeConfig("API_URL=private:token", { SEARCH_API_KEY: "private" });
+  assert.equal(config.search_api_key_present, false, "a search key only in the environment is not used");
+  assert.deepEqual(config.endpoint, { valid: false });
+});
+
+test("multi-line error text cannot pass as stack frames and errors need not be stringifiable", () => {
+  const error = new Error("failed\n    at private text\n    at privateSecret (/private/file.js:1:2)");
+  const frames = safeStackFrames(error);
+  assert.ok(frames.length > 0);
+  assert.doesNotMatch(JSON.stringify(frames), /private/);
+  const unknown = Object.create(null);
+  assert.doesNotThrow(() => reportIncident("unusual_error", { error: unknown }));
+  const broken = { get message() { throw new Error("private"); } };
+  assert.doesNotThrow(() => reportIncident("broken_error", { error: broken }));
+});
+
+test("saved pack operations ignore links, mismatched files and incomplete blocks", () => {
+  const pack = buildDebugPack();
+  const directory = DEBUG_DIR;
+  mkdirSync(directory, { recursive: true });
+  const original = join(home, "other.txt");
+  writeFileSync(original, formatDebugPack(pack));
+  const linked = "gizmo-debug-link-manual.txt";
+  linkSync(original, join(directory, linked));
+  assert.ok(!listDebugPacks().some(entry => entry.name === linked));
+  assert.throws(() => savedDebugPackText(linked, "file"), /no longer saved/);
+  const incomplete = "gizmo-debug-incomplete-manual.txt";
+  writeFileSync(join(directory, incomplete), "-----BEGIN GIZMO DEBUG PACK-----\nprivate\n-----END GIZMO DEBUG PACK-----");
+  assert.throws(() => savedDebugPackText(incomplete, "file"), /readable Gizmo debug pack/);
+  const notes = join(directory, "gizmo-debug-notes.txt");
+  writeFileSync(notes, "keep me");
+  utimesSync(notes, 1, 1);
+  for (let index = 0; index < 41; index++) {
+    writeFileSync(join(directory, `gizmo-debug-example-${index}-manual.txt`), formatDebugPack(pack));
+  }
+  saveDebugPack({ ...pack, created_at: "2030-01-15T12:34:56.000Z" });
+  assert.equal(readFileSync(notes, "utf8"), "keep me");
+});
+
+test("the debug command checks even its latest file, event limits and pack size", async () => {
+  mkdirSync(DEBUG_DIR, { recursive: true });
+  const invalid = join(DEBUG_DIR, "gizmo-debug-newest-manual.txt");
+  writeFileSync(invalid, "private text");
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(invalid, later, later);
+  const written = [];
+  const output = { write: text => written.push(text) };
+  await assert.rejects(runDebugCli(["--latest"], output), /readable Gizmo debug pack/);
+  for (const args of [["--events"], ["--events", "401"]]) {
+    await assert.rejects(runDebugCli(["--read", ...args], output), /needs a number/);
+  }
+  assert.deepEqual(written, []);
+  assert.throws(() => encodeDebugPack({ content: "x".repeat(8_000_000) }), /too large/);
 });
 
 test("a debug pack sends this run's events once: in recent_log while the file log is written", async () => {
@@ -137,12 +207,12 @@ test("a debug pack sends this run's events once: in recent_log while the file lo
   const pack = await collectDebugPack();
   assert.equal(pack.events, undefined);
   assert.ok(pack.recent_log.some((entry) => entry.event === "dedupe_probe"));
-  const previous = process.env.EDITH_LOG;
-  process.env.EDITH_LOG = "0";
+  const previous = process.env.ORION_LOG;
+  process.env.ORION_LOG = "0";
   try {
     const offline = await collectDebugPack();
     assert.ok(offline.events.some((entry) => entry.event === "dedupe_probe"));
-  } finally { process.env.EDITH_LOG = previous; }
+  } finally { process.env.ORION_LOG = previous; }
 });
 
 test("debug packs keep only real stack frames and read config lines with spaces", () => {
@@ -154,9 +224,9 @@ test("debug packs keep only real stack frames and read config lines with spaces"
   assert.equal(safeConfig("API_KEY = abc\nAPI_URL = https://api.openai.com/v1\n").api_key_present, true);
 });
 
-test('file:// stack frames with percent-encoded spaces map to Wingman-relative paths', () => {
+test('file:// stack frames with percent-encoded spaces map to Gizmo-relative paths', () => {
   const inside = pathToFileURL(join(root, 'src', 'dir with space', 'tool.js')).href;
-  const outside = pathToFileURL(join(fixture, 'private dir', 'app.js')).href;
+  const outside = pathToFileURL(join(home, 'private dir', 'app.js')).href;
   assert.match(inside, /%20/);
   const error = new Error('secret');
   error.stack = `Error: secret\n    at run (${inside}:12:5)\n    at ${pathToFileURL(join(root, 'src', 'agent.js')).href}:3:1\n    at other (${outside}:1:2)`;

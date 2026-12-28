@@ -1,11 +1,11 @@
-// The chat's working folder: the folder its file tools, shell, approvals and
-// AGENTS.md guidance use instead of the directory Wingman was started from
+// The chat's working folder: the folder its file tools, shell and approvals
+// use instead of the directory Gizmo was started from
 // (src/workspace.js). null means that default. Only the user sets it; it is
 // saved with the conversation and kept across /new.
 import { checkDirectory, normalizeDirectory, isExistingDirectory, runInWorkspace } from "../workspace.js";
-import { notifyWorkspaceChanged } from "../features/index.js";
-
-const BUSY_MESSAGE = "Finish or stop the current task in this chat first.";
+import { notifyWorkspaceChanged, runFeatureAction } from "../features/index.js";
+import { withBotKnowledge } from "../bot-knowledge.js";
+import { TASK_BUSY } from "../message-input.js";
 
 function changeNote(directory, previous) {
   const before = previous ? ` It was ${JSON.stringify(previous)}.` : "";
@@ -19,18 +19,20 @@ function changeNote(directory, previous) {
 export function installDirectory(ctx) {
   const { ui } = ctx;
 
-  // Runs agent work with this chat's folder as its workspace.
-  const inWorkspace = (run) => runInWorkspace(ctx.workspace, run);
+  // Capture the owner once per operation. A scheduled task has its own
+  // job id, but learns alongside the other tasks and chat of its bot.
+  function inWorkspace(run) {
+    const id = ctx.dependencies.scheduledBot ?? runFeatureAction(ctx.featureStates, "currentBotId") ?? null;
+    return withBotKnowledge(id, () => runInWorkspace(ctx.workspace, run));
+  }
 
   // Shells that started in the old folder end, so the next command starts in
-  // the new one; guidance is re-read from the new folder.
+  // the new one.
   function applyDirectory(directory) {
     if (directory === ctx.workspace.directory) return false;
     ctx.workspace.directory = directory;
     notifyWorkspaceChanged(ctx.featureStates);
-    if (!ctx.ready) return true;
-    try { inWorkspace(() => ctx.refreshGuidance()); }
-    catch (err) { ui.activity(`Guidance not refreshed: ${err.message}`, "warning"); ctx.publishMeta(); }
+    if (ctx.ready) ctx.publishMeta();
     return true;
   }
 
@@ -38,7 +40,7 @@ export function installDirectory(ctx) {
   // Returns the folder now in use (null for the default); throws when the
   // folder cannot be used or the chat is working.
   function setDirectory(value) {
-    if (ctx.operation) throw new Error(BUSY_MESSAGE);
+    if (ctx.operation) throw new Error(TASK_BUSY);
     const directory = value === null ? null : checkDirectory(value);
     const previous = ctx.workspace.directory;
     if (!applyDirectory(directory)) return directory;

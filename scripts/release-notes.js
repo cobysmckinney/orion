@@ -1,8 +1,8 @@
-// Release notes written for people who use Wingman (#730).
+// Release notes written for people who use Gizmo (#730).
 //
 // A pull request with a change people will notice adds a fragment,
 // docs/releases/unreleased/<slug>.md: one short paragraph for people who use
-// Wingman (plain text, no heading, at most MAX_FRAGMENT_CHARS; <slug> is
+// Gizmo (plain text, no heading, at most MAX_FRAGMENT_CHARS; <slug> is
 // lowercase letters, digits and hyphens). Fragments never conflict, and the
 // writing is done as the change is made.
 //
@@ -52,10 +52,10 @@ export function isFragmentPath(path) {
 export function parseFragment(name, content) {
   const fail = (why) => { throw new Error(`${FRAGMENTS_DIRECTORY}/${name}: ${why}`); };
   if (!FRAGMENT_NAME.test(name)) fail("name it <slug>.md, with lowercase letters, digits and hyphens");
-  const lines = String(content).replace(/^﻿/, "").split(/\r?\n/).map((line) => line.trim());
+  const lines = String(content).replace(/^\uFEFF/, "").split(/\r?\n/).map((line) => line.trim());
   while (lines.length && !lines.at(-1)) lines.pop();
   while (lines.length && !lines[0]) lines.shift();
-  if (!lines.length) fail("it is empty: write a short paragraph for people who use Wingman");
+  if (!lines.length) fail("it is empty: write a short paragraph for people who use Gizmo");
   if (lines.some((line) => line.startsWith("#"))) fail("a fragment has no heading: the notes file has its own");
   if (lines.includes("")) fail("write one paragraph, with no blank lines");
   const text = lines.join(" ").replace(/^[-*] +/, "");
@@ -95,11 +95,11 @@ const listItems = (fragments) => fragments.map((fragment) => `- ${fragment.text}
 // existing one (assembled before, perhaps edited) gets them at its end.
 export function assembleNotes(version, fragments, existing = null) {
   if (existing !== null) return `${existing.replace(/\s+$/, "")}\n${listItems(fragments)}\n`;
-  return `# Wingman ${versionLabel(version)}\n\n${listItems(fragments)}\n`;
+  return `# Gizmo ${versionLabel(version)}\n\n${listItems(fragments)}\n`;
 }
 
 // A notes file's text with LF line ends and no byte-order mark.
-const normalized = (fileText) => String(fileText).replace(/^﻿/, "").replace(/\r\n/g, "\n");
+const normalized = (fileText) => String(fileText).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 
 // A stable manifest's notes: the file without its title line. Installed
 // copies refuse a manifest whose notes are longer than limit.
@@ -115,7 +115,7 @@ export function manifestNotes(fileText, path, limit) {
 export function stableNotesFile(version, git) {
   const path = notesFile(version);
   if (!git("ls-tree", "--name-only", "HEAD", "--", path)) {
-    throw new Error(`Stable ${version} needs its release notes in ${path}, committed. Run node scripts/release-notes.js assemble, edit the file for people who use Wingman, and commit it with the deleted fragments.`);
+    throw new Error(`Stable ${version} needs its release notes in ${path}, committed. Run node scripts/release-notes.js assemble, edit the file for people who use Gizmo, and commit it with the deleted fragments.`);
   }
   return { path, text: git("show", `HEAD:${path}`) };
 }
@@ -126,8 +126,15 @@ export function stableNotes(version, git, limit) {
   return manifestNotes(text, path, limit);
 }
 
-// Commit subjects people who use Wingman do not need to read.
-export const isInternalSubject = (subject) => /^(test|tests|ci)\s*:/i.test(subject) || /^(merge|release)\b/i.test(subject);
+// Commit subjects people who use Gizmo do not need to read: tests, CI, merges
+// and Gizmo's own releases ("Release 27.1.0", "Release scripts: ..."). A change
+// that releases something else ("Release the microphone ...") is for them.
+const INTERNAL_SUBJECTS = [
+  /^(?:tests?|ci)\s*:/i,
+  /^merge\b/i,
+  /^release(?:-|\s*:|\s+(?:v?\d+\.\d|(?:notes?|scripts?|state|plan|assets|workflows?)\b|[\w-]+\s*:))/i,
+];
+export const isInternalSubject = (subject) => INTERNAL_SUBJECTS.some((pattern) => pattern.test(subject));
 
 // A beta's notes: the fragments first, then the subjects people would read,
 // cut to limit with "…and N more". One entry is given as it is.
@@ -187,7 +194,7 @@ export function fragmentWarning(changes) {
   const visible = changes.filter((change) => change.status !== "D" && USER_VISIBLE.some((pattern) => pattern.test(change.path)));
   if (!visible.length || changes.some((change) => change.status !== "D" && isFragmentPath(change.path))) return "";
   return `This pull request changes ${visible.length === 1 ? visible[0].path : `${visible.length} files people see (${visible[0].path}, ...)`} and adds no release note. ` +
-    `If people who use Wingman will notice the change, add ${FRAGMENTS_DIRECTORY}/<slug>.md: a short paragraph for them.`;
+    `If people who use Gizmo will notice the change, add ${FRAGMENTS_DIRECTORY}/<slug>.md: a short paragraph for them.`;
 }
 
 // git diff --name-status output as [{ status, path }] (a rename's new path).
@@ -211,7 +218,7 @@ function assembleMain(version) {
   if (!fragments.length) throw new Error(`No release-note fragments in ${FRAGMENTS_DIRECTORY}/.`);
   writeFileSync(target, assembleNotes(version, fragments, existsSync(target) ? readFileSync(target, "utf8") : null));
   for (const fragment of fragments) rmSync(join(root, FRAGMENTS_DIRECTORY, `${fragment.slug}.md`));
-  console.log(`Wrote ${path} from ${fragments.length} fragment${fragments.length === 1 ? "" : "s"} and deleted them. Read it through as someone who uses Wingman, edit it, and commit both.`);
+  console.log(`Wrote ${path} from ${fragments.length} fragment${fragments.length === 1 ? "" : "s"} and deleted them. Read it through as someone who uses Gizmo, edit it, and commit both.`);
 }
 
 function prCheckMain(base, head = "HEAD") {

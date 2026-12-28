@@ -1,13 +1,14 @@
 // The desktop main process's lifecycle pieces that run without Electron: the
-// quit teardown guard (#499), coalesced History lists (#527), the reasoning
+// quit teardown guard (#499), on-demand saved conversation reads (#527), the reasoning
 // flag's one owner (#502), and the order main.js does things in (#500, #537).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { createQuitTeardown } from "../src/desktop/quit-teardown.js";
-import { coalesced } from "../src/desktop/coalesce.js";
 import { createDesktopUI } from "../src/desktop/ui.js";
+import { combineFollowUps, validateTaskCorrection } from "../src/desktop/task-update.js";
 
 const mainSource = readFileSync(new URL("../src/desktop/main.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -25,6 +26,35 @@ test("a quit that may still be cancelled tears nothing down; the decided quit do
   assert.equal(torn, 1);
 });
 
+test("quit cleanup uses one listener and keeps registration order across a cancelled quit", () => {
+  const app = new EventEmitter();
+  const calls = [];
+  let decided = false;
+  const onQuit = createQuitTeardown({ app, decided: () => decided });
+  const ids = Array.from({ length: 18 }, (_, i) => i);
+  for (const id of ids) onQuit(() => calls.push(id));
+  assert.equal(app.listenerCount("before-quit"), 1);
+  app.emit("before-quit");
+  assert.deepEqual(calls, []);
+  decided = true;
+  app.emit("before-quit");
+  assert.deepEqual(calls, ids);
+});
+
+test("a failed teardown is reported without skipping or repeating other cleanup", async () => {
+  const app = new EventEmitter();
+  const calls = [], errors = [];
+  const onQuit = createQuitTeardown({ app, decided: () => true, onError: error => errors.push(error.message) });
+  onQuit(() => { calls.push("one"); throw new Error("cannot clean up"); });
+  onQuit(() => calls.push("two"));
+  onQuit(async () => { throw new Error("late failure"); });
+  app.emit("before-quit");
+  app.emit("before-quit");
+  await Promise.resolve();
+  assert.deepEqual(calls, ["one", "two"]);
+  assert.deepEqual(errors, ["cannot clean up", "late failure"]);
+});
+
 test("main.js registers no before-quit teardown outside the guard (#499)", () => {
   assert.doesNotMatch(mainSource, /app\.on\('before-quit'/);
   for (const teardown of ["scheduler.stop()", "browser.dispose()", "artifacts.dispose()", "power.dispose()", "startFeatureBackground()"]) {
@@ -32,16 +62,15 @@ test("main.js registers no before-quit teardown outside the guard (#499)", () =>
   }
 });
 
-test("History's list is sent once per turn however many changes ask for it (#527)", () => {
-  const queue = [];
-  let sent = 0;
-  const send = coalesced(() => { sent++; }, (work) => queue.push(work));
-  send(); send(); send();
-  assert.equal(queue.length, 1);
-  queue.shift()();
-  assert.equal(sent, 1);
-  send();
-  assert.equal(queue.length, 1, "a later change sends again");
+test("chat and scheduler changes update the wake lock without waiting for a poll", () => {
+  assert.match(mainSource, /onStatus: view => \{ power\?\.notifyBusyChanged\(\);/);
+  assert.match(mainSource, /onRunStateChange: \(\) => power\?\.notifyBusyChanged\(\)/);
+  assert.match(mainSource, /isBusy: \(\) => scheduler\.runInFlight \|\| chats\.anyWorking\(\)/);
+});
+
+test("opening or saving a chat does not publish a global list of saved conversations", () => {
+  assert.doesNotMatch(mainSource, /sendSessions|type: 'sessions'|handle\('sessions',/);
+  assert.match(mainSource, /conversations: \{ history: \(\) => sessionList\(\) \}/);
 });
 
 test("the Bots view reads only the scheduler's status, not the whole schedule (#527)", () => {
@@ -84,7 +113,7 @@ test("the tray host restarts into an update only by Restart to update's own path
   assert.match(mainSource, /relaunchCommand\(\{ node, root: installRoot\(PACKAGE_ROOT\), hidden: relaunchHidden \}\)/);
   assert.equal(mainSource.match(/relaunchHidden = true/g).length, 1, "only the hidden host's restart starts the new release hidden");
   // The check only ever acts while the window is hidden in the tray.
-  assert.match(mainSource, /hidden: \(\) => inTray && !closing,/);
+  assert.match(mainSource, /hidden: \(\) => inTray && !closing && !stopEverything && !confirmingQuit,/);
   // A hidden start shows the window only when the user opens it.
   assert.match(mainSource, /if \(inTray\) \{ restoreMaximized = maximized; return; \}/);
   // Closing decides with closeOutcome before anything is torn down.
@@ -100,11 +129,104 @@ test("Quit from the tray stops the run in progress and waits for the scheduler l
 // background scheduler; a close while hidden in the tray takes the tray icon
 // and the background scheduler's place with it.
 const closeWindowSource = mainSource.slice(mainSource.indexOf("const closeWindow = choice => {"), mainSource.indexOf("app.on('window-all-closed'"));
-const continueSource = mainSource.slice(mainSource.indexOf("const continueInBackground = "), mainSource.indexOf("let choosing = false;"));
+const continueSource = mainSource.slice(mainSource.indexOf("const continueInBackground = "), mainSource.indexOf("let choosing = false"));
+
+test("dictation ends on a forced exit and before background work or a restart, but stays available in the tray", () => {
+  const stop = closeWindowSource.indexOf("dictation.dispose();");
+  assert.ok(stop > closeWindowSource.indexOf("closing = true;") && stop < closeWindowSource.indexOf("continueInBackground("));
+  assert.match(mainSource, /function exitApp\(code = 0\) \{\s+dictation\?\.dispose\(\);/);
+  assert.match(mainSource, /sendEvent\(\{ type: 'dictation-stop' \}\);\s+if \(window && !window\.isDestroyed\(\)\) window\.hide\(\);/);
+  assert.match(mainSource, /allowed: \(\) => !inTray && !closing && Boolean\(dictation\?\.installed\(\)\)/);
+});
+
+test("a full quit waits for setup export cleanup and cancels any pending restart", () => {
+  const windowClose = mainSource.slice(mainSource.indexOf("let choosing = false"));
+  const wait = windowClose.indexOf("transfers.whenIdle().then(");
+  assert.ok(wait >= 0 && wait < windowClose.indexOf("if (stopEverything) { closeWindow('stop')"));
+  assert.match(windowClose, /sendEvent\(\{ type: 'transfer-closing' \}\)/);
+  assert.match(mainSource, /relaunchPending = \(\) => relaunchRequested && !stopEverything/);
+});
+
+// Exercise the registered callbacks with a stand-in window, without
+// starting Electron, the scheduler or the rest of the desktop.
+function closeListener(options) {
+  const start = mainSource.indexOf("let choosing = false");
+  const window = new EventEmitter();
+  window.isDestroyed = () => false;
+  const end = mainSource.indexOf("const closeWindow =", start);
+  runInNewContext(mainSource.slice(start, end), { window, closing: false, stopEverything: false, transfers: {}, ...options });
+  return window;
+}
+
+test("a repeated native close cannot destroy the window while shutdown is saving chats", () => {
+  const transfers = { busy: false, pending: false };
+  const window = closeListener({ closing: true, transfers });
+  let prevented = 0;
+  const close = () => window.emit("close", { preventDefault() { prevented++; } });
+  close();
+  transfers.pending = true;
+  close();
+  assert.equal(prevented, 2);
+});
+
+test("a failed close prompt leaves the window open and permits a retry", async () => {
+  let attempts = 0, reset = 0;
+  const choices = [], notices = [];
+  const window = closeListener({
+    closeChoice: async () => { if (++attempts === 1) throw new Error("no dialog"); return "stop"; },
+    closeWindow: choice => choices.push(choice), quitRequests: { reset() { reset++; } },
+    recordDiagnostic() {}, globalActivity: text => notices.push(text),
+  });
+  const close = async () => { window.emit("close", { preventDefault() {} }); await new Promise(resolve => setImmediate(resolve)); };
+  await close();
+  assert.deepEqual(choices, []);
+  assert.equal(reset, 1);
+  assert.match(notices[0], /stayed open/);
+  await close();
+  assert.deepEqual(choices, ["stop"]);
+});
+
+test("a request refused during shutdown cannot look like an accepted message", () => {
+  const start = mainSource.indexOf("function handle(name, handler) {");
+  const frame = { url: "orion" }, sender = { mainFrame: frame };
+  let receive, calls = 0;
+  const host = {
+    ipcMain: { handle(_name, run) { receive = run; } }, CHANNEL_PREFIX: "", methodForChannel: () => ({}), checkArguments: () => [],
+    window: { isDestroyed: () => false, webContents: sender }, page: frame.url, transfers: {},
+    closing: false, relaunchRequested: false, stopEverything: false,
+  };
+  runInNewContext(mainSource.slice(start, mainSource.indexOf("\n}", start) + 2), host);
+  host.handle("chats:submit", () => { calls++; });
+  const send = () => receive({ sender, senderFrame: frame });
+  send();
+  for (const flag of ["closing", "relaunchRequested", "stopEverything"]) {
+    host[flag] = true;
+    assert.throws(send, /closing/);
+    host[flag] = false;
+  }
+  host.transfers.pending = true;
+  assert.throws(send, /closing/);
+  assert.equal(calls, 1);
+});
+
+test("a different task's identical correction cannot acknowledge a refused follow-up", async () => {
+  const start = mainSource.indexOf("function installChatHandlers() {");
+  const handlers = new Map();
+  const snapshot = { taskEvidence: { taskId: "current" }, taskUpdate: { taskId: "previous", text: "check again", status: "applied" } };
+  const agent = { busy: true, sessionSnapshot: () => snapshot };
+  const chats = { get: () => ({ agent }), updateTask() {} };
+  const host = { chats, handle: (name, fn) => handlers.set(name, fn), orderedSettingsWriter: fn => fn, combineFollowUps, validateTaskCorrection };
+  runInNewContext(mainSource.slice(start, mainSource.indexOf("\n}", start) + 2), host);
+  host.installChatHandlers();
+  const send = () => handlers.get("chats:task-update")("chat", "current", "check again");
+  assert.equal(await send(), false);
+  chats.updateTask = (_chatId, taskId, text) => { snapshot.taskUpdate = { taskId, text, status: "received" }; };
+  assert.equal(await send(), true);
+});
 
 test("Restart to update starts the new window after this one's chats, scheduler lock, tray place and browser are let go (#914)", () => {
-  const finish = closeWindowSource.slice(closeWindowSource.indexOf("const finish = async () => {"));
-  const order = ["await scheduler.idle({ timeoutMs: 10_000 })", "await trayClosed;", "browser.dispose();", "artifacts.dispose();", "startNewWindow();", "window.destroy();"]
+  const finish = closeWindowSource.slice(closeWindowSource.indexOf("const finish = async chatsClosed => {"));
+  const order = ["await scheduler.idle({ timeoutMs: 10_000 })", "await trayClosed;", "browser.dispose();", "artifacts.dispose();", "await transfers.finish(", "startNewWindow();", "window.destroy();"]
     .map((step) => finish.indexOf(step));
   assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `in order: ${order}`);
   assert.match(closeWindowSource, /chats\.quitAll\(\{ timeoutMs: 15_000 \}\)\.then\(finish, finish\)/);
@@ -116,7 +238,7 @@ test("Restart to update does not also start the background scheduler (#914)", ()
     assert.match(source, /if \(!relaunching\) handOverScheduler\(\);/);
     assert.doesNotMatch(source.replace(/if \(!relaunching\) handOverScheduler\(\);/g, ""), /handOverScheduler\(\)/);
   }
-  assert.match(closeWindowSource, /const relaunching = relaunchPending\(\);[\s\S]*continueInBackground\(\{ relaunching \}\)/);
+  assert.match(closeWindowSource, /const relaunching = relaunchPending\(\);[\s\S]*continueInBackground\(\{ relaunching, trayClosed \}\)/);
 });
 
 test("a close while hidden in the tray takes the tray icon and the background scheduler's place with it (#914)", () => {

@@ -3,15 +3,12 @@
 // fetch, also from the cache.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const home = mkdtempSync(join(tmpdir(), "edith-web-source-"));
-process.env.HOME = home; process.env.USERPROFILE = home;
-test.after(() => rmSync(home, { recursive: true, force: true }));
+fixtureHome("web-source");
 
-const { webFetchTool, pageSource, clearWebFetchCache, userAgent } = await import("../src/web.js");
+const { webFetchTool, pageSource, htmlToText, clearWebFetchCache, userAgent } = await import("../src/web.js");
 
 const publicLookup = async () => [{ address: "93.184.215.14", family: 4 }];
 async function withFetch(handler, run) {
@@ -39,6 +36,18 @@ test("an article with standard meta tags gives its dates, author, site and canon
     description: "The central bank raised rates.",
   });
   assert.equal(pageSource(page("<title>Plain</title>", "<p>No metadata here.</p>")), null, "a page that declares nothing has no source");
+});
+
+test("anchors and canonical tags without a destination do not invent a link to the current page", () => {
+  const base = "https://news.example.test/story";
+  assert.equal(htmlToText('<a id="top">Headline</a> <a data-href="/elsewhere">More</a>', base).text, "Headline More");
+  assert.equal(pageSource(page('<link rel="canonical">', ""), base), null);
+  assert.deepEqual(pageSource(page('<link rel="canonical"><link rel="canonical" href="/real">', ""), base), { canonical: "https://news.example.test/real" });
+});
+
+test("malformed JSON-LD values do not hide valid source information", () => {
+  const data = JSON.stringify([{ "@type": { toString: null }, datePublished: { toString: "unknown" } }, { "@type": "Article", author: "Sam" }]);
+  assert.deepEqual(pageSource(page(`<script type="application/ld+json">${data}</script>`, "")), { author: "Sam" });
 });
 
 test("JSON-LD and <time datetime> fill what the meta tags leave out", () => {
@@ -110,11 +119,11 @@ test("letters that lengthen when lowercased do not shift the tags read after the
   assert.deepEqual(pageSource(page(`<title>${dotted}</title><META name="author" content="Ada">`, "<p>x</p>")), { author: "Ada" });
 });
 
-test("pages are fetched as Wingman with its release, never under its old name (#764)", () => {
+test("pages are fetched as Gizmo with its release, never under its old name (#764)", () => {
   const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.equal(userAgent("27.1.0"), "Mozilla/5.0 (compatible; Wingman/27.1.0; personal agent)");
-  assert.equal(userAgent(version), `Mozilla/5.0 (compatible; Wingman/${version}; personal agent)`);
-  assert.equal(userAgent("not a version; (x)"), "Mozilla/5.0 (compatible; Wingman; personal agent)");
-  assert.equal(userAgent(""), "Mozilla/5.0 (compatible; Wingman; personal agent)");
+  assert.equal(userAgent("27.1.0"), "Mozilla/5.0 (compatible; Gizmo/27.1.0; personal agent)");
+  assert.equal(userAgent(version), `Mozilla/5.0 (compatible; Gizmo/${version}; personal agent)`);
+  assert.equal(userAgent("not a version; (x)"), "Mozilla/5.0 (compatible; Gizmo; personal agent)");
+  assert.equal(userAgent(""), "Mozilla/5.0 (compatible; Gizmo; personal agent)");
   assert.doesNotMatch(userAgent(), /edith/i);
 });

@@ -1,10 +1,11 @@
 import { realpathSync, statSync, lstatSync, readdirSync } from "node:fs";
-import { join, isAbsolute, resolve as _resolve, dirname, parse, basename, relative } from "node:path";
+import { join, isAbsolute, resolve as _resolve, dirname, parse, basename, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import { workspaceDirectory, workspaceConversation } from "./workspace.js";
+import { botKnowledge } from "./bot-knowledge.js";
 import {
   CONFIG_PATH, CONFIG_DIR, LEGACY_NOTES_PATH, AGENTS_FILENAME, SESSION_DIR, SCRATCH_DIR, PROVIDERS_PATH, BROWSER_PROFILE_DIR,
-  CRASH_DIR, TOOL_RESULTS_DIR, SESSION_ID_PATTERN,
+  CRASH_DIR, TOOL_RESULTS_DIR, SESSION_ID_PATTERN, MEMORY_DIR, SKILLS_DIR, BOTS_DIR, FILE_UNDO_DIR,
 } from "./constants.js";
 import { dataDirCandidates, LEGACY_DATA_FOLDER_NAME } from "./data-dir.js";
 
@@ -77,7 +78,7 @@ function ancestors(path) {
 }
 
 // Identity of each anchor folder → its local path. Rebuilt when the folders
-// Wingman protects change (a chat choosing another folder).
+// Gizmo protects change (a chat choosing another folder).
 let anchorCache = { key: "", map: new Map() };
 function localAnchors() {
   const roots = [CONFIG_DIR, homedir(), workspaceDirectory(), process.cwd()];
@@ -121,7 +122,7 @@ function localPathOfShare(path) {
   return local ?? path;
 }
 
-// Canonical forms of fixed locations (Wingman's own directories, the home
+// Canonical forms of fixed locations (Gizmo's own directories, the home
 // directory, the workspace) computed once per input string. Only the path
 // being checked is resolved on every call.
 const rootCanonicals = new Map();
@@ -151,9 +152,9 @@ export function sameFile(pathA, pathB) {
   return a !== null && a === fileIdentity(statOrNull(pathB));
 }
 
-// Every folder that is, or on a later start could be, Wingman's data folder
+// Every folder that is, or on a later start could be, Gizmo's data folder
 // (src/data-dir.js): the one in use and the others by name. Writing
-// ~/.wingman's marker, config or tools/ while this copy runs on ~/.edith
+// ~/.orion's marker, config or tools/ while this copy runs on ~/.edith
 // changes what the next start reads, and an older data folder left behind
 // still holds keys, so each gets the same protection.
 const dataFolders = () => dataDirCandidates({ current: CONFIG_DIR });
@@ -168,14 +169,36 @@ const privateFiles = () => inEveryDataFolder([CONFIG_PATH, PROVIDERS_PATH, LEGAC
   join(CONFIG_DIR, "graph", "token.bin"), join(CONFIG_DIR, "graph", "account.json")]);
 
 // Folders private in full: saved sessions, the Microsoft 365 sign-in folder
-// (its temporaries and anything the store adds later), saved API keys
+// (its temporaries and anything the store adds later), connected app
+// metadata and sign-in keys, saved API keys
 // (src/key-store.js: keys/, encrypted keys and their index), remote hosts'
 // credentials (src/credentials.js: PSCredential exports; the model only ever
 // sees their name), the desktop's crash dumps (process memory), and the
 // embedded browser's profile (src/desktop/main.js), whose cookies, Local
 // Storage and saved form data are signed-in sessions on the user's sites.
-const privateFolders = () => inEveryDataFolder([SESSION_DIR, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "keys"),
+const privateRecords = [SESSION_DIR, MEMORY_DIR, FILE_UNDO_DIR, join(CONFIG_DIR, "learning"), join(CONFIG_DIR, "index")];
+const privateFolders = () => inEveryDataFolder([...privateRecords, join(CONFIG_DIR, "graph"), join(CONFIG_DIR, "apps"), join(CONFIG_DIR, "keys"),
   join(CONFIG_DIR, "credentials"), CRASH_DIR, BROWSER_PROFILE_DIR]);
+
+// Both sides are absolute canonical paths, with Windows case folded.
+// A search need not compute a relative path against every protected
+// directory for each file. Include the separator to distinguish siblings.
+function insideCanonicalFolders(paths) {
+  const roots = [...new Set(paths.map(canonicalRoot))];
+  const prefixes = roots.map(root => root.endsWith(sep) ? root : root + sep);
+  return target => roots.includes(target) || prefixes.some(prefix => target.startsWith(prefix));
+}
+
+// Long skills are read with read_file. Give a bot that path to its own
+// skills, while keeping other bots' files and the main library private.
+// The host's memory and session tools already limit their own reads.
+function privateBotFiles() {
+  const { id } = botKnowledge();
+  const bots = insideCanonicalFolders(inEveryDataFolder([BOTS_DIR]));
+  const mainSkills = id && insideCanonicalFolders(inEveryDataFolder([SKILLS_DIR]));
+  const skills = id && join(canonicalRoot(BOTS_DIR), id, "skills");
+  return target => mainSkills?.(target) || (bots(target) && !(skills && containsPath(skills, target)));
+}
 
 // Saved tool results (#793, src/result-store.js) are conversation content:
 // the model's file tools may read the current conversation's folder,
@@ -222,7 +245,7 @@ function copyOwners(path) {
 // A private file's final path, and the entry's own path with its folder
 // resolved: when the file is a link, its copies may be beside either (the
 // config store writes beside the file it points to, src/config.js). The
-// file itself is resolved on every check: a link made after Wingman started
+// file itself is resolved on every check: a link made after Gizmo started
 // still leads to its target.
 function privateFileForms(file) {
   const name = basename(file);
@@ -232,16 +255,30 @@ function privateFileForms(file) {
   return exists ? [entry, canonicalPath(file)] : [entry];
 }
 
-// Identities of saved session files, or null when they cannot be listed
-// safely (privacy cannot be established).
-function sessionFileIdentities() {
+// A hard link can put a memory, skill, notebook or saved session under
+// another name in the workspace. Scan those folders only when a linked
+// file needs checking. Never descend through symlinks or junctions.
+function privateRecordIdentities() {
   const identities = new Set();
-  let entries;
-  try { entries = readdirSync(SESSION_DIR); } catch (err) { return err.code === "ENOENT" ? identities : null; }
-  for (const entry of entries) {
+  const roots = inEveryDataFolder([...privateRecords, BOTS_DIR, SKILLS_DIR]);
+  const folders = [...new Set(roots.map(path => join(canonicalRoot(dirname(path)), basename(path))))];
+  while (folders.length) {
+    const folder = folders.pop();
     try {
-      const identity = fileIdentity(statSync(join(SESSION_DIR, entry), { bigint: true }));
-      if (identity) identities.add(identity);
+      const info = lstatSync(folder, { throwIfNoEntry: false });
+      if (!info?.isDirectory() || info.isSymbolicLink()) continue;
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const path = join(folder, entry.name);
+        if (entry.isDirectory()) folders.push(path);
+        else if (entry.isFile()) {
+          const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+          if (stats?.nlink > 1n) {
+            const identity = fileIdentity(stats);
+            if (identity) identities.add(identity);
+          }
+        }
+      }
     } catch (err) {
       if (err.code !== "ENOENT") return null;
     }
@@ -254,7 +291,8 @@ function sessionFileIdentities() {
 // when they are already known to avoid another stat.
 export function createPrivateFileChecker() {
   const privateCanonicals = privateFiles().flatMap(privateFileForms);
-  const folderRoots = privateFolders().map(canonicalRoot);
+  const privateFolder = insideCanonicalFolders(privateFolders());
+  const privateBotFile = privateBotFiles();
   const resultRoots = toolResultsFolders().map(canonicalRoot);
   const conversationId = workspaceConversation();
   const privateStats = privateFiles().map(statOrNull).filter(Boolean);
@@ -262,11 +300,11 @@ export function createPrivateFileChecker() {
   // Rounded inodes are a cheap prefilter for known (Number) stats; a match
   // is confirmed with the file's exact identity.
   const privateInodes = new Set(privateStats.map((stats) => Number(stats.ino)));
-  let sessionIdentities;
+  let recordIdentities;
   return function isPrivate(path, knownStats) {
     const target = canonicalPath(resolveAbsPath(path));
     if (privateCanonicals.includes(target) || copyOwners(target).some((owner) => privateCanonicals.includes(owner))
-      || folderRoots.some((root) => containsPath(root, target))
+      || privateFolder(target) || privateBotFile(target)
       || isOtherConversationsResult(target, resultRoots, conversationId)) return true;
     const stats = knownStats ?? statOrNull(path);
     if (!stats) return false;
@@ -274,11 +312,11 @@ export function createPrivateFileChecker() {
     const identity = privateInodes.has(Number(stats.ino)) || multiplyLinked ? fileIdentity(knownStats ? statOrNull(path) : stats) : null;
     if (identity && privateIdentities.has(identity)) return true;
     // realpath resolves symlinks, not hardlinks. Only multiply linked files
-    // need the session identity scan.
+    // need the private record identity scan.
     if (!stats.isFile() || stats.nlink <= 1) return false;
-    if (sessionIdentities === undefined) sessionIdentities = sessionFileIdentities();
-    if (sessionIdentities === null) return true;
-    return identity !== null && sessionIdentities.has(identity);
+    if (recordIdentities === undefined) recordIdentities = privateRecordIdentities();
+    if (recordIdentities === null) return true;
+    return identity !== null && recordIdentities.has(identity);
   };
 }
 
@@ -289,25 +327,21 @@ export function isPrivateConfigFile(path) {
 
 // --- Guidance files -----------------------------------------------------------
 //
-// The model is given every AGENTS.md from the top of the drive down to the
-// folder it works in (readAgentsContext in src/config.js) and follows what
-// they say, so it must not be able to write any of them. The folder is the
-// chat's own when the user chose one, which is why these are worked out when
-// they are asked for and not once when Wingman starts.
+// Older releases and other tools can still follow these files as instructions.
+// Keep them protected from edits, even though Gizmo no longer loads them.
 
 // AGENTS.md of a folder and of every folder above it, outermost first.
 export function agentsPathChain(startDirectory = workspaceDirectory()) {
   return ancestors(startDirectory).reverse().map((directory) => join(directory, AGENTS_FILENAME));
 }
 
-// The guidance file /agents shows and edits: the one of the folder this chat
-// works in.
+// The guidance file of the folder this chat works in.
 export function workspaceAgentsPath() {
   return join(workspaceDirectory(), AGENTS_FILENAME);
 }
 
-// Guidance of this chat's folder, and of the directory Wingman was started from,
-// which chats without a folder of their own read.
+// Guidance of this chat's folder, and of the directory Gizmo was started from,
+// the default workspace for other chats.
 function guidanceFiles() {
   const folders = new Set([workspaceDirectory(), process.cwd()]);
   return [...new Set([...folders].flatMap((folder) => agentsPathChain(folder)))];
@@ -331,7 +365,7 @@ export function isSettingsFile(path) {
   return identity !== null && [...settings, ...guidanceFiles()].some((file) => identity === fileIdentity(statOrNull(file)));
 }
 
-// Anything the user manages through /settings, /agents, or saved sessions is off
+// Anything the user manages through settings, project files or saved sessions is off
 // limits to destructive tools. Matching is done on canonical paths so a symlink
 // or a ".." segment cannot slip past the check.
 // Every data folder, not only the one in use (dataFolders).
@@ -344,7 +378,7 @@ function containsPath(parent, child) {
 
 // A canonical path saved before the data folder moved (#765) spells it by
 // ~/.edith's own real path. After the move ~/.edith is a link, and the same
-// file's canonical path is under ~/.wingman, so a saved path compared with a
+// file's canonical path is under ~/.orion, so a saved path compared with a
 // new one (src/task-evidence.js) is first brought to today's spelling. Any
 // other path is returned as it is.
 export function currentCanonicalPath(saved) {
@@ -356,7 +390,7 @@ export function currentCanonicalPath(saved) {
   } catch { return saved; }
 }
 
-// Whether a folder is, or holds, Wingman's own directory or another data
+// Whether a folder is, or holds, Gizmo's own directory or another data
 // folder that exists: a copy of it would take the private files along to a
 // place where they are no longer private.
 export function holdsConfigDirectory(path) {
@@ -368,7 +402,7 @@ export function holdsConfigDirectory(path) {
 // not the entry itself. A link inside a protected folder (a skill linked
 // from a dotfiles repository, or the whole skills folder linked) is that
 // folder's own entry wherever it points: deleting, moving or editing it
-// changes what Wingman reads, so these forms are protected like the target.
+// changes what Gizmo reads, so these forms are protected like the target.
 function entryForms(absolute) {
   const fold = (value) => (process.platform === "win32" ? value.toLowerCase() : value);
   const parent = dirname(absolute);
@@ -398,7 +432,7 @@ export function describeDestructivePath(path) {
   if (protection) return protection;
   const target = canonicalPath(resolveAbsPath(path));
   if (protectedRoots().some((root) => containsPath(target, canonicalRoot(root)))) {
-    return "Refusing to remove or move a directory containing Wingman user-managed files.";
+    return "Refusing to remove or move a directory containing Gizmo user-managed files.";
   }
   return describeDeletionHazard(path);
 }
@@ -424,11 +458,11 @@ export function isOtherConversationResultPath(path) {
 export function describeProtection(path) {
   if (isPrivateConfigFile(path)) {
     return isOtherConversationResultPath(path) ? "Saved tool results are readable only from their own chat: this is another chat's, or the folder of every chat's."
-      : "Wingman private configuration is not exposed to the model.";
+      : "Gizmo private configuration is not exposed to the model.";
   }
-  if (namesDataStream(path)) return "A \":\" after the drive names an alternate data stream of another file on Windows, not a file of its own. Wingman's file tools do not write, move or delete streams.";
-  if (isSettingsFile(path)) return "Wingman settings and AGENTS.md are user-managed. Use /settings or /agents instead.";
-  if (isProtectedPath(path)) return "Wingman's own configuration, skills, tools, and session files are user-managed.";
+  if (namesDataStream(path)) return "A \":\" after the drive names an alternate data stream of another file on Windows, not a file of its own. Gizmo's file tools do not write, move or delete streams.";
+  if (isSettingsFile(path)) return "Gizmo settings and AGENTS.md are user-managed.";
+  if (isProtectedPath(path)) return "Gizmo's own configuration, skills, tools, and session files are user-managed.";
   return "";
 }
 
@@ -436,7 +470,7 @@ export function describeProtection(path) {
 // or a filesystem root: a mistaken recursive delete there would be unrecoverable.
 export function describeDeletionHazard(path) {
   const target = canonicalPath(resolveAbsPath(path));
-  // The chat's chosen folder and the directory Wingman was started from.
+  // The chat's chosen folder and the directory Gizmo was started from.
   const forbidden = [[workspaceDirectory(), "current workspace"], [process.cwd(), "current workspace"], [homedir(), "home directory"]];
   for (const [candidate, label] of forbidden) {
     const canonical = canonicalRoot(candidate);

@@ -5,7 +5,8 @@
 // signed scripts with unsigned ones (#540).
 //
 //   schedule / workflow_dispatch: a nightly of `next`, unless either channel
-//     already serves that commit. (A release's date is when it is signed, so
+//     already serves that commit. The schedule also skips a withdrawn beta.
+//     (A release's date is when it is signed, so
 //     a nightly is always newer than the live stable release: #725.)
 //   push of v<version>: stable; push of nightly-*: beta. When that channel
 //     already serves the commit (a release published by hand, then tagged),
@@ -21,6 +22,8 @@
 //   scripts/release-build.js stateManifest); writes GITHUB_OUTPUT when set.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { sameCommit } from "../src/update/release.js";
+import { channelReleases } from "./release-manifests.js";
 
 export const CHANNELS = ["stable", "beta"];
 export const EXPIRY_WARNING_DAYS = 30;
@@ -37,15 +40,18 @@ export function tagChannel(tag) {
 // manifests: { stable, beta }, each the parsed channel manifest or null.
 // commit: the run's commit, full or short. today: YYYYMMDD in Pacific time.
 // tagTaken(tag): whether a git tag of that name exists.
-export function planRelease({ event, refName = "", commit, manifests, today, tagTaken = () => false }) {
+export function planRelease({ event, refName = "", commit, manifests, betaHistory = [], today, tagTaken = () => false }) {
   const short = commit.slice(0, 12);
-  const servedBy = CHANNELS.filter(channel => manifests[channel]?.commit?.slice(0, 12) === short);
+  const servedBy = CHANNELS.filter(channel => sameCommit(manifests[channel]?.commit, commit));
   if (event === "push") {
     const channel = tagChannel(refName);
     const publish = !servedBy.includes(channel);
     return { tag: refName, channel, publish, reason: publish ? `Publishing ${refName} (${short}) to ${channel}.` : `${channel} already serves ${short}: recording ${refName} only.` };
   }
   if (servedBy.length) return { tag: "", channel: "beta", publish: false, reason: `next (${short}) is already released on ${servedBy.join(" and ")}.` };
+  if (event === "schedule" && channelReleases(betaHistory).findLast(release => sameCommit(release.commit, commit))?.withdrawn) {
+    return { tag: "", channel: "beta", publish: false, reason: `The beta at ${short} was withdrawn. Waiting for a different commit or a manual release.` };
+  }
   let tag = `nightly-${today}`;
   if (tagTaken(tag)) tag = `${tag}-${commit.slice(0, 7)}`;
   return { tag, channel: "beta", publish: true, reason: `Cutting ${tag} from next (${short}).` };
@@ -86,17 +92,21 @@ function pacificDate(now = new Date()) {
 async function main() {
   const { EVENT, REF_NAME = "", SHA, CONTENT_URL, STATE_DIR, GITHUB_OUTPUT } = process.env;
   if (!EVENT || !SHA || !(CONTENT_URL || STATE_DIR)) throw new Error("Set EVENT, SHA and CONTENT_URL or STATE_DIR.");
-  let manifests;
+  let manifests, betaHistory;
   if (STATE_DIR) {
     const { stateManifest } = await import("./release-build.js");
     manifests = Object.fromEntries(CHANNELS.map(channel => [channel, stateManifest(STATE_DIR, channel)]));
+    if (EVENT === "schedule") {
+      const { stateHooks } = await import("./release-state.js");
+      betaHistory = stateHooks(STATE_DIR, "releases").history("beta");
+    }
   } else {
     manifests = Object.fromEntries(await Promise.all(CHANNELS.map(async channel => [channel, await fetchManifest(CONTENT_URL, channel)])));
   }
   for (const warning of expiryWarnings(manifests)) console.log(`::warning::${warning}`);
   const { execFileSync } = await import("node:child_process");
   const tagTaken = tag => { try { execFileSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { stdio: "ignore" }); return true; } catch { return false; } };
-  const plan = planRelease({ event: EVENT, refName: REF_NAME, commit: SHA, manifests, today: pacificDate(), tagTaken });
+  const plan = planRelease({ event: EVENT, refName: REF_NAME, commit: SHA, manifests, betaHistory, today: pacificDate(), tagTaken });
   console.log(plan.reason);
   const lines = [`tag=${plan.tag}`, `sha=${SHA}`, `channel=${plan.channel}`, `publish=${plan.publish}`];
   if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, lines.join("\n") + "\n");

@@ -1,21 +1,23 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { removeTreeSync } from '../core/remove-tree.js';
+import { removeTree, removeTreeSync } from '../core/remove-tree.js';
+import { pause } from '../core/wait.js';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LOG_DIR } from '../constants.js';
 import { recordDiagnostic } from '../diagnostics.js';
 import { LAUNCHED_AT_ENV } from './launch-timings.js';
 import { isEntryPoint } from '../entry-point.js';
-import { downloadRelease } from '../update/updater.js';
-import { elevatedPowerShellHost, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, powerShellHost, standardMachineFolders, windowsSystemTool } from '../windows-system.js';
+import { downloadRelease, extractZip, extractZipAsync, hashFile } from '../update/updater.js';
+import { isPlainDirectory } from '../update/versions.js';
+import { POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, powerShellHost, standardMachineFolders, windowsSystemTool } from '../windows-system.js';
 import { asNodeEnvironment, isElectronExecutable } from '../launcher-executable.js';
 import { deleteEnv, envSource, readEnv, setEnv } from '../env-names.js';
 import { updateDownloads } from './updates.js';
-import { HIDDEN_FLAG } from './tray-host.js';
+import { HIDDEN_FLAG, HIDDEN_RESTART_FLAG } from './tray-host.js';
 
 const require = createRequire(import.meta.url);
 const projectDirectory = fileURLToPath(new URL('../../', import.meta.url));
@@ -92,17 +94,17 @@ const sizeInMegabytes = bytes => (bytes / 1_000_000).toFixed(0);
 
 // Progress for a terminal: one updating line on a TTY, a few lines otherwise.
 // everyPercent writes a line per percent even when not a TTY, for a program
-// that follows the output (scripts/install-wingman.ps1 draws its own line).
+// that follows the output (scripts/install-orion.ps1 draws its own line).
 export function createProgressReporter(stream = process.stderr, { everyPercent = false } = {}) {
   let shown = -1;
   return {
-    status: message => stream.write(`Wingman: ${message}\n`),
+    status: message => stream.write(`Gizmo: ${message}\n`),
     progress: ({ received, total }) => {
       const percent = Math.min(100, Math.floor((received / total) * 100));
       const step = stream.isTTY || everyPercent ? percent : percent - (percent % 25);
       if (step === shown) return;
       shown = step;
-      const line = `Wingman: downloading the desktop runtime ${step}% (${sizeInMegabytes(received)} of ${sizeInMegabytes(total)} MB)`;
+      const line = `Gizmo: downloading the desktop runtime ${step}% (${sizeInMegabytes(received)} of ${sizeInMegabytes(total)} MB)`;
       stream.write(stream.isTTY ? `\r${line}${step === 100 ? '\n' : ''}` : `${line}\n`);
     },
   };
@@ -124,10 +126,10 @@ export async function downloadElectronArchive(manifest, path, { downloads = upda
 
 // The archive to unpack: a verified local copy in archiveDirectory, or a
 // verified download into downloadPath.
-async function obtainElectronArchive(manifest, downloadPath, { archiveDirectory, download, report }) {
+async function obtainElectronArchive(manifest, downloadPath, { archiveDirectory, download, report, signal }) {
   const local = archiveDirectory && join(archiveDirectory, manifest.archive);
   if (local && isFile(local)) {
-    const { size, sha256 } = hashFileSync(local);
+    const { size, sha256 } = await hashFile(local, { signal });
     if (size !== manifest.size || sha256 !== manifest.sha256) {
       throw new Error(`${local} does not match the size and SHA-256 in src/desktop/electron-runtime.json. Delete it to download the runtime instead.`);
     }
@@ -143,44 +145,17 @@ function extractedVersionMatches(directory, version) {
   catch { return false; }
 }
 
-function failureText(result) {
-  return (result.error?.message || result.stderr || `exit ${result.status}`).trim();
-}
-
-// Unpacks archive into destination with Windows' own tar.exe (Windows 10+,
-// much faster than Expand-Archive), falling back to Expand-Archive when tar
-// is missing or fails. Returns the tool that succeeded.
+// The signing script needs the files on return. Runtime preparation uses
+// the same Windows tools asynchronously and can stop them on cancellation.
 export function unpackElectronArchive(archive, destination, { run = spawnSync, env = process.env, exists = isFile } = {}) {
-  const options = { encoding: 'utf8', windowsHide: true, timeout: 300_000, maxBuffer: 1_000_000 };
-  const tar = windowsSystemTool('tar.exe');
-  let tarFailure = 'tar.exe is not available';
-  mkdirSync(destination, { recursive: true });
-  if (exists(tar)) {
-    const result = run(tar, ['-xf', archive, '-C', destination], options);
-    if (!result.error && result.status === 0) return 'tar';
-    tarFailure = `tar.exe: ${failureText(result)}`;
-    removeTreeSync(destination, { maxRetries: 5, retryDelay: 200 });
-    mkdirSync(destination, { recursive: true });
-  }
-  const command = "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:WINGMAN_ZIP -DestinationPath $env:WINGMAN_DEST -Force";
-  // PowerShell 7 when installed (src/windows-system.js): Windows PowerShell
-  // 5.1 may be blocked by policy. An elevated update unpacks a runtime under
-  // Program Files with this, so PowerShell 7 is looked for under the Program
-  // Files Windows names (#945).
-  const host = elevatedPowerShellHost(exists);
-  const result = run(host.path, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
-    { ...options, env: powerShellChildEnv(host, { ...env, WINGMAN_ZIP: archive, WINGMAN_DEST: destination }) });
-  if (result.error || result.status !== 0) {
-    throw new Error(`Could not unpack the desktop runtime (${tarFailure}; Expand-Archive: ${failureText(result)}).`);
-  }
-  return 'Expand-Archive';
+  return extractZip(archive, destination, { run, env, exists, platform: 'win32', runtime: true });
 }
 
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function runtimeUnpacker(env, signal) {
+  return (archive, destination) => extractZipAsync(archive, destination, { env, platform: 'win32', exists: isFile, runtime: true, signal });
 }
 
-function renameDirectoryWithRetry(source, destination) {
+async function renameDirectoryWithRetry(source, destination, signal) {
   const delays = [100, 250, 500, 1000, 1500];
   for (let attempt = 0; ; attempt++) {
     try {
@@ -190,17 +165,17 @@ function renameDirectoryWithRetry(source, destination) {
       if ((error.code !== 'EPERM' && error.code !== 'EBUSY' && error.code !== 'EACCES') || attempt >= delays.length) {
         throw error;
       }
-      sleepSync(delays[attempt]);
+      await pause(delays[attempt], signal);
     }
   }
 }
 
 // The runtime under Program Files, where an administrator unpacked it: the
 // website's install.ps1 puts it there (it asks for one), as does
-// scripts/install-wingman.ps1 unless -PerUser. No program is then kept in the user's
+// scripts/install-orion.ps1 unless -PerUser. No program is then kept in the user's
 // own folders, and organizations that only allow programs from Program Files
 // (AppLocker's default rules) can run it. It is beside the copy that
-// installer installs (Program Files\Wingman\app), so all of Wingman is in
+// installer installs (Program Files\Wingman\app), so all of Gizmo is in
 // one folder. Program Files is the one Windows has on the drive it runs
 // from (standardMachineFolders), never %ProgramFiles% (#945): this runs at
 // every desktop start, so it starts no program to ask. null off Windows.
@@ -249,7 +224,7 @@ function recordStamp(destination, stamp) {
 // had when it last matched. The recorded hash sits beside the executable, so
 // this check finds a damaged or replaced file; it was never a defence
 // against someone who can write to that folder.
-function preparedExecutable(directory, manifest) {
+function executableCandidate(directory, manifest) {
   const destination = runtimeFolder(directory, manifest);
   const executable = join(destination, 'electron.exe');
   if (!isFile(executable) || !extractedVersionMatches(destination, manifest.version)) return null;
@@ -259,18 +234,33 @@ function preparedExecutable(directory, manifest) {
     if (!/^[a-f0-9]{64}$/.test(recorded)) return null;
     stamp = executableStamp(executable, recorded);
   } catch { return null; }
-  if (stampRecorded(destination, stamp)) return executable;
-  if (hashFileSync(executable).sha256 !== recorded) return null;
+  return { executable, destination, recorded, stamp, verified: stampRecorded(destination, stamp) };
+}
+
+function confirmExecutable({ executable, destination, recorded, stamp }, { sha256 }) {
+  if (sha256 !== recorded || executableStamp(executable, recorded) !== stamp) return false;
   recordStamp(destination, stamp);
-  return executable;
+  return true;
+}
+
+// An update can have to verify a whole executable even in Program Files,
+// where the launcher might not have been able to save its stamp.
+async function preparedExecutable(directory, manifest, signal) {
+  signal?.throwIfAborted();
+  const candidate = executableCandidate(directory, manifest);
+  if (!candidate || candidate.verified) return candidate?.executable ?? null;
+  const actual = await hashFile(candidate.executable, { signal });
+  signal?.throwIfAborted();
+  return confirmExecutable(candidate, actual) ? candidate.executable : null;
 }
 
 const STALE_STAGING_MS = 6 * 60 * 60 * 1000;
+const TREE_RETRIES = { maxRetries: 5, retryDelay: 200 };
 
 // A launch that was killed mid-download leaves its .extract-* folder (up to
 // 158 MB). Ones older than any download could take are removed; a newer one
 // may belong to a launch still running.
-export function removeStaleStaging(cacheDirectory, now = Date.now()) {
+function* staleStaging(cacheDirectory, now) {
   let entries;
   try { entries = readdirSync(cacheDirectory, { withFileTypes: true }); }
   catch { return; }
@@ -278,8 +268,14 @@ export function removeStaleStaging(cacheDirectory, now = Date.now()) {
     if (!entry.isDirectory() || !entry.name.startsWith('.extract-')) continue;
     const path = join(cacheDirectory, entry.name);
     try {
-      if (now - statSync(path).mtimeMs > STALE_STAGING_MS) removeTreeSync(path, { maxRetries: 5, retryDelay: 200 });
+      if (now - statSync(path).mtimeMs > STALE_STAGING_MS) yield path;
     } catch { /* in use or already gone */ }
+  }
+}
+
+export function removeStaleStaging(cacheDirectory, now = Date.now()) {
+  for (const path of staleStaging(cacheDirectory, now)) {
+    try { removeTreeSync(path, TREE_RETRIES); } catch { /* in use or already gone */ }
   }
 }
 
@@ -293,59 +289,72 @@ function executableInUse(executable) {
 // replaced only when its electron.exe is not running, and is moved aside
 // whole (into `aside`, which the caller deletes) rather than deleted in
 // place, so a runtime in use is never left half-removed.
-function replaceRuntimeFolder(extracted, destination, aside) {
+async function replaceRuntimeFolder(extracted, destination, aside, signal) {
   if (existsSync(destination)) {
     if (executableInUse(join(destination, 'electron.exe'))) throw Object.assign(new Error('The runtime there is running.'), { code: 'EBUSY' });
-    renameDirectoryWithRetry(destination, aside);
+    await renameDirectoryWithRetry(destination, aside, signal);
+    // Once the old folder is aside, finish the swap even on cancellation.
+    return renameDirectoryWithRetry(extracted, destination);
   }
-  renameDirectoryWithRetry(extracted, destination);
+  return renameDirectoryWithRetry(extracted, destination, signal);
 }
 
 // searchDirectories: already-unpacked runtimes to prefer (Program Files);
 // otherwise the archive is obtained (local copy or download), verified and
 // unpacked into cacheDirectory.
-async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories = [], archiveDirectory, download, unpack, report, anyVersion = false }) {
+async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories = [], archiveDirectory, download, unpack, report, anyVersion = false, signal }) {
+  signal?.throwIfAborted();
   const manifest = readRuntimeManifest(manifestPath);
   if (!manifest) return null;
   if (!anyVersion && manifest.version !== TESTED_ELECTRON_VERSION) {
-    throw new Error(`Electron runtime version ${manifest.version} does not match Wingman's tested Electron version ${TESTED_ELECTRON_VERSION}.`);
+    throw new Error(`Electron runtime version ${manifest.version} does not match Gizmo's tested Electron version ${TESTED_ELECTRON_VERSION}.`);
   }
   for (const directory of [...searchDirectories, cacheDirectory]) {
-    const ready = directory && preparedExecutable(directory, manifest);
+    const ready = directory && await preparedExecutable(directory, manifest, signal);
     if (ready) return ready;
   }
   mkdirSync(cacheDirectory, { recursive: true });
   const destination = runtimeFolder(cacheDirectory, manifest);
   const executable = join(destination, 'electron.exe');
 
-  removeStaleStaging(cacheDirectory);
+  for (const path of staleStaging(cacheDirectory, Date.now())) {
+    signal?.throwIfAborted();
+    try { await removeTree(path, TREE_RETRIES); } catch { /* in use or already gone */ }
+  }
+  signal?.throwIfAborted();
   const staging = mkdtempSync(join(cacheDirectory, '.extract-'));
   try {
-    const archive = await obtainElectronArchive(manifest, join(staging, manifest.archive), { archiveDirectory, download, report });
+    const archive = await obtainElectronArchive(manifest, join(staging, manifest.archive), { archiveDirectory, download, report, signal });
     // Another launch may have prepared this runtime while the archive was
     // downloading, and may be running from it by now: use it as it is.
-    const preparedMeanwhile = preparedExecutable(cacheDirectory, manifest);
+    const preparedMeanwhile = await preparedExecutable(cacheDirectory, manifest, signal);
     if (preparedMeanwhile) return preparedMeanwhile;
     report.status('unpacking the desktop runtime...');
     const extracted = join(staging, 'contents');
-    unpack(archive, extracted);
+    await unpack(archive, extracted);
+    signal?.throwIfAborted();
     if (!isFile(join(extracted, 'electron.exe')) || !extractedVersionMatches(extracted, manifest.version)) {
       throw new Error('The desktop runtime archive did not contain the expected executable and version.');
     }
-    const { sha256 } = hashFileSync(join(extracted, 'electron.exe'));
+    const { sha256 } = await hashFile(join(extracted, 'electron.exe'), { signal });
+    signal?.throwIfAborted();
     writeFileSync(join(extracted, EXECUTABLE_HASH_FILE), `${sha256}\n`);
     // Moving the folder into place keeps the file's size and time.
     recordStamp(extracted, executableStamp(join(extracted, 'electron.exe'), sha256));
-    try { replaceRuntimeFolder(extracted, destination, join(staging, 'replaced')); }
+    // Another launch could also have finished during extraction or hashing.
+    const preparedWhileUnpacking = await preparedExecutable(cacheDirectory, manifest, signal);
+    if (preparedWhileUnpacking) return preparedWhileUnpacking;
+    signal?.throwIfAborted();
+    try { await replaceRuntimeFolder(extracted, destination, join(staging, 'replaced'), signal); }
     catch (error) {
       // Lost a race with another launch that put the same runtime there.
-      const preparedByAnother = preparedExecutable(cacheDirectory, manifest);
+      const preparedByAnother = await preparedExecutable(cacheDirectory, manifest, signal);
       if (preparedByAnother) return preparedByAnother;
       throw new Error(`Could not put the desktop runtime in place (${error.code ?? error.message}): ${destination}\n` +
-        'A running Wingman may be using that folder. Close every Wingman window and start Wingman again.', { cause: error });
+        'A running Gizmo may be using that folder. Close every Gizmo window and start Gizmo again.', { cause: error });
     }
     return executable;
-  } finally { removeTreeSync(staging, { maxRetries: 5, retryDelay: 200 }); }
+  } finally { await removeTree(staging, TREE_RETRIES); }
 }
 
 // Prepares the runtime a staged release names (its electron-runtime.json),
@@ -355,9 +364,9 @@ async function prepareRuntime({ manifestPath, cacheDirectory, searchDirectories 
 export async function prepareElectronRuntime(manifestPath, { env = process.env, platform = process.platform, arch = process.arch,
   cacheDirectory = resolveDefaultCacheDirectory(env, platform), downloads, onProgress = () => {}, signal, programFiles } = {}) {
   if (platform !== 'win32' || arch !== 'x64') return null;
-  return prepareRuntime({ manifestPath, cacheDirectory, searchDirectories: [machineRuntimeDirectory({ programFiles })], archiveDirectory: null, anyVersion: true,
+  return prepareRuntime({ manifestPath, cacheDirectory, searchDirectories: [machineRuntimeDirectory({ programFiles })], archiveDirectory: null, anyVersion: true, signal,
     download: (manifest, path, options) => downloadElectronArchive(manifest, path, { ...options, ...(downloads ? { downloads } : {}), signal }),
-    unpack: (archive, destination) => unpackElectronArchive(archive, destination, { env }),
+    unpack: runtimeUnpacker(env, signal),
     report: { status: () => {}, progress: onProgress } });
 }
 
@@ -366,18 +375,22 @@ export async function prepareElectronRuntime(manifestPath, { env = process.env, 
 // Windows and is left for next time.
 export function pruneElectronRuntimes(manifestPaths, { env = process.env, platform = process.platform,
   cacheDirectory = resolveDefaultCacheDirectory(env, platform) } = {}) {
-  if (platform !== 'win32') return [];
+  if (platform !== 'win32' || !isPlainDirectory(cacheDirectory)) return [];
   const keep = new Set();
   for (const path of manifestPaths) {
-    try { const manifest = readRuntimeManifest(path); if (manifest) keep.add(basename(runtimeFolder(cacheDirectory, manifest))); }
-    catch { /* an unreadable manifest keeps nothing */ }
+    // A single missing manifest can belong to the rollback release.
+    try {
+      const manifest = readRuntimeManifest(path);
+      if (!manifest) return [];
+      keep.add(runtimeFolderName(manifest));
+    } catch { return []; }
   }
   // Nothing to compare against: never delete everything by mistake.
   if (!keep.size) return [];
-  let names = [];
+  let names;
   try { names = readdirSync(cacheDirectory); } catch { return []; }
   const removed = [];
-  for (const name of names.filter(name => /^win32-x64-v\d/.test(name) && !keep.has(name))) {
+  for (const name of names.filter(name => /^win32-x64-v\d+\.\d+\.\d+-[0-9a-f]{12}$/.test(name) && !keep.has(name))) {
     // Checked before deleting anything, so a running runtime is never left
     // half-removed.
     if (executableInUse(join(cacheDirectory, name, 'electron.exe'))) continue;
@@ -388,7 +401,7 @@ export function pruneElectronRuntimes(manifestPaths, { env = process.env, platfo
 }
 
 // The executable this copy's desktop runs on, when it is ready to start
-// now: WINGMAN_ELECTRON_PATH (or EDITH_ELECTRON_PATH), or on Windows x64 the pinned runtime already
+// now: ORION_ELECTRON_PATH (or EDITH_ELECTRON_PATH), or on Windows x64 the pinned runtime already
 // unpacked and verified (nothing is downloaded or unpacked). null: it must
 // be prepared first (resolveElectronExecutable); undefined: no pinned
 // runtime on this platform.
@@ -402,8 +415,8 @@ export function preparedDesktopRuntime({ env = process.env, platform = process.p
   if (!manifest) return undefined;
   const directories = cacheDirectory ? [cacheDirectory] : [machineRuntimeDirectory({ programFiles }), resolveDefaultCacheDirectory(env, platform)];
   for (const directory of directories) {
-    const ready = directory && preparedExecutable(directory, manifest);
-    if (ready) return ready;
+    const candidate = directory && executableCandidate(directory, manifest);
+    if (candidate && (candidate.verified || confirmExecutable(candidate, hashFileSync(candidate.executable)))) return candidate.executable;
   }
   return null;
 }
@@ -421,7 +434,7 @@ export async function resolveElectronExecutable({
   archiveDirectory = defaultArchiveDirectory,
   cacheDirectory,
   download = downloadElectronArchive,
-  unpack = (archive, destination) => unpackElectronArchive(archive, destination, { env }),
+  unpack = runtimeUnpacker(env),
   report = silentReporter,
   programFiles,
 } = {}) {
@@ -445,15 +458,15 @@ export async function resolveElectronExecutable({
   let directory = packageDirectory;
   if (!directory) {
     try { directory = dirname(require.resolve('electron/package.json')); }
-    catch { throw new Error(`No bundled Electron runtime is available for ${platform}/${arch}. Set WINGMAN_ELECTRON_PATH to an approved Electron executable.`); }
+    catch { throw new Error(`No bundled Electron runtime is available for ${platform}/${arch}. Set GIZMO_ELECTRON_PATH to an approved Electron executable.`); }
   }
   const path = join(directory, 'dist', executableRelativePath(platform));
   if (isFile(path)) return path;
 
   throw new Error(
     `Electron's ${platform} executable is missing at ${path}. The npm package alone does not include the binary. ` +
-    'Install the approved Electron binary for this platform, or set WINGMAN_ELECTRON_PATH to an extracted Electron executable. ' +
-    'Wingman did not attempt a download.'
+    'Install the approved Electron binary for this platform, or set GIZMO_ELECTRON_PATH to an extracted Electron executable. ' +
+    'Gizmo did not attempt a download.'
   );
 }
 
@@ -463,7 +476,7 @@ export async function resolveElectronExecutable({
 const LAUNCH_BLOCKS = {
   1260: 'Your organization\'s AppLocker or Software Restriction policy does not allow programs to run from this folder. ' +
     'Ask IT to allow this file by its publisher (Properties, Digital Signatures), path or file hash. ' +
-    'Or run scripts\\install-wingman.ps1 as an administrator (install-edith.ps1 in a copy first installed before Wingman 27.1): it installs the runtime under Program Files.',
+    'Or run scripts\\install-orion.ps1 as an administrator to install the runtime under Program Files. Earlier installs can use the setup script they came with.',
   4551: 'Windows Defender Application Control or Smart App Control blocks this program. ' +
     'Ask IT to allow it by its publisher or file hash. Smart App Control cannot allow single programs; it can only be turned off in Windows Security.',
   225: 'Antivirus software blocked this program. Ask IT to review the detection or exclude the folder.',
@@ -491,12 +504,12 @@ export function probeWindowsLaunch(executable, run = spawnSync, host = powerShel
     // Windows' message may be in the user's language: read as UTF-8 below.
     POWERSHELL_UTF8_OUTPUT,
     "$ErrorActionPreference = 'Stop'",
-    "$signature = try { [string](Get-AuthenticodeSignature -LiteralPath $env:WINGMAN_PROBE_EXE).Status } catch { '' }",
+    "$signature = try { [string](Get-AuthenticodeSignature -LiteralPath $env:ORION_PROBE_EXE).Status } catch { '' }",
     '$result = $null',
     // .NET keeps the numeric Win32 code; Constrained Language Mode refuses
     // the type, and then Start-Process (message only) answers instead.
     'try {',
-    '  $info = New-Object System.Diagnostics.ProcessStartInfo $env:WINGMAN_PROBE_EXE',
+    '  $info = New-Object System.Diagnostics.ProcessStartInfo $env:ORION_PROBE_EXE',
     "  $info.Arguments = '--version'; $info.UseShellExecute = $false; $info.CreateNoWindow = $true",
     '  $process = [System.Diagnostics.Process]::Start($info); if (-not $process.WaitForExit(15000)) { $process.Kill() }',
     '  $result = @{ started = $true; signature = $signature }',
@@ -506,7 +519,7 @@ export function probeWindowsLaunch(executable, run = spawnSync, host = powerShel
     '}',
     'if (-not $result) {',
     '  try {',
-    "    Start-Process -FilePath $env:WINGMAN_PROBE_EXE -ArgumentList '--version' -WindowStyle Hidden -Wait | Out-Null",
+    "    Start-Process -FilePath $env:ORION_PROBE_EXE -ArgumentList '--version' -WindowStyle Hidden -Wait | Out-Null",
     '    $result = @{ started = $true; signature = $signature }',
     '  } catch {',
     '    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }',
@@ -516,7 +529,7 @@ export function probeWindowsLaunch(executable, run = spawnSync, host = powerShel
     'Write-Output ($result | ConvertTo-Json -Compress)',
   ].join('\n');
   const result = run(host.path, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: powerShellChildEnv(host, { ...process.env, WINGMAN_PROBE_EXE: executable }) });
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: powerShellChildEnv(host, { ...process.env, ORION_PROBE_EXE: executable }) });
   try { return JSON.parse(result.stdout); } catch { return null; }
 }
 
@@ -567,10 +580,10 @@ export function createGracefulStop(child, { platform = process.platform, graceMs
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   };
   const stop = signal => {
-    if (requested) { log('Wingman: forcing the desktop app to quit.'); forceKill(); return; }
+    if (requested) { log('Gizmo: forcing the desktop app to quit.'); forceKill(); return; }
     requested = true;
-    log('Wingman: closing the desktop app. Press Ctrl+C again to force quit.');
-    try { if (child.connected) child.send({ type: 'wingman:quit' }); } catch {}
+    log('Gizmo: closing the desktop app. Press Ctrl+C again to force quit.');
+    try { if (child.connected) child.send({ type: 'orion:quit' }); } catch {}
     // The console already delivers Ctrl+C to the child; only forward SIGTERM,
     // and never on Windows, where kill() always terminates immediately.
     if (signal === 'SIGTERM' && platform !== 'win32') child.kill('SIGTERM');
@@ -598,12 +611,12 @@ export async function launchDesktop(entrypoint = fileURLToPath(new URL('./main.j
   catch (error) { showFailure(error); throw error; }
 }
 
-// The environment the desktop runs with. WINGMAN_NODE names the program that
+// The environment the desktop runs with. ORION_NODE names the program that
 // runs the launcher (src/launcher-executable.js): on Windows the desktop
 // runtime itself, so the desktop moves shortcuts that still start node.exe
 // over to it (src/desktop/app-identity.js); elsewhere this Node.js. It is
 // set as EDITH_NODE too, for a release before 27.1 (src/env-names.js).
-// Elsewhere WINGMAN_LAUNCHER_NODE_VERSION says which Node.js that is, since the
+// Elsewhere ORION_LAUNCHER_NODE_VERSION says which Node.js that is, since the
 // desktop's own is Electron's: updates that need a newer one wait (#833,
 // src/node-floor.js).
 export function desktopEnvironment(executable, { launchedAt = Date.now(), env: base = process.env, platform = process.platform, execPath = process.execPath,
@@ -611,7 +624,7 @@ export function desktopEnvironment(executable, { launchedAt = Date.now(), env: b
   const env = { ...base, [LAUNCHED_AT_ENV]: String(launchedAt) };
   delete env.ELECTRON_RUN_AS_NODE;
   deleteEnv(env, 'LAUNCHER_NODE_VERSION');
-  if (platform !== 'win32') env.WINGMAN_LAUNCHER_NODE_VERSION = nodeVersion;
+  if (platform !== 'win32') env.ORION_LAUNCHER_NODE_VERSION = nodeVersion;
   return setEnv(env, 'NODE', platform === 'win32' ? executable : execPath);
 }
 
@@ -646,7 +659,7 @@ const LAUNCH_FAILURE_PATH = join(LOG_DIR, 'desktop-launch-failed.txt');
 // line written by the caller stands when this cannot open anything.
 // heading: its first line (the boot guard's fallback notice has its own).
 export function showDetachedFailure(error, { path = LAUNCH_FAILURE_PATH, platform = process.platform, spawnChild = spawn, now = new Date(),
-  heading = 'Wingman could not start.' } = {}) {
+  heading = 'Gizmo could not start.' } = {}) {
   const lines = [heading, '', String(error?.message ?? error), '', `(${now.toISOString()}) This file is ${path}`, ''];
   // Notepad needs Windows line ends, also in the message's own lines.
   const text = lines.join('\n').replace(/\r?\n/g, platform === 'win32' ? '\r\n' : '\n');
@@ -692,7 +705,7 @@ function existingDirectory(read) {
 }
 
 // What "Restart to update" spawns: the install folder's launcher, in the
-// folder this Wingman was started in. That folder is the workspace, and saved
+// folder this Gizmo was started in. That folder is the workspace, and saved
 // chats only restore into the workspace they were saved in. The home folder
 // stands in when it is gone. Detached: the launcher exits once the window
 // starts. The desktop runtime (Windows) runs the launcher as Node, which
@@ -701,12 +714,12 @@ function existingDirectory(read) {
 // restart into an update, src/desktop/tray-host.js).
 export function relaunchCommand({ node, root, hidden = false, cwd = () => process.cwd(), env = process.env }) {
   const options = { detached: true, stdio: 'ignore', windowsHide: true, cwd: existingDirectory(cwd) ?? homedir() };
-  return [node, [join(root, 'src', 'main.js'), 'desktop', DETACH_FLAG, ...(hidden ? [HIDDEN_FLAG] : [])],
+  return [node, [join(root, 'src', 'main.js'), 'desktop', DETACH_FLAG, ...(hidden ? [HIDDEN_FLAG, HIDDEN_RESTART_FLAG] : [])],
     isElectronExecutable(node) ? { ...options, env: asNodeEnvironment(node, env) } : options];
 }
 
 // node src/desktop/launch.js --check [--runtime-dir <folder>] [--every-percent]
-//   Unpacks and test-starts the runtime (scripts/install-wingman.ps1 uses it).
+//   Unpacks and test-starts the runtime (scripts/install-orion.ps1 uses it).
 //   --runtime-dir unpacks into that folder, for example under Program Files.
 //   --every-percent reports each percent of the download on its own line.
 // node src/desktop/launch.js [entrypoint]
@@ -730,7 +743,7 @@ export async function runRuntimeCheck(options = []) {
 
 if (isEntryPoint(import.meta.url)) {
   Promise.resolve().then(() => runCli(process.argv.slice(2))).catch(error => {
-    console.error(`Wingman: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }

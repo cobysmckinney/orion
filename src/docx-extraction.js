@@ -83,7 +83,7 @@ function readDocx(bytes, check) {
     text(value) {
       if (!skippedDepth && textDepth && paragraph) append(value);
     },
-    close(tag) {
+    close() {
       const word = stack.pop();
       if (skippedDepth) { if (depth === skippedDepth) skippedDepth = 0; depth--; return; }
       if (word === 't' && textDepth === depth) textDepth = 0;

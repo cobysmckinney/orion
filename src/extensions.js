@@ -1,18 +1,29 @@
 import { validateToolSchema } from "./tool-schema.js";
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { SKILLS_DIR, TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
-import { TOOL_DEFINITIONS } from "./tool-definitions.js";
-import { ensureExtensionDirs, normalizeGuidance } from "./config.js";
+import { TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
+import { botCache, botKnowledge, knowledgeDirectory, skillFolderLabel } from "./bot-knowledge.js";
+import { ensureExtensionDirs } from "./config.js";
 import { readBuiltInSkills } from "./built-in-skills.js";
+import { enabledOptionalSkills } from "./optional-skills/library.js";
+import { activeWorkflows } from "./optional-skills/workflows.js";
 import { parseSkillMetadata } from "./skill-metadata.js";
 import { parseLearnedSkill, skillDisplayFields } from "./learning/skill-file.js";
 import { readSkillText } from "./learning/skill-store.js";
-import { DATA_DIR_LABEL } from "./data-dir.js";
+import { machinePolicy } from "./machine-policy.js";
 
-// Skills that ship with Wingman. Always active; no install step.
+// Skills that ship with Gizmo. Always active; no install step.
 export { readBuiltInSkills };
+
+// A bot may have an older personal file with the same name. Protect the
+// bundled workflow from new saves only when it actually owns that name.
+// The agent, desktop, authoring commands and learning checks use one list.
+export function readBundledSkills(personal) {
+  const enabled = enabledOptionalSkills();
+  const fixed = readBuiltInSkills();
+  return enabled.length ? [...fixed, ...activeWorkflows(enabled, personal ?? readUserSkills())] : fixed;
+}
 
 // computer-use was built in until 27.1, when desktop control was removed: a
 // copy the old computer-use installer left in ~/.edith/skills stays unused.
@@ -20,31 +31,27 @@ const BUILT_IN_SKILL_NAMES = new Set([
   ...readBuiltInSkills().map((skill) => skill.name.toLowerCase()), "computer-use",
 ]);
 
-// ES module imports are cached by URL, so editing a file in ~/.edith/tools used
-// to have no effect until Wingman restarted. Each module is imported with its
-// modification time in the query string, which reloads it exactly once per
-// change instead of accumulating a new module instance on every request.
-const toolModuleCache = new Map();
+// Editors can replace a file while preserving its modification time and
+// size. Include its identity and change time for tools and skills alike.
+const fileStamp = ({ mtimeMs, ctimeMs, size, ino }) => `${mtimeMs}:${ctimeMs}:${size}:${ino}`;
 
+// ES modules are already cached by URL. Only a changed file needs a new URL.
 async function importToolModule(fullPath) {
-  const modified = statSync(fullPath).mtimeMs;
-  const cached = toolModuleCache.get(fullPath);
-  if (cached && cached.modified === modified) return cached.module;
-
-  const moduleUrl = `${pathToFileURL(fullPath).href}?mtime=${modified}`;
-  const module = await import(moduleUrl);
-  toolModuleCache.set(fullPath, { modified, module });
-  return module;
+  const stats = lstatSync(fullPath);
+  if (!stats.isFile()) throw new Error("A custom tool must be a regular file.");
+  return import(`${pathToFileURL(fullPath).href}?mtime=${fileStamp(stats)}`);
 }
 
-// refreshExtensions() re-reads skills on every tool round of every turn (a
-// long agentic turn can be 100+ rounds), but the directory listing itself is
-// cheap (stat-only) and almost never changes mid-turn. What's expensive is
-// re-reading and re-normalizing file content, so that part is cached per
-// file, keyed by mtime and size — correct even for an in-place edit with no rename,
-// unlike a coarser directory-mtime gate would be. A file that failed is kept
-// the same way ({ mtime, failure }), so it is not parsed again until it changes.
-const skillFileCache = new Map();
+// refreshExtensions() lists skills on every tool round. Cache both parsed
+// skills and failures by each file's stamp so an in-place edit is picked up
+// even when the directory's modification time stays the same.
+const skillFileCache = botCache(() => new Map());
+
+function normalizeSkillText(content) {
+  const normalized = content.replace(/\r\n?/g, "\n");
+  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)) throw new Error("A skill must be plain text without terminal control codes.");
+  return normalized;
+}
 
 function loadSkillFile(name, filename, fullPath) {
   // Through the store layer: a damaged file is set aside and its last good
@@ -58,22 +65,22 @@ function loadSkillFile(name, filename, fullPath) {
   // display: the title and summary the file gives for people (#753); the
   // Skills page shows them, the model never reads them.
   return { name, filename, path: fullPath, display: skillDisplayFields(content),
-    ...parsed, content: normalizeGuidance(parsed.content),
+    ...parsed, content: normalizeSkillText(parsed.content),
     ...(learned.meta ? { description: parsed.description || learned.meta.description, learned: learned.meta } : {}) };
 }
 
 // The skill of a file, or why it did not load: { skill } or { failure:
 // { filename, path, error } }. Served from the cache while the file is unchanged.
-function cachedSkillFile(name, filename, fullPath) {
-  // Size as well as time: two saves inside one tick of the file system's
-  // clock (coarse on Windows) leave the modified time unchanged.
-  const { mtimeMs: mtime, size } = statSync(fullPath);
-  const cached = skillFileCache.get(fullPath);
-  if (cached && cached.mtime === mtime && cached.size === size) return cached;
+function cachedSkillFile(cache, name, filename, fullPath) {
+  const stats = lstatSync(fullPath);
+  if (!stats.isFile() || stats.nlink > 1) throw new Error("The bot needs a regular library file.");
+  const stamp = fileStamp(stats);
+  const cached = cache.get(fullPath);
+  if (cached?.stamp === stamp) return cached;
   let entry;
-  try { entry = { mtime, size, skill: loadSkillFile(name, filename, fullPath) }; }
-  catch (error) { entry = { mtime, size, failure: { filename, path: fullPath, error: error.message } }; }
-  skillFileCache.set(fullPath, entry);
+  try { entry = { stamp, skill: loadSkillFile(name, filename, fullPath) }; }
+  catch (error) { entry = { stamp, failure: { filename, path: fullPath, error: error.message } }; }
+  cache.set(fullPath, entry);
   return entry;
 }
 
@@ -82,30 +89,32 @@ function cachedSkillFile(name, filename, fullPath) {
 // with the reason, never with any of its text.
 export function readUserSkillFiles() {
   ensureExtensionDirs();
+  const folder = botKnowledge().skills;
+  const cache = skillFileCache();
   const skills = [];
   const failures = [];
   const seen = new Set();
   try {
-    const files = readdirSync(SKILLS_DIR, { withFileTypes: true })
+    const files = readdirSync(knowledgeDirectory(folder), { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const file of files) {
       if (!file.isFile()) continue;
       if (!/\.(md|txt)$/i.test(file.name)) continue;
-      const fullPath = join(SKILLS_DIR, file.name);
+      const fullPath = join(folder, file.name);
       // A file named like a built-in skill (or the retired computer-use one)
       // is skipped instead of injected twice.
       const name = file.name.replace(/\.(md|txt)$/i, "");
       if (BUILT_IN_SKILL_NAMES.has(name.toLowerCase())) continue;
       seen.add(fullPath);
       try {
-        const entry = cachedSkillFile(name, file.name, fullPath);
+        const entry = cachedSkillFile(cache, name, file.name, fullPath);
         if (entry.skill) skills.push(entry.skill);
         else failures.push(entry.failure);
       } catch {} // Removed since the folder was listed.
     }
   } catch {}
-  for (const cachedPath of skillFileCache.keys()) {
-    if (!seen.has(cachedPath)) skillFileCache.delete(cachedPath);
+  for (const cachedPath of cache.keys()) {
+    if (!seen.has(cachedPath)) cache.delete(cachedPath);
   }
   return { skills, failures };
 }
@@ -132,7 +141,7 @@ export function skillLoadFailuresView(failures = []) {
 // use_skill (#792).
 export function buildSkillsPromptContext(skills) {
   if (!skills || !skills.length) return "";
-  let combined = `\n\nSKILLS & WORKFLOWS (built in, plus ${DATA_DIR_LABEL}/skills)\n`;
+  let combined = `\n\nSKILLS & WORKFLOWS (built in, plus ${skillFolderLabel()})\n`;
   combined += "When one of these fits the task, load it with use_skill in the same reply as your first action; it only " +
     "reads, so it runs alongside your first reads. A workflow the user names is loaded for you. " +
     "Skills describe procedures, not new tools or proof of execution. Their time/action limits " +
@@ -154,11 +163,15 @@ export function buildSkillsPromptContext(skills) {
   return combined;
 }
 
-export async function loadCustomTools() {
+export async function loadCustomTools(policy = machinePolicy()) {
+  // Loading a JavaScript module already executes code, before any tool call.
+  if (policy.disableCustomTools) return [];
+  // The feature registry uses the skill library during initialization.
+  // Only a custom tool load needs the complete list of reserved tool names.
+  const { isReservedToolName } = await import("./tool-definitions.js");
   ensureExtensionDirs();
   const customTools = [];
-  // Retired compatibility tombstone: old approvals must not authorize a new custom tool.
-  const names = new Set([...TOOL_DEFINITIONS.map((tool) => tool.function.name), "microsoft_graph"]);
+  const names = new Set();
   try {
     const files = readdirSync(TOOLS_DIR, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const file of files) {
@@ -168,13 +181,13 @@ export async function loadCustomTools() {
       try {
         const mod = await importToolModule(fullPath);
         const toolDef = mod.default || mod;
-        if (!toolDef || typeof toolDef !== "object") continue;
+        if (!toolDef || typeof toolDef !== "object") throw new Error("A custom tool must export a tool object.");
         const fn = toolDef.function || toolDef;
         const name = Object.hasOwn(fn, "name") ? fn.name : file.name.replace(/\.(m?js)$/i, "");
         if (typeof name !== "string" || !TOOL_NAME_PATTERN.test(name)) {
           throw new Error("Invalid custom tool name: use 1-64 ASCII letters, digits, underscores; start with a letter or underscore.");
         }
-        if (names.has(name) || Object.hasOwn(Object.prototype, name)) {
+        if (names.has(name) || isReservedToolName(name)) {
           throw new Error(`Duplicate, reserved, or built-in custom tool name: ${name}.`);
         }
         const effect = toolDef.effect ?? "mutating";
@@ -210,7 +223,7 @@ export async function loadCustomTools() {
           name: file.name,
           filename: file.name,
           path: fullPath,
-          error: err.message,
+          error: typeof err?.message === "string" && err.message.trim() ? err.message : "The custom tool could not be loaded.",
         });
       }
     }

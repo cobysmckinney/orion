@@ -12,8 +12,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { temporaryFolder } from './helpers/fixture-home.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TESTED_ELECTRON_VERSION, defaultManifestPath, machineRuntimeDirectory, preparedDesktopRuntime, readRuntimeManifest,
@@ -36,7 +36,7 @@ const APPROVED_MANIFEST = Object.freeze({
   // Owner decision E (2026-12-12, docs/github-releases-plan.md 6.3): only the
   // address moved, to the runtime's GitHub Release. The bytes, size, SHA-256
   // and install folder are those that were approved.
-  url: 'https://github.com/cobysmckinney/EDITH/releases/download/runtime-electron-v44.4.5-signed-8ea7670d94e5/electron-v44.4.5-win32-x64.zip',
+  url: 'https://github.com/cobysmckinney/orion/releases/download/runtime-electron-v44.4.5-signed-8ea7670d94e5/electron-v44.4.5-win32-x64.zip',
   size: 158141617,
   sha256: '8ea7670d94e57c064a9fca38a83c4c58d4de72003518f8b70fd15d3f7fcc67f5',
   source: {
@@ -67,7 +67,7 @@ test('only the runtime archive\'s address moved (decision E); everything else is
   // The new address is the runtime's own release in Wingman's repository,
   // named like its install folder, under the archive's own name.
   const { url, version, sha256, archive } = JSON.parse(text);
-  assert.equal(url, `https://github.com/cobysmckinney/EDITH/releases/download/runtime-electron-v${version}-signed-${sha256.slice(0, 12)}/${archive}`);
+  assert.equal(url, `https://github.com/cobysmckinney/orion/releases/download/runtime-electron-v${version}-signed-${sha256.slice(0, 12)}/${archive}`);
 });
 
 test('the runtime unpacks into the approved folder under Program Files\\Wingman\\electron', () => {
@@ -86,7 +86,7 @@ test('the runtime unpacks into the approved folder under Program Files\\Wingman\
 
 // Both installers unpack the runtime themselves, before any JavaScript runs.
 test('the installers name the runtime folder and its Program Files home the same way', () => {
-  const setup = read('scripts/install-wingman.ps1');
+  const setup = read('scripts/install-orion.ps1');
   assert.ok(setup.includes("$MachineRuntimeDirectory = Join-Path $ProgramFilesFolder 'Wingman\\electron'"), NEEDS_APPROVAL);
   assert.ok(setup.includes('"win32-x64-v$($Manifest.version)-$("$($Manifest.sha256)".Substring(0, 12))"'), NEEDS_APPROVAL);
   const site = read('site/public/install.ps1');
@@ -98,8 +98,7 @@ test('the installers name the runtime folder and its Program Files home the same
 // A Program Files folder and a per-user cache, each with the pinned runtime
 // unpacked as Wingman unpacks it.
 function unpackedRuntimes(t) {
-  const base = mkdtempSync(join(tmpdir(), 'edith-electron-pin-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const base = temporaryFolder('edith-electron-pin-', t);
   const programFiles = join(base, 'Program Files');
   const env = { LOCALAPPDATA: join(base, 'Local') };
   const folders = [join(programFiles, 'Wingman', 'electron'), join(env.LOCALAPPDATA, 'edith-electron')];
@@ -143,8 +142,8 @@ test('shortcuts, the sign-in entry and relaunch run the runtime the desktop runs
 // package, a per-user copy chosen over Program Files, or a path of its own),
 // then add it here and to the checklist in docs/maintaining.md.
 const RUNTIME_STARTS = {
-  'scripts/install-wingman.ps1': 'unpacks the pinned runtime under Program Files\\Wingman\\electron; shortcuts and edith.cmd run that electron.exe',
-  'scripts/install-wingman.sh': 'macOS and Linux: Node.js, no pinned runtime',
+  'scripts/install-orion.ps1': 'unpacks the pinned runtime under Program Files\\Wingman\\electron; shortcuts and edith.cmd run that electron.exe',
+  'scripts/install-orion.sh': 'macOS and Linux: Node.js, no pinned runtime',
   'scripts/upgrade-e2e.js': 'the upgrade test (GitHub Actions only): the prepared runtime, copied to where 6.4\'s installer finds it, runs every Wingman process',
   'scripts/upgrade-e2e-probe.js': 'the upgrade test\'s probe: 6.4\'s elevated update of the installed electron.exe, as its desktop runs it',
   'site/public/install.ps1': 'unpacks the pinned runtime (its own copy of the pin, test/site.test.js) under Program Files\\Wingman\\electron',
@@ -168,7 +167,7 @@ const RUNTIME_STARTS = {
   'src/update/updater.js': 'npm ci for a release: EDITH_NODE',
 };
 // The NODE variable is read and set by either name (src/env-names.js, #855).
-const STARTS_RUNTIME = /ELECTRON_RUN_AS_NODE|asNodeEnvironment\(|utilityProcess\.fork|resolveElectronExecutable\(|preparedDesktopRuntime\(|(?:EDITH|WINGMAN)_NODE|(?:envPair|readEnv|setEnv|envSource)\([^)]*["']NODE["']|isElectronExecutable\(|\.commandLine\.appendSwitch|child_process['"]\)?\.fork|\bfork\(/;
+const STARTS_RUNTIME = /ELECTRON_RUN_AS_NODE|asNodeEnvironment\(|utilityProcess\.fork|resolveElectronExecutable\(|preparedDesktopRuntime\(|(?:EDITH|WINGMAN|ORION|GIZMO)_NODE|(?:childEnv|readEnv|setEnv|envSource)\([^)]*["']NODE["']|isElectronExecutable\(|\.commandLine\.appendSwitch|child_process['"]\)?\.fork|\bfork\(/;
 
 function sourceFiles(directory, pattern, skip = () => false) {
   const found = [];

@@ -4,16 +4,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  FIRST_RUN_SCREENS, FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed,
-  NO_KEY_REQUEST, FIRST_RUN_MODES, DEFAULT_FIRST_RUN_MODE, PLANS_FIRST_NOTE, modeSettings,
+  FIRST_RUN_SCREENS, FIRST_RUN_SERVICES, BLANK_CONNECTION, serviceOf, connectionAddress, missingForCheck, checkFields, saveFields, checkPassed, modelQueryReady,
+  NO_KEY_REQUEST, KEY_STORAGE_HINT, connectionDraft, checkFailed,
 } from "../src/desktop/renderer/first-run-view.js";
-import { PROVIDER_PRESETS, PLACEHOLDER_KEY } from "../src/provider-presets.js";
+import { PROVIDER_PRESETS, PLACEHOLDER_KEY, OFFERED_PRESETS } from "../src/provider-presets.js";
 
 const connection = (changes) => ({ ...BLANK_CONNECTION, ...changes });
 
-test("first run is three screens, and Connect offers every preset, another server and both local sign-ins", () => {
-  assert.deepEqual(FIRST_RUN_SCREENS, ["welcome", "connect", "ask"]);
-  assert.deepEqual(FIRST_RUN_SERVICES.map((service) => service.id), [...PROVIDER_PRESETS.map((preset) => preset.id), "other", "codex", "claude"]);
+test("first run is three screens, and Connect offers the listed services, another server and both local sign-ins", () => {
+  assert.deepEqual(FIRST_RUN_SCREENS, ["welcome", "connect", "ready"]);
+  assert.deepEqual(FIRST_RUN_SERVICES.map((service) => service.id), [...OFFERED_PRESETS, "other", "codex", "claude"]);
+  assert.equal(FIRST_RUN_SERVICES.find((service) => service.id === "other").name, "Other (OpenAI- or Google-compatible)");
+  // The Google format of Other, and services no longer offered, are still known by id.
+  assert.deepEqual([serviceOf("google-other").id, serviceOf("google-other").kind], ["google-other", "api"]);
+  assert.equal(serviceOf("azure").id, "azure");
   assert.deepEqual(FIRST_RUN_SERVICES.filter((service) => service.kind !== "api").map((service) => [service.id, service.kind]), [["codex", "codex"], ["claude", "claude"]]);
   assert.equal(BLANK_CONNECTION.service, PROVIDER_PRESETS[0].id);
   assert.equal(serviceOf("nope").id, PROVIDER_PRESETS[0].id, "an unknown service is the first preset");
@@ -26,6 +30,8 @@ test("a preset needs only its key; Azure its resource; another server its addres
   assert.equal(missingForCheck(connection({ service: "azure", apiKey: "k" })), "Enter the resource name.");
   assert.equal(missingForCheck(connection({ service: "azure", apiKey: "k", resource: "bad name" })), "Enter the resource name.");
   assert.equal(connectionAddress(connection({ service: "azure", resource: "Contoso-AI" })), "https://contoso-ai.openai.azure.com/openai/v1");
+  assert.match(missingForCheck(connection({ service: "envision", apiKey: "k" })), /query URL/);
+  assert.equal(connectionAddress(connection({ service: "envision", apiUrl: " https://fixture.invalid/query?version=1 " })), "https://fixture.invalid/query?version=1");
   assert.equal(missingForCheck(connection({ service: "other", apiKey: "k" })), "Enter the server address.");
   assert.equal(missingForCheck(connection({ service: "other", apiKey: "k", apiUrl: " https://models.example/v1 " })), "");
   assert.equal(missingForCheck(connection({ service: "ollama" })), "", "a local server needs no key");
@@ -38,7 +44,7 @@ test("the check sends only what a check takes; the save adds what the check foun
   assert.deepEqual(checkFields(values), { kind: "api", name: "OpenAI", model: "", apiUrl: "https://api.openai.com/v1", apiKey: "sk-1" });
   assert.deepEqual(checkFields(values, " gpt-x "), { kind: "api", name: "OpenAI", model: "gpt-x", apiUrl: "https://api.openai.com/v1", apiKey: "sk-1" });
   assert.deepEqual(saveFields(values, { toolMode: "bridge", instructionRole: "user" }),
-    { kind: "api", name: "OpenAI", model: "gpt-x", apiUrl: "https://api.openai.com/v1", apiKey: "sk-1", toolMode: "bridge", instructionRole: "user" });
+    { kind: "api", name: "OpenAI", model: "gpt-x", apiUrl: "https://api.openai.com/v1", apiKey: "sk-1", dialect: "openai", toolMode: "bridge", instructionRole: "user" });
   assert.deepEqual(saveFields(values, { toolMode: "native", instructionRole: "" }).instructionRole, "", "a provider that takes system messages says so");
   assert.equal("instructionRole" in saveFields(values, null), false, "nothing found, nothing saved");
   assert.equal(saveFields(values, null).toolMode, "native", "the preset's tool mode until a check says otherwise");
@@ -51,34 +57,63 @@ test("the check sends only what a check takes; the save adds what the check foun
   assert.deepEqual(checkFields(connection({ service: "codex", apiKey: "typed by mistake" })), { kind: "codex", name: "Codex", model: "" });
 });
 
-test("Continue goes on only after a check that reached the service with the key", () => {
+test("Connect lists the models on its own once the connection is complete, and Other asks for its format", () => {
+  // A keyless local server and a local sign-in at once; a keyed service once its key is in.
+  assert.equal(modelQueryReady(connection({ service: "ollama" })), true);
+  assert.equal(modelQueryReady(connection({ service: "codex" })), true);
+  assert.equal(modelQueryReady(connection({ service: "openai" })), false);
+  assert.equal(modelQueryReady(connection({ service: "openai", apiKey: "k" })), true);
+  // Another server needs a whole address; Foundry generates by RID and lists nothing.
+  assert.equal(modelQueryReady(connection({ service: "other", apiUrl: "https://", apiKey: "k" })), false);
+  assert.equal(modelQueryReady(connection({ service: "other", apiUrl: "https://models.example/v1", apiKey: "k" })), true);
+  assert.equal(modelQueryReady(connection({ service: "palantir", apiUrl: "https://foundry.example", apiKey: "k" })), false);
+  // The Google format of Other sends the Google dialect to the typed address.
+  const google = checkFields(connection({ service: "google-other", apiUrl: " https://models.example/v1beta ", apiKey: "k" }));
+  assert.deepEqual([google.apiUrl, google.dialect, google.name], ["https://models.example/v1beta", "google", ""]);
+  assert.equal(missingForCheck(connection({ service: "google-other", apiKey: "k" })), "Enter the server address.");
+  assert.equal(modelQueryReady(connection({ service: "google-other", apiUrl: "https://models.example/v1beta", apiKey: "k" })), true);
+});
+
+test("Continue needs an answer from this model, independently of discovery and native tools", () => {
   assert.equal(checkPassed(null), false);
   assert.equal(checkPassed({ running: "Checking…" }), false);
   assert.equal(checkPassed({ error: "Unreachable" }), false);
   assert.equal(checkPassed({ reachable: false }), false);
   assert.equal(checkPassed({ reachable: true, auth: "rejected" }), false);
-  assert.equal(checkPassed({ reachable: true, auth: "ok", models: [] }), true);
+  const listed = { reachable: true, auth: "ok", models: ["missing"] };
+  assert.equal(checkPassed(listed), false);
+  assert.equal(checkFailed(listed), false, "a listing is an intermediate state");
+  const missing = { ...listed, kind: "model_not_found", model: "missing" };
+  assert.equal(checkPassed(missing), false);
+  assert.equal(checkFailed(missing), true);
+  assert.equal(checkPassed({ ...listed, generation: "fail" }), false);
+  assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "fail", toolMode: "bridge", models: [] }), true);
+  assert.equal(checkPassed({ ...listed, generation: "pass", nativeTools: "pass" }), true);
+  assert.equal(checkPassed({ ...listed, generation: "pass", auth: "rejected" }), false);
+});
+
+test("Back retains non-secret fields and never carries an API key or URL credentials", () => {
+  const values = connection({ service: "google-other", apiUrl: "https://models.example/v1beta", apiKey: "fixture-token", resource: "team", model: "manual" });
+  assert.deepEqual(connectionDraft(values), { ...values, apiKey: "" });
+  for (const apiUrl of ["https://key:token@models.example", "https://models.example/?token=x", "https://models.example/#secret"]) {
+    assert.equal(connectionDraft({ ...values, apiUrl }).apiUrl, "");
+  }
+  assert.match(KEY_STORAGE_HINT, /plain-text copy.*compatibility/);
+  assert.match(KEY_STORAGE_HINT, /^Gizmo uses the system key store.*your Gizmo data folder/);
+  assert.doesNotMatch(KEY_STORAGE_HINT, /readable only by you/);
 });
 
 test("\"I don't have a key\" says what to ask for, and nothing about an employer", () => {
+  assert.match(NO_KEY_REQUEST, /^I'd like to use Gizmo, a general-purpose AI agent/);
+  assert.match(NO_KEY_REQUEST, /Gizmo keeps the key on this computer/);
   for (const words of ["address", "key", "which model", "keeps the key on this computer"]) assert.match(NO_KEY_REQUEST, new RegExp(words));
   assert.doesNotMatch(NO_KEY_REQUEST, /help desk|employer|government|organization/i);
+  assert.match(NO_KEY_REQUEST, /opt in.*quota fallback.*load balancing/);
+  assert.doesNotMatch(NO_KEY_REQUEST, /sends my requests only to/);
 });
 
-test("the last screen offers Settings' two choices, Asks first preselected, and says where Plans first is", () => {
-  assert.equal(DEFAULT_FIRST_RUN_MODE, "ask");
-  // The same choices as Settings' "New chats start in": Plans first is a
-  // chat's mode, chosen in its message box, never a saved default.
-  assert.deepEqual(FIRST_RUN_MODES.map((mode) => [mode.id, mode.label]), [["ask", "Asks first"], ["auto", "Works on its own"]]);
-  assert.match(FIRST_RUN_MODES[0].description, /Recommended\.$/);
-  assert.match(PLANS_FIRST_NOTE, /^Plans first\b.*each chat's message box\.$/);
-  assert.deepEqual(modeSettings("ask"), { confirmTools: true });
-  assert.deepEqual(modeSettings("auto"), { confirmTools: false });
-  const settings = readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8");
-  const newChatMode = /<select id="new-chat-mode"[\s\S]*?<\/select>/.exec(settings)?.[0] ?? "";
-  const offered = /\{\[([^\]]*)\]\.map/.exec(newChatMode)?.[1] ?? "";
-  assert.deepEqual([...offered.matchAll(/'(\w+)'/g)].map((match) => match[1]), FIRST_RUN_MODES.map((mode) => mode.id),
-    "Settings' New chats start in offers the same modes");
-  const app = readFileSync(new URL("../src/desktop/renderer/App.jsx", import.meta.url), "utf8");
-  assert.doesNotMatch(app, /setMode\([^)]*'plan'|firstChatMode/, "setup puts no chat in Plans first");
+test("setup describes autonomy without changing any settings", () => {
+  const setup = readFileSync(new URL("../src/desktop/renderer/FirstRun.jsx", import.meta.url), "utf8");
+  assert.match(setup, /works on its own and asks before sensitive actions/);
+  assert.doesNotMatch(setup, /first-run-mode"|confirmTools|modeSettings/);
 });

@@ -1,4 +1,4 @@
-// Wingman's browser for scheduled and bot runs. A run is a process of its own
+// Gizmo's browser for scheduled and bot runs. A run is a process of its own
 // (`node src/main.js run-job <id>`, src/scheduler.js); the browser lives in
 // the desktop app (src/desktop/browser-view.js). When the desktop app started
 // the run, the run's browser tool reaches that browser over the IPC channel
@@ -29,7 +29,7 @@ import { notExecuted, outcomeUnknown } from "../tool-results.js";
 // from every other run's environment), as EDITH_BROWSER_CHANNEL too: the run
 // may be another release (src/env-names.js). The message types below stay as
 // they are for the same reason.
-export const BROWSER_CHANNEL_ENV = "WINGMAN_BROWSER_CHANNEL";
+export const BROWSER_CHANNEL_ENV = "ORION_BROWSER_CHANNEL";
 const CALL = "edith-browser-call";
 const CANCEL = "edith-browser-cancel";
 const RESULT = "edith-browser-result";
@@ -40,7 +40,7 @@ export const MAX_PENDING_CALLS = 4;
 // taken to be stuck.
 export const CALL_LIMIT_MS = 3 * 60 * 1000;
 
-export const NO_DESKTOP = "Wingman's browser is in the desktop app, and this run was not started by it (the desktop app was not running " +
+export const NO_DESKTOP = "Gizmo's browser is in the desktop app, and this run was not started by it (the desktop app was not running " +
   "when the run began). Nothing was done. Report that this step needs the desktop app open, or use web_fetch for public pages.";
 const DESKTOP_GONE = "The desktop app closed while this run was using its browser";
 
@@ -70,8 +70,15 @@ export function createRunBrowserHost({ channel = process, env = process.env, lim
     settle(message.id, message.result);
   }
   // Whether a call that was sent ran is not known once the desktop is gone.
+  const lostCall = id => settle(id, outcomeUnknown(`${DESKTOP_GONE}; whether this operation ran is unknown. Check before repeating it.`));
   function onDisconnect() {
-    for (const id of [...pending.keys()]) settle(id, outcomeUnknown(`${DESKTOP_GONE}; whether this operation ran is unknown. Check before repeating it.`));
+    for (const id of [...pending.keys()]) lostCall(id);
+  }
+  // A queued call must not start later just because the run gave up waiting.
+  function cancel(id) {
+    if (!take(id)) return false;
+    try { if (channel.connected) channel.send({ type: CANCEL, id }, () => {}); } catch { /* the desktop is gone */ }
+    return true;
   }
 
   function run(operation, args, { signal } = {}) {
@@ -83,18 +90,16 @@ export function createRunBrowserHost({ channel = process, env = process.env, lim
     signal?.throwIfAborted();
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => settle(id, outcomeUnknown("The desktop app did not answer in time; whether this operation ran is unknown. Check before repeating it.")), limitMs);
+      const timer = setTimeout(() => {
+        if (cancel(id)) resolve(outcomeUnknown("The desktop app did not answer in time; whether this operation ran is unknown. Check before repeating it."));
+      }, limitMs);
       timer.unref?.();
-      const onAbort = () => {
-        if (!take(id)) return;
-        try { if (channel.connected) channel.send({ type: CANCEL, id }); } catch { /* the desktop is gone */ }
-        reject(signal.reason);
-      };
+      const onAbort = () => { if (cancel(id)) reject(signal.reason); };
       const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); };
       if (!pending.size) { channel.on("message", onMessage); channel.on("disconnect", onDisconnect); }
       pending.set(id, { resolve, finish });
       signal?.addEventListener("abort", onAbort, { once: true });
-      try { channel.send({ type: CALL, id, operation: call.operation, args: call.args }); }
+      try { channel.send({ type: CALL, id, operation: call.operation, args: call.args }, error => { if (error) lostCall(id); }); }
       catch { settle(id, notExecuted(`${DESKTOP_GONE}. Nothing was done.`)); }
     });
   }
@@ -109,12 +114,12 @@ export function createRunBrowserHost({ channel = process, env = process.env, lim
 // while there is none:
 // { run(operation, args, { signal, run, unattended }), endRun(runId) }.
 // runId: the owner of the run's tabs. Returns a function that stops serving.
-export function serveRunBrowser(child, { browser, runId }) {
+export function serveRunBrowser(child, { browser, runId, computer = null }) {
   const calls = new Map();
   let ended = false;
 
   const reply = (id, result) => {
-    try { if (!ended && child.connected) child.send({ type: RESULT, id, result }); } catch { /* the run is gone */ }
+    try { if (!ended && child.connected) child.send({ type: RESULT, id, result }, () => {}); } catch { /* the run is gone */ }
   };
   const refuse = (kind) => recordDiagnostic("browser_run_call_refused", { kind });
 
@@ -130,17 +135,17 @@ export function serveRunBrowser(child, { browser, runId }) {
     const controller = new AbortController();
     calls.set(id, controller);
     let result;
-    try { result = await browser().run(call.operation, call.args, { signal: controller.signal, run: runId, unattended: true }); }
+    try { result = await browser().run(call.operation, call.args, { signal: controller.signal, run: runId, unattended: true, ...(computer ? { computer } : {}) }); }
     catch (error) { result = controller.signal.aborted ? null : { error: error.message }; }
     finally { calls.delete(id); }
-    if (result) reply(id, result);
+    if (result && !controller.signal.aborted) reply(id, result);
   }
 
   function onMessage(message) {
     if (!isRecord(message) || !validId(message.id)) return;
     if (message.type === CANCEL) { calls.get(message.id)?.abort(); return; }
     if (message.type !== CALL) return;
-    if (!browser()) { reply(message.id, notExecuted("Wingman's browser is closed. Nothing was done.")); return; }
+    if (!browser()) { reply(message.id, notExecuted("Gizmo's browser is closed. Nothing was done.")); return; }
     onCall(message).catch(() => reply(message.id, { error: "The browser could not run this operation." }));
   }
 
@@ -150,18 +155,21 @@ export function serveRunBrowser(child, { browser, runId }) {
     if (ended) return;
     ended = true;
     child.off?.("message", onMessage);
+    child.off?.("disconnect", end);
+    child.off?.("exit", end);
     for (const controller of calls.values()) controller.abort();
     calls.clear();
     try { browser()?.endRun(runId); } catch { /* the browser closed first */ }
   }
 
   child.on("message", onMessage);
+  child.once("disconnect", end);
   child.once("exit", end);
   return end;
 }
 
 // The scheduler's serve option (spawnJobProcess) for the desktop app: each
 // run gets an owner id of its own for the tabs it opens.
-export function browserRunServer(browser) {
-  return (child) => serveRunBrowser(child, { browser, runId: `run-${randomUUID()}` });
+export function browserRunServer(browser, computer = null) {
+  return (child) => serveRunBrowser(child, { browser, computer, runId: `run-${randomUUID()}` });
 }

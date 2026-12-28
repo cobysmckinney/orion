@@ -54,6 +54,11 @@ function paragraphXml({ style, numbering, border, align, content = "" }) {
 
 function tableXml(block, links) {
   const columns = block.header.length;
+  const wide = block.rows.findIndex((row) => row.length > columns);
+  if (wide !== -1) {
+    throw new Error(`The table row on line ${block.line + 2 + wide} has ${block.rows[wide].length} cells for ${columns} column${columns === 1 ? "" : "s"}. ` +
+      "Add missing headings or escape a literal pipe as \\|.");
+  }
   const width = Math.floor(TEXT_WIDTH / columns);
   const cell = (runs, column, header) => {
     const content = lineXml(header ? runs.map((run) => ({ ...run, bold: true })) : runs, links);

@@ -1,11 +1,22 @@
-import { normalizeConfigValue, readTunables } from '../config.js';
-import { SETTINGS, readSettings, settingSource, validateSettingText } from '../settings-registry.js';
+import { configuredApiKey, normalizeConfigValue, normalizeModelId, readTunables } from '../config.js';
+import { SETTINGS, readSettings, validateSettingText } from '../settings-registry.js';
 import { searchKeyConfigured } from '../search-key.js';
 import { configWarningList } from './config-warnings.js';
 
 const text = value => value === null || value === undefined ? '' : String(value);
 
-// The settings General shows and saves (src/settings-registry.js, `field`),
+// Another process can hold the config lock. Apply edits in arrival order
+// even then, and let the next edit through if the last one was rejected.
+export function orderedSettingsWriter(save) {
+  let pending = Promise.resolve();
+  return values => {
+    const write = () => save(values);
+    pending = pending.then(write, write);
+    return pending;
+  };
+}
+
+// The settings the desktop shows and saves (src/settings-registry.js, `field`),
 // by how a value travels: booleans as true/false, choices and optional
 // numbers as text ('' clears an optional number), whole numbers as numbers.
 const FIELDS = SETTINGS.filter(entry => entry.field);
@@ -16,29 +27,22 @@ const WHOLE_NUMBER_FIELDS = FIELDS.filter(entry => entry.type === 'integer' && e
 
 // What the renderer may see: values and whether secrets are configured,
 // never the secrets themselves.
-export function desktopSettingsSnapshot(saved, env, agentsEnabled) {
+export function desktopSettingsSnapshot(saved, env) {
   const { tunables, warnings } = readTunables(saved);
   const { values } = readSettings(saved, process.env);
   const snapshot = {
     apiUrl: env.API_URL || saved.API_URL || '',
     model: env.MODEL || saved.MODEL || '',
     toolMode: env.TOOL_MODE || saved.TOOL_MODE || 'bridge',
-    keyConfigured: Boolean(env.API_KEY || saved.API_KEY),
+    keyConfigured: Boolean(configuredApiKey(saved, env)),
     // For the provider in use only: a key entered for another one does not count.
     searchKeyConfigured: searchKeyConfigured(saved),
     searchUrl: saved.SEARCH_URL || '',
   };
   for (const entry of [...BOOLEAN_FIELDS, ...CHOICE_FIELDS, ...WHOLE_NUMBER_FIELDS]) snapshot[entry.field] = values[entry.key];
   for (const entry of OPTIONAL_NUMBER_FIELDS) snapshot[entry.field] = text(values[entry.key]);
-  // The chat's own reading of AGENTS_ENABLED, and the endpoint-dependent
-  // STREAM_USAGE default as this process's requests use it.
-  snapshot.agentsEnabled = agentsEnabled;
+  // The endpoint-dependent default as this process uses it.
   snapshot.streamUsage = tunables.streamUsage;
-  // WINGMAN_KEEP_AWAKE (or EDITH_KEEP_AWAKE) in the environment wins over
-  // the saved value; Settings names the one that is set.
-  const keepAwake = settingSource('KEEP_AWAKE', saved, env);
-  snapshot.keepAwakeFromEnvironment = keepAwake.source === 'environment';
-  snapshot.keepAwakeVariable = snapshot.keepAwakeFromEnvironment ? keepAwake.name : '';
   // Problems in the settings file, which Settings lists (#756).
   snapshot.configWarnings = configWarningList(warnings);
   return snapshot;
@@ -64,7 +68,7 @@ export function desktopSettingsChanges(values) {
     }
   }
   const changes = {};
-  if (values.model !== undefined) changes.MODEL = normalizeConfigValue('MODEL', values.model);
+  if (values.model !== undefined) changes.MODEL = normalizeModelId(values.model, process.env.API_DIALECT);
   if (values.searchKey) changes.SEARCH_API_KEY = normalizeConfigValue('SEARCH_API_KEY', values.searchKey);
   if (values.searchUrl !== undefined) changes.SEARCH_URL = values.searchUrl.trim() ? normalizeConfigValue('API_URL', values.searchUrl.trim()) : '';
   for (const entry of CHOICE_FIELDS) {

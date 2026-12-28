@@ -1,27 +1,17 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync,
+  mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync,
   symlinkSync, linkSync, lstatSync, statSync, chmodSync, existsSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, basename, parse } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Import path constants only after isolating both home and workspace. No actual
-// Wingman configuration, extension, provider, or PowerShell process is accessed.
-const fixture = mkdtempSync(join(tmpdir(), "edith-tool-foundations-"));
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home);
-mkdirSync(workspace);
-const oldCwd = process.cwd();
-const oldHome = process.env.HOME;
-const oldProfile = process.env.USERPROFILE;
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.chdir(workspace);
+// Gizmo configuration, extension, provider, or PowerShell process is accessed.
+const { root: fixture, home, workspace } = fixtureHome("tool-foundations", { workspace: true });
 const constants = await import("../src/constants.js");
 // The guidance file of the directory the tests run in.
 const AGENTS_PATH = join(process.cwd(), constants.AGENTS_FILENAME);
@@ -35,10 +25,10 @@ const { formatToolApproval } = await import("../src/ui-helpers.js");
 const { searchFilesTool, findFilesTool, globToRegExp, fileInfoTool, deletePathTool, movePathTool, makeDirectoryTool } = await import("../src/file-tools.js");
 const { validateToolArguments, extractToolInvocations, prepareToolCalls, BridgeProtocolError, buildRequestMessages, toolResultMessage, looksLikeDetachedToolRefusal } = await import("../src/protocol.js");
 const { loadCustomTools, readUserSkills } = await import("../src/extensions.js");
-const { readAgentsContext } = await import("../src/config.js");
 const { isHostRequestStart } = await import("../src/host-requests.js");
 const { finishReply } = await import("../src/api.js");
 const { atomicWriteFile, fileRevision } = await import("../src/file-writes.js");
+const { writeDocumentBytes } = await import("../src/file-destination.js");
 const { canonicalPath, describeDestructivePath } = await import("../src/paths.js");
 assert.equal(constants.CONFIG_DIR, join(home, ".edith"));
 mkdirSync(constants.CONFIG_DIR);
@@ -46,13 +36,6 @@ writeFileSync(constants.CONFIG_PATH, "fixture-secret-only");
 writeFileSync(constants.LEGACY_NOTES_PATH, "fixture-secret-only");
 writeFileSync(AGENTS_PATH, "fixture guidance");
 for (const directory of [constants.TOOLS_DIR, constants.SKILLS_DIR, constants.SESSION_DIR, constants.SCRATCH_DIR]) mkdirSync(directory);
-
-after(() => {
-  process.chdir(oldCwd);
-  if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
-  if (oldProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldProfile;
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 function file(name, content = "before\n") {
   const path = join(workspace, name);
@@ -142,7 +125,7 @@ test("a network path that leads back to this computer gets the same protection a
   assert.equal(readFileSync(approvals, "utf8"), '{"rules":[]}\n');
   assert.ok(editFileTool({ path: viaShare(join(constants.TOOLS_DIR, "x.js")), old_str: "", new_str: "export default {}" }).error);
   assert.equal(existsSync(join(constants.TOOLS_DIR, "x.js")), false);
-  // Deleting Wingman's folder, the home folder or the workspace is refused by either route.
+  // Deleting Gizmo's folder, the home folder or the workspace is refused by either route.
   for (const path of [constants.CONFIG_DIR, home, workspace, fixture]) {
     assert.ok(describeDestructivePath(viaShare(path)), path);
     assert.ok(deletePathTool({ path: viaShare(path), recursive: true }).error, path);
@@ -354,7 +337,7 @@ test("bridge replies that contain a request in the wrong shape are correctable e
   assert.throws(() => extractToolInvocations(`${read}\nThen I will summarize.`), BridgeProtocolError);
   assert.throws(() => extractToolInvocations(`${read}\nThen I will summarize.`), /last lines of the reply/);
   assert.throws(() => extractToolInvocations(`edith: read_file({"filename":a})\n${read}`), /not valid JSON/);
-  assert.throws(() => extractToolInvocations("edith: read_file"), /expected wingman: NAME/);
+  assert.throws(() => extractToolInvocations("edith: read_file"), /expected gizmo: NAME/);
 });
 
 test("bridge requests alternate roles, echo short arguments and carry one footer per result batch", () => {
@@ -364,9 +347,9 @@ test("bridge requests alternate roles, echo short arguments and carry one footer
   const messages = buildRequestMessages({ history, mode: "bridge" });
   assert.deepEqual(messages.map((m) => m.role), ["user", "assistant", "user"]);
   const batch = messages[2].content;
-  assert.equal(batch.match(/WINGMAN HOST RESULT/g).length, 2);
+  assert.equal(batch.match(/GIZMO HOST RESULT/g).length, 2);
   assert.equal(batch.match(/Continue the user's task/g).length, 1);
-  assert.ok(batch.indexOf("Continue the user's task") > batch.lastIndexOf("WINGMAN HOST RESULT"));
+  assert.ok(batch.indexOf("Continue the user's task") > batch.lastIndexOf("GIZMO HOST RESULT"));
   const write = toolResultMessage({ name: "write_file", args: { path: "big.txt", content: "Z".repeat(50_000) } }, { action: "wrote" }, "bridge");
   assert.ok(write.content.length < 500);
   assert.match(write.content, /"path":"big\.txt"/);
@@ -387,17 +370,17 @@ test("the final bridge message includes the catalog, actual task, results and at
       const original = structuredClone(history);
       const messages = buildRequestMessages({ history, mode: "bridge", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: undefined, categories: {}, promptCaching,
         turnState: { currentImages: [image] } });
-      assert.doesNotMatch(JSON.stringify(messages[0]), /WINGMAN LOCAL CLIENT CONTEXT/);
+      assert.doesNotMatch(JSON.stringify(messages[0]), /GIZMO LOCAL CLIENT CONTEXT/);
       const current = messages.at(-1);
-      assert.match(current.content[0].text, /^WINGMAN LOCAL CLIENT CONTEXT/);
+      assert.match(current.content[0].text, /^GIZMO LOCAL CLIENT CONTEXT/);
       assert.match(current.content[0].text, /Available client operations:/);
       assert.match(current.content[1].text, /CURRENT USER REQUEST[^\n]*\nRead notes.txt/);
       if (tail.length) {
-        assert.match(current.content[1].text, /WINGMAN HOST RESULT/);
-        assert.match(current.content[1].text, /EDITH CLIENT NOTE/); // the fixture above, saved before the rename
+        assert.match(current.content[1].text, /GIZMO HOST RESULT/);
+        assert.match(current.content[1].text, /GIZMO CLIENT NOTE/); // the saved fixture receives the new label when sent
       }
       assert.deepEqual(current.content.find(part => part.type === "image_url"), image);
-      assert.equal(JSON.stringify(messages).split("WINGMAN LOCAL CLIENT CONTEXT").length - 1, 1);
+      assert.equal(JSON.stringify(messages).split("GIZMO LOCAL CLIENT CONTEXT").length - 1, 1);
       assert.deepEqual(messages.map(message => message.role), tail.length
         ? ["user", "assistant", "user", "assistant", "user"] : ["user", "assistant", "user"]);
       assert.deepEqual(history, original, "request construction must not modify stored history");
@@ -442,10 +425,12 @@ test("cloud-access refusals are recognized without flagging ordinary replies", (
     "The service account has access to the shared drive.",
     "The remote app cannot control your computer.",
     "I cannot help you steal credentials from your computer.",
-    // Wingman does not control desktop apps, so this may be true.
+    // Gizmo does not control desktop apps, so this may be true.
     "I can’t directly interact with your desktop.",
   ]) assert.ok(!looksLikeDetachedToolRefusal(text), text);
 });
+
+const reservedNames = ["script_run", "change_apply", "microsoft_graph", "open_remote_desktop", "propose_plan", "ask_bot", "submit_report", "__proto__"];
 
 test("custom registration rejects invalid/duplicate/builtin names and unsupported schemas", async () => {
   const module = (name, extra = "") => `export default {name:${JSON.stringify(name)}, description:"A test tool.", parameters:{type:"object",properties:{},additionalProperties:false},execute:()=>({ok:true})${extra}};`;
@@ -455,11 +440,13 @@ test("custom registration rejects invalid/duplicate/builtin names and unsupporte
     "05-read.mjs": module("custom_read", ',effect:"read-only"'),
     "06-effect.mjs": module("bad_effect", ',effect:"harmless"'),
     "07-schema.mjs": 'export default {name:"bad_schema",description:"x",parameters:{type:"object",oneOf:[]},execute(){}};',
-    "08-prototype.mjs": module("__proto__"), "09-empty-name.mjs": module(""), "10-null-name.mjs": module(null),
+    "08-empty-name.mjs": module(""), "09-null-name.mjs": module(null),
   };
+  for (const name of reservedNames) sources[name + ".mjs"] = module(name);
   for (const [name, content] of Object.entries(sources)) writeFileSync(join(constants.TOOLS_DIR, name), content);
   const tools = await loadCustomTools();
-  assert.equal(tools.filter((tool) => tool.error).length, 8);
+  assert.equal(tools.filter((tool) => tool.error).length, Object.keys(sources).length - 2);
+  for (const name of reservedNames) assert.match(tools.find((tool) => tool.filename === name + ".mjs").error, /reserved/, name);
   assert.equal(tools.filter((tool) => tool.name === "unique").length, 1);
   assert.equal(tools.find((tool) => tool.name === "unique").definition.effect, "mutating");
   assert.equal(tools.find((tool) => tool.name === "custom_read").definition.effect, "read-only");
@@ -503,6 +490,7 @@ test("/tools new writes a template that loads cleanly and never overwrites a fil
   assert.throws(() => createCustomToolFile("foo"), /already exists/);
   assert.equal(readFileSync(path, "utf8"), "// mine\n");
   assert.throws(() => createCustomToolFile("read_file"), /built-in/);
+  for (const name of reservedNames) assert.throws(() => createCustomToolFile(name), /reserved/);
   assert.throws(() => createCustomToolFile("../escape"), /Usage/);
   assert.throws(() => createCustomToolFile(""), /Usage/);
   assert.match(customToolTemplate("bar"), /workspace[\s\S]*onOutput/);
@@ -525,7 +513,8 @@ test("safe creation, explicit overwrite and revisions including paged reads", ()
   assert.match(editFileTool({ path, old_str: "one", new_str: "three", expected_revision: read.revision }).error, /Stale/);
   assert.match(editFileTool({ path, old_str: "", new_str: "oops", overwrite: true, expected_revision: read.revision }).error, /Stale/);
   const current = readFileTool({ filename: path }).revision;
-  assert.equal(editFileTool({ path, old_str: "", new_str: "whole\n", overwrite: true, expected_revision: current }).action, "file_overwritten");
+  const overwritten = editFileTool({ path, old_str: "", new_str: "whole\n", overwrite: true, expected_revision: current });
+  assert.equal(overwritten.action, "file_overwritten", JSON.stringify(overwritten));
   assert.equal(readFileSync(path, "utf8"), "whole\n");
   assert.match(editFileTool({ path, old_str: "whole", new_str: "legacy" }).note, /Compatibility/);
 });
@@ -586,6 +575,73 @@ test("atomic writes reject destination conflicts and stale snapshots, cleaning t
   assert.deepEqual(readdirSync(workspace).filter((name) => /^\..+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(name)), []);
 });
 
+for (const during of ["unlock", "edit", "cancel"]) {
+  test(`edit_file retries a busy file with its original revision and signal: ${during}`, async (t) => {
+    const path = file("retry-edit-" + during + ".txt", "draft note");
+    const controller = new AbortController();
+    const rename = fs.renameSync;
+    let attempts = 0;
+    const mocked = t.mock.method(fs, "renameSync", (from, to) => {
+      if (to !== path || attempts++ > 0) return rename(from, to);
+      if (during === "edit") queueMicrotask(() => writeFileSync(path, "changed draft note"));
+      if (during === "cancel") queueMicrotask(() => controller.abort());
+      throw Object.assign(new Error("file is busy"), { code: "EPERM" });
+    });
+    syncBuiltinESMExports();
+    try {
+      const save = () => editFileTool({ path, old_str: "draft", new_str: "finished" }, { signal: controller.signal });
+      if (during === "cancel") await assert.rejects(save, { name: "AbortError" });
+      else {
+        const result = await save();
+        if (during === "edit") assert.match(result.error, /changed during edit/);
+        else assert.equal(result.action, "modified", JSON.stringify(result));
+      }
+      assert.equal(readFileSync(path, "utf8"), during === "edit" ? "changed draft note" : during === "cancel" ? "draft note" : "finished note");
+      if (during !== "unlock") assert.equal(attempts, 1);
+      assert.equal(readdirSync(workspace).some(name => name.startsWith(".retry-edit-")), false);
+    } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  });
+}
+
+test("a brief file lock retries the rename only while the reviewed file still matches", async (t) => {
+  const rename = fs.renameSync;
+  for (const edited of [false, true]) {
+    const path = file(`brief-lock-${edited}.txt`, "reviewed");
+    const previous = { ...statSync(path), revision: fileRevision("reviewed") };
+    let attempts = 0;
+    const mocked = t.mock.method(fs, "renameSync", (from, to) => {
+      if (to !== path || attempts++ > 0) return rename(from, to);
+      if (edited) writeFileSync(path, "someone else's edit");
+      throw Object.assign(new Error("brief file lock"), { code: "EPERM" });
+    });
+    syncBuiltinESMExports();
+    try {
+      const save = () => writeDocumentBytes(path, "replacement", previous);
+      if (edited) await assert.rejects(save, /changed during edit/);
+      else await save();
+      assert.equal(readFileSync(path, "utf8"), edited ? "someone else's edit" : "replacement");
+      if (edited) assert.equal(attempts, 1);
+      else assert.ok(attempts >= 2);
+    } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+  }
+});
+
+test("cancelling a save while the document is busy leaves the original and no temporary file", async (t) => {
+  const path = file("cancel-busy.txt", "original");
+  const previous = { ...statSync(path), revision: fileRevision("original") };
+  const controller = new AbortController();
+  const mocked = t.mock.method(fs, "renameSync", () => {
+    queueMicrotask(() => controller.abort());
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(writeDocumentBytes(path, "new", previous, controller.signal), { name: "AbortError" });
+    assert.equal(mocked.mock.callCount(), 1);
+    assert.equal(readFileSync(path, "utf8"), "original");
+    assert.deepEqual(readdirSync(workspace).filter((name) => name.startsWith(".cancel-busy.txt.")), []);
+  } finally { mocked.mock.restore(); syncBuiltinESMExports(); }
+});
 
 test("mocked ownership/rename failures leave originals and no temporary files", (t) => {
   const path = file("failure-cleanup.txt");
@@ -613,7 +669,6 @@ test("mocked ownership/rename failures leave originals and no temporary files", 
     } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   }
 });
-
 
 test("read_file preserves paging terminators and mixed-EOL exact edit round-trips", () => {
   const path = file("mixed-eol.txt", "one\r\ntwo\nthree\r\n");
@@ -730,20 +785,6 @@ test("a personal skill file that does not load is reported with its file name an
     for (const file of files) rmSync(join(constants.SKILLS_DIR, file), { force: true });
   }
   assert.equal(readUserSkillFiles().failures.some((failure) => files.includes(failure.filename)), false);
-});
-
-test("readAgentsContext caches AGENTS.md content by mtime and picks up edits", () => {
-  const first = readAgentsContext();
-  assert.match(first.text, /fixture guidance/);
-
-  const second = readAgentsContext();
-  assert.equal(second.text, first.text);
-
-  writeFileSync(AGENTS_PATH, "fixture guidance, revised");
-  const third = readAgentsContext();
-  assert.match(third.text, /fixture guidance, revised/);
-  // What its caller reads, and nothing else (#687).
-  assert.deepEqual(Object.keys(third).sort(), ["text", "warnings"]);
 });
 
 // 21. Effects come from one source; schemas validate once; images read once.

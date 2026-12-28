@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOL_REGISTRY } from '../src/tools.js';
 import { TOOL_DEFINITIONS, getToolEffect } from '../src/tool-definitions.js';
+import { temporaryFolder } from './helpers/fixture-home.js';
 
-const root = mkdtempSync(join(tmpdir(), 'edith-doc-'));
-test.after(() => rmSync(root, { recursive: true, force: true }));
+const root = temporaryFolder('orion-doc-');
 function source(name, content) { const path = join(root, name); writeFileSync(path, content); return path; }
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -40,6 +39,39 @@ test('CSV keeps quoted multiline cells, escaped quotes, empty cells and physical
   const next = TOOL_REGISTRY.read_document_excerpt({ handle: result.handle, start: 2 });
   assert.deepEqual(next.items, [{ row: 3, start_line: 4, end_line: 4, cells: ['Q"Z', '', '0'] }]);
   assert.equal(next.complete, true);
+});
+
+test('CSV counts decoded characters at the cell boundary, including escaped quotes and physical line breaks', () => {
+  const repeated = '"'.repeat(7_998);
+  const quoted = '"' + repeated.repeat(2) + '\r\n"';
+  const result = TOOL_REGISTRY.extract_document({ path: source('long-cell.csv', 'id,note,last\r\n1,' + quoted + ',\r2,"",""\n3,"line\n2",') });
+  assert.deepEqual(result.items, [
+    { row: 2, start_line: 2, end_line: 3, cells: ['1', repeated + '\r\n', ''] },
+    { row: 3, start_line: 4, end_line: 4, cells: ['2', '', ''] },
+    { row: 4, start_line: 5, end_line: 6, cells: ['3', 'line\n2', ''] },
+  ]);
+  for (const cell of ['x'.repeat(8_001), quoted.slice(0, -1) + 'x"']) {
+    const over = TOOL_REGISTRY.extract_document({ path: source('over-cell.csv', 'id,note\n1,' + cell) });
+    assert.match(over.error, /CSV cell exceeds/);
+  }
+});
+
+test('only a blank line is skipped at the end of a CSV, never a quoted empty field', () => {
+  for (const end of ['""', '""\r\n', '""\n\n']) {
+    const result = TOOL_REGISTRY.extract_document({ path: source('empty-field.csv', 'id,note\n1,ready\n' + end) });
+    assert.match(result.error ?? '', /inconsistent column count at row 3/);
+  }
+});
+
+test('line counting keeps mixed line endings and a final blank line, including beyond the item limit', () => {
+  const ending = 'one\r\ntwo\rthree\n\r\n';
+  const small = TOOL_REGISTRY.extract_document({ path: source('mixed.log', ending) });
+  assert.deepEqual(small.items.map(item => item.text), ['one', 'two', 'three', '']);
+  for (const tail of ['', 'last']) {
+    const result = TOOL_REGISTRY.extract_document({ path: source('mixed-long.log', ending.repeat(25_000) + tail) });
+    assert.equal(result.total_items, 10_000);
+    assert.match(result.warnings[0], tail ? /90,001 more omitted/ : /90,000 more omitted/);
+  }
 });
 
 test('malformed, unsupported, binary, oversized and empty input fail or disclose gaps', async () => {
@@ -85,9 +117,32 @@ test('a text file or CSV past the record limit is read up to it, with a warning'
   assert.deepEqual([exact.complete, exact.total_items], [true, 10_000]);
 });
 
+test('CSV and TSV exports keep descriptive column names through paging and search', () => {
+  const header = Array.from({ length: 200 }, (_unused, index) => 'Service request status code ' + index);
+  const cells = header.map((_name, index) => index === 199 ? 'Pending' : 'x'.repeat(160));
+  for (const [extension, delimiter] of [['csv', ','], ['tsv', '\t']]) {
+    const path = source('wide.' + extension, [header, cells, cells].map(row => row.join(delimiter)).join('\n'));
+    const first = TOOL_REGISTRY.extract_document({ path });
+    assert.equal(first.error, undefined);
+    assert.equal(first.next_start, 2);
+    const next = TOOL_REGISTRY.read_document_excerpt({ handle: first.handle, start: first.next_start });
+    const found = TOOL_REGISTRY.extract_document({ path, query: 'pending' });
+    for (const page of [first, next, found]) {
+      assert.deepEqual(page.header, header);
+      assert.ok(JSON.stringify(page).length < 60_000);
+      assert.equal(page.complete, true);
+    }
+    assert.deepEqual(next.items[0].cells, cells);
+    assert.equal(found.total_matches, 2);
+    assert.equal(found.matches[0].location.column, header[199]);
+  }
+});
+
 test('wide header cannot bypass bounded tool output', () => {
   const result = TOOL_REGISTRY.extract_document({ path: source('wide.csv', `${'h'.repeat(8_000)},${'z'.repeat(8_000)}\n1,2`) });
   assert(result.error || JSON.stringify(result).length <= 12_500);
+  const tooWide = TOOL_REGISTRY.extract_document({ path: source('escaped.csv', '\\'.repeat(4_000) + '\n1') });
+  assert.match(tooWide.error, /header.*limit/);
 });
 
 test('excerpt rejects changed sources, cancellation and invalid bounds without leaking content', () => {

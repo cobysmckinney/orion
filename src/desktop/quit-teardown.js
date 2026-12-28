@@ -1,4 +1,4 @@
-// What the main process tears down when Wingman quits: the scheduler, the
+// What the main process tears down when Gizmo quits: the scheduler, the
 // browser, the artifact view, the power blocker, feature background work.
 //
 // app.quit() from outside the close path (the macOS Dock's Quit, logging out)
@@ -10,15 +10,25 @@
 //
 // decided(): true once the window is gone, closing, or a quit must stop
 // everything.
-export function createQuitTeardown({ app, decided }) {
-  return (teardown) => {
-    app.on("before-quit", () => { if (decided()) teardown(); });
-  };
+export function createQuitTeardown({ app, decided, onError = () => {} }) {
+  // All services share the same decision. A cancelled quit leaves every
+  // callback in place for the next attempt, in registration order.
+  const callbacks = [];
+  app.on("before-quit", () => {
+    if (!decided()) return;
+    // A forced quit can raise before-quit again after the window closes.
+    // Each service gets one chance, even if a previous service failed.
+    for (const teardown of callbacks.splice(0)) {
+      try { Promise.resolve(teardown()).catch(onError); }
+      catch (error) { onError(error); }
+    }
+  });
+  return teardown => { callbacks.push(teardown); };
 }
 
 // Whether a quit was asked for from outside the window (the macOS Dock's
 // Quit, logging out): closing the window then quits instead of keeping
-// Wingman in the tray (src/desktop/tray-host.js). reset(): the close it
+// Gizmo in the tray (src/desktop/tray-host.js). reset(): the close it
 // started was cancelled, so a later close may go to the tray again.
 export function trackQuitRequests(app) {
   let asked = false;

@@ -28,14 +28,12 @@ function initialState() {
     // process-wide default (terminal, scheduled runs).
     selection: null,
     // The folder this chat works in (src/agent/directory.js); a null
-    // directory is the directory Wingman was started from.
+    // directory is the directory Gizmo was started from.
     workspace: { directory: null },
     // A one-time note for the model after the folder changed mid-conversation.
     directoryNote: "",
     ready: false,
     closed: false,
-    guidanceEnabled: true,
-    guidanceText: "",
     requestNumber: 0,
     toolMode: "bridge",
     maxToolRounds: DEFAULT_MAX_TOOL_ROUNDS,
@@ -44,6 +42,7 @@ function initialState() {
     agentId: `agent-${makeSessionId()}`,
     featureStates: null,
     conversationId: makeSessionId(),
+    lastPostId: null,
     // The name the user gave the conversation (null: its first message) and
     // whether History keeps it (src/agent/recovery.js).
     conversationTitle: null,
@@ -70,8 +69,9 @@ function initialState() {
     taskNotes: [],
     // Images queued by tools (view_image) for the next model request.
     queuedImages: [],
-    // Files staged with /attach for the next message.
-    stagedAttachments: [],
+    // Only unsent copies made by /attach in this conversation. Files
+    // offered by a host stay in that host's own draft until accepted.
+    stagedAttachments: new Map(),
     activeTaskEvidence: null,
     latestTaskUpdate: null,
   };
@@ -203,7 +203,7 @@ function installCoreHelpers(ctx) {
   // short line when it is queued.
   function followUp(status, text) {
     if (typeof ui.followUp === "function") return ui.followUp({ status, text });
-    if (status === "queued") return display("Task", "Follow-up queued. Wingman reads it before its next step.");
+    if (status === "queued") return display("Task", "Follow-up queued. Gizmo reads it before its next step.");
     return undefined;
   }
 

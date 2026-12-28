@@ -14,11 +14,29 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { resolve, win32 } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { isMainThread } from "node:worker_threads";
+import { removeTreeSync } from "../../src/core/remove-tree.js";
+import { clearProductEnv } from "../../src/env-names.js";
+import { useFixtureHome } from "../../scripts/fixture-environment.js";
 
 export const GUARD = Symbol.for("wingman.machineGuard");
+
+// A test's temporary install folder alone does not isolate the user's data.
+// The launcher and updater, for example, also keep records in the home
+// folder. Give each test process its own default before it imports src/.
+// Workers and ordinary child processes inherit the test's chosen home.
+function isolateTestHome() {
+  if (!isMainThread || !(process.argv[1]?.endsWith(".test.js") || process.execArgv.includes("--test"))) return;
+  const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "wingman-test-home-")));
+  process.once("exit", () => removeTreeSync(home, { maxRetries: 5, retryDelay: 100 }));
+  if (process.platform === "win32") fs.mkdirSync(join(home, "AppData", "Local"), { recursive: true });
+  clearProductEnv(process.env);
+  useFixtureHome(home);
+}
 
 // This computer's folders, read once before any test changes the
 // environment: the standard ones on the drive Windows runs from, and what
@@ -108,6 +126,11 @@ function guardSpawn(name) {
   const original = childProcess[name];
   if (typeof original !== "function" || original[GUARD]) return;
   const check = (file, args) => {
+    // A different HOME does not isolate an account's Keychain or Secret
+    // Service. Refuse the operating system clients even outside node --test.
+    if (/(?:^|[\\/])(?:security|secret-tool)$/.test(String(file))) {
+      throw Object.assign(new Error("A test cannot use the system keyring. Pass a stand-in backend."), { code: "EWINGMANGUARD" });
+    }
     if (asksForAdministrator(file, args)) {
       throw Object.assign(new Error(`A test tried to ask Windows for an administrator (${name}). Pass a stand-in (run, launch) instead; nothing was started.`),
         { code: "EWINGMANGUARD" });
@@ -131,6 +154,7 @@ function guardSpawn(name) {
 
 export function installMachineGuard() {
   if (globalThis[GUARD]) return;
+  isolateTestHome();
   for (const base of CHANGES) {
     for (const name of [base, `${base}Sync`]) guardFunction(fs, name);
     guardFunction(fs.promises, base);

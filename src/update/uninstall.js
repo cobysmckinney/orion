@@ -1,9 +1,9 @@
 // node src/main.js uninstall [--data] [--yes]: removes what the installers
 // created for an installed copy (release.json, no .git): the shortcuts and
-// applications-menu entry, the `edith` command, the per-user desktop runtime
-// and the install folder. ~/.edith is kept unless --data is given. Node.js
+// applications-menu entry, the terminal commands, the per-user desktop runtime
+// and the install folder. User data is kept unless --data is given. Node.js
 // is never touched, and a git checkout is never removed. On Windows it runs
-// on the desktop runtime it removes (#565), often through the wingman command:
+// on the desktop runtime it removes (#565), often through the gizmo command:
 // Windows cannot delete a running program, and cmd.exe still reads the
 // command's file, so those go once this exits.
 //
@@ -18,23 +18,24 @@
 // kept, and said so, for the user to delete. A copy installed in the
 // user's own profile is not removed as an administrator at all.
 //
-// It lists what it found, with sizes, and asks once. It refuses while an
-// Wingman process runs (the desktop app, chats finishing in the background,
+// It lists what it found, with sizes, and asks once. It refuses while a
+// Gizmo process runs (the desktop app, chats finishing in the background,
 // the terminal, the scheduler), since Windows cannot delete files in use and
-// a running Wingman would lose its work.
+// a running Gizmo would lose its work.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { installRoot, versionsDir } from "./versions.js";
+import { installRoot, isInstalledCopy, liveRunningRecords, versionsDir } from "./versions.js";
 import { removeTreeSync } from "../core/remove-tree.js";
-import { DATA_DIR_LABEL, dataDir } from "../data-dir.js";
+import { DATA_DIR_LABEL, dataDir, dataDirCandidates, chosenDataVariable } from "../data-dir.js";
 import { processAlive } from "../process-owner.js";
-import { dataFolders, entryKind, removeLink } from "../data-folder-move.js";
-import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, windowsSystemTool } from "../windows-system.js";
-import { posixCommandPath, TERMINAL_COMMAND_NAMES, terminalCommandPath } from "../desktop/app-identity.js";
+import { entryKind, removeLink } from "../data-folder-move.js";
+import { elevatedPowerShellHost, knownMachineFolders, POWERSHELL_UTF8_OUTPUT, powerShellChildEnv, runsElevated, windowsSystemTool } from "../windows-system.js";
+import { ENTRY_NAME, EARLIER_ENTRIES, MACHINE_RUN_KEY, removeUserSignInEntry } from "../desktop/autostart.js";
+import { commandRunsInstall, launcherCommandRunsInstall, menuEntryRunsInstall, terminalCommandPaths, WINDOWS_LAUNCHERS } from "../desktop/app-identity.js";
 import { readEnv } from "../env-names.js";
 import { terminalInput, releaseTerminalInput } from "../console-input.js";
 import { powerShellLiteral, runElevated } from "./elevate.js";
@@ -44,11 +45,10 @@ import { ADMIN_TEMP_PREFIX, withAdminTemp } from "./admin-temp.js";
 import { removeTreeNoFollowLines } from "./remove-tree-powershell.js";
 
 export const UNINSTALL_USAGE = [
-  "Usage: node src/main.js uninstall [--data] [--yes]   (or: wingman uninstall)",
+  "Usage: node src/main.js uninstall [--data] [--yes]   (or: gizmo uninstall)",
   "",
-  "Removes this installed copy of Wingman: its shortcuts or menu entry, the wingman",
-  "and edith commands, the desktop runtime it unpacked and its install folder.",
-  `  --data   also delete your Wingman data folder (${DATA_DIR_LABEL}: chats, memory, skills, settings)`,
+  "Removes this copy of Gizmo, its shortcuts, sign-in entry, terminal commands and desktop runtime.",
+  `  --data   also delete your Gizmo data folder (${DATA_DIR_LABEL}: bots, history, memory, skills, settings)`,
   "  --yes    do not ask (for scripts)",
   "Node.js, where installed, stays. A git checkout is never removed.",
 ].join("\n");
@@ -82,7 +82,7 @@ export function sizeLabel(bytes) {
 const sameText = (platform) => (platform === "win32" ? (text) => text.toLowerCase().replaceAll("/", "\\") : (text) => text);
 
 // Whether a launcher's text runs this copy: it names <root>/src/main.js. The
-// wingman and edith commands quote the path for the shell (%q), so escapes are removed.
+// shell quotes the path, so escapes are removed.
 export function runsThisCopy(text, root, platform = process.platform) {
   const normal = sameText(platform);
   const main = normal(join(root, "src", "main.js"));
@@ -97,11 +97,11 @@ export function runsThisCopy(text, root, platform = process.platform) {
 function runPowerShell(script, env, options = {}) {
   const host = elevatedPowerShellHost();
   return spawnSync(host.path, ["-NoProfile", "-NonInteractive", "-Command", `${POWERSHELL_UTF8_OUTPUT}; ${script}`],
-    { encoding: "utf8", windowsHide: true, ...options, env: powerShellChildEnv(host, options.env ?? process.env) });
+    { encoding: "utf8", windowsHide: true, ...options, env: powerShellChildEnv(host, options.env ?? env) });
 }
 
 // Folders the installers put shortcuts in: [{ folder, admin }]. admin marks
-// the all-users folders (install-wingman.ps1, unless -PerUser).
+// the all-users folders (install-orion.ps1, unless -PerUser).
 function windowsShortcutFolders(env) {
   const script = "[Environment]::GetFolderPath('Desktop'); [Environment]::GetFolderPath('Programs'); " +
     "[Environment]::GetFolderPath('CommonDesktopDirectory'); [Environment]::GetFolderPath('CommonPrograms')";
@@ -124,9 +124,9 @@ export function shortcutFolders({ env = process.env, platform = process.platform
 // What a .lnk runs, read through Windows' own shortcut object.
 function lnkArguments(paths, env) {
   if (!paths.length) return new Map();
-  const script = "$shell = New-Object -ComObject WScript.Shell; foreach ($path in $env:WINGMAN_LNKS.Split('|')) { " +
+  const script = "$shell = New-Object -ComObject WScript.Shell; foreach ($path in $env:ORION_LNKS.Split('|')) { " +
     "$link = $shell.CreateShortcut($path); Write-Output ($path + '|' + $link.TargetPath + ' ' + $link.Arguments) }";
-  const run = runPowerShell(script, env, { timeout: 20_000, env: { ...env, WINGMAN_LNKS: paths.join("|") } });
+  const run = runPowerShell(script, env, { timeout: 20_000, env: { ...env, ORION_LNKS: paths.join("|") } });
   const found = new Map();
   for (const line of String(run.stdout ?? "").split(/\r?\n/)) {
     const at = line.indexOf("|");
@@ -137,13 +137,16 @@ function lnkArguments(paths, env) {
 
 // Shortcuts and menu entries that run this copy: [{ path, admin }].
 export function findShortcuts(root, { folders, env = process.env, platform = process.platform, readLnk = lnkArguments } = {}) {
-  // EDITH.lnk and EDITH.cmd: the names shortcuts had before the rename to Wingman.
-  const names = platform === "win32" ? ["Wingman.lnk", "Wingman.cmd", "EDITH.lnk", "EDITH.cmd"] : ["edith.desktop"];
-  const candidates = folders.flatMap(({ folder, admin }) => names.map((name) => ({ path: join(folder, name), admin }))).filter(({ path }) => existsSync(path));
+  const names = platform === "win32" ? WINDOWS_LAUNCHERS : ["edith.desktop"];
+  const candidates = folders.flatMap(({ folder, admin }) => names.map((name) => ({ path: join(folder, name), admin }))).filter(({ path }) => {
+    try { return lstatSync(path).isFile(); } catch { return false; }
+  });
   const links = readLnk(candidates.filter(({ path }) => path.toLowerCase().endsWith(".lnk")).map(({ path }) => path), env);
   return candidates.filter(({ path }) => {
     let text = "";
     try { text = path.toLowerCase().endsWith(".lnk") ? links.get(path) ?? "" : readFileSync(path, "utf8"); } catch { return false; }
+    if (path.endsWith(".desktop")) return menuEntryRunsInstall(text, root);
+    if (path.toLowerCase().endsWith(".cmd")) return launcherCommandRunsInstall(text, root);
     return runsThisCopy(text, root, platform);
   });
 }
@@ -157,14 +160,17 @@ function jsonRecords(directory) {
   catch { return []; }
 }
 
-// Processes that Wingman's own records say are running: [{ pid, what }].
-export function recordedEdithProcesses({ root, home, env = process.env, selfPids, alive = processAlive }) {
+// A machine install can keep its records in a separate, shared folder.
+// Only an administrator's process scan can stand in for missing records
+// there. Ordinary users cannot see other users' command lines.
+export function recordedEdithProcesses({ root, home, env = process.env, selfPids, alive = processAlive, allowMissing = false }) {
+  const records = liveRunningRecords(root, { isAlive: alive });
+  if (records === null && !allowMissing) return null;
   const edith = dataDir({ home, env });
-  const found = [];
+  const found = (records ?? []).filter(({ pid }) => !selfPids.has(pid)).map(({ pid }) => ({ pid, what: "a Gizmo window or command" }));
   const add = (pid, startedAt, what) => {
     if (Number.isSafeInteger(pid) && !selfPids.has(pid) && alive(pid, startedAt) && !found.some((entry) => entry.pid === pid)) found.push({ pid, what });
   };
-  for (const record of jsonRecords(join(versionsDir(root), "running"))) add(record.pid, undefined, "a Wingman window or command");
   for (const record of jsonRecords(join(edith, "background"))) add(record.pid, record.startedAt, "chats finishing in the background");
   const lock = readJson(join(edith, "scheduler.lock"));
   if (lock) add(lock.pid, Number.isFinite(lock.process_started) ? lock.process_started : Date.parse(lock.started), "the scheduler");
@@ -172,7 +178,7 @@ export function recordedEdithProcesses({ root, home, env = process.env, selfPids
 }
 
 // Every running process: [{ pid, command }] (command line and executable).
-// Read here only to find Wingman's own processes; nothing is kept or logged.
+// Read here only to find Gizmo's own processes; nothing is kept or logged.
 export function listProcesses(env = process.env, platform = process.platform) {
   if (platform === "win32") {
     const script = "Get-CimInstance Win32_Process | ForEach-Object { Write-Output ([string]$_.ProcessId + '|' + $_.ExecutablePath + ' ' + $_.CommandLine) }";
@@ -187,20 +193,17 @@ export function listProcesses(env = process.env, platform = process.platform) {
 }
 
 // Processes started from this copy or its desktop runtime: [{ pid, what }].
-export function scannedEdithProcesses(processes, { root, runtimeDirectory, selfPids, platform = process.platform }) {
+export function scannedEdithProcesses(processes, { root, runtimeDirectory, machineRuntime, selfPids, platform = process.platform }) {
   const normal = sameText(platform);
-  const markers = [join(root, "src", "main.js"), join(root, "src", "desktop", "main.js"), join(versionsDir(root), "")]
-    .map(normal);
-  const runtime = runtimeDirectory ? normal(join(runtimeDirectory, "")) : null;
-  return (processes ?? []).filter(({ pid, command }) => !selfPids.has(pid) &&
-    (markers.some((marker) => normal(command).includes(marker)) || (runtime && normal(command).includes(runtime))))
-    .map(({ pid }) => ({ pid, what: "a Wingman process" }));
-}
-
-// An installed copy carries the release's release.json; a git checkout is a
-// developer's tree and is never touched.
-export function isInstalledCopy(root) {
-  return existsSync(join(root, "release.json")) && !existsSync(join(root, ".git"));
+  const directories = [versionsDir(root), runtimeDirectory, machineRuntime].filter(Boolean);
+  const markers = [join(root, "src", "main.js"), join(root, "src", "desktop", "main.js"),
+    ...directories.map(path => path + "/")].map(normal);
+  return (processes ?? []).filter(({ pid, command }) => {
+    if (selfPids.has(pid)) return false;
+    const text = normal(command);
+    return markers.some(marker => text.includes(marker));
+  })
+    .map(({ pid }) => ({ pid, what: "a Gizmo process" }));
 }
 
 // Whether this account may change folder: writes a probe file and removes it.
@@ -237,48 +240,46 @@ const realOrNull = (path) => {
 export function planUninstall({ root, home = homedir(), env = process.env, platform = process.platform, withData = false,
   folders = shortcutFolders({ env, platform, home }), readLnk, canChange = canChangeFolder, execPath = process.execPath, systemFolders = null } = {}) {
   if (!isInstalledCopy(root)) {
-    return { refusal: `${root} is not an installed copy of Wingman (it has no release.json, or it is a git checkout), so nothing was removed. ` +
-      "To remove a checkout's shortcuts, run its scripts/install-wingman script with --remove (-Remove on Windows)." };
+    return { refusal: `${root} is not an installed copy of Gizmo (it has no release.json, or it is a git checkout), so nothing was removed. ` +
+      "To remove a checkout's shortcuts, run its scripts/install-orion script with --remove (-Remove on Windows)." };
   }
   const remove = [], admin = [], kept = [];
   for (const shortcut of findShortcuts(root, { folders, env, platform, readLnk })) {
     (shortcut.admin ? admin : remove).push({ label: platform === "linux" ? "Menu entry" : "Shortcut", path: shortcut.path, ...(shortcut.admin ? { shortcut: true } : {}) });
   }
-  // The wingman and edith commands, each only when it runs this copy.
-  for (const name of TERMINAL_COMMAND_NAMES) {
-    const command = platform === "win32" ? terminalCommandPath(env, name) : posixCommandPath(env, home, name);
-    let text = "";
-    try { text = readFileSync(command, "utf8"); } catch { /* none */ }
-    if (command && text && runsThisCopy(text, root, platform)) remove.push({ label: `The ${name} command`, path: command, ...(platform === "win32" ? { afterExit: true } : {}) });
+  // Remove each alias only when it runs this copy.
+  for (const [name, command] of Object.entries(terminalCommandPaths({ env, home, platform }))) {
+    let text;
+    try { if (command && lstatSync(command).isFile()) text = readFileSync(command, "utf8"); } catch { /* none */ }
+    if (text && commandRunsInstall(text, root, platform)) remove.push({ label: `The ${name} command`, path: command, ...(platform === "win32" ? { afterExit: true } : {}) });
   }
   const runtime = runtimeCacheDirectory({ env, platform });
   if (runtime && existsSync(runtime)) {
-    remove.push({ label: "Desktop runtime (shared by every Wingman on this computer; downloaded again when needed)", path: runtime, bytes: pathSize(runtime), own: true,
+    remove.push({ label: "Desktop runtime (shared by every Gizmo installation on this computer; downloaded again when needed)", path: runtime, bytes: pathSize(runtime), own: true,
       ...(platform === "win32" && within(execPath, runtime, platform) ? { afterExit: true } : {}) });
   }
   // Program Files\Wingman\electron: an administrator put it there (the website's install.ps1 asks
-  // for one, as does install-wingman.ps1), and the launcher looks for it.
+  // for one, as does install-orion.ps1), and the launcher looks for it.
   const programFiles = platform === "win32" ? knownMachineFolders(systemFolders).programFiles : null;
   const machineFolder = programFiles ? join(programFiles, "Wingman") : null;
   const machine = machineFolder ? join(machineFolder, "electron") : null;
   if (machine && existsSync(machine)) admin.push({ label: "Desktop runtime under Program Files (shared by every user of this computer)", path: machine, bytes: pathSize(machine), machineRuntime: true });
   const data = dataDir({ home, env });
-  // A folder chosen with WINGMAN_HOME can be any folder at all, so it is
+  // A folder chosen with GIZMO_HOME or an earlier name can be any folder at all, so it is
   // never deleted for the user, not even with --data.
-  const chosen = data !== dataDir({ home, env: {} });
-  if (chosen && existsSync(data)) kept.push(`Your data in ${data} (WINGMAN_HOME: chats, memory, skills, bots, settings). Delete it yourself if you no longer need it.`);
+  const chosen = chosenDataVariable(env);
+  if (chosen && existsSync(data)) kept.push(`Your data in ${data} (${chosen}: messages, memory, skills, bots, settings). Delete it yourself if you no longer need it.`);
   else if (withData && existsSync(data)) {
-    // After the move to ~/.wingman (#765), ~/.edith is a junction or symlink
-    // to it (after a revert, ~/.wingman to ~/.edith): each link to the data
+    // After the move to ~/.orion (#765), ~/.edith is a junction or symlink
+    // to it (after a revert, ~/.orion to ~/.edith): each link to the data
     // goes first, removed itself and never followed, then the folder. A link
-    // to anywhere else is not Wingman's and stays.
+    // to anywhere else is not Gizmo's and stays.
     const real = realOrNull(data);
-    const { legacy, moved } = dataFolders(home);
-    for (const name of [legacy, moved]) {
+    for (const name of dataDirCandidates({ current: data, home, env: {} })) {
       if (resolve(name) === resolve(data) || entryKind(name) !== "link" || !real || realOrNull(name) !== real) continue;
       remove.push({ label: "A link to your data under its other name", path: name, link: true });
     }
-    remove.push({ label: "Your Wingman data (chats, memory, skills, bots, settings, keys, window preferences)", path: data, bytes: pathSize(data), own: true, data: true });
+    remove.push({ label: "Your Gizmo data (bots, history, memory, skills, settings, keys, window preferences)", path: data, bytes: pathSize(data), own: true, data: true });
   }
   else if (existsSync(data)) kept.push(`Your data in ${data} (chats, memory, skills, bots, settings). Delete it too with: uninstall --data`);
   const underProgramFiles = Boolean(machineFolder) && [programFiles, machineFolder].some((folder) => sameText(platform)(resolve(root, "..")) === sameText(platform)(resolve(folder)));
@@ -288,7 +289,7 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
   // (src/update/system-task.js, update-inbox.js, running-folder.js) belong
   // to a copy under Program Files\Wingman.
   if (machineFolder && sameText(platform)(resolve(root, "..")) === sameText(platform)(resolve(machineFolder))) {
-    admin.push({ label: "Wingman Update task (installs updates for every user of this computer)", path: UPDATE_TASK_NAME, updateTask: true });
+    admin.push({ label: "scheduled update task (installs updates for every user of this computer)", path: UPDATE_TASK_NAME, updateTask: true });
     // ProgramData\Wingman (inboxFolders in system-task.js), joined as
     // machineFolder is so a stand-in is found on any system.
     const parent = join(knownMachineFolders(systemFolders).programData, "Wingman");
@@ -297,16 +298,16 @@ export function planUninstall({ root, home = homedir(), env = process.env, platf
   // Removed by the administrator's step once the install folder is gone.
   if (underProgramFiles) admin.push({ label: "Detection value for deployment tools", path: DETECTION_KEY_POWERSHELL, detection: true, root });
   if (platform !== "win32") kept.push("Node.js stays installed.");
-  // Wingman's own Electron profile is in the data folder (src/desktop/profile.js)
+  // Gizmo's own Electron profile is in the data folder (src/desktop/profile.js)
   // and goes with it. Releases before 27.1 used Electron's shared one.
   const sharedProfile = sharedElectronProfile({ env, platform, home });
   if (sharedProfile && existsSync(sharedProfile)) {
-    kept.push(`${sharedProfile}: the desktop runtime's shared profile, which Wingman used before 27.1 and other Electron apps run from source may use. Delete it yourself if nothing else uses it.`);
+    kept.push(`${sharedProfile}: the desktop runtime's shared profile, which Gizmo used before 27.1 and other Electron apps run from source may use. Delete it yourself if nothing else uses it.`);
   }
   return { remove, admin, kept };
 }
 
-// The profile Electron gives an app it does not know the name of: Wingman's
+// The profile Electron gives an app it does not know the name of: Gizmo's
 // before 27.1, and any other Electron app's run from source.
 export function sharedElectronProfile({ env = process.env, platform = process.platform, home = homedir() } = {}) {
   if (platform === "win32") return env.APPDATA?.trim() ? join(env.APPDATA.trim(), "Electron") : null;
@@ -322,7 +323,7 @@ export function runtimeCacheDirectory({ env = process.env, platform = process.pl
 }
 
 // What an uninstall may remove as an administrator (Windows asks first):
-// Program Files\Wingman\electron, a Wingman install folder in Program
+// Program Files\Wingman\electron, a Gizmo install folder in Program
 // Files\Wingman (app, where the website installs it) or directly under
 // Program Files, and the all-users shortcuts. Anything else an administrator
 // put somewhere is left to them.
@@ -332,7 +333,7 @@ export const elevatedRemovable = (item) => Boolean(item.machineRuntime || item.s
 // running-copy records. The task goes first, so it cannot start while its
 // files go. The inbox and running folders (in ProgramData, where users may
 // make folders) are emptied only when each and their parent are folders, not
-// links, that Administrators own: Wingman made them so
+// links, that Administrators own: Gizmo made them so
 // (src/update/update-inbox.js), and no user can then change them. Only
 // files are removed from them (a link there removes only the link), then
 // the folders, each only when empty.
@@ -363,6 +364,25 @@ function updateTaskRemovalLines({ task, inbox }) {
   return lines;
 }
 
+// Elevated cleanup is restricted to the installer's Run values and their exact
+// launcher in Program Files. Never remove a renamed or unrelated command.
+function machineSignInRemovalLines() {
+  return [
+    "if ($detectionMain -ieq (Join-Path $installParent 'app\\src\\main.js') -and -not (Test-Path -LiteralPath $detectionMain)) {",
+    `  $signInKey = ${powerShellLiteral(MACHINE_RUN_KEY.replace("HKLM", "HKLM:"))}`,
+    "  $signInMain = [regex]::Escape($detectionMain)",
+    "  $signInRuntime = [regex]::Escape((Join-Path $installParent 'electron')) + '\\\\[^\\\\\\s\"]+\\\\electron\\.exe'",
+    "  if ($installParent -match '\\s') { $signInMain = '\"' + $signInMain + '\"'; $signInRuntime = '\"' + $signInRuntime + '\"' }",
+    `  foreach ($signInName in @(${[ENTRY_NAME, ...EARLIER_ENTRIES].map(powerShellLiteral).join(", ")})) {`,
+    "    $signInCommand = (Get-ItemProperty -LiteralPath $signInKey -Name $signInName -ErrorAction SilentlyContinue).$signInName",
+    "    if ($signInCommand -and $signInCommand -imatch ('^' + $signInRuntime + '\\s+' + $signInMain + '\\s+desktop\\s+--hidden$')) {",
+    "      Remove-ItemProperty -LiteralPath $signInKey -Name $signInName -Force -ErrorAction SilentlyContinue",
+    "    }",
+    "  }",
+    "}",
+  ];
+}
+
 // The PowerShell that removes them as an administrator once this process
 // (pid) has ended. It checks each path again itself, against the folders
 // Windows names, so it removes nothing else whatever it is given. Program
@@ -379,14 +399,14 @@ export function adminRemovalScript(paths, pid, { updateTask = false, updateInbox
     ...removeTreeNoFollowLines(),
     ...updateTaskRemovalLines({ task: updateTask, inbox: false }),
     "$programFiles = [Environment]::GetFolderPath('ProgramFiles')",
-    "$wingman = Join-Path $programFiles 'Wingman'",
+    "$installParent = Join-Path $programFiles 'Wingman'",
     "$shortcutFolders = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'))",
     "function Test-Removable([string]$Path) {",
     "  $full = [IO.Path]::GetFullPath($Path).TrimEnd('\\')",
     "  $parent = Split-Path -Parent $full",
-    "  if ($full -ieq (Join-Path $wingman 'electron')) { return $true }",
-    "  if (($parent -ieq $programFiles -or $parent -ieq $wingman) -and (Test-Path -LiteralPath (Join-Path $full 'release.json')) -and (Test-Path -LiteralPath (Join-Path $full 'src\\main.js'))) { return $true }",
-    "  return ($shortcutFolders -contains $parent) -and ((Split-Path -Leaf $full) -in @('Wingman.lnk', 'Wingman.cmd', 'EDITH.lnk', 'EDITH.cmd'))",
+    "  if ($full -ieq (Join-Path $installParent 'electron')) { return $true }",
+    "  if (($parent -ieq $programFiles -or $parent -ieq $installParent) -and (Test-Path -LiteralPath (Join-Path $full 'release.json')) -and (Test-Path -LiteralPath (Join-Path $full 'src\\main.js'))) { return $true }",
+    `  return ($shortcutFolders -contains $parent) -and ((Split-Path -Leaf $full) -in @(${WINDOWS_LAUNCHERS.map(powerShellLiteral).join(", ")}))`,
     "}",
     // Windows cannot delete the runtime this uninstall runs on until it has ended.
     `Wait-Process -Id ${Number(pid)} -Timeout 120 -ErrorAction SilentlyContinue`,
@@ -396,9 +416,10 @@ export function adminRemovalScript(paths, pid, { updateTask = false, updateInbox
     ...(detectionRoot ? [
       `$detectionMain = Join-Path ${powerShellLiteral(detectionRoot)} 'src\\main.js'`,
       "for ($wait = 0; $wait -lt 30 -and (Test-Path -LiteralPath $detectionMain); $wait++) { Start-Sleep -Seconds 1 }",
+      ...machineSignInRemovalLines(),
       `if (-not (Test-Path -LiteralPath $detectionMain)) { ${detectionRemovalLine()} }`,
     ] : []),
-    `if ((Test-Path -LiteralPath $wingman) -and -not (Get-ChildItem -LiteralPath $wingman -Force | Where-Object { $_.Name -notlike '.elevated-*' -and $_.Name -notlike '${ADMIN_TEMP_PREFIX}*' })) { Remove-TreeNoFollow $wingman }`,
+    `if ((Test-Path -LiteralPath $installParent) -and -not (Get-ChildItem -LiteralPath $installParent -Force | Where-Object { $_.Name -notlike '.elevated-*' -and $_.Name -notlike '${ADMIN_TEMP_PREFIX}*' })) { Remove-TreeNoFollow $installParent }`,
   ].join("\r\n");
 }
 
@@ -436,16 +457,7 @@ function removeAfterExit(path) {
 
 // --- Run as an administrator or SYSTEM (#974) ---------------------------------
 
-// Whether this process runs elevated or as SYSTEM: its integrity level, which
-// whoami lists by SID (S-1-16-<level>, the same in every language), is High
-// (12288) or above. When it cannot tell, it says it is, so less is removed.
-export function runsElevated({ run = spawnSync, platform = process.platform } = {}) {
-  if (platform !== "win32") return false;
-  const result = run(windowsSystemTool("whoami.exe"), ["/groups", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
-  const levels = [...String(result?.stdout ?? "").matchAll(/"S-1-16-(\d+)"/g)].map((match) => Number(match[1]));
-  if (result?.error || result?.status !== 0 || !levels.length) return true;
-  return Math.max(...levels) >= 12288;
-}
+export { runsElevated };
 
 // A folder of its own, not a link or junction (those are removed as links).
 function realFolder(path) {
@@ -485,7 +497,7 @@ function removeWithoutWalking(path) {
 }
 
 // Removes the plan's items, the install folder last. What this command runs
-// from (afterExit: the runtime, the wingman and edith commands) is left for after it exits,
+// from (afterExit: the runtime, the terminal commands) is left for after it exits,
 // as is an install folder Windows still has open (deferred). walk false (run
 // as an administrator): only the install folder is removed with everything
 // in it; any other item only when it is a file, a link or an empty folder
@@ -524,11 +536,11 @@ export function removePlanned(plan, { env = process.env, platform = process.plat
 // running anything (#826), so a short one starts the steps with
 // Start-Process, in a hidden console of their own, as runElevated does
 // (src/update/elevate.js); they are not this process's children and outlive
-// it. The steps reach it in WINGMAN_ADMIN_STEPS: in its own command line
+// it. The steps reach it in ORION_ADMIN_STEPS: in its own command line
 // they would be encoded twice and too long for Windows.
 export function adminStepsLauncher(powershell) {
   return `$null = Start-Process -FilePath ${powerShellLiteral(powershell)} ` +
-    "-ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $env:WINGMAN_ADMIN_STEPS) -WindowStyle Hidden";
+    "-ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $env:ORION_ADMIN_STEPS) -WindowStyle Hidden";
 }
 
 function runAdminSteps({ script, env = process.env }) {
@@ -536,7 +548,7 @@ function runAdminSteps({ script, env = process.env }) {
   const steps = Buffer.from(withAdminTemp(script), "utf16le").toString("base64");
   return new Promise((done, fail) => {
     const child = spawn(host.path, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(adminStepsLauncher(host.path), "utf16le").toString("base64")],
-      { stdio: "ignore", windowsHide: true, env: { ...powerShellChildEnv(host, env), WINGMAN_ADMIN_STEPS: steps } });
+      { stdio: "ignore", windowsHide: true, env: { ...powerShellChildEnv(host, env), ORION_ADMIN_STEPS: steps } });
     child.once("error", fail);
     child.once("close", (code) => (code === 0 ? done({ approved: true }) : fail(new Error(`PowerShell did not start them, exit code ${code}`))));
   });
@@ -564,29 +576,47 @@ export async function runUninstall(args = [], options = {}) {
     ...(options.execPath ? { execPath: options.execPath } : {}) });
   if (plan.refusal) { write(plan.refusal); return 1; }
   // As an administrator or SYSTEM, this account's own folders are kept (#974).
-  // options.elevated: whether it runs so (tests).
-  const runsAsAdministrator = platform === "win32" && (options.elevated ?? runsElevated({ platform }));
+  // When the level is unknown, protect the user's folders but do not
+  // assume that the process scan can see other users' applications.
+  const { elevated: elevation = runsElevated({ platform, unknown: null }) } = options;
+  const runsAsAdministrator = platform === "win32" && elevation !== false;
   const dataPlanned = plan.remove.some((item) => item.data);
   if (runsAsAdministrator) plan = keepOwnFolders(plan, { home, platform });
   if (plan.refusal) { write(plan.refusal); return 1; }
   const dataRemoved = plan.remove.some((item) => item.data);
   const selfPids = new Set([process.pid, process.ppid]);
-  const running = [...recordedEdithProcesses({ root, home, env, selfPids }),
-    ...scannedEdithProcesses(options.processes ?? listProcesses(env, platform), { root, runtimeDirectory: runtimeCacheDirectory({ env, platform }), selfPids, platform })];
-  if (running.length) {
+  const machineRuntime = plan.admin.find(item => item.machineRuntime)?.path;
+  const busy = () => {
+    const processes = options.processes ?? listProcesses(env, platform);
+    const allowMissing = platform === "win32" && elevation === true && processes?.some(({ command }) => command.trim());
+    const records = recordedEdithProcesses({ root, home, env, selfPids, allowMissing });
+    if (!records || (machineRuntime && !processes)) {
+      const action = platform === "win32" ? "Close Gizmo for every user and run uninstall from an administrator's terminal."
+        : "Check the permissions on the running records and try again.";
+      write("Gizmo cannot check which copies are running. " + action + " Nothing was removed.");
+      return true;
+    }
+    const running = [...records, ...scannedEdithProcesses(processes, {
+      root, runtimeDirectory: runtimeCacheDirectory({ env, platform }), machineRuntime, selfPids, platform,
+    })];
+    if (!running.length) return false;
     const which = [...new Map(running.map((entry) => [entry.pid, entry])).values()].slice(0, 5).map(({ pid, what }) => `${what} (pid ${pid})`).join(", ");
-    write(`Wingman is still running: ${which}. Close Wingman, and let any chat finishing in the background end or stop it, then run this again. Nothing was removed.`);
-    return 1;
-  }
+    write(`Gizmo is still running: ${which}. Close Gizmo, and let any chat finishing in the background end or stop it, then run this again. Nothing was removed.`);
+    return true;
+  };
+  if (busy()) return 1;
   // Already an administrator (an elevated window, or SYSTEM from a
   // deployment tool): Program Files\Wingman is this account's to change.
   const machineFolder = platform === "win32" ? join(knownMachineFolders(options.systemFolders).programFiles, "Wingman") : null;
   const administrator = Boolean(machineFolder) && existsSync(machineFolder) && (options.canChange ?? canChangeFolder)(machineFolder);
   write(describePlan(plan, { platform, administrator }));
+  write("Sign-in entries for this installation are removed with it.");
   const yes = args.includes("--yes") || args.includes("-y");
   if (!yes && !(options.ask ? true : terminalInput().isTTY)) { write("\nNothing was removed. Run it in a terminal to answer, or add --yes."); return 1; }
-  const confirmed = yes || await (options.ask ?? askYes)(`\n${withData ? "Remove Wingman and delete your data?" : "Remove Wingman?"} [y/N] `);
+  const confirmed = yes || await (options.ask ?? askYes)(`\n${withData ? "Remove Gizmo and delete your data?" : "Remove Gizmo?"} [y/N] `);
   if (!confirmed) { write("Nothing was removed."); return 1; }
+  // A window or a scheduled job may have started while the prompt was up.
+  if (!yes && busy()) return 1;
   // Not inside the folder being deleted.
   if (sameText(platform)(join(resolve(process.cwd()), "")).startsWith(sameText(platform)(join(root, "")))) {
     try { process.chdir(home); } catch { /* stays where it is */ }
@@ -615,15 +645,22 @@ export async function runUninstall(args = [], options = {}) {
       const task = elevated.some((item) => item.updateTask);
       write(`${failed ? "So" : "Nobody approved it, so"} these are left in place:\n${elevated.filter((item) => !item.updateTask).map((item) => `  ${item.path}`).join("\n")}\n` +
         "  Remove them from an administrator PowerShell with: Remove-Item -Recurse -Force -LiteralPath '<path>'" +
-        (task ? `\n  and the Wingman Update task with: schtasks /delete /tn ${UPDATE_TASK_NAME} /f` : ""));
+        (task ? `\n  and the scheduled update task with: schtasks /delete /tn ${UPDATE_TASK_NAME} /f` : ""));
     }
   }
   const leftForAdmin = left.some((item) => item.installFolder);
-  if (outcome.failed.length || leftForAdmin) {
-    write(`Wingman was partly removed; ${leftForAdmin ? "its install folder needs an administrator (see above)" : "the lines above say what is left"}.`);
+  // Leave startup intact if the installation stays. Even in an elevated
+  // window the only per-user value removed is this account's matching entry.
+  let signInFailed = false;
+  if (!leftForAdmin && !outcome.failed.some(item => item.path === root)) {
+    try { await (options.removeSignIn ?? removeUserSignInEntry)({ root, home, env, platform }); }
+    catch (error) { signInFailed = true; write(`Could not remove the sign-in entry (${error.message}).`); }
+  }
+  if (signInFailed || outcome.failed.length || leftForAdmin) {
+    write(`Gizmo was partly removed; ${leftForAdmin ? "its install folder needs an administrator (see above)" : "the lines above say what is left"}.`);
     return 1;
   }
-  write(`Wingman was removed.${withData && (dataRemoved || !dataPlanned) ? "" : " Your data is kept."}`);
+  write(`Gizmo was removed.${withData && (dataRemoved || !dataPlanned) ? "" : " Your data is kept."}`);
   return 0;
 }
 

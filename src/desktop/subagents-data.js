@@ -6,7 +6,7 @@ import { isRecord as record } from '../is-record.js';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SUBAGENTS_DIR } from '../constants.js';
-import { TOOL_DEFINITIONS, isReadOnlyTool } from '../tool-definitions.js';
+import { ALL_TOOL_DEFINITIONS, isReadOnlyTool } from '../tool-definitions.js';
 import {
   readSubagentProfiles, parseSubagentFile, BUILT_IN_SUBAGENTS, SUBAGENT_NAME_PATTERN, MAX_SUBAGENT_ROUNDS, MAX_SUBAGENT_TOOL_CALLS,
 } from '../subagents/profiles.js';
@@ -17,7 +17,9 @@ import { recordDiagnostic } from '../diagnostics.js';
 // (customToolDefinitions, src/extensions.js). One that declares itself
 // read-only counts as read-only here as it does for the agent, so Settings
 // shows the access and default budget a personal subagent really gets.
-const readOnlyTool = customTools => name => isReadOnlyTool(name, [...TOOL_DEFINITIONS, ...customTools]);
+// Profiles are shared across bots. Validate against known helpers here.
+// The parent bot's enabled skills still limit the tools in a child frame.
+const readOnlyTool = customTools => name => isReadOnlyTool(name, [...ALL_TOOL_DEFINITIONS, ...customTools]);
 
 function readProfiles(directory, customTools) {
   return readSubagentProfiles({ directory, isReadOnlyTool: readOnlyTool(customTools) });
@@ -109,7 +111,8 @@ export function createSubagentFromDesktop(fields, directory = SUBAGENTS_DIR, cus
   const content = subagentFile({ description, access, tools, toolList, instructions });
   const profile = parseSubagentFile(id, content, { isReadOnlyTool: readOnlyTool(customTools) });
   if (Array.isArray(profile.tools)) {
-    const unknown = profile.tools.filter(tool => ![...TOOL_DEFINITIONS, ...customTools].some(definition => definition.function.name === tool));
+    const known = new Set([...ALL_TOOL_DEFINITIONS, ...customTools].map(definition => definition.function.name));
+    const unknown = profile.tools.filter(tool => !known.has(tool));
     if (unknown.length) throw new Error(`Unknown tool: ${unknown.join(', ')}.`);
   }
   mkdirSync(directory, { recursive: true, mode: 0o700 });

@@ -76,7 +76,8 @@ export function createDictationStream({ transcribe, clean = text => String(text 
   const gate = createSpeechGate();
   const utterances = [];
   let open = null, leftover = new Float32Array(0), run = 0, sinceSpeech = 0, heardAny = false, paused = false;
-  let fallback = [], busy = false, stopping = false, cancelled = false, failed = false, shown = '', settle = null;
+  const completion = Promise.withResolvers();
+  let fallback = [], busy = false, stopping = false, cancelled = false, failed = false, shown = '';
 
   const newUtterance = (startFrames = [], heard = false) => {
     open = { frames: startFrames, loudness: startFrames.map(frameLoudness), heard, silence: 0, draftedAt: 0, text: '', closed: false, final: false, audio: null };
@@ -98,7 +99,10 @@ export function createDictationStream({ transcribe, clean = text => String(text 
 
   function request(utterance, samples, draft) {
     busy = true;
-    Promise.resolve().then(() => transcribe(padded(samples), { draft })).then(result => {
+    Promise.resolve().then(() => {
+      if (!cancelled) return transcribe(padded(samples), { draft });
+    }).then(result => {
+      if (cancelled) return;
       if (!utterance.final) utterance.text = clean(result);
       if (!draft) utterance.final = true;
     }, error => {
@@ -115,14 +119,27 @@ export function createDictationStream({ transcribe, clean = text => String(text 
     if (cancelled) return;
     if (!busy) {
       const next = utterances.find(utterance => utterance.closed && !utterance.final);
-      if (next) { request(next, next.audio, false); return; }
+      if (next) {
+        request(next, next.audio, false);
+        next.audio = null; // only the text is needed after the final decode
+        return;
+      }
       if (!stopping && open?.heard && open.frames.length - open.draftedAt >= DRAFT_STEP) {
         open.draftedAt = open.frames.length;
         request(open, joinChunks(open.frames), true);
         return;
       }
     }
-    if (stopping && done()) settle?.(text());
+    if (stopping && done()) completion.resolve(text());
+  }
+
+  function closeAtPause() {
+    // A new word can be starting in the last frame or two, before ONSET.
+    const onset = run < ONSET ? run : 0;
+    const keep = open.frames.length - Math.max(onset, open.silence - TAIL_KEEP);
+    const tail = open.frames.slice(Math.max(keep, open.frames.length - PRE_ROLL));
+    close(open, keep);
+    newUtterance(tail);
   }
 
   // A long utterance is cut at its quietest moment in the last few seconds.
@@ -130,9 +147,13 @@ export function createDictationStream({ transcribe, clean = text => String(text 
     const from = open.frames.length - CUT_WINDOW;
     let quietest = open.frames.length - 1;
     for (let index = from; index < open.frames.length - 1; index++) if (open.loudness[index] < open.loudness[quietest]) quietest = index;
+    const silence = open.silence;
+    // If no speech follows the cut, wait for speech to start again.
+    if (quietest + 1 >= open.frames.length - silence) return closeAtPause();
     const rest = open.frames.slice(quietest + 1);
     close(open, quietest + 1);
     newUtterance(rest, true);
+    open.silence = silence;
   }
 
   function addFrame(frame) {
@@ -147,12 +168,8 @@ export function createDictationStream({ transcribe, clean = text => String(text 
       else if (open.frames.length > PRE_ROLL + ONSET) { open.frames.shift(); open.loudness.shift(); }
     } else {
       open.silence = voiced ? 0 : open.silence + 1;
-      if (open.silence >= UTTERANCE_PAUSE) {
-        const ended = open;
-        const tail = ended.frames.slice(-PRE_ROLL);
-        close(ended, ended.frames.length - ended.silence + TAIL_KEEP);
-        newUtterance(tail);
-      } else if (open.frames.length >= MAX_UTTERANCE) cutLongUtterance();
+      if (open.silence >= UTTERANCE_PAUSE) closeAtPause();
+      else if (open.frames.length >= MAX_UTTERANCE) cutLongUtterance();
     }
     sinceSpeech = voiced ? 0 : sinceSpeech + 1;
     if (heardAny && !paused && sinceSpeech >= pauseFrames) { paused = true; onPause(); }
@@ -183,12 +200,11 @@ export function createDictationStream({ transcribe, clean = text => String(text 
           utterances.push(open);
         }
       }
-      const result = new Promise(resolve => { settle = resolve; });
       pump();
-      return result;
+      return completion.promise;
     },
     // Throws the recording away; nothing more is shown.
-    cancel() { cancelled = true; stopping = true; settle?.(''); },
+    cancel() { cancelled = true; stopping = true; completion.resolve(''); },
     get text() { return text(); },
   };
 }

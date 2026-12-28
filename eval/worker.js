@@ -1,6 +1,6 @@
 // One eval run of one task, in its own process (started by eval/run.js with
 // child_process.fork). The process's home, data folder and working folder
-// are the run's fixture (eval/lib/fixture.js); it refuses to start Wingman
+// are the run's fixture (eval/lib/fixture.js); it refuses to start Gizmo
 // anywhere else. It drives the real agent (src/agent.js createAgent, the one
 // engine in src/agent/turn-loop.js) with an unattended UI that answers
 // approval prompts from the task's script, then sends the parent counts and
@@ -19,10 +19,10 @@ import { installFixtureWeb } from "./lib/fixture-web.js";
 import { readSubmissions } from "./lib/fixture-site.js";
 import { expand } from "./lib/scripted-model.js";
 
-// Every place Wingman could read or write must be inside the fixture.
+// Every place Gizmo could read or write must be inside the fixture.
 function checkIsolation(root) {
-  if (!root || !isAbsolute(root)) throw new Error("WINGMAN_EVAL_ROOT is not set; eval runs start only from eval/run.js.");
-  const places = { home: homedir(), data: process.env.WINGMAN_HOME ?? "", workspace: process.cwd() };
+  if (!root || !isAbsolute(root)) throw new Error("GIZMO_EVAL_ROOT is not set; eval runs start only from eval/run.js.");
+  const places = { home: homedir(), data: readEnv(process.env, "HOME") ?? "", workspace: process.cwd() };
   for (const [name, path] of Object.entries(places)) {
     if (!path || !isInside(root, resolve(path))) throw new Error(`The run's ${name} folder is outside its fixture; nothing was started.`);
   }
@@ -75,10 +75,10 @@ let stopRequested = false;
 async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
   const root = readEnv(process.env, "EVAL_ROOT");
   checkIsolation(root);
-  // Before Wingman is loaded: its web_fetch and web_search reach the fixture's pages.
+  // Before Gizmo is loaded: its web_fetch and web_search reach the fixture's pages.
   installFixtureWeb();
   const { DATA_DIR } = await import("../src/data-dir.js");
-  if (!isInside(root, DATA_DIR)) throw new Error("Wingman's data folder is outside the fixture; nothing was started.");
+  if (!isInside(root, DATA_DIR)) throw new Error("Gizmo's data folder is outside the fixture; nothing was started.");
   const task = validateTask((await import(pathToFileURL(taskFile).href)).default, taskId);
 
   const [{ createAgent }, { diagnosticEvents }, { readRecentEvents, flushEventLog }, { isSuccess }] = await Promise.all([
@@ -88,22 +88,25 @@ async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
     setBrowserHost(createRunBrowserHost());
   }
   const ui = await evalUI(task);
+  // The fixture guard above must run before a store is opened. An edit from
+  // another window leaves no tool call or user message in this conversation.
+  const memory = task.forgetBeforePrompt && await import("../src/memory.js");
+  if (memory) memory.saveMemory({ name: "fixture-note", description: task.forgetBeforePrompt.text, content: task.forgetBeforePrompt.text });
   // Offered mark_done as a desktop chat is (src/agent/mark-done.js): the
   // signal is recorded and has no effect here.
-  const agent = createAgent(ui, { chatDone: { offered: () => true } });
+  const agent = createAgent(ui, { reviewChanges: true, chatDone: { offered: () => true } });
   activeAgent = agent;
   const workspace = process.cwd();
   let wallMs = 0;
   try {
     await agent.start();
-    const problem = agent.setApprovalMode(task.approvalMode ?? "ask");
-    if (problem) throw new Error(problem);
     if (stopRequested) throw new Error("The run was stopped before its task was sent.");
     const started = Date.now();
     for (const turn of task.turns ?? []) {
       await agent.submit(expand(turn, vars));
       if (stopRequested) break;
     }
+    if (memory) memory.deleteMemory("fixture-note");
     if (!stopRequested) await agent.submit(expand(task.prompt, vars));
     wallMs = Date.now() - started;
     // --verbose: the conversation on this process's own output, never in a result.
@@ -120,7 +123,7 @@ async function runTask({ taskFile, taskId, vars = {}, verbose = false }) {
   const outcome = ui.outcome ?? "Unknown";
   const reply = ui.finalReply;
   const tools = events.filter((event) => event.event === "tool_finished").map((event) => ({ name: event.tool, ok: event.ok !== false }));
-  const run = { reply, outcome, workspace, tools, approvals: ui.approvals.map((entry) => ({ ...entry })), skills: [...ui.skills],
+  const run = { reply, outcome, workspace, vars, tools, approvals: ui.approvals.map((entry) => ({ ...entry })), skills: [...ui.skills],
     compactions: counts.compactions, errors: ui.errors.length, site: { submissions: readSubmissions(root) }, ...workspaceFiles(workspace) };
   const checks = checkVerdicts(await task.check(run));
   const replyLint = lintReply(reply, expand(task.prompt, vars), task.lint);

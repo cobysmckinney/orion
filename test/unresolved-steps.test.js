@@ -1,6 +1,7 @@
 // Unresolved steps (#794): before its answer the model is shown what the
-// task left unresolved, from Wingman's own record of the task's changes,
+// task left unresolved, from Gizmo's own record of the task's changes,
 // never from the model's words. A clean task's requests carry nothing extra.
+import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -11,6 +12,7 @@ for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { createTaskEvidence } = await import("../src/task-evidence.js");
 const { unresolvedStepNotes, UNRESOLVED_TITLE } = await import("../src/agent/unresolved-steps.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
@@ -28,9 +30,8 @@ function mockUi(denied = new Set()) {
 }
 const custom = (name, execute) => ({ name, execute, definition: { type: "function", effect: "mutating",
   function: { name, description: "Fixture operation", parameters: { type: "object", properties: {}, additionalProperties: false } } } });
-const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
 function calls(mode, entries) {
-  if (mode === "bridge") return final(entries.map(([, name]) => `wingman: ${name}({})`).join("\n"));
+  if (mode === "bridge") return final(entries.map(([, name]) => `orion: ${name}({})`).join("\n"));
   return finishReply({ role: "assistant", content: null, tool_calls: entries.map(([id, name]) => ({ id, type: "function", function: { name, arguments: "{}" } })) }, "tool_calls");
 }
 const requestText = (messages) => JSON.stringify(messages);
@@ -38,7 +39,8 @@ const requestText = (messages) => JSON.stringify(messages);
 for (const mode of ["native", "bridge"]) {
   test(`${mode}: a denied call and an outcome-unknown call are listed before the answer; a clean task lists nothing`, async () => {
     process.env.TOOL_MODE = mode;
-    writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=${mode}\nCONFIRM_TOOLS=1\n`);
+    writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=${mode}\n`);
+    await askBefore("submit_form", "remove_record");
     // A clean task first. Then one call per reply: a failed call stops the
     // rest of its reply before they begin.
     const replies = [
@@ -60,7 +62,7 @@ for (const mode of ["native", "bridge"]) {
     assert.ok(!sent[1].includes(UNRESOLVED_TITLE));
     assert.match(sent[2], /submit_form: effect unknown/);
     // The request for the answer lists both, from the host's record.
-    const tail = sent[3].slice(sent[3].lastIndexOf("WINGMAN TURN CONTEXT"));
+    const tail = sent[3].slice(sent[3].lastIndexOf("GIZMO TURN CONTEXT"));
     assert.ok(tail.includes(UNRESOLVED_TITLE), tail);
     assert.match(tail, /remove_record: denied, nothing ran/);
     assert.match(tail, /submit_form: effect unknown/);

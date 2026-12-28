@@ -1,11 +1,12 @@
-import { atomicWriteFile, fileRevision } from "./file-writes.js";
-import { readFileSync, statSync, lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { fileRevision } from "./file-writes.js";
+import { writeDocumentBytes, writeFileBytesSync } from "./file-destination.js";
+import { beforeFileChange, rememberFileChange } from "./file-undo.js";
+import { statSync, lstatSync, realpathSync } from "node:fs";
 import {
   SHELL_TOOL_NAME, DEFAULT_READ_MAX_LINES,
 } from "./constants.js";
 import { isPrivateConfigFile, describeProtection, resolveAbsPath } from "./paths.js";
-import { isProbablyBinaryFile, decodeText, encodeText, isLosslessText } from "./binary.js";
+import { MAX_TEXT_FILE_BYTES, readTextBytes, decodeText, encodeText, isLosslessText, lineCount, lineEndingStyle } from "./binary.js";
 import { runShellTool } from "./shell.js";
 import {
   listFilesTool, fileInfoTool, deletePathTool, movePathTool, copyPathTool, makeDirectoryTool,
@@ -15,7 +16,7 @@ import {
   READ_CLIPBOARD_TOOL_NAME, WRITE_CLIPBOARD_TOOL_NAME, readClipboardTool, writeClipboardTool,
 } from "./clipboard.js";
 import { NOTIFY_TOOL_NAME, notifyExecute } from "./notify.js";
-import { readBuiltInSkills } from "./built-in-skills.js";
+import { readBundledSkills } from "./extensions.js";
 import { LEARNED_NAME, checkSkillText, safetyReasonText } from "./learning/safety.js";
 import { readSkillFile, saveSkillText, skillPath } from "./learning/skill-store.js";
 import { bodyDescription } from "./learning/skill-file.js";
@@ -29,8 +30,11 @@ const READ_MAX_LINES_CEILING = 20_000;
 // and JSON escaping, so a page is normally returned exactly as described.
 export const READ_MAX_CHARS = 40_000;
 const READ_CACHE_ENTRIES = 4;
+// Share the old four 8 MB allowances so a single larger file can be paged
+// without hashing and decoding it again. Count the source bytes, not lines.
+const READ_CACHE_BYTES = MAX_TEXT_FILE_BYTES;
 // Decoded line index per file revision, so paging a large file does not
-// re-read, re-hash and re-split it for every page.
+// re-read, re-hash and re-index it for every page.
 const readCache = new Map();
 
 // Every file result names its file once, as the absolute `path`: the same
@@ -38,6 +42,13 @@ const readCache = new Map();
 // whatever folder the chat works in.
 function editResult(fullPath, extra) {
   return { path: fullPath, ...extra };
+}
+
+function unchangedEdit(fullPath) {
+  return editResult(fullPath, {
+    action: "unchanged",
+    note: "The replacement text is identical to the existing text, so the file was left alone.",
+  });
 }
 
 function readRange(args) {
@@ -60,63 +71,86 @@ function readRange(args) {
   return { startLine, maxLines: Math.min(maxLines, READ_MAX_LINES_CEILING) };
 }
 
-function lineEndingStyle(content) {
-  const crlf = content.includes("\r\n");
-  const lf = /(?<!\r)\n/.test(content);
-  return crlf && lf ? "mixed" : crlf ? "CRLF" : lf ? "LF" : "none";
-}
-
 function rememberRead(key, entry) {
   readCache.delete(key);
   readCache.set(key, entry);
-  while (readCache.size > READ_CACHE_ENTRIES) readCache.delete(readCache.keys().next().value);
+  let bytes = 0;
+  for (const file of readCache.values()) bytes += file.sourceBytes;
+  for (const [path, file] of readCache) {
+    if (readCache.size <= READ_CACHE_ENTRIES && bytes <= READ_CACHE_BYTES) break;
+    readCache.delete(path);
+    bytes -= file.sourceBytes;
+  }
 }
 
-// Lines (with their terminators), revision and encoding of the whole file.
-// Reused while size, timestamps and inode are unchanged; the revision is
-// still re-checked by edit_file against the bytes on disk.
+// Index one line in each block. A few megabytes of short lines can use
+// hundreds of megabytes if every line gets its own string in the cache.
+const LINE_BLOCK = 256;
+function indexLines(text) {
+  const blocks = [0];
+  let totalLines = 1;
+  for (let lf = text.indexOf("\n"); lf !== -1 && lf < text.length - 1; lf = text.indexOf("\n", lf + 1)) {
+    if (totalLines % LINE_BLOCK === 0) blocks.push(lf + 1);
+    totalLines++;
+  }
+  return { text, blocks, totalLines };
+}
+
+// Reused while size, timestamps and inode are unchanged. edit_file still
+// checks the revision against the bytes on disk.
 function fileLines(fullPath, stats) {
-  const stamp = `${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.ino}`;
+  const stamp = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
   const cached = readCache.get(fullPath);
   if (cached?.stamp === stamp) {
     rememberRead(fullPath, cached);
     return cached;
   }
-  const rawBytes = readFileSync(fullPath);
+  const rawBytes = readTextBytes(fullPath, stats);
+  if (!rawBytes) return null;
   const decoded = decodeText(rawBytes);
   const entry = {
     stamp,
+    sourceBytes: rawBytes.length,
     revision: fileRevision(rawBytes),
-    // Keep each original terminator so returned text can be copied into exact
-    // edits, including files containing both LF and CRLF.
-    lines: decoded.text.split(/(?<=\n)/),
+    ...indexLines(decoded.text),
     eol: lineEndingStyle(decoded.text),
     encoding: decoded.encoding,
     bom: decoded.bom,
   };
-  if (rawBytes.length <= 8_000_000) rememberRead(fullPath, entry);
+  rememberRead(fullPath, entry);
   return entry;
 }
 
-// Whole lines up to READ_MAX_CHARS. A single longer line returns a prefix.
-function selectPage(lines, startLine, maxLines) {
-  const selected = lines.slice(startLine - 1, startLine - 1 + maxLines);
-  const parts = [];
-  let length = 0;
-  for (const line of selected) {
-    if (length + line.length > READ_MAX_CHARS) break;
-    parts.push(line);
-    length += line.length;
+// Locate the page within its block, then slice the original text once so
+// mixed LF/CRLF terminators can be copied into exact edits.
+function selectPage({ text, blocks, totalLines }, startLine, maxLines) {
+  const offset = startLine - 1;
+  let start = blocks[Math.floor(offset / LINE_BLOCK)];
+  for (let i = 0; i < offset % LINE_BLOCK; i++) start = text.indexOf("\n", start) + 1;
+
+  const count = Math.min(maxLines, totalLines - offset);
+  let end = start;
+  let consumed = 0;
+  while (consumed < count) {
+    const lf = text.indexOf("\n", end);
+    const next = lf < 0 ? text.length : lf + 1;
+    if (next - start > READ_MAX_CHARS) break;
+    end = next;
+    consumed++;
   }
-  if (!parts.length && selected.length) {
-    return { content: selected[0].slice(0, READ_MAX_CHARS), consumed: 0, partialLine: true, limitedByChars: true };
+  if (!consumed) {
+    // A single longer line returns a prefix. Keep surrogate pairs and
+    // CRLF terminators intact.
+    end = start + READ_MAX_CHARS;
+    if ((text.charCodeAt(end - 1) & 0xfc00) === 0xd800 || (text[end - 1] === "\r" && text[end] === "\n")) end--;
   }
-  return { content: parts.join(""), consumed: parts.length, partialLine: false, limitedByChars: parts.length < selected.length };
+  return { content: text.slice(start, end), consumed, partialLine: !consumed, limitedByChars: consumed < count };
 }
 
 function pageNote({ startLine, lastLine, totalLines, partialLine, limitedByChars }) {
   if (partialLine) {
-    return `Line ${startLine} is longer than ${READ_MAX_CHARS.toLocaleString("en-US")} characters; only its beginning is returned and it is not complete. Use a bounded character-range inspection for the rest of this line; do not skip it. The next line is start_line ${startLine + 1}.`;
+    const next = startLine < totalLines ? ` The next line is start_line ${startLine + 1}.` : "";
+    return `Line ${startLine} exceeds the ${READ_MAX_CHARS.toLocaleString("en-US")}-character page limit. Only its beginning is returned and it is not complete. Use a bounded character-range inspection for the rest of this line.${next}`;
   }
   const reason = limitedByChars ? ` (stopped before the ${READ_MAX_CHARS.toLocaleString("en-US")}-character page limit)` : "";
   return `Returned complete lines ${startLine}-${lastLine} of ${totalLines}${reason}. Request the next range with start_line ${lastLine + 1}.`;
@@ -133,7 +167,7 @@ export function readFileTool(args = {}) {
 
   try {
     if (isPrivateConfigFile(fullPath)) {
-      return { path: fullPath, error: "Wingman private configuration is not exposed to the model." };
+      return { path: fullPath, error: "Gizmo private configuration is not exposed to the model." };
     }
 
     const stats = statSync(fullPath);
@@ -143,11 +177,13 @@ export function readFileTool(args = {}) {
         error: "Path is not a regular file. Use list_files or find_files for directories.",
       };
     }
-    if (stats.size > 32_000_000) {
+    if (stats.size > MAX_TEXT_FILE_BYTES) {
       return { path: fullPath, size_bytes: stats.size,
         error: "File exceeds the 32 MB read_file limit. Use run_shell for a targeted inspection." };
     }
-    if (isProbablyBinaryFile(fullPath)) {
+    const { startLine, maxLines } = readRange(args);
+    const file = fileLines(fullPath, stats);
+    if (!file) {
       return {
         path: fullPath,
         size_bytes: stats.size,
@@ -157,9 +193,7 @@ export function readFileTool(args = {}) {
       };
     }
 
-    const { startLine, maxLines } = readRange(args);
-    const file = fileLines(fullPath, stats);
-    const totalLines = file.lines.length;
+    const { totalLines } = file;
 
     if (startLine > totalLines) {
       return {
@@ -169,7 +203,7 @@ export function readFileTool(args = {}) {
       };
     }
 
-    const page = selectPage(file.lines, startLine, maxLines);
+    const page = selectPage(file, startLine, maxLines);
     const lastLine = startLine - 1 + page.consumed;
     const result = {
       path: fullPath,
@@ -198,9 +232,9 @@ export function readFileTool(args = {}) {
   }
 }
 
-function countOccurrences(haystack, needle) {
+function countOccurrences(haystack, needle, firstIndex) {
   let count = 0;
-  let index = haystack.indexOf(needle);
+  let index = firstIndex;
   while (index !== -1) {
     count++;
     index = haystack.indexOf(needle, index + needle.length);
@@ -208,12 +242,20 @@ function countOccurrences(haystack, needle) {
   return count;
 }
 
-function lineOf(content, index) {
-  let line = 1;
-  for (let position = 0; position < index; position++) {
-    if (content[position] === "\n") line++;
+// A split per match can allocate millions of strings for a small text
+// file. Join in batches and treat replacement dollars literally.
+function replaceMatches(text, oldStr, newStr, firstIndex) {
+  const parts = [];
+  let result = "", start = 0;
+  for (let i = firstIndex; i !== -1; i = text.indexOf(oldStr, start)) {
+    parts.push(text.slice(start, i), newStr);
+    start = i + oldStr.length;
+    if (parts.length >= 8192) {
+      result += parts.join("");
+      parts.length = 0;
+    }
   }
-  return line;
+  return result + parts.join("") + text.slice(start);
 }
 
 function matchEol(oldStr, eol) {
@@ -227,13 +269,33 @@ function matchEol(oldStr, eol) {
 // An edit_file error returned before any write began is a clean refusal: the
 // file was not touched, so the call is marked not_executed and a linked batch
 // row stays open for a corrected call. A failure during the write is not.
-export function editFileTool(args = {}) {
-  const attempt = { writing: false };
-  const result = editFile(args, attempt);
-  return result.error && !attempt.writing ? { ...result, not_executed: true } : result;
+export function editFileTool(args = {}, context = {}) {
+  const { signal } = context;
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  const plan = {};
+  const result = prepareEdit(args, plan);
+  if (result.error) return { ...result, not_executed: true };
+  if (!plan.write) return result;
+  const { target, bytes, previous, originalBytes } = plan.write;
+  // Retry only the planned write. Recomputing the edit could apply it to
+  // different text if another program saved the file while we waited.
+  const failed = error => {
+    if (signal?.aborted) throw error;
+    return editResult(result.path, { error: error.message });
+  };
+  // Agent calls have a signal and can yield to other chats or be stopped.
+  if (signal) {
+    const change = originalBytes && beforeFileChange(context, target, originalBytes);
+    return writeDocumentBytes(target, bytes, previous, signal).then(written => rememberFileChange(change, result, written), failed);
+  }
+  // Direct callers without a request keep the synchronous interface.
+  try {
+    writeFileBytesSync(target, bytes, previous);
+    return result;
+  } catch (error) { return failed(error); }
 }
 
-function editFile(args, attempt) {
+function prepareEdit(args, plan) {
   if (typeof args.path !== "string" || !args.path.trim()) {
     return { error: "edit_file needs a path." };
   }
@@ -244,10 +306,14 @@ function editFile(args, attempt) {
   const oldStr = typeof args.old_str === "string" ? args.old_str : "";
   const fullPath = resolveAbsPath(args.path);
   const replaceAll = args.replace_all === true;
+  const tooLarge = () => editResult(fullPath, { error: "File exceeds the 32 MB text edit limit. Nothing changed." });
 
   try {
     const protection = describeProtection(fullPath);
     if (protection) return editResult(fullPath, { error: protection });
+    if (!oldStr.isWellFormed() || !args.new_str.isWellFormed()) {
+      return editResult(fullPath, { error: "old_str and new_str must contain complete Unicode characters. Nothing changed." });
+    }
     if (args.expected_revision !== undefined && (typeof args.expected_revision !== "string" || !/^[a-f0-9]{64}$/.test(args.expected_revision))) {
       return editResult(fullPath, { error: "expected_revision must be a SHA-256 revision from read_file." });
     }
@@ -257,9 +323,10 @@ function editFile(args, attempt) {
       if (oldStr !== "" || args.expected_revision !== undefined) {
         return editResult(fullPath, { action: "file_not_found", error: "File does not exist. Use empty old_str without expected_revision to create it." });
       }
-      attempt.writing = true;
-      atomicWriteFile(fullPath, args.new_str);
-      return editResult(fullPath, { action: "file_created", bytes_written: Buffer.byteLength(args.new_str), revision: fileRevision(args.new_str) });
+      const bytes = Buffer.byteLength(args.new_str);
+      if (bytes > MAX_TEXT_FILE_BYTES) return tooLarge();
+      plan.write = { target: fullPath, bytes: args.new_str, previous: null };
+      return editResult(fullPath, { action: "file_created", bytes_written: bytes, revision: fileRevision(args.new_str) });
     }
 
     // Resolve the existing target, not the link itself, so replacement preserves
@@ -270,10 +337,11 @@ function editFile(args, attempt) {
     const stats = statSync(writePath);
     if (!stats.isFile()) return editResult(fullPath, { error: "Path is not a regular file." });
     if (stats.nlink > 1) return editResult(fullPath, { error: "Refusing to replace a multiply hardlinked file. Manage its links explicitly outside edit_file first." });
-    if (isProbablyBinaryFile(writePath)) {
-      return editResult(fullPath, { error: "File looks like binary data, so Wingman refused to rewrite it as UTF-8 text." });
+    if (stats.size > MAX_TEXT_FILE_BYTES) return tooLarge();
+    const originalBytes = readTextBytes(writePath, stats);
+    if (!originalBytes) {
+      return editResult(fullPath, { error: "File looks like binary data, so Gizmo refused to rewrite it as UTF-8 text." });
     }
-    const originalBytes = readFileSync(writePath);
     const decoded = decodeText(originalBytes);
     if (decoded.encoding !== "utf-8" && !decoded.encoding.startsWith("utf-16")) {
       return editResult(fullPath, { error: `File is not valid UTF-8 or UTF-16 text (it decodes as ${decoded.encoding}); refusing a lossy rewrite. Convert it to UTF-8 first.` });
@@ -285,7 +353,7 @@ function editFile(args, attempt) {
     const encode = (text) => encodeText(text, decoded);
     const original = decoded.text;
     const revision = fileRevision(originalBytes);
-    const previous = { mode: stats.mode, uid: stats.uid, gid: stats.gid, ino: stats.ino, dev: stats.dev, revision };
+    const previous = { mode: stats.mode, uid: stats.uid, gid: stats.gid, ino: stats.ino, dev: stats.dev, size: stats.size, revision };
     if (args.expected_revision !== undefined && args.expected_revision !== revision) {
       return editResult(fullPath, { error: "Stale expected_revision. File changed since read_file; read it again. Nothing changed." });
     }
@@ -297,23 +365,34 @@ function editFile(args, attempt) {
         return editResult(fullPath, { error: "File already exists. Whole-file replacement requires overwrite:true and expected_revision from read_file. Use nonempty old_str for an exact edit." });
       }
       const replacementBytes = encode(normalizeText(args.new_str));
-      attempt.writing = true;
-      atomicWriteFile(writePath, replacementBytes, previous);
+      if (replacementBytes.length > MAX_TEXT_FILE_BYTES) return tooLarge();
+      // An atomic rewrite would invalidate the last undoable file identity.
+      if (replacementBytes.equals(originalBytes)) return unchangedEdit(fullPath);
+      plan.write = { target: writePath, bytes: replacementBytes, previous, originalBytes };
       return editResult(fullPath, { action: "file_overwritten", bytes_before: originalBytes.length, bytes_written: replacementBytes.length, revision: fileRevision(replacementBytes) });
     }
     const normalizedOld = normalizeText(oldStr);
-    const occurrences = countOccurrences(original, normalizedOld);
+    const firstIndex = original.indexOf(normalizedOld);
 
-    if (occurrences === 0) {
-      const generic = countOccurrences(original.replace(/\r\n/g, "\n"), oldStr.replace(/\r\n/g, "\n"));
+    if (firstIndex === -1) {
+      const generic = eolStyle === "mixed" && original.replace(/\r\n/g, "\n").includes(oldStr.replace(/\r\n/g, "\n"));
       return editResult(fullPath, {
         action: "old_str_not_found",
-        error: generic > 0
+        error: generic
           ? "old_str was found only after normalizing line endings, so the file was not modified. Re-read the file and copy the exact text."
           : "old_str was not found in the file. Nothing changed. Read the file again and copy the exact current text.",
       });
     }
 
+    // A second starting position makes a single edit ambiguous, even
+    // when it overlaps the first. replace_all consumes whole matches.
+    const occurrences = countOccurrences(original, normalizedOld, firstIndex);
+    if (!replaceAll && occurrences === 1 && normalizedOld.length > 1 && original.indexOf(normalizedOld, firstIndex + 1) !== -1) {
+      return editResult(fullPath, {
+        action: "multiple_matches",
+        error: "old_str matches at overlapping positions. Include more surrounding text to make it unique.",
+      });
+    }
     if (occurrences > 1 && !replaceAll) {
       return editResult(fullPath, {
         action: "multiple_matches",
@@ -323,31 +402,26 @@ function editFile(args, attempt) {
     }
 
     const newStr = normalizeText(args.new_str);
-    const replacement = replaceAll
-      ? original.split(normalizedOld).join(newStr)
-      : original.replace(normalizedOld, () => newStr);
-    const firstIndex = original.indexOf(normalizedOld);
-
-    if (replacement === original) {
-      return editResult(fullPath, {
-        action: "unchanged",
-        note: "The replacement text is identical to the existing text, so the file was left alone.",
-      });
-    }
+    if (newStr === normalizedOld) return unchangedEdit(fullPath);
+    const byteLength = text => decoded.encoding === "utf-8" ? Buffer.byteLength(text) : text.length * 2;
+    const size = originalBytes.length + occurrences * (byteLength(newStr) - byteLength(normalizedOld));
+    if (size > MAX_TEXT_FILE_BYTES) return tooLarge();
+    const replacement = occurrences > 1
+      ? replaceMatches(original, normalizedOld, newStr, firstIndex)
+      : original.slice(0, firstIndex) + newStr + original.slice(firstIndex + normalizedOld.length);
 
     const replacementBytes = encode(replacement);
-    attempt.writing = true;
-    atomicWriteFile(writePath, replacementBytes, previous);
+    plan.write = { target: writePath, bytes: replacementBytes, previous, originalBytes };
 
-    const linesBefore = original.split("\n").length;
-    const linesAfter = replacement.split("\n").length;
+    const linesBefore = lineCount(original);
+    const linesAfter = linesBefore + occurrences * (lineCount(newStr) - lineCount(normalizedOld));
 
     return editResult(fullPath, {
       action: "modified",
       revision: fileRevision(replacementBytes),
       ...(args.expected_revision === undefined ? { note: "Compatibility exact edit: matching text was checked, but no read revision was supplied; unrelated stale changes are not detected." } : {}),
-      replacements: replaceAll ? occurrences : 1,
-      first_line: firstIndex === -1 ? null : lineOf(original, firstIndex),
+      replacements: occurrences,
+      first_line: lineCount(original, firstIndex),
       lines_before: linesBefore,
       lines_after: linesAfter,
       line_delta: linesAfter - linesBefore,
@@ -398,10 +472,10 @@ export function saveSkillTool(args = {}, context = {}) {
 
 // save_skill during /author-skill: a new skill only. It passes the checks
 // every learned skill passes (no credentials, no instructions to skip
-// approvals, nothing that changes Wingman's settings, the size limit) and is
+// approvals, nothing that changes Gizmo's settings, the size limit) and is
 // written through the versioned skill store, so History and /skills undo work.
 function saveAuthoredSkill(name, content, conversationId = "") {
-  if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === name.toLowerCase())) {
+  if (readBundledSkills().some((skill) => skill.name.toLowerCase() === name.toLowerCase())) {
     return { error: "This name belongs to a built-in skill. Choose a different name." };
   }
   const text = typeof content === "string" ? content.replace(/\r\n/g, "\n") : "";

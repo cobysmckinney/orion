@@ -1,5 +1,6 @@
-// npm test: every test/*.test.js file, in two lanes that run at the same
-// time. The main lane runs at Node's default concurrency; the process lane
+// npm test: every test/*.test.js file, in two lanes. On small Windows
+// machines the main lane finishes before the process lane starts.
+// The main lane runs at Node's default concurrency; the process lane
 // (the files in test/helpers/lanes.js, which start PowerShell, installers and
 // agents) runs two files at a time, so no more than two of them compete on a
 // small runner. Each line of output starts with its lane's name. The exit
@@ -12,7 +13,7 @@
 //   npm test -- --report results.json          also write what ran and failed (CI's nightly, #803)
 //   npm test -- --test-name-pattern=PDF        other options go to node --test
 //
-// On Windows, CI runs it on the desktop runtime's Node, as Wingman runs
+// On Windows, CI runs it on the desktop runtime's Node, as Gizmo runs
 // (.github/workflows/ci.yml). Each lane runs on the same executable
 // (process.execPath), so it starts no other runtime.
 //
@@ -21,7 +22,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTreeSync } from "../src/core/remove-tree.js";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
@@ -85,7 +86,7 @@ export function parseArguments(args) {
 // given choose their own, then the lane's options, the others and its files.
 export function laneArguments(lane, extra, reportFile) {
   const own = (option) => extra.some((arg) => arg === option || arg.startsWith(`${option}=`));
-  // Every test process is kept away from this computer's own Wingman and
+  // Every test process is kept away from this computer's own Gizmo and
   // from asking for an administrator (test/helpers/machine-guard.js).
   return ["--test", `--import=${MACHINE_GUARD}`,
     ...(own("--test-timeout") ? [] : [`--test-timeout=${TEST_TIMEOUT_MS}`]),
@@ -136,20 +137,33 @@ function runLane(lane, extra, { prefix = false, reportFile = null } = {}) {
   });
 }
 
+// On a four-CPU Windows runner the main lane alone runs three files at
+// once. Starting two more with PowerShell children at the same time can
+// exhaust the PDF worker's startup and extraction budget. Keep the same
+// limits and run both lanes even when the first one fails.
+export async function runLanes(lanes, run, { platform = process.platform, cpus = availableParallelism() } = {}) {
+  if (platform !== "win32" || cpus > 4) return Promise.all(lanes.map(run));
+  const results = [];
+  for (const lane of lanes) results.push(await run(lane));
+  return results;
+}
+
 async function main(args) {
   let parsed;
   try { parsed = parseArguments(args); } catch (error) { console.error(error.message); return 2; }
   const lanes = parsed.lane === "powershell" ? [powershellLane()]
     : testLanes(readdirSync(new URL("../test/", import.meta.url))).filter((lane) => !parsed.lane || lane.name === parsed.lane);
-  const work = mkdtempSync(join(tmpdir(), "wingman-test-report-"));
+  const work = mkdtempSync(join(tmpdir(), "orion-test-report-"));
   try {
     const reportFile = (lane) => join(work, `${lane.name}.json`);
-    const passed = await Promise.all(lanes.map((lane) => runLane(lane, parsed.extra, { prefix: lanes.length > 1, reportFile: reportFile(lane) })));
+    const passed = await runLanes(lanes, (lane) => runLane(lane, parsed.extra, { prefix: lanes.length > 1, reportFile: reportFile(lane) }));
     const merged = mergeReports(lanes.map((lane, index) => ({ name: lane.name, passed: passed[index], report: readReport(reportFile(lane)) })));
     const slowest = slowestFiles(merged.files);
     if (slowest.length) console.log(`# Slowest files:\n${slowest.map(([file, ms]) => `#   ${(ms / 1000).toFixed(1).padStart(6)} s  ${file}`).join("\n")}`);
     if (parsed.report) writeFileSync(parsed.report, `${JSON.stringify({ ...merged, node: process.versions.node, electron: process.versions.electron ?? null }, null, 2)}\n`);
     const failed = lanes.filter((_, index) => !passed[index]).map((lane) => lane.name);
+    // A long second lane can push the first lane's failure out of the CI log tail.
+    for (const { lane, file, name } of merged.failed) console.error(`# [${lane}] ${file}: ${name}`);
     if (failed.length) console.error(`# Failed: the ${failed.join(" and ")} lane${failed.length > 1 ? "s" : ""}.`);
     else console.log(`# Passed: ${lanes.map((lane) => lane.name).join(" and ")} (Node ${process.versions.node}${process.versions.electron ? `, Electron ${process.versions.electron}` : ""}).`);
     return failed.length ? 1 : 0;

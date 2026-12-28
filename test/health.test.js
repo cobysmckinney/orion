@@ -2,27 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { temporaryFolder } from "./helpers/fixture-home.js";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-// ~/.edith resolves when constants.js loads; point it at a temp home for the
-// imports, then restore the real profile so child processes (powershell.exe)
-// keep their normal environment.
-// Removed, with retries, after the tests.
-const root = temporaryFolder("edith-health-");
-const home = join(root, "home");
-mkdirSync(home, { recursive: true });
-const realEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-process.env.HOME = home; process.env.USERPROFILE = home;
+const { root, home } = fixtureHome("health");
 const health = await import("../src/health.js");
 const schedule = await import("../src/schedule.js");
 const scheduler = await import("../src/scheduler.js");
 const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const feature = (await import("../src/features/health.js")).default;
 const view = await import("../src/desktop/renderer/schedule-view.js");
-const restoreEnv = () => {
-  for (const [key, value] of Object.entries(realEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-};
-restoreEnv();
 
 const windows = process.platform === "win32";
 // Where PowerShell's parser is missing, a stand-in that finds nothing wrong:
@@ -96,6 +84,53 @@ test("memory, cpu, uptime and update evaluation", () => {
   assert.equal(health.evaluateWindowsUpdate({ last_quality: days(40) }, T, NOW).status, "warn");
   assert.equal(health.evaluateWindowsUpdate({ last_quality: days(70), last_any: days(1) }, T, NOW).status, "fail");
   assert.equal(health.evaluateWindowsUpdate({}, T, NOW).status, "warn");
+});
+
+test("missing measurements cannot be reported as healthy or saved as a clean baseline", () => {
+  const result = (name, data) => health.finishCheck(health.BUILTIN_CHECKS.find(check => check.name === name),
+    { data }, { isAdmin: true, thresholds: T, now: NOW });
+  for (const [name, field] of [["services", "services"], ["certificates", "certs"], ["local_admins", "members"], ["bitlocker", "volumes"]]) {
+    for (const missing of [null, {}, { [field]: null }]) assert.equal(result(name, missing).status, "error", name);
+    assert.equal(result(name, { [field]: [] }).status, "ok", name);
+  }
+  assert.equal(result("memory", { total_kb: 8192 }).status, "error");
+  assert.equal(result("memory", { total_kb: 8192, free_kb: 4096, commit_total_kb: 16384 }).status, "error");
+  assert.equal(result("cpu", { samples: [null, ""] }).status, "error");
+  assert.equal(result("cpu", { samples: [0, 0] }).status, "ok");
+  assert.equal(result("disk_space", { volumes: [{ drive: "C:", size: GB }] }).status, "error");
+  assert.equal(result("time_sync", {}).status, "error");
+  const unreadable = result("time_sync", { exit: 0, text: "Source: time.windows.com", last_sync: "unreadable" });
+  assert.equal(unreadable.status, "warn");
+  assert.doesNotMatch(unreadable.message, /NaN/);
+});
+
+test("a partial certificate inventory cannot imply that a certificate disappeared", () => {
+  const far = { not_after: new Date(NOW + 100 * 86400000).toISOString() };
+  const partial = health.evaluateCertificates({ certs: [far], total: 201 }, T, NOW);
+  assert.equal(partial.status, "warn");
+  assert.equal(partial.metrics.truncated, true);
+  assert.match(partial.message, /checked 1 of 201/);
+  assert.equal(partial.items, undefined);
+  const unreadable = health.evaluateCertificates({ certs: [{ not_after: "invalid" }] }, T, NOW);
+  assert.equal(unreadable.status, "warn");
+  assert.equal(unreadable.metrics.unreadable, 1);
+  const justExpired = health.evaluateCertificates({ certs: [{ not_after: new Date(NOW - 60_000).toISOString() }] }, T, NOW);
+  assert.equal(justExpired.metrics.recently_expired, 1);
+});
+
+test("an update of definitions alone does not reset the Windows Update age", () => {
+  const last = new Date(NOW - 3600000).toISOString();
+  const result = health.evaluateWindowsUpdate({ last_quality: null, last_any: last, source: "windows_update_history" }, T, NOW);
+  assert.equal(result.status, "warn");
+  assert.equal(result.metrics.last_any, last);
+});
+
+test("replication needs a complete, readable result before reporting healthy", () => {
+  const text = " DC01   05m:12s   0 /  5    0";
+  assert.equal(health.evaluateAdReplication({ exit: 0, text: "unrecognized summary" }).status, "error");
+  assert.equal(health.evaluateAdReplication({ exit: 1, text }).status, "error");
+  assert.equal(health.evaluateAdReplication({ exit: 0, text, truncated: true }).status, "error");
+  assert.equal(health.evaluateAdReplication({ exit: 1, text: " DC01   15m:03s   1 /  5    20" }).status, "fail");
 });
 
 test("stopped automatic services exclude delayed, trigger-start and noise services", () => {
@@ -288,7 +323,7 @@ test("a run and its baseline record the PowerShell edition, and a comparison say
   assert.equal(baseline.ps_edition, "Desktop");
   assert.match(health.editionChangeNote(baseline, run), /taken in Windows PowerShell 5\.1 and this run in PowerShell 7/);
   assert.equal(health.editionChangeNote(baseline, { ps_edition: "Desktop" }), null);
-  assert.equal(health.editionChangeNote({ checks: {} }, run), null, "a baseline from an older Wingman records no edition");
+  assert.equal(health.editionChangeNote({ checks: {} }, run), null, "a baseline from an older Gizmo records no edition");
 });
 
 test("custom checks refuse risky or state-changing commands", async () => {
@@ -470,11 +505,7 @@ test("a health job runs in the scheduler without any model client", { skip: !win
 test("the job child process runs a health job end to end with no model configured", { skip: !windows, timeout: 120_000 }, async () => {
   const job = schedule.addJob({ name: "Child health", schedule: "every 1h", prompt: "Health checks (uptime_reboot)", kind: "health",
     health: health.normalizeHealthJobOptions({ checks: ["uptime_reboot"], notify: "failures" }), workspace: root });
-  // The child resolves ~/.edith from its environment: point it at the temp home.
-  process.env.HOME = home; process.env.USERPROFILE = home;
-  let result;
-  try { result = await scheduler.spawnJobProcess(job, { timeoutMs: 100_000 }); }
-  finally { restoreEnv(); }
+  const result = await scheduler.spawnJobProcess(job, { timeoutMs: 100_000 });
   assert.equal(result.outcome, "Finished", JSON.stringify(result));
   assert.equal(result.sessionId, null);
   assert.ok(result.health.summary);

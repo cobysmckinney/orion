@@ -5,28 +5,27 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { builtinModules } from "node:module";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  attachLaunch, beginLaunch, clearFallback, EVERY_RELEASE_UPDATE_OPTIONS, fallbackInEffect, fallbackTarget, launchRecordPath, launchRelease,
+  attachLaunch, beginLaunch, clearFallback, closeLaunch, EVERY_RELEASE_UPDATE_OPTIONS, fallbackInEffect, fallbackTarget, launchRecordPath, launchRelease,
   launchRole, markLaunchHealthy, readFallback, readLaunchRecord, startsNeverHealthy, updateArgumentsEveryReleaseKnows, UNHEALTHY_STARTS,
 } from "../src/update/boot-guard.js";
 import { folderId, homeTag, readActive, runningDir, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
 import { createUpdateController } from "../src/desktop/updates.js";
+import { activateVersion, pruneVersions } from "../src/update/updater.js";
+import { removeTree, temporaryFolder } from "./helpers/fixture-home.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
-const HANDED_OVER = Symbol.for("wingman.bootGuard.handedOver");
+const HANDED_OVER = Symbol.for("orion.bootGuard.handedOver");
 const PREV = "aaaaaaaaaaaa", BAD = "bbbbbbbbbbbb", OLDER = "cccccccccccc", NEWER = "dddddddddddd";
 const DEAD = 999_999_999;
 const deadOnly = (pid) => pid !== DEAD && pid === process.pid;
 
-function folder(t, prefix = "wingman-boot-guard-") {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
-  return directory;
+function folder(t, prefix = "orion-boot-guard-") {
+  return temporaryFolder(prefix, t);
 }
 
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
@@ -105,6 +104,34 @@ test("src/main.js loads only Node built-ins, versions.js, entry-point.js, boot-g
   assert.deepEqual([...seen].sort(), [...allowed].sort());
 });
 
+test("bringing the old window forward twice does not count as failed starts of a staged update", async (t) => {
+  const root = install(t), dataDir = folder(t), isAlive = pid => pid === 103;
+  const current = beginLaunch("desktop", { install: root, commit: PREV, pid: 103, parentPid: 1, dataDir, isAlive });
+  for (const pid of [104, 105]) {
+    await launchBad(root, dataDir, ["electron", "main.js", "desktop"], async () => {}, { pid, parentPid: 1, isAlive });
+  }
+  const beforeRestart = readLaunchRecord("desktop", { dataDir });
+  const restarted = await launchBad(root, dataDir, ["electron", "main.js", "desktop"], async () => {}, { pid: 106, parentPid: 103, isAlive });
+  assert.equal(restarted.started, true);
+  assert.equal(readFallback({ dataDir }), null);
+  assert.deepEqual(beforeRestart, current);
+  assert.equal(readLaunchRecord("desktop", { dataDir }).attempts, 1);
+});
+
+for (const quit of [false, true]) {
+  test(`a new primary records its release when the old one ${quit ? "quits during startup" : "finishes chats in the background"}`, async (t) => {
+    const root = install(t), dataDir = folder(t), old = { install: root, commit: PREV, pid: 103, dataDir };
+    const isAlive = pid => pid === old.pid;
+    beginLaunch("desktop", { ...old, parentPid: 1, isAlive });
+    await launchBad(root, dataDir, ["electron", "main.js", "desktop"], async () => {}, { pid: 104, parentPid: 1, isAlive });
+    assert.equal(readLaunchRecord("desktop", { dataDir }).pid, old.pid);
+    if (quit) closeLaunch("desktop", old);
+    const attached = attachLaunch("desktop", { install: root, commit: BAD, pid: 105, dataDir, isAlive: pid => !quit && isAlive(pid) });
+    assert.deepEqual([attached.pid, attached.commit, attached.attempts, attached.closedAt, attached.uncleanExit], [105, BAD, 1, null, null]);
+    assert.deepEqual(readLaunchRecord("desktop", { dataDir }), attached);
+  });
+}
+
 test("the launch record counts starts that never became healthy, once per launch", (t) => {
   const dataDir = folder(t);
   const where = { install: "/w", commit: BAD, dataDir };
@@ -147,10 +174,10 @@ test("the fallback is the channel's previous release, else the newest other rele
   // An incomplete release is never a target.
   rmSync(join(versionPath(root, PREV), ".complete"));
   assert.equal(fallbackTarget(root, BAD).commit, OLDER);
-  rmSync(versionPath(root, OLDER), { recursive: true });
+  removeTree(versionPath(root, OLDER));
   const own = fallbackTarget(root, BAD);
   assert.deepEqual([own.commit, own.source, own.directory], [null, "install_folder", resolve(root)]);
-  rmSync(join(root, "src"), { recursive: true });
+  removeTree(join(root, "src"));
   assert.equal(fallbackTarget(root, BAD), null);
 });
 
@@ -168,7 +195,7 @@ test("a release that throws while it starts hands over to the previous one, and 
   const broken = async () => { throw new Error("Cannot find module './agent.js'"); };
   const first = await launchBad(root, dataDir, ["node", "main.js"], broken);
   assert.deepEqual(first.ran, [{ commit: PREV, argv: ["node", "main.js"] }]);
-  assert.match(first.logs.join("\n"), /Wingman 27\.2\.0 did not start, so Wingman 27\.1\.0 runs instead\./);
+  assert.match(first.logs.join("\n"), /Gizmo 27\.2\.0 did not start, so Gizmo 27\.1\.0 runs instead\./);
   const decision = readFallback({ dataDir });
   assert.deepEqual([decision.from, decision.to, decision.reason, decision.role, decision.noticeShown],
     [{ commit: BAD, version: "27.2.0" }, { commit: PREV, version: "27.1.0" }, "start_failed", "terminal", false]);
@@ -182,8 +209,8 @@ test("a release that throws while it starts hands over to the previous one, and 
   }
   // Without anything to fall back to, the failure is the launcher's to report.
   const lone = install(t);
-  rmSync(versionPath(lone, PREV), { recursive: true });
-  rmSync(join(lone, "src"), { recursive: true });
+  removeTree(versionPath(lone, PREV));
+  removeTree(join(lone, "src"));
   await assert.rejects(launchBad(lone, folder(t), ["node", "main.js"], broken), /Cannot find module/);
 });
 
@@ -202,6 +229,8 @@ test("two desktop starts that never became healthy make the next launch start th
   const third = await launchBad(root, dataDir, ["electron", "main.js", "desktop"], quiet);
   assert.deepEqual([third.started, third.ran.map((ran) => ran.commit)], [false, [PREV]]);
   assert.equal(readFallback({ dataDir }).reason, "unhealthy");
+  attachLaunch("desktop", { install: root, commit: PREV, pid: 106, dataDir });
+  assert.equal(readLaunchRecord("desktop", { dataDir }).commit, BAD, "the fallback keeps the failed starts");
 
   // One that became healthy is left alone.
   const healthyData = folder(t);
@@ -319,7 +348,7 @@ test("the desktop running in place of the active release says so once and offers
   assert.ok(clearFallback({ dataDir }));
 });
 
-// Wingman 6.4's launcher (src/main.js at 6.4.0), which installed copies keep.
+// Gizmo 6.4's launcher (src/main.js at 6.4.0), which installed copies keep.
 const LAUNCHER_6_4 = `import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isEntryPoint } from "./entry-point.js";
@@ -337,7 +366,7 @@ async function launch(argv) {
   let release;
   try { release = await import(pathToFileURL(entry).href); }
   catch (error) {
-    console.error(\`Wingman: the installed update could not load (\${error.message}); starting the original copy.\`);
+    console.error(\`Gizmo: the installed update could not load (\${error.message}); starting the original copy.\`);
     return run(argv);
   }
   registerRunningVersion(root, resolve(entry, "..", "..").split(/[\\\\/]/).pop());
@@ -346,7 +375,7 @@ async function launch(argv) {
 
 if (isEntryPoint(import.meta.url)) {
   launch(process.argv).catch((error) => {
-    console.error(\`Wingman: \${error.message}\`);
+    console.error(\`Gizmo: \${error.message}\`);
     process.exitCode = 1;
   });
 }
@@ -377,7 +406,7 @@ test("under a 6.4 launcher, a release that does not load or throws in run() ends
     const first = run("--version");
     assert.equal(first.status, 0, first.stderr);
     assert.equal(first.stdout.trim(), '6.4 ran ["--version"]');
-    assert.match(first.stderr, /Wingman 27\.2\.0 did not start, so Wingman 6\.4\.0 runs instead\./);
+    assert.match(first.stderr, /Gizmo 27\.2\.0 did not start, so Gizmo 6\.4\.0 runs instead\./);
     assert.equal(JSON.parse(readFileSync(join(home, ".edith", "run", "fallback.json"), "utf8")).to.commit, PREV);
     const second = run();
     assert.deepEqual([second.status, second.stdout.trim(), second.stderr], [0, "6.4 ran []", ""], "the next launch goes straight to 6.4");
@@ -386,4 +415,49 @@ test("under a 6.4 launcher, a release that does not load or throws in run() ends
     assert.equal(update.stdout.trim(), `6.4 ran ["update","--channel","stable","--keep","${PREV}"]`);
     assert.equal(existsSync(join(root, "versions", BAD)), true);
   }
+});
+
+// An enterprise copy falls back from BAD to PREV, then the update task
+// installs NEWER while the app still runs PREV. The updater (which may run
+// as SYSTEM and never reads this user's records) names BAD, the release the
+// channel had, as previous. When NEWER fails to start too, the guard must
+// not hand over to BAD, which this user's records say does not start, while
+// PREV, which does, is still installed; and the user's data stays as it was.
+test("a release that fails after a fallback goes back to the release that started, not the one it fell back from", async (t) => {
+  const root = install(t), dataDir = folder(t);
+  write(join(dataDir, "sessions", "chat.json"), "{\"kept\":true}");
+  const broken = async () => { throw new Error("Cannot find module './agent.js'"); };
+  assert.deepEqual((await launchBad(root, dataDir, ["node", "main.js"], broken)).ran.map((ran) => ran.commit), [PREV]);
+
+  release(root, NEWER, { version: "27.3.0", releasedAt: "2026-12-20T00:00:00Z" });
+  activateVersion(root, "stable", { commit: NEWER, channel: "stable", version: "27.3.0" }, { resultPath: join(folder(t), "last-update.json") });
+  assert.deepEqual([readActive(root).stable, readActive(root).previous.stable], [NEWER, BAD], "the updater only knows what the channel had");
+  // The desktop passes the release it runs as --keep.
+  pruneVersions(root, { keep: [PREV], isAlive: () => false });
+  assert.ok(existsSync(versionPath(root, PREV)));
+  // Another channel's newer copy is present, but the user's earlier
+  // fallback has already selected a complete release from this channel.
+  release(root, "abcabcabcdef", { version: "27.3.0", releasedAt: "2026-12-19T00:00:00Z" });
+
+  const newer = await launchBad(root, dataDir, ["node", "main.js", "desktop"], broken, { packageRoot: versionPath(root, NEWER) });
+  assert.deepEqual(newer.ran.map((ran) => ran.commit), [PREV]);
+  const decision = readFallback({ dataDir });
+  assert.deepEqual([decision.from.commit, decision.to.commit, decision.reason], [NEWER, PREV, "start_failed"]);
+  // The next launch stays on PREV without trying NEWER again.
+  const next = await launchBad(root, dataDir, ["node", "main.js", "desktop"], broken, { packageRoot: versionPath(root, NEWER) });
+  assert.deepEqual([next.started, next.ran.map((ran) => ran.commit)], [false, [PREV]]);
+  assert.equal(readFileSync(join(dataDir, "sessions", "chat.json"), "utf8"), "{\"kept\":true}", "the user's data is untouched");
+  assert.ok(existsSync(versionPath(root, BAD)) && existsSync(versionPath(root, NEWER)), "nothing in versions/ is removed by the guard");
+
+  // An elevated role never reads the records: it keeps the channel's previous release.
+  assert.equal(fallbackTarget(root, NEWER).commit, BAD);
+  // With PREV gone (pruned while nothing ran it), BAD is still preferred to the install folder's older copy.
+  const lone = install(t), loneData = folder(t);
+  await launchBad(lone, loneData, ["node", "main.js"], broken);
+  release(lone, NEWER, { version: "27.3.0", releasedAt: "2026-12-20T00:00:00Z" });
+  activateVersion(lone, "stable", { commit: NEWER, channel: "stable", version: "27.3.0" }, { resultPath: join(folder(t), "last-update.json") });
+  pruneVersions(lone, { isAlive: () => false });
+  assert.equal(existsSync(versionPath(lone, PREV)), false);
+  const only = await launchBad(lone, loneData, ["node", "main.js"], broken, { packageRoot: versionPath(lone, NEWER) });
+  assert.deepEqual(only.ran.map((ran) => ran.commit), [BAD]);
 });

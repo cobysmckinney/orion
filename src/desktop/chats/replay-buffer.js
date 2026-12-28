@@ -15,7 +15,7 @@ function eventSize(event) {
   if (event.type === "message") return event.entry.text.length + 64;
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + 64;
   if (event.type === "step-start") return String(event.target ?? "").length + 128;
-  return 128;
+  return 128 + (typeof event.text === "string" ? event.text.length : 0);
 }
 
 // What the events trimmed from a replay buffer left in effect, so a trimmed
@@ -26,7 +26,7 @@ function eventSize(event) {
 // MAX_CARRIED_STEPS running steps.
 const STATE_EVENTS = new Set(["initialize", "meta", "state", "plan", "usage", "reasoning-visible", "continuation", "context-window"]);
 const MAX_CARRIED_STEPS = 64;
-function createCarriedState() {
+function createCarriedState(live) {
   const kept = new Map();
   const stepKeys = () => [...kept.keys()].filter((key) => key.startsWith("step:"));
   const forget = (keys) => { for (const key of keys) kept.delete(key); };
@@ -36,16 +36,23 @@ function createCarriedState() {
       switch (event.type) {
         case "run-start": case "prompt": kept.set(event.type, event); break;
         case "dismiss-prompt": if (kept.get("prompt")?.id === event.id) kept.delete("prompt"); break;
-        case "follow-up": if (event.status === "queued") kept.set(event.type, event); else kept.delete(event.type); break;
+        case "follow-up":
+          if (event.status === "queued") kept.set(event.type, event);
+          else if (event.status === "applied" || !kept.get(event.type)?.next) kept.delete(event.type);
+          break;
         case "step-start":
           kept.set(`step:${event.id}`, event);
-          forget(stepKeys().slice(0, -MAX_CARRIED_STEPS));
+          for (const key of stepKeys().slice(0, -MAX_CARRIED_STEPS)) {
+            live.delete(kept.get(key).id);
+            kept.delete(key);
+          }
           break;
         case "step-finish": kept.delete(`step:${event.id}`); break;
         case "finished":
           // The run is over: its start and steps are history. A paused task
-          // continues by itself and still reads its queued follow-up.
-          forget(["run-start", ...stepKeys(), ...(event.outcome === "Paused" ? [] : ["follow-up"])]);
+          // continues by itself. A note for the next message outlives this run.
+          forget(["run-start", ...stepKeys()]);
+          if (event.outcome !== "Paused" && !kept.get("follow-up")?.next) kept.delete("follow-up");
           break;
         default: if (STATE_EVENTS.has(event.type)) kept.set(event.type, event);
       }
@@ -63,7 +70,7 @@ function createCarriedState() {
 export function createReplayBuffer(limits = REPLAY_LIMITS) {
   let events = [], chars = 0, truncated = false;
   const live = new Map();
-  const carried = createCarriedState();
+  const carried = createCarriedState(live);
   const dropOldest = () => {
     const event = events.shift();
     chars -= eventSize(event);
@@ -73,7 +80,10 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
   return {
     push(event) {
       if (TRANSIENT_EVENTS.has(event.type)) return;
+      // Only retain output while its step is still part of the snapshot.
+      if (event.type === "step-start") live.set(event.id, null);
       if (event.type === "step-progress") {
+        if (!live.has(event.id)) return;
         live.set(event.id, { ...event, text: appendTail(live.get(event.id)?.text ?? "", event.text) });
         return;
       }
@@ -96,6 +106,9 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       chars += eventSize(event);
       while (events.length > 1 && (events.length > limits.events || chars > limits.chars)) dropOldest();
     },
-    view: () => ({ events: [...carried.events(), ...events, ...live.values()], truncated }),
+    view() {
+      const tails = [...live.values()].filter(Boolean);
+      return { events: [...carried.events(), ...events, ...tails], truncated };
+    },
   };
 }

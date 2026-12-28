@@ -1,15 +1,10 @@
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync, readFileSync, statSync } from "node:fs";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-connections-"));
-const originalEnv = { ...process.env };
+const { teardown } = fixtureHome("model-providers");
 const originalFetch = globalThis.fetch;
-const home = join(fixture, "home");
-mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home;
 
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH, } = await import("../src/constants.js");
 const providers = await import("../src/providers.js");
@@ -20,12 +15,7 @@ beforeEach(() => {
   rmSync(PROVIDERS_PATH, { force: true });
   globalThis.fetch = originalFetch;
 });
-after(() => {
-  globalThis.fetch = originalFetch;
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+teardown(() => { globalThis.fetch = originalFetch; });
 
 test("the existing config appears as one provider without writing anything", () => {
   const view = providers.providersView(providers.readProviders(), "model-a");
@@ -36,6 +26,57 @@ test("the existing config appears as one provider without writing anything", () 
   assert.equal(view.providers[0].keyConfigured, true);
   assert.doesNotMatch(JSON.stringify(view), /first-key/, "views never include keys");
   assert.throws(() => statSync(PROVIDERS_PATH));
+});
+
+test("a provider remembers one explicit quota backup and forgets it when either endpoint moves", async () => {
+  const backup = providers.saveProvider({ name: "Backup", apiUrl: "https://backup.invalid/v1", apiKey: "backup-key", toolMode: "bridge", model: "model-a" });
+  const read = () => providers.findProvider("default").quotaFallbackId;
+  const set = () => providers.setQuotaFallbackAsync("default", backup.id);
+  assert.equal(read(), undefined);
+  await set();
+  assert.equal(read(), backup.id);
+  const ready = model => providers.providersView(providers.readProviders(), model).providers[0].quotaFallbackReady;
+  assert.equal(ready("model-a"), true);
+  assert.equal(ready("unlisted"), false);
+  providers.disableProvider(backup.id, new Date(Date.now() + 60_000));
+  assert.equal(ready("model-a"), false, "a disabled backup cannot receive the next request");
+  providers.enableProvider(backup.id);
+  assert.equal(ready("model-a"), true);
+  assert.equal(providers.readProviders().balance.enabled, false);
+  assert.equal(providers.findProvider(backup.id).quotaFallbackId, undefined, "a choice is one-way");
+  providers.setBalancing(true);
+  providers.setBalancing(false);
+  providers.saveProvider({ id: backup.id, apiUrl: backup.apiUrl, name: "Renamed" });
+  assert.equal(read(), backup.id);
+  assert.doesNotMatch(JSON.stringify(providers.providersView()), /first-key|backup-key/);
+  await providers.setQuotaFallbackAsync("default", null);
+  assert.equal(read(), undefined);
+  await set();
+  providers.saveProvider({ id: backup.id, apiUrl: "https://moved.invalid/v1", apiKey: "new-key" });
+  assert.equal(read(), undefined);
+  await set();
+  providers.saveProvider({ id: "default", apiUrl: "https://source.invalid/v1", apiKey: "replaced-key" });
+  assert.equal(read(), undefined);
+  await set();
+  providers.updateActiveProvider({ toolMode: "native" });
+  assert.equal(read(), undefined);
+  providers.updateActiveProvider({ toolMode: "bridge" });
+  await set();
+  providers.deleteProvider(backup.id);
+  assert.equal(read(), undefined);
+  await assert.rejects(set(), /no longer saved/);
+});
+
+test("quota choices require a different, compatible API provider", async () => {
+  const runtime = providers.saveProvider({ kind: "codex", name: "Codex" });
+  const native = providers.saveProvider({ apiUrl: "https://native.invalid/v1", apiKey: "native-key", toolMode: "native" });
+  const google = providers.saveProvider({ dialect: "google", apiUrl: "https://google.invalid/v1beta", apiKey: "other-key", toolMode: "bridge" });
+  for (const id of ["default", native.id, google.id, runtime.id]) {
+    await assert.rejects(providers.setQuotaFallbackAsync("default", id), /Choose another API provider/);
+  }
+  assert.equal(providers.findProvider("default").quotaFallbackId, undefined);
+  await providers.setQuotaFallbackAsync(runtime.id, "default");
+  assert.equal(providers.findProvider(runtime.id).quotaFallbackId, "default");
 });
 
 test("providers save privately, keep keys on update, and switch model and tool mode together", () => {
@@ -130,7 +171,7 @@ test("balancing settings and catalogs persist, and views show the serving provid
     const state = providers.readProviders();
     assert.equal(state.balance.enabled, true, "later writes keep the balancing setting");
     assert.deepEqual(providers.findProvider(second.id).catalog, ["acme/model-a", "m9"], "an unchanged endpoint keeps its catalog");
-    Object.assign(process.env, { MODEL: "model-a", TOOL_MODE: "bridge", MODEL_RUNTIME: "api" });
+    Object.assign(process.env, { MODEL: "model-a", TOOL_MODE: "bridge", MODEL_RUNTIME: "api", API_URL: "https://gateway.example/v1" });
     const view = providers.providersView(state, "model-a");
     assert.deepEqual(view.balance.providers.map((entry) => [entry.id, entry.model]), [["default", "model-a"], [second.id, "acme/model-a"]]);
     assert.equal(view.providers.find((entry) => entry.id === second.id).catalogSize, 2);

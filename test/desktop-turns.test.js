@@ -1,23 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { groupByTurn, splitTurn, thinkingDuration, formatElapsed, formatStepDuration, appendCapped } from "../src/desktop/renderer/turns.js";
-import { foldSummary, liveLabel, outcomeView, sidebarSections } from "../src/desktop/renderer/chat-store.js";
+import { foldSummary, liveLabel, outcomeView } from "../src/desktop/renderer/chat-store.js";
+import { otherBotWork } from "../src/desktop/renderer/bots-view.js";
 
-test("the sidebar lists Needs you, then one Chats band (pinned first); a Done chat is in History, not here (#748)", () => {
-  const chat = (id, createdAt, fields = {}) => ({ id, createdAt, status: "idle", settled: false, ...fields });
-  const { attention, chats, ...rest } = sidebarSections([
+test("Gizmo’s bot menu offers live requests, active work, unread results and pins without completed work", () => {
+  const chat = (id, createdAt, fields = {}) => ({ id, sessionId: id, createdAt, status: "idle", settled: false, ...fields });
+  const list = [
     chat("a", 1), chat("b", 3, { status: "working" }), chat("c", 2), chat("d", 4, { status: "awaiting_approval" }),
     chat("e", 5), chat("f", 0, { settled: true, settledAt: 10 }), chat("g", 6, { settled: true, settledAt: 20 }),
     chat("h", 7, { status: "done" }), chat("i", 8, { status: "error" }), chat("j", 9, { status: "working" }),
     chat("k", 1, { status: "awaiting_approval" }), chat("l", 11, { status: "done", settled: true, settledAt: 5 }),
     chat("m", 0, { kept: true }), chat("n", -1, { kept: true, status: "working" }),
-  ]);
-  assert.deepEqual(Object.keys(rest), [], "no Working, Open or Settled group");
-  // What waits on the user, most urgent first (approvals, then problems), newest within each.
-  assert.deepEqual(attention.map((item) => item.id), ["d", "k", "i"]);
-  // Every other open chat: pinned first, then newest; working ones and unread results among them.
-  assert.deepEqual(chats.map((item) => item.id), ["m", "n", "j", "h", "e", "b", "c", "a"]);
-  assert.ok(![...attention, ...chats].some((item) => item.settled), "Done chats f, g and l are left out");
+  ];
+  const extra = otherBotWork(list, [], list[0]);
+  assert.deepEqual(extra.map(item => item.id), ["d", "k", "i", "j", "b", "n", "h", "m"]);
+  assert.equal(extra[0].label, "Needs approval");
 });
 
 import { validateTaskCorrection } from '../src/desktop/task-update.js';

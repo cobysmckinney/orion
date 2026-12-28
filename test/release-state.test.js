@@ -3,10 +3,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { removeTree } from "./helpers/fixture-home.js";
+import { temporaryFolder, removeTree } from "./helpers/fixture-home.js";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
 import { readEnvelope, RELEASE_ASSET_URL } from "../src/update/release-envelope.js";
 import { parseChannelManifest } from "../src/update/release.js";
@@ -14,9 +13,10 @@ import { signManifest } from "../scripts/release-manifests.js";
 import { signReleaseFolder } from "../scripts/release-sign.js";
 import { sourceAssetName } from "../scripts/release-build.js";
 import { zipFiles } from "../scripts/zip.js";
-import { bridgeReleases, bridgeTarget, importState, publishState, readBridge, readLive, renewState, sourceUrl, withdrawState } from "../scripts/release-state.js";
-import { assembleSite } from "../scripts/release-pages.js";
+import { bridgeReleases, bridgeTarget, importState, publishState, readBridge, readLive, renewState, sourceUrl, stateHooks, withdrawState } from "../scripts/release-state.js";
+import { assembleSite, cachedFile, pruneCache } from "../scripts/release-pages.js";
 import { stateManifest } from "../scripts/release-build.js";
+import { planRelease } from "../scripts/release-plan.js";
 
 const keys = generateReleaseKeyPair();
 const publicKeys = [keys.publicKey];
@@ -25,12 +25,6 @@ const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const OLD_HOST = "https://old.example/content/";
 const quiet = () => {};
-
-function temporary(t, prefix) {
-  const folder = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => removeTree(folder));
-  return folder;
-}
 
 // A release's source archive and win32-x64 dependencies archive, and its
 // format-2 manifest without dates.
@@ -73,10 +67,10 @@ function oldHost({ signedAt = NOW - 10 * DAY } = {}) {
 // A release signed as the workflow signs it, in its own folder, with its
 // assets served by `files` (url -> bytes).
 function workflowRelease(t, files, { channel = "stable", commit, version, tag, now = NOW }) {
-  const release = temporary(t, "wingman-signed-");
+  const release = temporaryFolder("orion-signed-", t);
   const built = releaseFiles(commit, version, channel);
   const sourceAsset = sourceAssetName(built.manifest.source.sha256);
-  const modulesAsset = `deps-ffffffffffff/modules-win32-x64-${built.manifest.modules.builds["win32-x64"].sha256.slice(0, 16)}.zip`;
+  const modulesAsset = `deps-ffffffffffff-r3/modules-win32-x64-${built.manifest.modules.builds["win32-x64"].sha256.slice(0, 16)}.zip`;
   writeFileSync(join(release, sourceAsset), built.source);
   writeFileSync(join(release, "unsigned.json"), JSON.stringify({ tag, channel, previousCommit: null, manifest: built.manifest,
     assets: { [built.manifest.source.file]: sourceAsset, [built.manifest.modules.builds["win32-x64"].file]: modulesAsset } }));
@@ -93,7 +87,7 @@ const headFrom = (files) => async (url) => {
 };
 
 async function importedState(t, host = oldHost()) {
-  const state = join(temporary(t, "wingman-state-"), "state");
+  const state = join(temporaryFolder("orion-state-", t), "state");
   await importState(state, { from: OLD_HOST, download: host.download, publicKeys, now: NOW, log: quiet });
   assert.match(readFileSync(join(state, ".gitattributes"), "utf8"), /^\* -text$/m, "the seeded branch keeps its signed files byte for byte on Windows checkouts");
   return state;
@@ -102,7 +96,7 @@ async function importedState(t, host = oldHost()) {
 test("import seeds release-state from what the old host serves, read only", async (t) => {
   const host = oldHost();
   const asked = [];
-  const state = join(temporary(t, "wingman-state-"), "state");
+  const state = join(temporaryFolder("orion-state-", t), "state");
   await importState(state, { from: OLD_HOST, download: async (url, options) => { asked.push(url); return host.download(url, options); }, publicKeys, now: NOW, log: quiet });
   assert.deepEqual(asked, ["stable", "beta"].flatMap((channel) => [`${OLD_HOST}channels/${channel}.json`, `${OLD_HOST}channels/${channel}.json.sig`]));
   for (const channel of ["stable", "beta"]) {
@@ -150,6 +144,11 @@ test("pause on the envelopes goes back to the release before the newest, its fil
   assert.equal(live.raw.commit, "111111111111");
   assert.equal(live.raw.releasedAt, new Date(NOW - 2 * DAY).toISOString(), "a pause keeps the release's own date");
   assert.equal(live.raw.assets.tag, "nightly-20261210");
+  const betaHistory = stateHooks(state, "releases", { publicKeys }).history("beta");
+  const plan = planRelease({ event: "schedule", commit: "2".repeat(40), today: "20261212",
+    manifests: { stable: null, beta: live.raw }, betaHistory });
+  assert.equal(plan.publish, false);
+  assert.match(plan.reason, /withdrawn/);
   assert.equal(readLive(state, "beta", "content", { publicKeys }).raw.commit, "aaaaaaaaaaaa", "the bridge's beta stays frozen (decision H)");
 });
 
@@ -188,6 +187,27 @@ test("bridge-target moves /content/ to a published stable, released now, and kee
   await assert.rejects(bridgeTarget(state, bytes, signature, options), /already serves bbbbbbbbbbbb/);
 });
 
+test("Pages keeps unrelated files and cleans up interrupted downloads", async t => {
+  const cache = temporaryFolder("orion-pages-cache-", t);
+  const kept = sha("needed"), stale = sha("old");
+  writeFileSync(join(cache, kept), "needed");
+  writeFileSync(join(cache, stale), "old");
+  writeFileSync(join(cache, "notes.txt"), "keep");
+  mkdirSync(join(cache, "other"));
+  pruneCache(cache, new Set([kept]));
+  assert.ok(!existsSync(join(cache, stale)));
+  const download = async (_url, path) => { writeFileSync(path, "partial"); throw new Error("interrupted"); };
+  await assert.rejects(cachedFile({ url: "fixture", sha256: stale, size: 9 }, cache, { download }), /interrupted/);
+  assert.deepEqual(readdirSync(cache).sort(), [kept, "notes.txt", "other"].sort());
+  const link = join(cache, "shared");
+  const outside = temporaryFolder("orion-other-cache-", t);
+  writeFileSync(join(outside, stale), "old");
+  symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+  pruneCache(link, new Set());
+  await assert.rejects(cachedFile({ url: "fixture", sha256: stale, size: 3 }, link, { download }), /link or junction/);
+  assert.equal(readFileSync(join(outside, stale), "utf8"), "old");
+});
+
 test("the Pages site serves the envelopes, the bridge and every bridge release's files, each checked", async (t) => {
   const host = oldHost();
   const state = await importedState(t, host);
@@ -197,7 +217,7 @@ test("the Pages site serves the envelopes, the bridge and every bridge release's
   await bridgeTarget(state, readFileSync(join(release, "stable.json")), readFileSync(join(release, "stable.json.sig"), "utf8"),
     { privateKey: keys.privateKey, publicKeys, head: headFrom(files), now: NOW, log: quiet });
   const runtimeBytes = Buffer.from("signed electron");
-  const runtime = { url: "https://github.com/cobysmckinney/EDITH/releases/download/runtime-x/electron.zip", size: runtimeBytes.length, sha256: sha(runtimeBytes), archive: "electron.zip" };
+  const runtime = { url: "https://github.com/cobysmckinney/orion/releases/download/runtime-x/electron.zip", size: runtimeBytes.length, sha256: sha(runtimeBytes), archive: "electron.zip" };
   files.set(runtime.url, runtimeBytes);
   const fetched = [];
   const download = async (url, path, size) => {
@@ -207,7 +227,7 @@ test("the Pages site serves the envelopes, the bridge and every bridge release's
     writeFileSync(path, bytes.subarray(0, size));
     return sha(bytes);
   };
-  const folder = temporary(t, "wingman-pages-");
+  const folder = temporaryFolder("orion-pages-", t);
   const site = join(folder, "site");
   mkdirSync(site);
   writeFileSync(join(site, "index.html"), "<!doctype html>");
@@ -235,7 +255,7 @@ test("the Pages site serves the envelopes, the bridge and every bridge release's
   assert.deepEqual(fetched, []);
   // Too big for Pages, or a file that is not what its manifest signed: nothing is deployed.
   await assert.rejects(assembleSite({ state, site, out, cache, runtime, publicKeys, download, now: NOW, log: quiet, maxBytes: 1000 }), /over the 0 MB limit/);
-  rmSync(cache, { recursive: true, force: true });
+  removeTree(cache);
   files.set(runtime.url, Buffer.from("tampered elect"));
   await assert.rejects(assembleSite({ state, site, out, cache, runtime, publicKeys, download, now: NOW, log: quiet }), /does not match its signed size and SHA-256/);
 });

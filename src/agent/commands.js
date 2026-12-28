@@ -3,35 +3,25 @@
 // its handler and checks at startup that the two lists agree.
 import { existsSync } from "node:fs";
 import { allTopics, findTopic, MAX_HELP_QUERY_CHARS } from "../help-topics.js";
-import { DOCS_DIR, SKILLS_DIR, CONFIG_PATH, SUBAGENTS_DIR } from "../constants.js";
+import { DOCS_DIR, CONFIG_PATH, SUBAGENTS_DIR } from "../constants.js";
+import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { findProfile, profileLine } from "../subagents/profiles.js";
-import { readTunables } from "../config.js";
-import { readBuiltInSkills } from "../extensions.js";
+import { readBundledSkills } from "../extensions.js";
 import { createTaskEvidence, openActions, uncheckedActions, describeAction } from "../task-evidence.js";
-import { MAX_ATTACHMENTS } from "../attachments.js";
+import { checkAttachmentFiles, describeAttachments, MAX_ATTACHMENTS } from "../attachments.js";
 import { undoSkillChange } from "../learning/skill-store.js";
 import { LEARNED_NAME } from "../learning/safety.js";
 import { createCustomToolFile } from "../custom-tool-template.js";
 import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
+import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
-import { DATA_DIR_LABEL } from "../data-dir.js";
-import { MODE_NAMES, modeName } from "../approval-wording.js";
+import { MAX_TASK_TEXT_CHARS, parseInput } from "../message-input.js";
 
-const MAX_TASK_TEXT_CHARS = 50000;
-// A task id as Wingman makes them (randomUUID).
+// A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // What /continue sends when it is given no message.
 const CONTINUE_TEXT = "Continue.";
-
-// Splits "/name rest" into a lower-cased command word and its argument.
-function parseInput(input) {
-  const separator = input.search(/\s/);
-  return {
-    isCommand: input.startsWith("/"),
-    command: (separator < 0 ? input : input.slice(0, separator)).toLowerCase(),
-    argument: separator < 0 ? "" : input.slice(separator).trim(),
-  };
-}
+const CONTINUE_BEFORE_POST = "Resume the previous task from before the posted reports. Check uncertain results first and do not repeat completed actions.";
 
 export function installCommands(ctx) {
   const { ui, display } = ctx;
@@ -48,7 +38,7 @@ export function installCommands(ctx) {
   }
 
   // A correction to the running task, applied before its next action. Only
-  // a task turn (ctx.operation.turn: a message, /continue, /learn) applies
+  // a task turn (a message, /continue, /author-skill or /learn) applies
   // one; /models, /tools test or /skills curate would leave it queued.
   function updateCommand(argument) {
     const { message, error } = activeTaskMessage(argument);
@@ -63,7 +53,7 @@ export function installCommands(ctx) {
     ctx.operation.steeringRevision = (previousRevision ?? 0) + 1;
     ctx.operation.pendingUpdate = { taskId, text: message, status: 'received' };
     ctx.latestTaskUpdate = { taskId, text: message, status: 'received' };
-    if (!ctx.checkpoint(ctx.operation.tunables ?? readTunables().tunables)) {
+    if (!ctx.checkpoint()) {
       ctx.operation.pendingUpdate = previousPending;
       ctx.operation.steeringRevision = previousRevision;
       ctx.latestTaskUpdate = previousUpdate;
@@ -101,18 +91,10 @@ export function installCommands(ctx) {
   // /task new: the next message starts a new task instead of continuing this one.
   function newTaskCommand() {
     if (ctx.operation) return display("Busy", "Stop the current request before starting a new task.");
+    ctx.cancelUnreadFollowUp();
     const closed = ctx.closeOpenTask();
-    ctx.checkpoint(readTunables().tunables);
+    ctx.checkpoint();
     return display("Task", closed ? "Your next message starts a new task." : "No unfinished task: your next message starts a new task anyway.");
-  }
-
-  // The chat's approval mode (src/agent/modes.js). Allowed while working.
-  function modeCommand(argument) {
-    const named = (mode) => `${modeName(mode)} (${mode})`;
-    if (!argument) return display("Mode", `Approval mode: ${named(ctx.currentMode())}. Use /mode ask, /mode auto or /mode plan.`);
-    const problem = ctx.setApprovalMode(argument);
-    if (problem) return display("Mode", problem);
-    return display("Mode", `Approval mode: ${named(ctx.currentMode())}. ${MODE_NAMES[ctx.currentMode()].description}`);
   }
 
   // The subagents delegate_task can use, as of the last extension reload.
@@ -158,7 +140,7 @@ export function installCommands(ctx) {
     if (!actions) return display("Scope", "Name an open action of the active task by its number in /task, or all. Nothing changed.");
     const previous = ctx.activeTaskEvidence.snapshot();
     for (const action of actions) ctx.activeTaskEvidence.exclude(action.id);
-    if (!ctx.checkpoint(readTunables().tunables)) {
+    if (!ctx.checkpoint()) {
       ctx.activeTaskEvidence = createTaskEvidence(previous.taskId, previous);
       return display("Scope", "Scope change was not saved; the actions remain open.");
     }
@@ -166,31 +148,45 @@ export function installCommands(ctx) {
       "an action whose effect is unknown still is not repeated automatically.");
   }
 
-  // The staged attachments and those offered with this message, within the
-  // limit; staging is emptied, since they now belong to this request.
-  function takeAttachments(offered) {
-    const attachments = [...ctx.stagedAttachments, ...offered].slice(0, MAX_ATTACHMENTS);
-    ctx.stagedAttachments = [];
-    return attachments;
+  // Check every file before starting a request. A failed read must not
+  // change the outcome of the previous task or consume a draft.
+  function startMessage(offered, request) {
+    const staged = [...ctx.stagedAttachments.values()];
+    const attachments = [...staged, ...offered.attachments];
+    if (attachments.length > MAX_ATTACHMENTS) {
+      return display("Attach", `At most ${MAX_ATTACHMENTS} attachments per message. Remove some files and try again.`);
+    }
+    let attachmentText;
+    try {
+      checkAttachmentFiles(attachments);
+      attachmentText = describeAttachments(attachments);
+    } catch (error) { return display("Attach", error.message); }
+    const accepted = () => {
+      // History now owns these copies, even if the request later fails.
+      for (const file of staged) ctx.stagedAttachments.delete(file.id);
+      offered.onMessageAccepted?.();
+    };
+    return ctx.startRequest({ ...request, run: current => request.run(current, { attachments, attachmentText, accepted }) });
   }
 
   // Runs text as a turn. linkedTaskId continues the active task (/continue);
   // without it the text starts a new task.
   function startTurn(text, offered, { linkedTaskId = null, userMessage }) {
-    return ctx.startRequest({
-      kind: "turn", state: "Thinking", taskTurn: true, checkpointAfter: true, userMessage,
-      run: (current) => ctx.runTurn(text, current, takeAttachments(offered), linkedTaskId),
+    return startMessage(offered, {
+      kind: "turn", state: "Thinking", taskTurn: true, checkpointAfter: true, userMessage, linkedTaskId,
+      run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board }, linkedTaskId),
     });
   }
 
   // /continue [<task-id>] [message]: continues the active task, finished or
-  // not. Without a message it says "Continue.".
+  // not. A trailing report needs an explicit reference to the earlier task.
   function continueCommand(argument, { raw, offered }) {
     const { message, error } = activeTaskMessage(argument);
     if (!ctx.activeTaskEvidence || error) return display("Task", `${error ? `${error} ` : "There is no task to continue. "}Nothing executed.`);
     if (message.length > MAX_TASK_TEXT_CHARS) return display("Task", "Follow-up message exceeds the 50000-character limit; nothing executed.");
     if (ctx.refuseWhenBusy(raw, true)) return;
-    return startTurn(message || CONTINUE_TEXT, offered, { linkedTaskId: ctx.activeTaskEvidence.taskId, userMessage: false });
+    const text = message || (endsWithPost(ctx.conversation) ? CONTINUE_BEFORE_POST : CONTINUE_TEXT);
+    return startTurn(text, offered, { linkedTaskId: ctx.activeTaskEvidence.taskId, userMessage: false });
   }
 
   // /docs lists the manual's topics, /docs <topic> shows one. The desktop
@@ -216,13 +212,13 @@ export function installCommands(ctx) {
     return ui.toggleCollapsed();
   }
 
-  function runSkillCommand(argument) {
+  function runSkillCommand(argument, offered) {
     if (ctx.operation) return display("Busy", "Stop the current request before starting a workflow.");
     const [, name, task] = /^run\s+(\S+)\s*([\s\S]*)$/i.exec(argument) || [];
     const skill = ctx.userSkills.find((s) => s.name.toLowerCase() === name?.toLowerCase());
     if (!skill) return display("Skills", `Unknown workflow: ${name || ""}. Use /skills to list workflows.`);
     if (!task?.trim()) return display("Skills", `Usage: /skills run ${skill.name} <task>\n${skill.example || "Describe the outcome and application or files to use."}`);
-    return submit(`Use the ${skill.name} skill for this task:\n${task.trim()}`);
+    return submit(`Use the ${skill.name} skill for this task:\n${task.trim()}`, offered);
   }
 
   // The learning curator on demand: merge near-duplicate learned skills and
@@ -243,22 +239,26 @@ export function installCommands(ctx) {
     try {
       const result = undoSkillChange(name);
       return display("Skills", result.action === "removed"
-        ? `Removed the learned skill ${name}. Its text is kept in ${DATA_DIR_LABEL}/skills/.history/${name}.`
+        ? `Removed the learned skill ${name}. Its text is kept in ${skillFolderLabel()}/.history/${name}.`
         : `Restored ${name} to version ${result.version}.`);
     } catch (err) { return display("Skills", err.message); }
   }
 
-  async function skillsCommand(argument, { raw = argument } = {}) {
+  async function skillsCommand(argument, { raw, offered }) {
+    const generation = ctx.generation;
     await ctx.refreshExtensions();
+    // A delayed /skills run must never submit into a replacement conversation
+    // or take the files staged there while extensions were loading.
+    if (ctx.closed || generation !== ctx.generation) return;
     const arg = (argument || "list").toLowerCase();
-    if (arg === "path") return display("Skills Path", `Built-in skills ship with Wingman. User skills: ${SKILLS_DIR}`);
-    if (arg.startsWith("run ")) return runSkillCommand(argument);
+    if (arg === "path") return display("Skills Path", `Built-in skills ship with Gizmo. User skills: ${botKnowledge().skills}`);
+    if (/^run\s/.test(arg)) return runSkillCommand(argument, offered);
     if (arg === "curate") return curateSkillsCommand(raw);
     if (arg === "undo" || arg.startsWith("undo ")) return undoSkillCommand(argument.slice(4).trim());
     // Files in ~/.edith/skills that did not load, with the reason.
     const skipped = ctx.skillWarnings ? `\n\nSkipped files:\n${ctx.skillWarnings}` : "";
     if (!ctx.userSkills.length) {
-      return display("Skills", `No skills available.\n\nAdd .md or .txt files to ${DATA_DIR_LABEL}/skills/ to define domain skills and workflows.${skipped}`);
+      return display("Skills", `No skills available.\n\nAdd .md or .txt files to ${skillFolderLabel()}/ to define domain skills and workflows.${skipped}`);
     }
     if (argument && arg !== "list") {
       const name = arg.replace(/^show\s+/, "");
@@ -267,15 +267,7 @@ export function installCommands(ctx) {
       return display("Skills", `Skill not found: ${argument}. Available: ${ctx.userSkills.map(s => s.name).join(", ")}`);
     }
     const listing = ctx.userSkills.map((s) => `  ${s.name}${s.builtIn ? "  [built-in]" : s.learned ? `  [${s.learned.origin} v${s.learned.version}]` : "  [personal]"}\n    ${s.description || "Your custom workflow."}`).join("\n\n");
-    return display("Workflows", `${listing}\n\n/skills show <name>             Read the workflow\n/skills run <name> <task>        Start a workflow\n\nPersonal skills: ${SKILLS_DIR}${skipped}`);
-  }
-
-  async function agentsCommandReportingErrors(argument) {
-    try {
-      return await ctx.agentsCommand(argument);
-    } catch (err) {
-      return display("AGENTS", err.message);
-    }
+    return display("Workflows", `${listing}\n\n/skills show <name>             Read the workflow\n/skills run <name> <task>        Start a workflow\n\nPersonal skills: ${botKnowledge().skills}${skipped}`);
   }
 
   function modelCommand(argument, { raw }) {
@@ -295,14 +287,19 @@ export function installCommands(ctx) {
       const { path } = createCustomToolFile(name);
       await ctx.refreshExtensions();
       const loaded = ctx.userTools.find((tool) => tool.path === path);
-      return display("Tools", `Created ${path}\nEdit its description, parameters and execute, then save; Wingman reloads it.` +
+      return display("Tools", `Created ${path}\nEdit its description, parameters and execute, then save; Gizmo reloads it.` +
         (loaded?.error ? `\nIt did not load: ${loaded.error}` : `\nLoaded as ${loaded?.name ?? name}.`));
     } catch (err) { return display("Tools", err.message); }
   }
 
-  function toolsCommand(argument, { raw }) {
+  async function toolsCommand(argument, { raw }) {
     const arg = argument.toLowerCase();
-    if (!argument || arg === "status") return display("Tools", ctx.toolsStatusText());
+    if (!argument || arg === "status") {
+      const generation = ctx.generation;
+      if (!ctx.operation) await ctx.refreshExtensions();
+      if (!ctx.closed && generation === ctx.generation) return display("Tools", ctx.toolsStatusText());
+      return;
+    }
     if (arg === "new" || arg.startsWith("new ")) return newToolCommand(argument.slice(3).trim());
     if (!["native", "bridge", "text", "test"].includes(arg)) {
       return display("Tools", "Usage: /tools [bridge|native|test|status|new <name>]");
@@ -315,25 +312,25 @@ export function installCommands(ctx) {
     } catch (err) { return display("Tools", err.message); }
   }
 
-  function startAuthorSkill(argument, { raw }) {
+  function startAuthorSkill(argument, { raw, offered }) {
     const skillName = argument.trim().split(/\s+/)[0];
     if (!skillName) return display("Author skill", "Usage: /author-skill <name> [description]");
     // The names save_skill accepts: those of every learned skill.
     if (!LEARNED_NAME.test(skillName)) {
       return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
     }
-    if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
+    if (readBundledSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;
-    return ctx.startRequest({ kind: "author_skill", state: "Authoring skill", checkpointAfter: true,
-      run: (current) => ctx.authorSkillCommand(argument, current) });
+    return startMessage(offered, { kind: "author_skill", state: "Authoring skill", taskTurn: true, checkpointAfter: true,
+      run: (current, files) => ctx.authorSkillCommand(argument, current, files) });
   }
 
   // /learn <source>: read a folder, document, page or described workflow and
   // save what it says as skills. Attached files count as the source too.
   function startLearn(argument, { raw, offered }) {
-    const attached = ctx.stagedAttachments.length + offered.length > 0;
+    const attached = ctx.stagedAttachments.size + offered.attachments.length > 0;
     const source = argument.trim() || (attached ? "the attached files" : "");
     if (!source) {
       return display("Learn", "Usage: /learn <what to learn from>\n" +
@@ -341,15 +338,15 @@ export function installCommands(ctx) {
         "  /learn the SOPs in C:\\Company\\SOPs\n" +
         "  /learn https://docs.example.com/returns-policy\n" +
         "  /learn how I just filed that expense report\n" +
-        `Wingman reads the source and saves one skill per procedure in ${DATA_DIR_LABEL}/skills.`);
+        `Gizmo reads the source and saves one skill per procedure in ${skillFolderLabel()}.`);
     }
     if (source.length > MAX_TASK_TEXT_CHARS) return display("Learn", "The /learn request exceeds the 50000-character limit; nothing was sent.");
     if (ctx.refuseWhenBusy(raw, true)) return;
-    return ctx.startRequest({ kind: "learn", state: "Learning", taskTurn: true, checkpointAfter: true, userMessage: true,
-      run: (current) => ctx.learnCommand(source, current, takeAttachments(offered)) });
+    return startMessage(offered, { kind: "learn", state: "Learning", taskTurn: true, checkpointAfter: true, userMessage: true,
+      run: (current, files) => ctx.learnCommand(source, current, files) });
   }
 
-  // /exit ends this agent, unless its host decides whether Wingman closes
+  // /exit ends this agent, unless its host decides whether Gizmo closes
   // (requestExit, src/agent.js): the desktop may ask first, and a chat must
   // still work when the answer is to stay open.
   function exitCommand() {
@@ -357,9 +354,9 @@ export function installCommands(ctx) {
   }
 
   // name -> handler(argument, { raw, offered, command, quiet }). beforeReady
-  // handlers also run while Wingman is still starting.
+  // handlers also run while Gizmo is still starting.
   const HANDLERS = {
-    "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Wingman help", HELP_TEXT)),
+    "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Gizmo help", HELP_TEXT)),
     "/new": newCommand,
     "/task": taskCommand,
     "/continue": continueCommand,
@@ -376,9 +373,7 @@ export function installCommands(ctx) {
     "/skills": skillsCommand,
     "/author-skill": startAuthorSkill,
     "/learn": startLearn,
-    "/mode": modeCommand,
     "/subagents": subagentsCommand,
-    "/agents": agentsCommandReportingErrors,
     "/tools": toolsCommand,
     "/activity": () => ui.toggleActivity(),
     "/attach": (argument) => ctx.attachCommand(argument),
@@ -419,11 +414,14 @@ export function installCommands(ctx) {
 
   // options.attachments: files already stored by storeAttachment*.
   async function submit(raw, options = {}) {
-    const offered = Array.isArray(options.attachments) ? options.attachments : [];
-    const input = raw.trim() || (offered.length ? "Please look at the attached files." : "");
+    const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+    const input = raw.trim() || (attachments.length ? "Please look at the attached files." : "");
     if (!input || ctx.closed) return;
+    const offered = { attachments, onMessageAccepted: options.onMessageAccepted };
 
-    const { isCommand, command, argument } = parseInput(input);
+    // A browser note prefixed to plain text can start with a slash. Only
+    // the command the user actually typed in the composer is a command.
+    const { isCommand, command, argument } = options.plainText ? { isCommand: false } : parseInput(input);
     const handler = isCommand ? commandTable.get(command) : null;
     // The user acting replaces a paused task's automatic continuation
     // (/stop reports it itself). options.housekeeping: a host button that
@@ -436,7 +434,7 @@ export function installCommands(ctx) {
     const request = { raw, offered, command, quiet: options.housekeeping === true };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
-    if (!isCommand) return submitText(input, raw, offered);
+    if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });
     if (!handler) return display("Error", `Unknown command: ${command}. Type /help.`);
     return handler(argument, request);
   }

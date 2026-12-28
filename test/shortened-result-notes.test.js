@@ -30,6 +30,14 @@ function history(mode) {
 }
 
 for (const mode of ["native", "bridge"]) {
+  test(`${mode}: shortening an action preserves the warning that the saved output is incomplete`, () => {
+    const items = history(mode);
+    items[2] = toolResultMessage(shell, { ...shellResult, full_output_truncated: true }, mode);
+    const note = shortenEarlierResults(items, items.length - 1, 2_000, readOnly)[2].content;
+    assert.match(note, /"full_output_truncated":true/);
+    assert.match(note, ACTION);
+  });
+
   test(`${mode}: earlier results sent shortened say to re-read a read and not to repeat an action`, () => {
     const items = history(mode);
     const lean = shortenEarlierResults(items, items.length - 1, 2_000, readOnly);
@@ -54,7 +62,7 @@ for (const mode of ["native", "bridge"]) {
     assert.match(readNote, READ_AGAIN);
     if (mode === "native") {
       const truncated = JSON.parse(shellNote);
-      assert.equal(truncated.wingman_truncated, true);
+      assert.equal(truncated.gizmo_truncated, true);
       assert.equal(truncated.exit_code, 1);
       assert.equal(truncated.full_output_path, shellResult.full_output_path);
       assert.equal(JSON.parse(readNote).exit_code, undefined);

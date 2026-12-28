@@ -1,10 +1,12 @@
-// Agent lifecycle: start (setup or load config, extensions, guidance), stop
+// Agent lifecycle: start (setup or load config, extensions), stop
 // a request, start a new conversation, and quit.
+import { settlesWithin } from "../core/wait.js";
 import { runtimeKind } from "../model-runtimes/common.js";
 import { makeSessionId, pruneRecoverySessions } from "../sessions.js";
-import { CONFIG_PATH, SKILLS_DIR, TOOLS_DIR } from "../constants.js";
-import { workspaceAgentsPath } from "../paths.js";
-import { loadConfig, readSavedConfig, normalizeToolMode, readTunables } from "../config.js";
+import { discardStagedAttachments } from "../attachments.js";
+import { CONFIG_PATH, TOOLS_DIR } from "../constants.js";
+import { botKnowledge } from "../bot-knowledge.js";
+import { configuredApiKey, loadConfig, readSavedConfig, normalizeToolMode } from "../config.js";
 import { interactiveSetup } from "./setup.js";
 import { disposeFeatureStates, resetFeatureStates, settleFeatureStates } from "../features/index.js";
 
@@ -18,7 +20,8 @@ export function installLifecycle(ctx) {
     ctx.cancelSideQuestion();
     ctx.releaseCheckpoint();
     ctx.closed = true;
-    ctx.operation?.controller.abort(new DOMException("Wingman is closing.", "AbortError"));
+    discardStagedAttachments(ctx.stagedAttachments);
+    ctx.operation?.controller.abort(new DOMException("Gizmo is closing.", "AbortError"));
     runtimeSessions.close();
     quitPromise = Promise.allSettled([disposeFeatureStates(ctx.featureStates)]).then(() => undefined);
     ui.close();
@@ -29,12 +32,7 @@ export function installLifecycle(ctx) {
   // (the learning review) to end; resolves whether it ended in time. For
   // unattended runs: quit() cancels that work, so a run that is about to quit
   // gives it this long first. A chat that closes never waits.
-  async function settleBackground(timeoutMs) {
-    let timer;
-    const expired = new Promise((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
-    try { return await Promise.race([settleFeatureStates(ctx.featureStates).then(() => true), expired]); }
-    finally { clearTimeout(timer); }
-  }
+  const settleBackground = timeoutMs => settlesWithin(settleFeatureStates(ctx.featureStates), timeoutMs);
 
   async function newConversation() {
     ctx.cancelPendingResume();
@@ -46,6 +44,7 @@ export function installLifecycle(ctx) {
     ctx.conversationId = makeSessionId();
     ctx.resumeNotice = "";
     ctx.generation++;
+    discardStagedAttachments(ctx.stagedAttachments);
     const old = ctx.operation;
     ctx.operation = null;
     ctx.conversation = [];
@@ -62,24 +61,33 @@ export function installLifecycle(ctx) {
     await resetFeatureStates(ctx.featureStates);
   }
 
+  // Once the composer gets the text back, a linked turn must not read the
+  // same update from recovery. A paused task has no operation until it resumes.
+  function cancelUnreadFollowUp(linkedTaskId) {
+    const update = ctx.latestTaskUpdate;
+    if (update?.status !== "received") return false;
+    // A linked request can fail before it copies the saved update into
+    // pendingUpdate. Only that same task may hand the saved text back.
+    if (ctx.operation && !ctx.operation.pendingUpdate && (!linkedTaskId || linkedTaskId !== update.taskId)) return false;
+    ctx.latestTaskUpdate = { ...update, status: "cancelled" };
+    if (ctx.operation) ctx.operation.pendingUpdate = null;
+    ctx.followUp("cancelled", update.text);
+    return true;
+  }
+
   function cancel(quitWhenIdle = false, source = "/stop") {
     if (ctx.operation) {
       if (ctx.operation.controller.signal.aborted) return;
       ctx.operation.cancelSource = source;
-      if (ctx.operation.pendingUpdate && ctx.latestTaskUpdate?.status === 'received') {
-        const unread = ctx.operation.pendingUpdate.text;
-        ctx.latestTaskUpdate = { ...ctx.latestTaskUpdate, status: 'cancelled' };
-        ctx.operation.pendingUpdate = null;
-        ctx.checkpoint(ctx.operation.tunables ?? readTunables().tunables);
-        // The task stopped before reading it: the UI hands the text back.
-        ctx.followUp('cancelled', unread);
-      }
+      if (cancelUnreadFollowUp()) ctx.checkpoint();
       ctx.operation.controller.abort(new DOMException(`Cancelled via ${source}.`, "AbortError"));
       ui.cancelModal();
       ui.setState("Stopping", true);
       ui.activity(`Request ${ctx.operation.id}: stop requested via ${source}`);
-    } else if (ctx.cancelPendingResume()) {
-      // Idle, with a paused task waiting: /stop cancels its continuation.
+    } else if (ctx.cancelPendingResume() || (ctx.openTask?.outcome === "Paused" && ctx.latestTaskUpdate?.status === "received")) {
+      // Another command may already have stopped the timer. /stop still
+      // returns an unread follow-up belonging to the paused task.
+      if (cancelUnreadFollowUp()) ctx.checkpoint();
       ui.message("SYSTEM", "The paused task will not continue automatically. Send a message when you want to go on.");
     } else if (quitWhenIdle) {
       quit();
@@ -91,7 +99,7 @@ export function installLifecycle(ctx) {
     const saved = readSavedConfig();
     const configured = (key) => process.env[key]?.trim() || saved[key];
     const kind = runtimeKind(configured('MODEL_RUNTIME') || 'api');
-    if (!configured('MODEL') || (kind === 'api' && (!configured('API_KEY') || !configured('API_URL')))) {
+    if (!configured('MODEL') || (kind === 'api' && (!configuredApiKey(saved) || !configured('API_URL')))) {
       await interactiveSetup(ui);
     } else {
       await loadConfig(ui);
@@ -102,10 +110,9 @@ export function installLifecycle(ctx) {
     ui.activity(`Workspace\n${process.cwd()}`, "detail");
     ui.activity(`Configuration\n${CONFIG_PATH}`, "detail");
     try { pruneRecoverySessions(); } catch (err) { ui.activity(`Recovery cleanup failed: ${err.message}`, "warning"); }
-    ui.activity(`Sessions: /save, /sessions, /resume. Automatic recovery ${readTunables().tunables.recoveryEnabled ? "enabled" : "disabled"} (RECOVERY_ENABLED).`, "detail");
-    ui.activity(`Skills\n${SKILLS_DIR} (${ctx.userSkills.length} active)`, "detail");
+    ui.activity("Sessions: /save, /sessions, /resume. Gizmo saves progress automatically.", "detail");
+    ui.activity(`Skills\n${botKnowledge().skills} (${ctx.userSkills.length} active)`, "detail");
     ui.activity(`Tools\n${TOOLS_DIR} (${ctx.userTools.filter(t => !t.error).length} active)`, "detail");
-    ui.activity(`AGENTS.md\n${workspaceAgentsPath()}`, "detail");
     ui.activity(`Tool rounds\n${ctx.maxToolRounds} max per request`, "detail");
     if (limitProblem) ui.activity(`MAX_TOOL_ROUNDS ignored: ${limitProblem}`, "warning");
   }
@@ -117,7 +124,6 @@ export function installLifecycle(ctx) {
     const limitProblem = ctx.refreshLimits();
     await ctx.refreshExtensions();
     if (ctx.closed) return;
-    ctx.refreshGuidance();
     ctx.ready = true;
 
     ctx.publishMeta({ skillCount: ctx.userSkills.length });
@@ -127,5 +133,5 @@ export function installLifecycle(ctx) {
     ui.focusInput();
   }
 
-  return { quit, settleBackground, newConversation, cancel, start: () => ctx.inWorkspace(start) };
+  return { quit, settleBackground, newConversation, cancel, cancelUnreadFollowUp, start: () => ctx.inWorkspace(start) };
 }

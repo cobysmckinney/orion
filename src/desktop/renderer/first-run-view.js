@@ -1,33 +1,57 @@
 // First run in three screens (#755, board M5): Welcome, Connect, and how
-// much Wingman should ask. What the screens offer and send, apart from
+// to get started. What the screens offer and send, apart from
 // React. Pure; unit-tested in Node.
-import { PROVIDER_PRESETS, OTHER_PRESET, DEFAULT_TOOL_MODE, findPreset, hasResource, presetAddress, formKey } from '../../provider-presets.js';
-import { MODE_NAMES } from '../../approval-wording.js';
+import { OTHER_GOOGLE_PRESET, OTHER_NAME, DEFAULT_TOOL_MODE, findPreset, hasResource, presetAddress, presetConnection, formKey, serviceMenu, isOtherService, canQueryModels } from '../../provider-presets.js';
 
-export const FIRST_RUN_SCREENS = Object.freeze(['welcome', 'connect', 'ask']);
+export const FIRST_RUN_SCREENS = Object.freeze(['welcome', 'connect', 'ready']);
 
-// The services Connect offers, in order: the API presets, any other
-// OpenAI-compatible server, then the two local sign-ins.
+// The services Connect offers, in order: the offered API services, any
+// other OpenAI- or Google-compatible server (one choice, with its API
+// format beside it), then the two local sign-ins.
 //   kind: the provider's connection ('api', 'codex' or 'claude').
 export const FIRST_RUN_SERVICES = Object.freeze([
-  ...PROVIDER_PRESETS.map(preset => Object.freeze({ id: preset.id, name: preset.name, kind: 'api' })),
-  Object.freeze({ id: OTHER_PRESET, name: 'Other server', kind: 'api' }),
+  ...serviceMenu().map(entry => Object.freeze({ ...entry, kind: 'api' })),
   Object.freeze({ id: 'codex', name: 'Codex', kind: 'codex' }),
   Object.freeze({ id: 'claude', name: 'Claude Code', kind: 'claude' }),
 ]);
 
-export const serviceOf = id => FIRST_RUN_SERVICES.find(service => service.id === id) ?? FIRST_RUN_SERVICES[0];
+// A service by id. A Google-compatible "Other" server is the Other choice
+// in its other format; a preset no longer offered is still known by id.
+export function serviceOf(id) {
+  const listed = FIRST_RUN_SERVICES.find(service => service.id === id);
+  if (listed) return listed;
+  if (id === OTHER_GOOGLE_PRESET) return Object.freeze({ id, name: OTHER_NAME, kind: 'api' });
+  const preset = findPreset(id);
+  return preset ? Object.freeze({ id, name: preset.name, kind: 'api' }) : FIRST_RUN_SERVICES[0];
+}
+
+// Whether Connect can list the models on its own: a local sign-in at once,
+// an API service once its address and key are in.
+export function modelQueryReady(values) {
+  const service = serviceOf(values.service);
+  if (service.kind !== 'api') return true;
+  return canQueryModels({ preset: findPreset(service.id), apiUrl: connectionAddress(values), apiKey: values.apiKey });
+}
 
 // The form's starting values: the first preset, nothing typed.
 export const BLANK_CONNECTION = Object.freeze({ service: FIRST_RUN_SERVICES[0].id, apiUrl: '', resource: '', apiKey: '', model: '' });
+
+// Moving back is not a save. Keep only the fields needed to resume typing
+// and never carry a key or a URL with embedded credentials through Back.
+export function connectionDraft({ service, apiUrl, resource, model }) {
+  return { ...BLANK_CONNECTION, service, apiUrl: /@|[?#]/.test(apiUrl) ? '' : apiUrl, resource, model };
+}
+
+export const KEY_STORAGE_HINT = 'Gizmo uses the system key store when available. A plain-text copy stays in your Gizmo data folder for compatibility with older versions. Only this service receives the key.';
 
 // The address a connection reaches: a preset's (with its resource), what was
 // typed for another server, nothing for a local sign-in.
 export function connectionAddress(values) {
   const service = serviceOf(values.service);
   if (service.kind !== 'api') return '';
-  if (service.id === OTHER_PRESET) return String(values.apiUrl ?? '').trim();
-  return presetAddress(findPreset(service.id), values.resource);
+  const preset = findPreset(service.id);
+  if (isOtherService(service.id) || service.id === 'envision' || preset?.customAddress) return String(values.apiUrl ?? '').trim();
+  return presetAddress(preset, values.resource);
 }
 
 // What still has to be filled before Test can run, in words, or '' when
@@ -37,8 +61,9 @@ export function missingForCheck(values) {
   if (service.kind !== 'api') return '';
   const preset = findPreset(service.id);
   if (hasResource(preset) && !connectionAddress(values)) return 'Enter the resource name.';
-  if (service.id === OTHER_PRESET && !connectionAddress(values)) return 'Enter the server address.';
-  if (!preset?.keyless && !String(values.apiKey ?? '').trim()) return 'Paste the key.';
+  if (service.id === 'envision' && !connectionAddress(values)) return 'Enter the complete Envision query URL.';
+  if ((isOtherService(service.id) || preset?.customAddress) && !connectionAddress(values)) return 'Enter the server address.';
+  if (!preset?.keyless && !String(values.apiKey ?? '').trim()) return service.id === 'palantir' || service.id === 'envision-google' ? 'Paste the Foundry token.' : 'Paste the key.';
   return '';
 }
 
@@ -51,7 +76,7 @@ export function checkFields(values, model = '') {
   if (service.kind === 'api') {
     const preset = findPreset(service.id);
     const apiUrl = connectionAddress(values);
-    Object.assign(fields, { apiUrl, apiKey: formKey(String(values.apiKey ?? ''), { preset, provider: null, apiUrl }) });
+    Object.assign(fields, presetConnection(preset, apiUrl), { apiKey: formKey(String(values.apiKey ?? ''), { preset, provider: null, apiUrl }) });
   }
   return fields;
 }
@@ -65,6 +90,7 @@ export function saveFields(values, check) {
   const model = String(values.model ?? '').trim();
   const fields = { ...checkFields(values, model) };
   if (service.kind === 'api') {
+    fields.dialect ??= 'openai';
     fields.toolMode = check?.toolMode ?? findPreset(service.id)?.toolMode ?? DEFAULT_TOOL_MODE;
     if (typeof check?.instructionRole === 'string') fields.instructionRole = check.instructionRole;
   } else {
@@ -78,39 +104,31 @@ export function saveFields(values, check) {
 function providerName(service) {
   if (service.kind === 'codex') return 'Codex';
   if (service.kind === 'claude') return 'Claude Code';
-  return service.id === OTHER_PRESET ? '' : service.name;
+  return isOtherService(service.id) || findPreset(service.id)?.customAddress ? '' : service.name;
 }
 
-// Whether a check result lets Continue go on: the address answered and the
-// key was not refused.
+// Discovery alone never qualifies a provider for Continue. A text reply
+// can pass independently of the native tool check (the bridge can be used).
 export function checkPassed(check) {
-  return Boolean(check && !check.running && !check.error && check.reachable !== false && check.auth !== 'rejected');
+  return Boolean(check && !check.running && !check.error && check.reachable === true && check.auth === 'ok' &&
+    check.generation === 'pass' && !check.kind);
+}
+
+export function checkFailed(check) {
+  if (!check || check.running) return false;
+  return Boolean(check.error || check.reachable === false || check.auth === 'rejected' || check.kind === 'model_not_found' ||
+    check.generation === 'fail' || (check.model && !checkPassed(check)) ||
+    (check.kind && !['not_found', 'permission_denied'].includes(check.kind) && !checkPassed(check)));
 }
 
 // "I don't have a key": what to ask whoever runs the model server for,
 // ready to copy into a message.
 export const NO_KEY_REQUEST = [
-  "I'd like to use Wingman, a general-purpose AI agent, on my computer.",
+  "I'd like to use Gizmo, a general-purpose AI agent, on my computer.",
   'It needs access to an AI model service that you approve:',
-  '• the service\'s address (an OpenAI-compatible endpoint, for example an Azure OpenAI resource)',
+  '• the service\'s address (an OpenAI- or Google-compatible endpoint)',
   '• a key for it',
   '• which model to use',
-  'Wingman keeps the key on this computer and sends my requests only to that service.',
+  'Gizmo keeps the key on this computer and sends it only to that service.',
+  'By default, my requests use that provider alone. I can opt in to additional providers for quota fallback or load balancing.',
 ].join('\n');
-
-// How much Wingman asks, chosen on the third screen: the same two choices as
-// Settings' "New chats start in". Asks first is chosen for you (#751).
-// Plans first is a chat's mode, chosen in each chat's message box, not a
-// default (PLANS_FIRST_NOTE says so on the screen).
-export const FIRST_RUN_MODES = Object.freeze(['ask', 'auto'].map(id => Object.freeze({
-  id, label: MODE_NAMES[id].label, description: id === 'ask' ? `${MODE_NAMES[id].description} Recommended.` : MODE_NAMES[id].description,
-})));
-export const DEFAULT_FIRST_RUN_MODE = 'ask';
-export const PLANS_FIRST_NOTE = `${MODE_NAMES.plan.label}, where Wingman looks around and shows a plan before it changes anything, is in each chat's message box.`;
-
-// What the third screen saves: new chats start in Asks first unless
-// Works on its own was chosen (CONFIRM_TOOLS, as Settings, Asking and
-// safety saves it). No other setting.
-export function modeSettings(mode) {
-  return { confirmTools: mode !== 'auto' };
-}
