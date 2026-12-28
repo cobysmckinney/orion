@@ -104,7 +104,6 @@ export function Greeting({ bot, state = 'idle' }) {
   return <div className="welcome">
     <BotAvatar id={bot?.id} size={64} state={state} />
     {bot && <h1 title={bot.name}>{bot.name}</h1>}
-    {bot && <p className="bot-mission">{bot.mission}</p>}
   </div>;
 }
 

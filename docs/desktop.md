@@ -37,7 +37,7 @@ Restart (here or in Settings, Updates) brings back the selected bot, the text in
 
 ### Working with a bot
 
-An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, upcoming tasks and recent results when available. A specialist shows its instructions. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
+An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, upcoming tasks and recent results when available. To view or edit a specialist’s instructions, open **Bot settings → Profile**. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
 
 The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** for **Bot settings**, **Scheduled tasks**, skills, memory and diagnostics. You can also copy messages or check usage there. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
 
