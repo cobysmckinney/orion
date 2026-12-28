@@ -368,10 +368,25 @@ test("the whole directory connects through the real transport and exposes only g
     toggl: [{ name: "Studio", api_token: secret }], monday: { data: { me: { name: "Planner" } } },
     webflow: { sites: [{ displayName: "Blog" }] }, miro: { data: [{ id: "abc=", team: { name: "Lab" } }] },
     raindrop: { result: true, user: { fullName: "Reader" } },
+    coda: { name: "Casey" }, typeform: { items: [{ id: "ws1", name: "Studio" }] },
+    workflowy: { targets: [{ key: "inbox", type: "system", name: "Inbox" }] }, readwise: { results: [] },
+    contentful: { sys: { type: "User", id: "u1" }, firstName: "Alex", lastName: "Lee" },
+    storyblok: { spaces: [{ id: 42, name: "Studio", region: "eu" }] },
+    zeplin: { id: "5db81e73e1e36ee19f138c1a", username: "designer" },
+    datocms: { data: { type: "site", id: "155", attributes: { name: "Store" } } },
+    vercel: { projects: [] }, netlify: { id: "51f60d2d5803545326000005", full_name: "Alex" },
+    render: [], digitalocean: { apps: [] },
+    cloudflare: { success: true, result: { id: "0123456789abcdef0123456789abcdef", status: "active" } },
+    betterstack: { data: [] }, pagerduty: { services: [] },
+    sentry: { auth: { scopes: ["org:read", "event:read"] }, user: null },
+    tanium: { data: { currentUserContext: { user: { id: "123" } } } },
   };
   const auth = {
     linear: ["Authorization", secret], clickup: ["Authorization", secret], monday: ["Authorization", secret],
     gitlab: ["Private-Token", secret], figma: ["X-Figma-Token", secret],
+    storyblok: ["Authorization", secret], readwise: ["Authorization", "Token " + secret],
+    pagerduty: ["Authorization", "Token token=" + secret],
+    tanium: ["session", secret],
     toggl: ["Authorization", "Basic " + Buffer.from(secret + ":api_token").toString("base64")],
   };
   const granted = GOOGLE_SCOPES.map(scope => scope.id);
@@ -382,7 +397,8 @@ test("the whole directory connects through the real transport and exposes only g
       const { id, hosts } = current;
       const url = new URL(address);
       assert.equal(url.protocol, "https:");
-      assert.ok(hosts.includes(url.hostname), id);
+      if (id === "tanium") assert.equal(url.hostname, "gateway.example.org");
+      else assert.ok(hosts.includes(url.hostname), id);
       const [name, value] = auth[id] ?? ["Authorization", "Bearer " + secret];
       assert.equal(headers.get(name), value, id);
       assert.equal(redirect, "error");
@@ -394,7 +410,9 @@ test("the whole directory connects through the real transport and exposes only g
   });
   assert.deepEqual(APP_CATALOG.map(app => app.id).sort(), Object.keys(identities).sort());
   for (current of APP_CATALOG) {
-    await service.connect(current.id, current.id === "google" ? { accessToken: secret, granted } : secret, remember);
+    const input = current.id === "google" ? { accessToken: secret, granted }
+      : current.id === "tanium" ? { accessToken: secret, host: "gateway.example.org" } : secret;
+    await service.connect(current.id, input, remember);
     await service.check(current.id);
   }
   assert.ok(service.directory().apps.every(app => app.connection?.account));
@@ -404,7 +422,7 @@ test("the whole directory connects through the real transport and exposes only g
   assert.deepEqual(handlers.apps_list({}, unattended).apps, []);
   const listing = handlers.apps_list().apps;
   assert.deepEqual(listing.map(x => x.app), APP_CATALOG.map(app => app.id));
-  assert.equal(listing.flatMap(x => x.actions).length, 75);
+  assert.equal(listing.flatMap(x => x.actions).length, 144);
   current = APP_CATALOG.find(app => app.id === "slack");
   await service.allowScheduled("slack", true);
   assert.deepEqual(handlers.apps_list({}, unattended).apps.map(item => item.app), ["slack"]);

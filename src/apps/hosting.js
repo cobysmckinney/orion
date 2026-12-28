@@ -1,4 +1,5 @@
 import { isRecord } from "../is-record.js";
+import { instantMs } from "../core/instant.js";
 import { HOSTING_DIRECTORY } from "./hosting-directory.js";
 import { AppProblem } from "./request.js";
 import { action, get, item, label, list, one } from "./services-common.js";
@@ -45,8 +46,9 @@ function choice(value, values) {
 
 function time(value) {
   if (value == null) return;
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT/.test(value) || !Number.isFinite(Date.parse(value))) unexpected();
-  const iso = new Date(value).toISOString();
+  const at = instantMs(value);
+  if (!Number.isFinite(at)) unexpected();
+  const iso = new Date(at).toISOString();
   // The zero value of a Go timestamp can appear before a deploy starts.
   if (iso !== "0001-01-01T00:00:00.000Z") return iso;
 }

@@ -91,7 +91,8 @@ export function createAppService({ catalog, accounts, googleAccess, fetchImpl })
     const app = find(id);
     if (typeof remember !== "boolean" || typeof scheduled !== "boolean" || (!remember && scheduled)) throw invalid();
     if (accounts.current(id)) throw new AppProblem("Disconnect the existing account before connecting another.", "changed");
-    if (id !== "google") credential = { accessToken: appToken(credential) };
+    if (app.credential) credential = app.credential(credential);
+    else if (id !== "google") credential = { accessToken: appToken(credential) };
     const request = appRequest(app, credential, { signal, fetchImpl });
     const label = publicLabel(await app.check(request));
     if (label.includes(credential.accessToken)) throw invalid();

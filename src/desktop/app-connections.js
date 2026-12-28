@@ -1,5 +1,5 @@
-// Settings owns sign-in. No renderer path or URL can select an OAuth
-// client or redirect an API request. Only metadata returns over IPC.
+// The user can bind a Tanium host and key together at sign-in. No read can
+// override that address or choose an OAuth client. Only metadata returns over IPC.
 import { open } from 'node:fs/promises';
 import { AppProblem, appProblem } from '../apps/request.js';
 
@@ -49,8 +49,13 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
   }
 
   function token(id, value, remember, scheduled) {
-    if (id === 'google' || typeof value !== 'string') throw invalid();
+    if (id === 'google' || id === 'tanium' || typeof value !== 'string') throw invalid();
     return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, signal }));
+  }
+
+  function tanium(host, accessToken, remember, scheduled) {
+    if (typeof host !== 'string' || typeof accessToken !== 'string') throw invalid();
+    return start('tanium', 'checking', signal => service.connect('tanium', { host, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
   }
 
   function google(selected, remember, scheduled) {
@@ -87,7 +92,7 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     return view();
   };
   return {
-    view, token, google, cancel,
+    view, token, google, tanium, cancel,
     refresh: id => start(id, 'checking', signal => service.check(id, signal)),
     disconnect: id => update(id, () => service.disconnect(id)),
     allowScheduled: (id, allowed) => update(id, () => service.allowScheduled(id, allowed)),

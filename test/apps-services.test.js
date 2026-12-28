@@ -44,7 +44,7 @@ test("services declare fixed hosts, setup and read actions, and verify access wi
     assert.equal(app.auth, auth);
     assert.ok(app.name && app.description && app.setup);
     assert.equal(new URL(app.help).protocol, "https:");
-    assert.match(app.category, /^(Communication|Productivity|Projects|Files|Business|Development)$/);
+    assert.match(app.category, /^(Communication|Productivity|Projects|Files|Business|Development|Design)$/);
     for (const [name, action] of Object.entries(app.actions)) {
       assert.match(name, /^(list|get)_[a-z_]+$/);
       assert.ok(action.description && typeof action.run === "function");

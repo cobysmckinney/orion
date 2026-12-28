@@ -5,7 +5,7 @@ import { readLimited } from "../http-body.js";
 
 const MAX_RESPONSE = 4 * 1024 * 1024;
 const MAX_CALLS = 26;
-const SECRET_FIELD = /^(?:token|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
+const SECRET_FIELD = /^(?:token|session|api_token|api_key|access_token|refresh_token|authorization|client_secret)$/i;
 const SAFE_HEADERS = new Set(["accept", "content-type", "notion-version", "intercom-version", "api-version", "x-api-version"]);
 
 export class AppProblem extends Error {
@@ -35,6 +35,8 @@ function authorization(kind, value) {
     case "raw": return ["Authorization", token];
     case "private-token": return ["Private-Token", token];
     case "token": return ["Authorization", "Token " + token];
+    case "pagerduty": return ["Authorization", "Token token=" + token];
+    case "tanium": return ["session", token];
     case "figma": return ["X-Figma-Token", token];
     case "basic-token": return ["Authorization", "Basic " + Buffer.from(token + ":api_token").toString("base64")];
     default: throw new AppProblem("This app needs a supported sign-in method.", "invalid");
@@ -51,14 +53,19 @@ function responseProblem(status) {
 }
 
 export function appRequest(app, credential, { signal, fetchImpl = globalThis.fetch, timeout = 30_000 } = {}) {
+  // A private Gateway and its key are one credential. The host and path
+  // come only from that binding. An individual read cannot override them.
+  const endpoint = app.endpoint?.(credential);
+  if (app.auth === "tanium" && !endpoint) throw new AppProblem("Choose a Tanium Gateway in Accounts.", "invalid");
   const [key, value] = authorization(app.auth, credential.accessToken);
   const deadline = AbortSignal.timeout(timeout);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let calls = 0;
   return async function request({ url, method = "GET", headers = {}, body }) {
     combined.throwIfAborted();
-    const address = new URL(url);
-    if (++calls > MAX_CALLS || !app.hosts.includes(address.hostname) || address.protocol !== "https:" ||
+    const address = new URL(endpoint ?? url);
+    const allowed = endpoint ? url === undefined && method === "POST" && address.href === endpoint : app.hosts.includes(address.hostname);
+    if (++calls > MAX_CALLS || !allowed || address.protocol !== "https:" ||
         address.port || address.username || address.password || address.hash ||
         !["GET", "POST"].includes(method) || (method === "GET" && body !== undefined) ||
         Object.keys(headers).some(name => !SAFE_HEADERS.has(name.toLowerCase()))) {

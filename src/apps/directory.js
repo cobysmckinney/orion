@@ -1,5 +1,10 @@
 // Public catalog only. The website can show the same apps and access
 // descriptions as Settings without importing an adapter or opening a store.
+import { COLLABORATION_DIRECTORY } from "./collaboration-directory.js";
+import { DESIGN_DIRECTORY } from "./design-directory.js";
+import { HOSTING_DIRECTORY } from "./hosting-directory.js";
+import { OPERATIONS_DIRECTORY } from "./operations-directory.js";
+
 export const GOOGLE_PERMISSIONS = [
   { id: "gmail", name: "Gmail", description: "Search mail and read message text. Attachments stay in Gmail.", scope: "gmail.readonly" },
   { id: "calendar", name: "Calendar", description: "Read events on your calendars.", scope: "calendar.events.readonly" },
@@ -70,7 +75,7 @@ const apps = [
     reads: ["Project names, paths and recent activity dates", "Issue and merge request descriptions, authors, status and branches"],
   },
   {
-    id: "figma", name: "Figma", category: "Files",
+    id: "figma", name: "Figma", category: "Design",
     description: "Team folders, design files and comments",
     reads: ["Folders, file names, page names and modification dates", "File comments if you grant access to them"],
   },
@@ -113,6 +118,13 @@ const apps = [
     id: "raindrop", name: "Raindrop.io", category: "Productivity",
     description: "Bookmark collections, saved links and notes",
     reads: ["Top-level collections and saved bookmarks", "Titles, links, excerpts, notes and tags"],
+  },
+  ...COLLABORATION_DIRECTORY, ...DESIGN_DIRECTORY, ...HOSTING_DIRECTORY, ...OPERATIONS_DIRECTORY,
+  {
+    id: "tanium", name: "Tanium ARAD", category: "Windows",
+    description: "Patch deployments and saved report summaries",
+    reads: ["Tanium Gateway sign-in status", "Status, restart settings and timing for a patch deployment you identify",
+      "Definition dates and grouped status counts for a saved report you identify. No device names or raw rows are sent to the model."],
   },
 ];
 
