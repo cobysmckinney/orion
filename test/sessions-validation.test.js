@@ -11,7 +11,7 @@ const { CONFIG_DIR, CONFIG_PATH, SESSION_DIR, MAX_SESSION_BYTES, MAX_SESSION_MES
 const sessions = await import("../src/sessions.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
-const { final } = await import("./helpers/model-replies.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { readTunables } = await import("../src/config.js");
 const { TOOL_REGISTRY } = await import("../src/tools.js");
 fs.mkdirSync(CONFIG_DIR);
@@ -689,6 +689,54 @@ test("a skill named after a file with spaces, dots or non-ASCII letters is store
     taskWorkspace: { taskId: 'task-1', plan: [], methods: [{ ...method('weekly report'), receipt: 'verified' }] } }), /task method/i);
 });
 
+test("a timestamp change while answering a question does not block the next change", async () => {
+  const api = scripted(callsWith("ask_user", { question: "When should the bot run?" }),
+    finishReply(callMessage("create"), "tool_calls"), final());
+  const snapshots = [];
+  const { agent, ui } = await agentWith(api, [tool(() => {
+    snapshots.push(sessions.loadSession(agent.recoveryId).messages);
+    return { ok: true };
+  })]);
+  const id = agent.recoveryId;
+  ui.askUser = async () => {
+    fs.utimesSync(sessions.sessionPath(id), 1, 1);
+    return "Every morning";
+  };
+  try {
+    await agent.submit("Create a daily inbox bot");
+    assert.deepEqual(ui.events.filter(event => event[1] === "RECOVERY ERROR"), []);
+    assert.equal(snapshots.length, 1);
+    const results = snapshots[0].filter(message => message.role === "tool").map(message => JSON.parse(message.content));
+    assert.equal(results[0].answer, "Every morning");
+    assert.equal(results[1].outcome_unknown, true, "the pending change was saved before dispatch");
+    assert.equal(sessions.loadSession(id).messages.at(-1).content, "done");
+  } finally { await agent.quit(); }
+});
+
+test("a removed checkpoint blocks changes and reports the conflict once per request", async () => {
+  const api = scripted(final("Ready"), finishReply(callMessage("change"), "tool_calls"), final());
+  let executions = 0;
+  const { agent, ui } = await agentWith(api, [tool(() => { executions++; })]);
+  const errors = () => ui.events.filter(event => event[1] === "RECOVERY ERROR");
+  try {
+    await agent.submit("Start a conversation");
+    fs.unlinkSync(sessions.sessionPath(agent.recoveryId));
+    await agent.submit("Change something");
+    assert.equal(executions, 0);
+    assert.equal(JSON.parse(agent.conversation.find(message => message.role === "tool").content).not_executed, true);
+    assert.equal(errors().length, 1);
+    assert.match(errors()[0][2], /changed or was removed/);
+    assert.match(errors()[0][2], /\/save/);
+    await agent.submit("Can you still answer?");
+    assert.equal(errors().length, 2);
+    assert.equal(sessions.sessionExists(agent.recoveryId), false);
+    await agent.submit("/save");
+    const [copy] = sessions.listSessions();
+    assert.equal(copy.recovery, false);
+    assert.equal(sessions.loadSession(copy.id).messages.at(-2).content, "Can you still answer?");
+  } finally { await agent.quit(); }
+});
+
 test("checkpoint failure fails closed for mutation but permits read-only and pure chat", async () => {
   for (const effect of ["mutating", "read-only"]) {
     let executions = 0; let requests = 0;
@@ -876,6 +924,40 @@ test("an asynchronous checkpoint that finishes after a later save, release or de
   assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`], "only the released record, and no temporary files");
 });
 
+test("timestamp-only changes to checkpoints from both writers preserve the same recovery id", async () => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner");
+  fs.utimesSync(file, 1, 1);
+  await sessions.saveRecoveryAsync(state([{ role: "user", content: "é".repeat(500_000) }]), id, "owner");
+  fs.utimesSync(file, 2, 2);
+  sessions.saveRecovery(state(paired()), id, "owner");
+  assert.deepEqual(sessions.loadSession(id).messages, paired());
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
+});
+
+test("even a same-size edit keeping the recovery owner and save time prevents replacement", async () => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state(paired()), id, "owner");
+  const edited = fs.readFileSync(file, "utf8").replaceAll("fixture task", "altered task");
+  fs.writeFileSync(file, edited);
+  fs.utimesSync(file, 1, 1);
+  await assert.rejects(pending, { code: "ESTALE" });
+  assert.throws(() => sessions.saveRecovery(state(), id, "owner"), { code: "ESTALE" });
+  assert.equal(fs.readFileSync(file, "utf8"), edited);
+});
+
+test("a replacement file with identical checkpoint bytes is still a different file", () => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner");
+  const copy = file + ".copy";
+  fs.copyFileSync(file, copy);
+  fs.renameSync(copy, file);
+  fs.utimesSync(file, 1, 1);
+  assert.throws(() => sessions.saveRecovery(state(paired()), id, "owner"), { code: "ESTALE" });
+  assert.deepEqual(sessions.loadSession(id).messages, state().messages);
+});
+
 test("a checkpoint cannot overwrite a replacement record or resurrect a record another writer removed", async () => {
   const id = recoveryId();
   const original = sessions.saveRecovery(state(), id, "owner");
@@ -900,6 +982,19 @@ test("simultaneous first checkpoints cannot claim the same id for different owne
   const results = await Promise.allSettled([first, second]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
   assert.equal(sessions.loadSession(id).owner.token, "owner-one");
+});
+
+test("a second owner cannot claim a checkpoint while its file is temporarily missing", async () => {
+  const id = recoveryId();
+  const { file } = sessions.saveRecovery(state(), id, "owner-one");
+  fs.renameSync(file, file + ".held");
+  const other = sessions.saveRecoveryAsync(state(paired()), id, "owner-two");
+  fs.renameSync(file + ".held", file);
+  fs.utimesSync(file, 1, 1);
+  await assert.rejects(other, /another instance/);
+  assert.equal(sessions.loadSession(id).owner.token, "owner-one");
+  await sessions.saveRecoveryAsync(state(paired()), id, "owner-one");
+  assert.deepEqual(sessions.loadSession(id).messages, paired());
 });
 
 test("a chat released during its first checkpoint keeps a readable, unowned record", async () => {
@@ -931,6 +1026,7 @@ test("a failed deletion leaves the latest checkpoint free to finish", async (t) 
 test("a busy checkpoint rename rechecks the destination before retrying", (t) => {
   const id = recoveryId();
   const { file } = sessions.saveRecovery(state(), id, "owner");
+  fs.utimesSync(file, 1, 1); // The first check must verify the old bytes.
   const replacement = sessions.serializeSession(state([{ role: "user", content: "replacement" }]));
   const rename = fs.renameSync;
   let first = true;
@@ -945,6 +1041,7 @@ test("a busy checkpoint rename rechecks the destination before retrying", (t) =>
   syncBuiltinESMExports();
   try { assert.throws(() => sessions.saveRecovery(state(), id, "owner"), /changed/); }
   finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(first, false, "the first rename was attempted");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), replacement);
   assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`]);
 });

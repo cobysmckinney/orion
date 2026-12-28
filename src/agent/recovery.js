@@ -73,7 +73,14 @@ export function installRecovery(ctx) {
   }
 
   function checkpointFailed(err) {
-    ui.message("RECOVERY ERROR", `${err.message}\nRecovery was not saved. Mutating operations require a successful pre-dispatch checkpoint.`);
+    // One conflict can fail every tool and turn checkpoint in this request.
+    // Keep checking and recording each failure, but show the warning once.
+    const conflict = err.code === "ESTALE";
+    if (!conflict || !ctx.operation?.recoveryConflict) {
+      const help = conflict && !ctx.isHeadless() ? " Use /save when the task stops to keep a separate copy of this chat." : "";
+      ui.message("RECOVERY ERROR", `${err.message}\nGizmo can’t make changes until it saves progress.${help}`);
+    }
+    if (ctx.operation) ctx.operation.recoveryConflict = conflict;
     ui.activity(`Recovery checkpoint failed: ${err.message}`, "warning");
     reportIncident("recovery_checkpoint_failed", { error: err, phase: "checkpoint" });
     return false;
@@ -94,6 +101,7 @@ export function installRecovery(ctx) {
   let latestId = null;
   function noteCheckpoint(id) {
     if (id !== ctx.recoveryId) return;
+    if (ctx.operation) ctx.operation.recoveryConflict = false;
     const switched = latestId && latestId !== id;
     latestId = id;
     // A running turn may be cut short before its normal end-of-turn save.
