@@ -236,6 +236,25 @@ async function checkBotMenuKeys() {
     'Escape returns focus to the bot without closing the sidebar');
 }
 
+async function checkSkillBotPicker() {
+  const selected = '.skill-bot-picker [role=menuitemradio][aria-checked=true]';
+  const closed = "document.activeElement.matches('.skill-bot-trigger[aria-expanded=false]')";
+  await js("document.querySelector('.skill-bot-trigger').focus()");
+  await press(' ', 32);
+  await until(`document.activeElement.matches('${selected}')`, 'the current bot takes focus');
+  await check('skill bot picker', { keys: false });
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.skill-bot-picker [aria-checked=false]')", 'arrow keys move without changing the bot');
+  await press('Escape', 27);
+  await until(closed, 'Escape returns to the bot picker and keeps the directory open');
+  await press('ArrowDown', 40);
+  await until(`document.activeElement.matches('${selected}')`, 'an arrow key opens the picker');
+  await press('ArrowDown', 40);
+  const name = await js("document.activeElement.querySelector('.truncate').textContent");
+  await press(' ', 32);
+  await until(`${closed} && document.activeElement.textContent === ${JSON.stringify(name)}`, 'Space selects the bot and restores focus');
+}
+
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkBotPanel() {
@@ -1667,10 +1686,11 @@ async function run() {
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
         await click('.directory-tabs button:nth-child(3)');
         await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        await checkSkillBotPicker();
         await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
         await check('apps and optional skills', { from: 'place-back', required: [
-          '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+          '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');

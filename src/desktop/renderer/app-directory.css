@@ -57,10 +57,35 @@
 .directory-tabs button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 .directory-tabs button[aria-pressed=true] span { color: inherit; }
 .skills-heading { margin: 22px 0 8px; justify-content: space-between; gap: 8px; }
-.skills-heading .inline-row { min-width: 0; max-width: 100%; gap: 8px; }
+.skills-heading > .inline-row { position: relative; min-width: 0; max-width: 100%; gap: 8px; anchor-name: --skill-row; }
 .skills-heading h2, .shared-apps h2 { margin: 0; font-size: var(--t-body); font-weight: 600; }
 .skills-heading h2 { flex: none; }
-.skills-heading select { width: auto; min-width: 0; max-width: 220px; min-height: 32px; border-radius: 20px; padding-block: 4px; font-size: var(--t-ui); }
+.skill-bot-picker { min-width: 0; max-width: 260px; }
+.skill-bot-trigger {
+  anchor-name: --skill-bot; max-width: 100%; gap: 7px; padding: 5px 10px 5px 6px; border-radius: 20px;
+  border: 1px solid var(--line); background: var(--panel); font-size: var(--t-ui); font-weight: 500;
+}
+.skill-bot-trigger:hover:not(:disabled), .skill-bot-trigger[aria-expanded=true] { background: var(--hover); border-color: var(--line-strong); }
+.skill-bot-trigger > svg:last-child { flex: none; color: var(--muted); }
+.skill-bot-trigger[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+.skill-bot-picker .header-menu {
+  left: 0; right: auto; width: min(260px, 100cqi); max-height: min(300px, 50vh); padding: 5px; scroll-padding: 5px;
+  border-radius: 16px; background: light-dark(var(--ground), var(--panel)); box-shadow: 0 8px 24px var(--shadow); overscroll-behavior: contain;
+}
+@supports (position-area: top) {
+  .skill-bot-picker .header-menu {
+    position: fixed; inset: auto; position-anchor: --skill-bot; position-area: bottom span-right; justify-self: start;
+    position-try-fallbacks: flip-block; position-try-order: most-height; margin-block: 6px; max-height: min(300px, 100% - 20px);
+  }
+}
+@container (max-width: 350px) {
+  .skill-bot-picker .header-menu { position-anchor: --skill-row; }
+}
+.skill-bot-picker .header-menu-item { flex: none; align-items: center; padding: 8px 10px; border-radius: 10px; }
+.skill-bot-picker .roster-name { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.skill-bot-picker .header-menu-item svg { margin: 0; }
+.skill-bot-picker [aria-checked=true] { font-weight: 600; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.skill-bot-picker [aria-checked=true] svg:last-child { color: var(--accent-ink); }
 .shared-apps { margin: 22px 0 8px; flex-wrap: wrap; }
 .shared-apps span { margin-left: 8px; font-size: var(--t-ui); font-weight: 400; color: var(--muted); }
 .apps-page .app-list > li { min-width: 0; border-bottom: 0; }
