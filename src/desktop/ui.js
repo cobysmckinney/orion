@@ -14,6 +14,7 @@ import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
+import { isBotId } from '../bot-tasks.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -120,7 +121,7 @@ const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error']);
 
 // The agent's UI contract, independent of Electron so lifecycle and approval
 // behavior can be exercised without a window or a live model.
-export function createDesktopUI(send, onClose = () => {}) {
+export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {}) {
   let closed = false, viewMode = 'splash', serial = 0, pending = null, meta = null;
   let phase = 'Starting', collapsed = true;
   // The settings-file problems last sent (ui.configWarnings), as JSON.
@@ -375,6 +376,9 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     toolFinished(tool, result, nested) {
       const failed = stepFailed(result);
+      // Only a successful, matching deletion receipt can retire a membership.
+      if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
+          !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
       files.add(result);
       if (STEPLESS_TOOLS.has(tool?.name)) {
         for (const warning of result?.warnings || []) ui.activity(warning, 'warning');

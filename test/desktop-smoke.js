@@ -3562,7 +3562,8 @@ try {
   assert.ok(existsSync(formBot.workspace));
   assert.equal(await js(`window.orion.schedule().then(view => view.jobs.some(job => job.botId === "${formBot.id}"))`), false);
   await until(`!document.querySelector('#bots-list [data-bot-id="${formBot.id}"]')`);
-  await until("window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2)");
+  await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"])`);
+  await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
   await deleteBotGroup(teammates);
   await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
   const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');

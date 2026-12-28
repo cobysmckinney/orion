@@ -99,6 +99,19 @@ test("the theme is System, Light or Dark, kept in this file that 6.4 does not re
 
 const looks = { main: { shape: 2, color: 0 }, ab123456: { shape: { ...shapeSettings(3), tilt: 25 }, color: "#aabbcc" } };
 
+test("confirmed bot removal updates just its appearance and membership under the preferences lock", async () => {
+  const data = dataFolder(), prefs = createPreferences(data);
+  await prefs.ensure();
+  const group = { id: "group-12345678", name: "Admin Team", botIds: ["main", "ab123456", "1234abcd"] };
+  const other = { id: "group-87654321", name: "Research", botIds: ["42424242"] };
+  const saved = await prefs.set({ botGroups: [group, other], botLooks: looks, theme: "dark" });
+  await assert.rejects(prefs.forgetBot("main"), /Invalid bot id/);
+  await prefs.forgetBot("87654321");
+  assert.deepEqual(prefs.read(), saved);
+  await Promise.all([prefs.forgetBot("ab123456"), createPreferences(data).forgetBot("1234abcd")]);
+  assert.deepEqual(prefs.read(), { ...saved, botGroups: [{ ...group, botIds: ["main"] }, other], botLooks: { main: looks.main } });
+});
+
 test("portable bot looks retain presets and custom faces and cannot carry arbitrary nested data", async () => {
   const data = dataFolder(), prefs = createPreferences(data);
   await prefs.ensure();

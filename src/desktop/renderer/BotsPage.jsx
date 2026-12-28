@@ -123,7 +123,7 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
 // The directory and the sidebar share their data. A save updates both at once.
 export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   onCancel, onError, onChat, onOpenSession, refresh, onLibraryChanged, onCompose }) {
-  const { saveLook, lookFor, forgetBot } = useBotProfiles();
+  const { saveLook, lookFor } = useBotProfiles();
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
   const target = taskId ? entries.find(row => row.id === taskId)?.owner?.id : focus?.target;
@@ -206,7 +206,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       await Promise.all([bots.reload(), tasks.reload()]);
       throw error;
     }
-    forgetBot(removing);
     tasks.reload();
     setRemoving(null);
     if (current.current === focus) onChat(orion.id);

@@ -181,7 +181,8 @@ export function App() {
     sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
   const review = useLoader(() => api.review.list(), reviewKey);
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
-  const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
+  const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
+    storeRef, scheduleVersion: store.scheduleVersion });
   const { navigate } = requests;
   const [groupEditor, setGroupEditor] = useState(null);
   const savedGroups = requests.displayed.preferences.botGroups;

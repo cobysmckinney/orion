@@ -2,7 +2,6 @@ import React, { createContext, memo, useContext, useEffect, useLayoutEffect, use
 import { botAccentStyle, botLook, facePaint, MAIN_BOT } from './bot-appearance.js';
 import { faceShape } from './bot-shape.js';
 import { localBotPreferences, mirrorBotPreferences, missingBotPreferences } from './bot-preferences.js';
-import { moveToGroup } from '../../bot-groups.js';
 import { useLatest } from './ui.jsx';
 
 const EMPTY_LOOKS = {};
@@ -40,30 +39,18 @@ export function BotProfiles({ preferences, saved, onPreferences, activeId, child
   const looks = preferences.botLooks ?? local.botLooks ?? EMPTY_LOOKS;
   const animate = preferences.animateBots ?? local.animateBots ?? true;
   const latest = useLatest(looks);
-  const groups = useLatest(preferences.botGroups);
   const profiles = useMemo(() => {
     const chosen = new Map(Object.entries(looks).map(([id, look]) => [id, botLook(id, look)]));
-    // Two profile completions may land before the next render.
-    const updatedLooks = (id, look) => {
-      const next = { ...latest.current };
-      if (look) next[id] = botLook(id, look);
-      else delete next[id];
-      latest.current = next;
-      return next;
-    };
     return {
       animate, setAnimate: value => onPreferences({ animateBots: value }),
       lookFor: (id = MAIN_BOT) => chosen.get(id) ?? botLook(id),
-      saveLook: (id, look, editor) => onPreferences({ botLooks: updatedLooks(id, look) }, editor),
-      // Only a confirmed deletion clears membership and appearance together.
-      forgetBot(id) {
-        const changes = { botLooks: updatedLooks(id, null) };
-        const next = moveToGroup(groups.current ?? [], id, null);
-        if (next) {
-          changes.botGroups = next;
-          groups.current = next;
-        }
-        return onPreferences(changes);
+      saveLook(id, look, editor) {
+        // Two profile completions may land before the next render.
+        const next = { ...latest.current };
+        if (look) next[id] = botLook(id, look);
+        else delete next[id];
+        latest.current = next;
+        return onPreferences({ botLooks: next }, editor);
       },
     };
   }, [looks, animate, onPreferences]);

@@ -28,7 +28,8 @@ import { join } from "node:path";
 import { defineStore, jsonObjectParser } from "../core/store.js";
 import { CONFIG_DIR, CONFIG_PATH, USAGE_PATH, SESSION_DIR, PROVIDERS_PATH } from "../constants.js";
 import { botLooks } from "./renderer/bot-appearance.js";
-import { botGroups } from "../bot-groups.js";
+import { botGroups, moveToGroup } from "../bot-groups.js";
+import { isBotId } from "../bot-tasks.js";
 
 export const PREFERENCES_PATH = join(CONFIG_DIR, "desktop-preferences.json");
 // The choices Settings, Behavior offers for automatic Done, in days.
@@ -140,6 +141,23 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
       const checked = checkPreferenceChanges(changes);
       const saved = await store.updateAsync((current) => ({ ...current, ...checked }));
       return preferencesView(saved, { fresh: false });
+    },
+    // A confirmed deletion in a chat or Bot settings is final. Never infer
+    // one from a missing row in the directory. Read both fields under lock.
+    async forgetBot(id) {
+      if (!isBotId(id)) throw new Error("Invalid bot id.");
+      await store.updateAsync(current => {
+        const groups = moveToGroup(botGroups(current.botGroups), id, null);
+        const hasLook = Object.hasOwn(current.botLooks ?? {}, id);
+        if (!groups && !hasLook) return undefined;
+        const next = { ...current };
+        if (groups) next.botGroups = groups;
+        if (hasLook) {
+          next.botLooks = { ...current.botLooks };
+          delete next.botLooks[id];
+        }
+        return next;
+      });
     },
   };
 }
