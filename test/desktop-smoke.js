@@ -3607,15 +3607,15 @@ try {
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   await clickBot('#place-back');
   await openPlace('skills');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // Skills are named for people (#753): a title and a plain summary, the id
   // beside a title that does not already say it. A built-in skill gives
   // both; the fixture skill's title is its own first heading.
   const skillTitleOf = name => `document.querySelector('main[aria-label=Skills] .row[data-skill-name=${name}] .row-title > span:first-child')?.textContent`;
-  assert.equal(await js(skillTitleOf('browser-research')), 'Web research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .skill-id')?.textContent"), 'browser-research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .row-sub').textContent"),
-    'Answers a question from sources it reads and checks, with dated links you can follow.');
+  assert.equal(await js(skillTitleOf('create_bot')), 'Create a specialist');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .skill-id')?.textContent"), 'create_bot');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .row-sub').textContent"),
+    'Set up a bot for a job you do often, with its own instructions, folder and browser.');
   assert.equal(await js(skillTitleOf('smoke-steps')), 'Smoke steps');
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] .row[data-skill-name=smoke-steps] .skill-id')"), false);
   // One Learning control, in Settings: the page names the mode and links there.
@@ -3625,7 +3625,7 @@ try {
   await fill('main[aria-label=Skills] .search-field input', 'smoke-steps');
   await until("[...document.querySelectorAll('main[aria-label=Skills] .row')].map(row => row.dataset.skillName).join() === 'smoke-steps'");
   await fill('main[aria-label=Skills] .search-field input', '');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // A personal skill is corrected in the app: main refuses an unsafe edit,
   // a saved one is version 2 with its change in Versions, and the changed
   // text shows as text.
@@ -3651,9 +3651,20 @@ try {
   await shot('skills-edit');
   assert.match(await js("window.orion.learning.edit(null, '../smoke-steps', 'x', 2).then(() => 'accepted', error => error.message)"), /Invalid skill name/);
   assert.match(await js("window.orion.learning.edit(null, 'smoke-steps', 7, 2).then(() => 'accepted', error => error.message)"), /Invalid skill edit/);
-  assert.match(await js("window.orion.learning.source(null, 'browser-research').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
+  assert.match(await js("window.orion.learning.source(null, 'create_bot').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
   assert.equal(await js("!!document.querySelector('#nav-scripts, #nav-changes')"), false);
   assert.equal(await js("!!(window.orion.scripts || window.orion.changes)"), false);
+  // A slash command cannot invite anyone. Ask another bot opens the ordinary
+  // picker, and selecting a guest still leaves the question for the user.
+  const askBotRow = "document.querySelector('[data-skill-name=ask_bot]')";
+  await js(`${askBotRow}.querySelector('.row-head').click()`);
+  await until(`!!${askBotRow}.querySelector('.row-actions button')`);
+  await js(`${askBotRow}.querySelector('.row-actions button').click()`);
+  await until("document.getElementById('input')?.value === 'Use ask_bot to get a second opinion. @' && !!document.querySelector('#suggestions.bot-options')");
+  await key({ key: 'Tab' }, "document.getElementById('input')");
+  await until("!!document.querySelector('.invited-bots button') && !document.querySelector('#suggestions.bot-options')");
+  assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
+  await fill('#input', '');
   await openPlace('usage');
   await until("!!document.querySelector('#usage-report .usage-tile')");
   assert.equal(await js("document.querySelectorAll('#usage-report .usage-bar').length"), 7);

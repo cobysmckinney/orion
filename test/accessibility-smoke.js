@@ -687,7 +687,7 @@ async function checkAttachments() {
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
   await check('chat: staged attachment', { keys: false });
-  await send('/skills run ticket-triage Read the agenda');
+  await send('/skills run recall_work Read the agenda');
   await until(`${files}.sent[1]?.ids.join() === 'file1' && ${chips} === 0`, 'a workflow takes the file once');
   await js(`${files}.restore()`);
   // The first IPC promise rejects after the user has started another

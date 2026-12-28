@@ -266,7 +266,8 @@ export function installCommands(ctx) {
       if (matched) return ui.notice(`Skill: ${matched.name}`, matched.content);
       return display("Skills", `Skill not found: ${argument}. Available: ${ctx.userSkills.map(s => s.name).join(", ")}`);
     }
-    const listing = ctx.userSkills.map((s) => `  ${s.name}${s.builtIn ? "  [built-in]" : s.learned ? `  [${s.learned.origin} v${s.learned.version}]` : "  [personal]"}\n    ${s.description || "Your custom workflow."}`).join("\n\n");
+    const label = (s) => s.optional ? "optional" : s.builtIn ? "built-in" : s.learned ? `${s.learned.origin} v${s.learned.version}` : "personal";
+    const listing = ctx.userSkills.map((s) => `  ${s.name}  [${label(s)}]\n    ${s.description || "Your custom workflow."}`).join("\n\n");
     return display("Workflows", `${listing}\n\n/skills show <name>             Read the workflow\n/skills run <name> <task>        Start a workflow\n\nPersonal skills: ${botKnowledge().skills}${skipped}`);
   }
 
@@ -316,11 +317,11 @@ export function installCommands(ctx) {
     const skillName = argument.trim().split(/\s+/)[0];
     if (!skillName) return display("Author skill", "Usage: /author-skill <name> [description]");
     // The names save_skill accepts: those of every learned skill.
-    if (!LEARNED_NAME.test(skillName)) {
-      return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
-    }
     if (readBundledSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
+    }
+    if (!LEARNED_NAME.test(skillName)) {
+      return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;
     return startMessage(offered, { kind: "author_skill", state: "Authoring skill", taskTurn: true, checkpointAfter: true,

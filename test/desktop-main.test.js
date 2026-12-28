@@ -731,7 +731,7 @@ test("the file picker refuses an oversized selection before copying and ignores 
   assert.equal(storedCopies(), copies);
 });
 
-for (const command of ["/skills run ticket-triage Classify this queue", "/author-skill sort-queue Sort these messages"]) {
+for (const command of ["/skills run create_bot Design a review bot", "/author-skill sort-queue Sort these messages"]) {
   test(`${command.split(" ")[0]} includes the files submitted with the command`, async () => {
     let request;
     const { manager, first } = await started(setup().listPath, { reply: async messages => {
@@ -786,7 +786,7 @@ test("the desktop releases files only once the agent accepts them, before the re
     assert.equal(chat.agent.conversation.length, 0);
   }
   await assert.rejects(manager.submitDraft(first, "Read both", [file.id, file.id]), /attach/i);
-  await manager.submitDraft(first, "/skills run ticket-triage Read this brief", [file.id]);
+  await manager.submitDraft(first, "/skills run create_bot Read this brief", [file.id]);
   assert.equal(chat.staged.size, 0);
   assert.equal(chat.agent.busy, true);
   assert.equal(chat.agent.conversation[0].attachments[0].name, "brief.txt");

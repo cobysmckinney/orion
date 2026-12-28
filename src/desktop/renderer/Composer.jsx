@@ -227,7 +227,13 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     const field = input.current;
     if (field && mayTakeFocus(document.activeElement, { ownField: field })) {
       field.focus();
-      field.setSelectionRange(next.length, next.length);
+      // As with the @ button, Escape or leaving the chat drops the marker.
+      // A bot with no peers gets an ordinary, editable question.
+      if (draft.invite && canInvite && invited.length < Math.min(MAX_INVITES, peers.length)) {
+        insertBot(null, next, next.length);
+      } else {
+        field.setSelectionRange(next.length, next.length);
+      }
     }
   }, [draft]);
   // Only a request made while this composer is shown opens the picker, not
@@ -279,13 +285,13 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     input.current?.setSelectionRange(...pendingCaret.current);
     pendingCaret.current = null;
   }, [text, cursor]);
-  const insertBot = bot => {
+  const insertBot = (bot, source = text, at = input.current.selectionStart) => {
     const field = input.current;
-    const at = field.selectionStart;
-    const replacement = insertMention(text, active ?? { start: at, end: at }, bot?.handle);
+    const replacement = insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle);
     if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to invite this bot.')); return; }
     field.focus();
-    marker.current = bot ? null : { before: text, text: replacement.text, scrollTop: field.scrollTop, selection: [at, field.selectionEnd, field.selectionDirection] };
+    marker.current = bot ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
+      selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
     pendingCaret.current = [replacement.caret, replacement.caret];
     setText(replacement.text);
     setCursor(bot ? -1 : replacement.caret);

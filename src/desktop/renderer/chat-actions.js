@@ -152,9 +152,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
   }, []);
-  const composeForBot = useCallback(async (botId, text) => {
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
     const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true });
+    if (chatId) compose(text, { chatId, append: true, invite });
   }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
