@@ -5,7 +5,7 @@ import { orion } from './bots-view.js';
 import { settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
-const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system' };
+const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [] };
 
 const warningList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
 
@@ -66,6 +66,11 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
     const index = pendingSettings.indexOf(edit);
     if (index >= 0 && pendingSettings.slice(index + 1).some(next =>
       next.group === edit.group && edit.fields.every(key => Object.hasOwn(next.preview, key)))) return;
+    if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botGroups')) {
+      // The editor keeps its draft and reports its own save failure.
+      if (!edit.editor) report(new Error('Couldn’t move the bot. Try dragging it again.'));
+      return;
+    }
     if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botLooks')) {
       // A mounted editor reports its own failure beside the unsaved look.
       if (page === 'bots' && edit.editor && edit.editor === botFocus) return;

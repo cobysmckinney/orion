@@ -9,7 +9,9 @@ import {
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
 import { ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions } from '../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { groupRoster } from '../bot-groups.js';
+import { createPreferences } from './preferences.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
@@ -50,12 +52,15 @@ export function invitedBots(text, sender, ids) {
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-  const peers = roster.filter(member => member !== lead);
-  const { invited } = botMentions(text, peers);
-  if (!lead || invited.length !== ids.length || invited.some(({ id }, index) => id !== ids[index])) {
+  const groups = groupRoster(createPreferences().read().botGroups, roster);
+  const peers = invitationPeers(roster, groups, lead?.id);
+  const mentions = botMentions(text, peers);
+  const { recipients } = mentions;
+  if (!lead || invitationProblem(mentions) ||
+      recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  const members = invited.map(({ id, name, handle }) => {
+  const members = recipients.map(({ id, name, handle }) => {
     const profile = bots.find(bot => bot.id === id);
     if (!profile) return { id, name, handle };
     let directory;

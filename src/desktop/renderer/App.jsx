@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, u
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
-import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
+import { BotGroupEditor } from './BotGroupEditor.jsx';
+import { botForShortcut, botForSummary, orion, sidebarRoster, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
@@ -182,6 +183,10 @@ export function App() {
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
   const { navigate } = requests;
+  const [groupEditor, setGroupEditor] = useState(null);
+  const savedGroups = requests.displayed.preferences.botGroups;
+  const roster = useMemo(() => sidebarRoster(directory.profiles, savedGroups), [directory.profiles, savedGroups]);
+  const saveGroups = useStableCallback(botGroups => requests.savePreferences({ botGroups }, groupEditor));
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
@@ -284,7 +289,7 @@ export function App() {
     switch (id) {
       case 'new-chat': handlers.newBot(); break;
       case 'next-chat': case 'previous-chat': case 'chat-number': {
-        const target = botForShortcut(sidebarBots, shownBot?.id, id, index);
+        const target = botForShortcut(roster.ordered, shownBot?.id, id, index);
         if (target) handlers.openBot(target);
         break;
       }
@@ -356,7 +361,7 @@ export function App() {
   // A modal makes the underlying chat inert. Keep notices and a route to
   // waiting requests inside it, or above a full-width native panel.
   const detailsDialog = detail.open && detail.modal;
-  const covered = dialog || detailsDialog;
+  const covered = dialog || detailsDialog || Boolean(groupEditor);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
   const notices = (toast || hiddenRequest) && <>
@@ -370,6 +375,7 @@ export function App() {
         // focus on the request. Opening the request never answers it.
         event.currentTarget.closest('dialog')?.close();
         if (detailsDialog) detail.toggle();
+        if (groupEditor) setGroupEditor(null);
         showChatInView(hiddenRequest.chatId);
       }}>View request</Button>
     </div>}
@@ -394,6 +400,7 @@ export function App() {
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
     <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+      roster={roster} onEditGroup={requests.loads.appearance.data && sidebarBots ? setGroupEditor : null} onSaveGroups={saveGroups}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
@@ -412,7 +419,7 @@ export function App() {
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} providers={providers} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered}
@@ -447,6 +454,8 @@ export function App() {
       reasoning={Boolean(chat?.reasoning)} onReasoningChange={changeReasoning} refresh={refresh} packRequest={packRequest} onPackShown={packShown} onError={report} />
     </ErrorBoundary>
     <Splash ready={launched} version={store.updateStatus?.current?.version} onGone={() => setSplashGone(true)} />
+    {groupEditor && <BotGroupEditor group={groupEditor} groups={roster.groups} profiles={directory.profiles}
+      notices={notices} onSave={saveGroups} onClose={() => setGroupEditor(null)} />}
     {handlers.workspacePrompt && <WorkspacePrompt onCancel={handlers.cancelWorkspacePrompt}
       onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}

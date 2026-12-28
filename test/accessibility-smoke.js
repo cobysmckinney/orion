@@ -455,6 +455,56 @@ async function checkNewChat() {
   await until(`!${field}.value`, 'clear the draft');
 }
 
+// Build and address a group without a pointer. A failed write must leave
+// the editor usable and keep the member choices for the next attempt.
+async function checkBotGroups() {
+  await js("document.getElementById('new-bot-group').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'a new group starts on its name');
+  await window.webContents.insertText('Admin Team');
+  await press('Tab'); // Gizmo
+  for (let i = 0; i < 2; i++) {
+    await press('Tab');
+    assert.ok(await js("document.activeElement.matches('.group-members input:not([value=main])')"));
+    await press(' ', 32);
+  }
+  await until("document.querySelectorAll('.group-members input:checked').length === 2", 'two specialists selected');
+  await check('new bot group', { keys: false });
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await click('.group-editor [type=submit]');
+    await until("a11yDemo.calls.length === 1 && document.querySelector('.group-editor fieldset').disabled", 'saving the group');
+    await js("a11yDemo.calls[0]()");
+    await until("!!document.querySelector('.group-editor [role=alert]') && !document.querySelector('.sidebar-group')", 'a failed save rolls back');
+    assert.equal(await js("document.querySelectorAll('.group-members input:checked').length"), 2);
+  } finally { await js('a11yDemo.calls.restore()'); }
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-toggle')", 'the new group receives focus');
+  await press(' ', 32);
+  await until("!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space collapses the group');
+  await press(' ', 32);
+  await until("!!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space expands the group');
+  await js("document.getElementById('input').focus()");
+  await compose('@adm');
+  await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'", 'the group appears in autocomplete');
+  await press('Tab');
+  await until("document.querySelectorAll('.group-recipients li').length === 2", 'preview both recipients');
+  await check('group invitation', { from: 'sidebar-search', required: ['.group-toggle', '.group-head .icon-button', '.invited-bots button'] });
+  await click('.invited-bots button');
+  await until("!document.getElementById('input').value", 'removing a group removes the mention');
+  await js("document.querySelector('.group-head .icon-button').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'editing starts on the group name');
+  await js("document.querySelector('.group-editor .delete-profile').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-editor .text-button')", 'the confirmation starts on Cancel');
+  await check('delete bot group', { keys: false });
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("!document.querySelector('.group-dialog, .sidebar-group') && document.activeElement.id === 'new-bot-group'", 'focus returns after deletion');
+}
+
 // A delayed reply to an older query must not replace a newer one. Keep
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
@@ -1504,6 +1554,7 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();
 

@@ -4,7 +4,7 @@ export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enab
 export const MAX_INVITES = 4;
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
-const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
+export const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
   .slice(0, 40).join("").replace(/^-|-$/g, "") || "bot";
 
 // A suggested display name should also leave its @handle free.
@@ -25,6 +25,8 @@ export function botRosterHandles(bots) {
   return members;
 }
 
+const endsHandle = (text, end) => end === text.length || /^[\s,;:!?)…。，、！？]|^\.(?![\p{L}\p{N}_-])/u.test(text.slice(end));
+
 // Keep original UTF-16 offsets for the textarea. Skip code and quoted
 // lines. A handle is a whole word, never part of a URL or email address.
 function* tokens(text) {
@@ -42,11 +44,46 @@ function* tokens(text) {
           continue;
         }
         const end = match.index + match[0].length;
-        if (ticks || (end < line.length && !/^[\s,;:!?)…。，、！？]|^\.(?![\p{L}\p{N}_-])/u.test(line.slice(end)))) continue;
+        if (ticks || !endsHandle(line, end)) continue;
         yield { start: offset + end - match[2].length - 1, end: offset + end, word: match[2] };
       }
     }
     offset += line.length + 1;
+  }
+}
+
+// A group is one editable mention, but never a seat on the board. Keep the
+// first occurrence of each recipient, even if also mentioned individually.
+export function invitationPeers(profiles = [], groups = [], leadId) {
+  const other = bot => bot.id !== (leadId ?? MAIN_BOT_IDENTITY.id);
+  const peers = (profiles ?? []).filter(other);
+  if (!groups.length) return peers;
+  const reserved = new Set((profiles ?? []).map(bot => botNameKey(bot.name)));
+  for (const group of groups) {
+    const peer = { ...group, members: group.members.filter(other) };
+    // Also accept a typed "@Admin Team" when only spaces differ from
+    // the handle. Never reinterpret @Admin, even if Admin is the lead.
+    const space = group.name.indexOf(" ");
+    if (space > 0 && group.name.replaceAll(" ", "-") === group.handle) {
+      const first = keyOf(group.name.slice(0, space));
+      if (!reserved.has(first)) peer.firstWord = first;
+    }
+    peers.push(peer);
+  }
+  return peers;
+}
+
+// Match the longest complete name and keep the original span so removing
+// the chip takes out both words, leaving following punctuation in place.
+function spelledGroup(text, token, candidates) {
+  if (!candidates || text[token.end] !== " ") return;
+  const start = token.start + 1;
+  for (const group of candidates) {
+    const end = start + group.name.length;
+    if (!endsHandle(text, end) || keyOf(text.slice(start, end)) !== keyOf(group.name)) continue;
+    token.end = end;
+    token.word = group.name;
+    return group;
   }
 }
 
@@ -55,24 +92,45 @@ export function botMentions(text, peers, caret = -1) {
   let active = null;
   if (peers.length && text.includes("@") && !text.trimStart().startsWith("/")) {
     const byHandle = new Map(peers.map(bot => [keyOf(bot.handle), bot]));
+    const names = Map.groupBy(peers.filter(bot => bot.firstWord).sort((a, b) => b.name.length - a.name.length), bot => bot.firstWord);
     for (const token of tokens(text)) {
+      const key = keyOf(token.word);
+      const bot = byHandle.get(key) ?? spelledGroup(text, token, names.get(key));
       if (caret > token.start && caret <= token.end) active = token;
-      const bot = byHandle.get(keyOf(token.word));
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
       invited.get(bot.id).tokens.push(token);
     }
   }
-  return { invited: [...invited.values()], active };
+  const recipients = new Map();
+  for (const target of invited.values()) {
+    for (const bot of target.members ?? [target]) {
+      if (!recipients.has(bot.id)) recipients.set(bot.id, bot);
+    }
+  }
+  return { invited: [...invited.values()], recipients: [...recipients.values()], active };
 }
 
-export function matchingBots(peers, { active, invited }) {
+export function invitationProblem({ invited, recipients }) {
+  const empty = invited.find(target => target.members?.length === 0);
+  if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
+  if (recipients.length > MAX_INVITES) return `Choose up to ${MAX_INVITES} other bots per message.`;
+  return "";
+}
+
+export function matchingBots(peers, { active, invited, recipients }) {
   if (!active) return [];
   const query = keyOf(active.word);
   const exact = invited.find(member => member.tokens.includes(active));
-  if (exact) return [exact];
-  if (invited.length >= MAX_INVITES) return [];
-  const matches = peers.filter(bot => !invited.some(other => other.id === bot.id) &&
+  if (exact) {
+    // Keep @Admin first while also offering @Admin-Team. Choosing the
+    // longer handle replaces the token under the cursor.
+    const longer = peers.filter(bot => bot.members?.length && bot.id !== exact.id && keyOf(bot.handle).startsWith(query));
+    return exact.members?.length === 0 ? longer : [exact, ...longer];
+  }
+  if (recipients.length >= MAX_INVITES) return [];
+  const chosen = new Set(recipients.map(bot => bot.id));
+  const matches = peers.filter(bot => (bot.members ?? [bot]).some(member => !chosen.has(member.id)) &&
     (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
   const starts = bot => Number(keyOf(bot.handle).startsWith(query));
   return matches.sort((a, b) => starts(b) - starts(a));

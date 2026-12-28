@@ -12,7 +12,7 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -59,6 +59,25 @@ test("changes are checked whole, saved, and keep fields another release wrote", 
   }
   await assert.rejects(preferences.set({ showUsage: false, autoDoneDays: 2 }));
   assert.deepEqual(preferences.read(), expected, "nothing of a refused change is saved");
+});
+
+test("bot groups persist, transfer only names and ids and reject malformed edits atomically", async () => {
+  const data = dataFolder(), preferences = createPreferences(data);
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", "abcdef01"] };
+  await preferences.set({ botGroups: [team], theme: "dark" });
+  await assert.rejects(preferences.set({ theme: "light", botGroups: [{ ...team, botIds: ["main", "main"] }] }), /bot groups/);
+  const restored = createPreferences(data).read();
+  assert.equal(restored.theme, "dark");
+  assert.deepEqual(restored.botGroups, [team]);
+  const imported = portablePreferences(JSON.stringify({ botGroups: [
+    { ...team, profiles: [{ prompt: "unrelated" }] }, { id: "bad", botIds: ["main"] },
+  ] }));
+  assert.deepEqual(imported, { botGroups: [team] });
+  const other = dataFolder();
+  restorePreferences(imported, other.path);
+  assert.deepEqual(createPreferences(other).read().botGroups, [team]);
+  await preferences.set({ botGroups: [] });
+  assert.deepEqual(createPreferences(data).read().botGroups, []);
 });
 
 test("unusable saved values read as the defaults", () => {

@@ -13,6 +13,7 @@ import { PLACES, FOOT_PLACES } from './nav-view.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { UpdateLine } from './UpdateLine.jsx';
+import { NewGroup, SidebarGroups } from './SidebarGroups.jsx';
 
 // Shortcut keys shown in the tooltips of the controls that have one.
 const SHORTCUT_OF = { settings: 'settings', help: 'shortcuts' };
@@ -36,7 +37,7 @@ export function SidebarOpener() {
 
 // There is one destination per bot, regardless of how many saved sessions
 // date from before the roster.
-const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, onManage, otherWork, onOpenWork }) {
+const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, onManage, otherWork, onOpenWork, draggable }) {
   const main = bot.id === MAIN_BOT;
   const now = useMinute();
   const { root, trigger, open, setOpen, act } = useMenu();
@@ -75,7 +76,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, 
   const label = botRowLabel(bot, chat, presence, age) + (extra ? ` · ${extra} more in Options` : '');
   return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}
     data-tile={tile || undefined} data-draft={unsent || undefined}>
-    <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined}
+    <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined} draggable={draggable || undefined}
       onClick={() => onOpen(bot.id)} onKeyDown={event => {
         if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) showMenu(event);
       }} title={label}>
@@ -126,7 +127,7 @@ function PlaceRow({ id, label, icon, page, onNavigate, count, dot = '', domId = 
 }
 
 // Search opens the first matching bot on Enter.
-export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
+export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, roster, onEditGroup, onSaveGroups, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
   onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
   const hide = useRef(null);
   const search = useRef(null);
@@ -147,9 +148,10 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   const primary = main ?? mainConversation(list, bots, selectedChatId);
   const otherWork = useMemo(() => otherBotWork(list, bots, primary, savedDraft), [list, bots, primary, savedDraft]);
   const placeProps = { page, onNavigate };
-  const entries = findBots(mainBot, bots, rail ? '' : query);
-  // Keep the same order and one focus stop per bot in every layout.
-  const tiles = !rail && !query && entries.length > 1;
+  const entries = findBots(mainBot, roster?.ordered ?? bots, rail ? '' : query, roster?.groups);
+  // Search and the compact rail show every match, even in closed groups.
+  const grouped = !rail && !query && Boolean(roster?.groups.length);
+  const tiles = !rail && !query && !grouped && entries.length > 1;
   useLayoutEffect(() => {
     if (collapsed) return;
     if (query) scroll.current.scrollTop = 0;
@@ -173,12 +175,20 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
       clear();
       onOpenBot(entries[0].id);
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const rows = [...scroll.current.querySelectorAll('.chat-open')];
+      const rows = [...scroll.current.querySelectorAll('.chat-open')].filter(row => row.offsetWidth);
       const index = rows.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
       event.preventDefault();
       (rows[index] ?? search.current)?.focus();
     }
   };
+  const row = (bot, tile = false) => {
+    const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
+    const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
+    return <BotRow key={bot.id} bot={bot} chat={chat} selected={selected} tile={tile} draggable={grouped}
+      draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
+      otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />;
+  };
+  const selected = page === 'chat' ? list.find(chat => chat.id === selectedChatId) : null;
   return <aside id="sidebar" className={`sidebar${collapsed ? ' collapsed' : ''}${rail ? ' compact' : ''}${overlay ? ' overlay' : ''}`} aria-label="Bots and places" onKeyDown={event => { searchKeys(event); if (overlay) overlayKey(event); }}>
     <div className="sidebar-top hstack">
       {!rail && <span className="brand inline-row"><LogoMark size={30} />{BRAND}</span>}
@@ -192,16 +202,16 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
     <div ref={scroll} className="sidebar-scroll">
       <nav className="bots-group" aria-label="Bots">
         {query && <span className="sr-only" role="status">{entries.length === 1 ? 'One matching bot' : `${entries.length} matching bots`}</span>}
-        <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>{entries.map((bot, index) => {
-          const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
-          const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
-          return <React.Fragment key={bot.id}>
-            {tiles && index === 3 && <li className="roster-heading subtext" role="presentation">More bots</li>}
-            <BotRow bot={bot} chat={chat} selected={selected} tile={tiles && index < 3}
-              draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
-              otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />
-          </React.Fragment>;
-        })}</ul>
+        {grouped ? <SidebarGroups roster={roster} mainBot={mainBot} selected={selected && (selected.botId ?? MAIN_BOT)}
+          onEdit={onEditGroup} onSave={onSaveGroups} row={row} /> :
+          <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>
+            {entries.slice(0, 3).map(bot => row(bot, tiles))}
+            {!rail && !query && <li className="group-heading spread subtext">
+              {entries.length > 3 && <span>More bots</span>}
+              <NewGroup onEdit={onEditGroup} />
+            </li>}
+            {entries.slice(3).map(bot => row(bot))}
+          </ul>}
         {!entries.length && <button type="button" className="side-empty subtext" onClick={clear}>No matches · Clear search</button>}
       </nav>
     </div>
