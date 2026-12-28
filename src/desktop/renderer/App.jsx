@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
+import { BotPanel, useBotPanel } from './BotPanel.jsx';
 import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
-import { SectionPage } from './SectionPage.jsx';
+import { SectionPage, dialogPage } from './SectionPage.jsx';
 import { useAppShortcuts } from './app-shortcuts.js';
 import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
@@ -162,14 +163,15 @@ export function App() {
   const browser = useBrowserPanel(requested => showBrowserRef.current(requested));
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
-  const { bots: sidebarBots, mainBot, reloadBots, directory, timetable } = useBots(refresh);
+  const { bots: sidebarBots, mainBot, reloadBots, changeSchedule, directory, timetable } = useBots(refresh);
   const { overview, reloadOverview } = useOverview(refresh, directory);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
   // took over says Paused (#848).
   const list = useMemo(() => withBrowserWaits(store.list, browser.view.waiting, browser.view.paused), [store.list, browser.view.waiting, browser.view.paused]);
-  const layout = useWorkspaceLayout({ store, storeRef, dispatch, report, windowWidth: useSyncExternalStore(watchWidth, windowWidth), list, bots: sidebarBots, shownRef });
+  const width = useSyncExternalStore(watchWidth, windowWidth);
+  const layout = useWorkspaceLayout({ store, storeRef, dispatch, report, windowWidth: width, list, bots: sidebarBots, shownRef });
   showBrowserRef.current = layout.followBrowser;
   const { page, collapsed, sidebarOverlay, solo } = layout;
   // Deleting a bot or task updates the directory directly, even when no
@@ -194,7 +196,9 @@ export function App() {
     layout.followBrowser(true);
     if (row.tab) setTabRequest(row);
   });
-  const atHome = page === 'chat' && !summary?.botId && chat?.entries.length === 0;
+  const dialog = dialogPage(page, requests.botFocus);
+  const showChat = page === 'chat' || dialog;
+  const atHome = showChat && !summary?.botId && chat?.entries.length === 0;
   const unfinished = useMemo(() => atHome ? welcomeWork(list, directory.profiles, selectedId, waiting, handlers.savedDraft) : null,
     [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
   useEffect(() => {
@@ -336,6 +340,8 @@ export function App() {
   // The panel's head: one object per change, so the memoized panels keep still.
   const botId = summary?.botId ?? orion.id;
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
+  const profile = shownBot ?? mainBot;
+  const detail = useBotPanel({ width, layout, available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
@@ -346,13 +352,27 @@ export function App() {
     requests.compose(text, { append: true });
     if (browserSolo) showChatInView(null);
   });
-  // A request for approval is in a chat, which solo mode hides: the panel says so.
-  const hiddenRequest = useMemo(() => (browserSolo ? awaitingUserNotice(list, selectedId, sidebarBots) : null), [browserSolo, list, selectedId, sidebarBots]);
-  // Solo hides the main pane. Keep notices in the workspace flow above
-  // native pages, which would cover an overlay.
-  const notice = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
-    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
-  </div>;
+  // A modal makes the underlying chat inert. Keep notices and a route to
+  // waiting requests inside it, or above a full-width native panel.
+  const detailsDialog = detail.open && detail.modal;
+  const covered = dialog || detailsDialog;
+  const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
+    [browserSolo, covered, list, selectedId, sidebarBots]);
+  const notices = (toast || hiddenRequest) && <>
+    {toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+      <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+    </div>}
+    {hiddenRequest && <div className="browser-waiting-bar" role="alert">
+      <span>{hiddenRequest.text}</span>
+      <Button variant="primary" small onClick={event => {
+        // Let the dialog restore its opener before the chat schedules
+        // focus on the request. Opening the request never answers it.
+        event.currentTarget.closest('dialog')?.close();
+        if (detailsDialog) detail.toggle();
+        showChatInView(hiddenRequest.chatId);
+      }}>View request</Button>
+    </div>}
+  </>;
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
@@ -362,7 +382,9 @@ export function App() {
   }
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
-  return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
+  const editing = ['bots', 'skills', 'memory', 'apps'].includes(page) && requests.botFocus?.target;
+  const accentId = editing && editing !== 'new' ? editing : profile.id;
+  return <BotProfiles activeId={accentId} preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
     <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
     {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
@@ -378,24 +400,21 @@ export function App() {
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
       <ManagedNotice policy={overview?.policy} />
-      {browserSolo && notice}
-      {hiddenRequest && <div className="browser-waiting-bar" role="alert">
-        <span>{hiddenRequest.text}</span>
-        <Button variant="primary" small onClick={() => showChatInView(hiddenRequest.chatId)}>View request</Button>
-      </div>}
+      {!covered && browserSolo && notices}
       <div className="workspace-body">
         <div className="main-pane">
-          {!browserSolo && notice}
+          {!covered && !browserSolo && notices}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
           {(page === 'chat' || page === 'bots') && failedView.error &&
             <LoadError request={bothFailed ? { ...directory, reload: reloadBots } : failedView}
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
-          {page === 'chat' && (chat
+          {showChat && (chat
             ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
+              detailsOpen={detail.open} onDetails={detail.toggle} covered={covered}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
@@ -405,12 +424,16 @@ export function App() {
                 : <p className="page-note">Starting Gizmo…</p>}
             </main>)}
           <ErrorBoundary area="page" resetKey={page}>
-          <SectionPage review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
+          <SectionPage notices={dialog && notices} review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
             requests={requests} handlers={handlers} onError={report} directory={directory} timetable={timetable} list={list}
             providers={providers} onProvidersChanged={setProviders} update={update} onStartTour={startTour}
             unknownWindows={windowsUnknown} />
           </ErrorBoundary>
         </div>
+        {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
+          <BotPanel key={profile.id} bot={profile} modal={detail.modal} notices={detailsDialog && notices}
+            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
+        </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}
         {filesShown && <ErrorBoundary key={chat ? `${chat.id}:${chat.conversation}` : 'none'} area="artifact"><FilesPanel chatId={chat?.id ?? null} conversation={chat?.conversation ?? 0}

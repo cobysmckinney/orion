@@ -1,0 +1,30 @@
+.bot-panel {
+  flex: 0 0 clamp(288px, 21vw, 320px); min-width: 0; padding: 13px 15px 24px; overflow: auto;
+  color: var(--ink); background: var(--rail); border-left: 1px solid var(--line); font-size: var(--t-ui);
+}
+dialog.bot-panel {
+  width: min(340px, 94vw); max-height: 94dvh; border: 1px solid var(--line);
+  border-radius: 22px; box-shadow: 0 12px 42px var(--shadow);
+}
+dialog.bot-panel::backdrop { background: var(--scrim); }
+.bot-panel-actions .icon-button { border-radius: 50%; background: var(--panel); color: var(--ink); font-size: var(--t-page); }
+.bot-portrait { display: block; margin: 18px auto 12px; border-radius: 50%; }
+.bot-panel h2 { text-align: center; font-size: var(--t-title); font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.bot-panel-tabs { display: flex; justify-content: center; gap: 2px; margin: 15px auto 18px; }
+.bot-panel-tabs button { padding: 4px 11px; border-radius: 20px; color: var(--muted); }
+.bot-panel-tabs button[aria-pressed=true] { background: var(--raised); color: var(--accent-ink); font-weight: 600; }
+.bot-panel-tabs button:hover { background: var(--hover); }
+.bot-panel h3 { margin: 22px 12px 8px; font-size: var(--t-ui); font-weight: 500; color: var(--muted); }
+.bot-panel-heading { margin: 0 4px 4px 0; }
+.bot-panel-heading h3 { margin-block: 0; }
+.bot-panel-group { border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 3px; }
+.bot-destination, .bot-schedule button { min-width: 0; flex: 1; width: 100%; text-align: left; gap: 10px; line-height: 1.4; padding: 10px; min-height: 42px; border-radius: 10px; }
+.bot-panel-group button:hover { background: var(--hover); }
+.bot-panel-group .vstack { min-width: 0; flex: 1; gap: 1px; overflow-wrap: anywhere; }
+.bot-panel-group svg { flex: none; color: var(--faint); }
+.bot-destination > svg:last-child { transform: rotate(-90deg); }
+.bot-schedule .switch-only { flex: none; padding: 12px 9px; }
+.bot-panel-more { width: 100%; padding: 6px; border-radius: 10px; color: var(--muted); }
+@media (forced-colors: active) {
+  .bot-panel-tabs button[aria-pressed=true] { outline: 2px solid Highlight; }
+}

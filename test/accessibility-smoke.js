@@ -238,9 +238,38 @@ async function checkBotMenuKeys() {
 
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
+async function checkBotPanel() {
+  const toggle = "document.getElementById('bot-panel-toggle')";
+  const docked = "!!document.querySelector('aside.bot-panel')";
+  await until(docked, 'bot details sit beside a wide chat');
+  await click('.bot-panel-tabs button:last-child');
+  await until("!!document.querySelector('.bot-panel .bot-destination') && !document.querySelector('.bot-panel-heading')", 'the bot library opens');
+  await click('.bot-panel [aria-label="Close bot details"]');
+  await until(`document.activeElement === ${toggle} && ${toggle}.ariaExpanded === 'false'`, 'closing details focuses the bot name');
+  await press(' ', 32);
+  await until(docked, 'Space opens bot details');
+  const size = window.getContentSize();
+  window.setContentSize(880, 740);
+  try {
+    await until(`!document.querySelector('.bot-panel') && ${toggle}.ariaExpanded === 'false'`, 'a smaller window keeps the chat visible');
+    await js(`${toggle}.focus()`);
+    await press(' ', 32);
+    await until("!!document.activeElement.closest('dialog.bot-panel[open]')", 'compact bot details take focus');
+    await check('compact bot details', { keys: false });
+    await press('Escape', 27);
+    await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
+  } finally { window.setContentSize(...size); }
+  await until(docked, 'viewing details in a small window preserves the wide layout');
+}
+
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
   await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
+  await js("document.getElementById('attach').focus()");
+  await press('Tab');
+  await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
+  await press('Tab');
+  await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
   await until("!!document.getElementById('settings-permissions')", 'Review rules opens the Rules settings');
   await shortcut('j');
@@ -936,18 +965,18 @@ async function checkCreation(kind, botId) {
   await window.webContents.insertText('Morning review');
   try {
     for (const attempt of [1, 2]) {
-      if (attempt === (kind === 'bot' ? 2 : 1)) {
+      if (kind !== 'bot' && attempt === 1) {
         await js(`${form}.querySelector('textarea').focus()`);
         await window.webContents.insertText('Review the morning list.');
       }
       await js(`${form}.requestSubmit(); ${form}.requestSubmit()`);
       await until(`${name}.matches(':disabled') && !${form}.querySelector('.form-error')`, 'pending save protects the draft');
-      if (kind !== 'bot') await press('Escape', 27);
+      await press('Escape', 27);
       if (await js(`${saves}.length !== ${attempt}`)) throw new Error('Repeated submission added a duplicate.');
       if (kind === 'task' && await js(`${saves}.last.botId`) !== botId) throw new Error('A task was sent to the wrong bot.');
       if (kind === 'memory' && await js(`${saves}.last`) !== botId) throw new Error('A memory was sent to the wrong bot.');
       if (kind === 'bot' && !await js(`${saves}.last.schedule === null && ${saves}.last.firstTask === null &&
-        ${saves}.last.mission.startsWith('${attempt === 1 ? 'Help with requests' : 'Review the morning list.'}')`)) {
+        ${saves}.last.computer.ownFolder && ${saves}.last.computer.ownBrowser && ${saves}.last.mission.startsWith('Help with requests')`)) {
         throw new Error('A custom bot should start on demand, with default instructions only when left blank.');
       }
       await js(`${saves}[${attempt - 1}]()`);
@@ -1072,11 +1101,15 @@ async function checkBotLibraries(id, name) {
 async function checkBotProfiles() {
   await click('#new-bot');
   await until("!!document.querySelector('.bot-editor input')", 'the profile loads');
-  await check('new bot', { from: 'place-back', required: ['.bot-starters button', '.bot-editor input', '.bot-appearance summary', '.bot-computer-options summary', '.bot-editor [type=submit]'] });
-  await click('.bot-appearance summary');
-  await check('bot appearance', { from: 'place-back', required: ['.preview-button', '.avatar-shapes button', '.custom-shape', '.avatar-colors button', '.custom-color'] });
-  await click('.bot-computer-options summary');
-  await check('bot computer options', { from: 'place-back', required: ['#bot-own-folder', '#bot-own-browser'] });
+  await until("document.activeElement.matches('.creation-dialog:modal .bot-editor input')", 'bot name takes focus in the dialog');
+  assert.ok(await js("document.querySelector('.bot-editor [type=submit]').disabled"), 'a bot needs a name');
+  await window.webContents.insertText('Draft bot');
+  assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
+  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.preview-button', '.avatar-shapes button',
+    '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
+  await js("document.querySelector('.creation-dialog .avatar-shapes button').focus()");
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.avatar-shapes [aria-label=Sail][aria-pressed=true]')", 'arrow keys follow the compact shape grid');
   await js("document.querySelector('.preview-button').focus()");
   await press(' ', 32);
   await until("!!document.querySelector('dialog[open] .avatar-editor')", 'the avatar preview');
@@ -1095,18 +1128,12 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until("document.activeElement.matches('.avatar-dialog .custom-shape')", 'cancel only the shape edit');
   await press('Tab');
-  await press('Tab');
-  await until("document.activeElement.matches('.avatar-dialog .custom-color')", 'custom color follows one preset stop');
-  await press(' ', 32);
-  await until("document.activeElement.matches('.color-wheel')", 'the color wheel takes focus');
-  const initial = await js("document.querySelector('.hex-input').value");
-  await press('ArrowRight', 39);
-  await until(`document.querySelector('.hex-input').value !== ${JSON.stringify(initial)}`, 'hue changes the live preview');
-  await check('custom color', { keys: false });
+  await until("document.activeElement.matches('.avatar-dialog .avatar-colors button')", 'presets follow the shape editor');
+  await press('End', 35);
+  await until("document.activeElement.matches('.avatar-colors [aria-label=Black][aria-pressed=true]')", 'End selects the last preset');
+  assert.equal(await js("document.querySelectorAll('.avatar-dialog .avatar-colors button').length"), 12);
   await press('Escape', 27);
-  await until("document.activeElement.matches('.avatar-dialog .custom-color')", 'cancel only the color edit');
-  await press('Escape', 27);
-  await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.preview-button')", 'Escape returns to the profile');
+  await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .preview-button')", 'Escape returns to the profile');
   await checkCreation('bot');
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
@@ -1118,7 +1145,9 @@ async function checkBotProfiles() {
   await until("innerWidth > 760", 'restore the bot settings window');
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
-    await check('bot ' + section, { from: 'place-back', required: section === 'Tasks' ? ['#new-task'] : [] });
+    const required = { Profile: ['.bot-starters button', '.bot-editor textarea', '.bot-appearance summary'],
+      Tasks: ['#new-task'], Computer: ['#bot-own-folder', '#bot-own-browser'] };
+    await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
       await js("document.querySelector('.delete-profile').focus()");
       await press(' ', 32);
@@ -1142,15 +1171,16 @@ async function checkBotProfiles() {
   const looks = "JSON.parse(localStorage.getItem('orion.botLooks'))";
   await js("window.a11yDemo.holdRequests('bot')");
   try {
-    await click('.bot-starters button:first-child');
-    await until("document.querySelector('.bot-editor input').value === 'Inbox'", 'Inbox template');
+    await js("const field = document.querySelector('.creation-dialog .bot-editor input'); field.focus(); field.select()");
+    await window.webContents.insertText('Inbox');
+    await until("document.querySelector('.bot-editor input').value === 'Inbox'", 'name the new bot');
     await click('.bot-editor button[type=submit]');
     await until(`${saves}.length === 1`, 'pending bot creation');
     await click('#place-back');
     await botAction('main', 'Bot settings');
     await until("!!document.querySelector('.avatar-editor')", 'Gizmo’s profile');
     await check('Gizmo appearance', { from: 'place-back', required: ['.avatar-expressions button', '.avatar-editor .primary-button'] });
-    await click('.avatar-editor [aria-label=Lime]');
+    await click('.avatar-editor [aria-label=Yellow]');
     await click('.avatar-editor .primary-button');
     await until(`${looks}?.main?.color > 0`, 'the main appearance is saved');
     const saved = await js(`JSON.stringify(${looks}.main)`);
@@ -1413,6 +1443,7 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkBotPanel();
   await checkBotHistory();
 
   // The chat, with a finished reply.
@@ -1450,7 +1481,8 @@ async function run() {
   await checkAttachments();
 
   // Finish this work before asking Gizmo for something else.
-  await js("document.getElementById('settle-chat').click()");
+  await click('#chat-menu-toggle');
+  await click('#settle-chat');
   await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Gizmo is ready again');
   await until("!!document.getElementById('done-undo')", 'Undo appears');
   await check('finished work', { from: 'settings', required: ['#done-undo', '.done-toast [aria-label=Dismiss]'] });
@@ -1460,6 +1492,22 @@ async function run() {
   await until("!!document.getElementById('prompt')", 'the approval');
   await check('approval', { keys: false, approval: true });
   await keyboard('approval');
+  await click('#new-bot');
+  await until("document.activeElement.matches('.creation-dialog input')", 'create a bot while a request waits');
+  await window.webContents.insertText('Draft bot');
+  await click('.creation-dialog [aria-label=Yellow]');
+  await click('.creation-dialog .browser-waiting-bar button');
+  await until("document.activeElement.id === 'prompt'", 'View request focuses the approval without answering it');
+  await click('#new-bot');
+  await until("document.querySelector('.creation-dialog input')?.value === 'Draft bot' && !!document.querySelector('.creation-dialog [aria-label=Yellow][aria-pressed=true]')",
+    'viewing the request preserves the unfinished name and color');
+  await click('.creation-dialog .editor-actions .text-button');
+  await click('#nav-apps');
+  await js("a11yDemo.deliver({ type: 'transfer-closing' })");
+  await click('.directory-dialog .toast [aria-label=Dismiss]');
+  await until("!document.querySelector('.toast')", 'notices can be dismissed inside the directory');
+  await click('.directory-dialog .browser-waiting-bar button');
+  await until("document.activeElement.id === 'prompt'", 'the app directory returns to the unanswered request');
   await click('#nav-review');
   await until("!!document.querySelector('.review-wait button')", 'the pending approval appears in Needs review');
   await check('waiting now', { keys: false });
@@ -1553,10 +1601,17 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await click('.directory-tabs button:nth-child(2)');
+        await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
+        await click('.directory-tabs button:nth-child(3)');
+        await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
         await check('apps and optional skills', { from: 'place-back', required: [
           '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
+        await press('Escape', 27);
+        await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');
       } else await check(place);
       if (id === 'nav-usage') await checkUsageKeys();
       continue;

@@ -4,12 +4,13 @@
 
 ## Create a specialist
 
-1. Choose **New bot** (Ctrl+N). Start with the blank Custom profile or pick Inbox, Writing, Research or Briefing. Switching templates keeps the name, instructions and face you tried for each one. If you leave to message a bot or check Settings, reopen **New bot** in the same window to resume. **Start over** clears the draft. **Cancel** clears it and leaves the editor.
-2. Name the bot. Describe what it should do, what to leave out and what to report. An on-demand bot can start with just a name.
-3. Pick a shape and color. Gizmo suggests a face that’s easy to tell apart from your other bots. Reusing a template also suggests a name with a free @handle, such as **Research 2**. Select the face to preview its expressions.
-4. Check **Local computer** if you want to share Gizmo's folder or browser. Choose **Create bot** to start messaging. A bot can work entirely on demand.
+1. Choose **New bot** (Ctrl+N) and enter a name. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
+2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
+3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**.
 
-**Briefing** includes a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace, check the next local run (8 AM by default), or switch off the schedule to ask for a brief on demand. Change, pause or remove it later in **Tasks**.
+Closing the creation dialog with **×** or Escape keeps the draft in this window. If a bot needs your approval, choose **View request** to check it without losing your draft. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
+
+The **Briefing** template works on demand. Select **Set up a daily brief** to schedule a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace and check the next local run before you save.
 
 Try a suggestion under the message box to get started. For example, **Compare sources** helps you ask Research a question. Choose another suggestion to replace it. Gizmo keeps what you typed and waits for you to send the message.
 
@@ -23,7 +24,7 @@ Specialists also have **Notebook** and **Duplicate bot**. A copy starts with the
 
 Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
 
-1. Type **@** or select **@** beside the paper clip. Start typing a name. Pick a bot with the arrow keys and Enter or Tab. Escape closes the list.
+1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot with the arrow keys and Enter or Tab. Escape closes the list.
 2. Check the faces above the message. You can invite up to four other bots. Use **×** to remove one. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
@@ -36,8 +37,8 @@ Only this message and the board posts are shared automatically. Files, browser h
 Select the avatar beside the bot’s name above its messages. This works for Gizmo and specialists.
 
 - Choose a starting shape. The **sliders** in the last tile open **Custom shape**. Adjust width, roundness, taper, slant or tilt. **Reset** restores the selected base shape.
-- Pick a color or select the **rainbow dot**. Drag around the wheel for hue and toward the center for a softer color. Adjust **Brightness** or paste a hex code such as `#73D9C0`. Arrow keys move the picker. Hold Shift for bigger steps.
-- Select **Use shape** or **Use color** to keep the edit in the preview. **Play all** shows the expressions. **Use this look** applies them to the bot. When creating or editing a profile, save the profile to finish.
+- Pick one of the 12 colors. The send button, switches and other controls follow the active bot’s color, adjusted for contrast in light and dark themes. A custom color saved in an earlier version stays on the bot until you pick a different color.
+- Select **Use shape** to keep the edit in the preview. **Play all** shows the expressions. **Use this look** applies the changes. When creating or editing a profile, save the profile to finish.
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 
@@ -57,7 +58,7 @@ Deleting the specialist stops its work and removes its scheduled tasks, notebook
 
 ## Scheduled tasks
 
-Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also choose **Tasks** beside the bot’s name in its chat. Older standalone tasks appear under Gizmo.
+Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also choose **⋯ → Scheduled tasks** above the bot’s messages. Older standalone tasks appear under Gizmo.
 
 To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review **Account, approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
 
@@ -77,7 +78,7 @@ On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` f
 
 ### Set up a daily brief
 
-Choose **Tasks → Set up a daily brief** on any bot, or create a **Briefing** bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
+Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
 
 The scheduled brief and its helpers can only read. Editing the prompt keeps that restriction. Gizmo records whether it checked mail and calendar. Missing or incomplete checks send the report to **Needs review** as **Partial** with a reason and a suggested fix. This includes results with unread pages. If there are too many results, narrow the date range and choose **Run now**.
 

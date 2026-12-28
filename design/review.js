@@ -130,8 +130,8 @@ runDemo(async window => {
   await capture('rules', 'Rules', 'Review which actions Gizmo should allow, ask about or block.', '#settings-permissions');
   await click('#place-back');
   await click('#new-bot');
-  await click('.bot-starters button', 'Briefing');
-  await capture('create', 'Create a bot', 'Choose what to include in a daily brief and when it should run.', '#schedule-brief');
+  await type('.creation-dialog .bot-editor input', 'Briefing');
+  await capture('create', 'Create a bot', 'Choose a name, a silhouette and a color. Templates live in Bot settings.', '.creation-dialog .avatar-colors');
   await click('#place-back');
   await botSettings('main');
   await click('.custom-shape');
@@ -139,10 +139,8 @@ runDemo(async window => {
   await type('[aria-label="Slant"]', 34);
   await capture('shape', 'Custom shape', 'Start from a preset and adjust its proportions. The preview shows how the bot moves.', '.look-dialog[open]');
   await click('.look-dialog .editor-actions .primary-button');
-  await click('.custom-color');
-  await type('.look-dialog .hex-input', '#5A78DE');
-  await capture('color', 'Custom color', 'Choose a color on the wheel or enter a hex code.', '.color-wheel');
-  await click('.look-dialog .editor-actions .primary-button');
+  await click('.avatar-colors [aria-label="Blue"]');
+  await capture('color', 'Bot colors', 'Choose a swatch and preview the bot’s expressions before saving.', '.avatar-colors [aria-pressed="true"]');
   await click('#place-back');
   await wait('#input');
   await js("document.getElementById('input').focus()");

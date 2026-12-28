@@ -13,7 +13,7 @@ const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const original = readFileSync(join(root, 'design', 'orion.svg')).toString('base64');
 
 // Chromium rasterizes the same vector at each requested size. Supersample
-// small taskbar marks to preserve the eyes and the path of the orbit.
+// small taskbar marks to preserve the eye cutouts and the tail.
 async function drawAssets(source, sizes) {
   const image = new Image();
   image.src = 'data:image/svg+xml;base64,' + source;
@@ -36,15 +36,15 @@ async function drawAssets(source, sizes) {
   card.width = 1200;
   card.height = 630;
   const g = card.getContext('2d');
-  g.fillStyle = '#0c0b16';
+  g.fillStyle = '#101010';
   g.fillRect(0, 0, card.width, card.height);
   g.imageSmoothingQuality = 'high';
   g.drawImage(image, 77, 126, 378, 378);
-  g.fillStyle = '#f7f8ff';
+  g.fillStyle = '#ffffff';
   g.font = '600 156px "Segoe UI Variable Display", "Segoe UI", sans-serif';
   g.letterSpacing = '-6px';
   g.fillText('Gizmo', 504, 333);
-  g.fillStyle = '#b3b9cf';
+  g.fillStyle = '#b8b8b8';
   g.font = '400 40px "Segoe UI", sans-serif';
   g.letterSpacing = '-1px';
   g.fillText('Know what needs your attention.', 511, 412, 630);

@@ -116,15 +116,21 @@ export function useRunTime(item, empty = '') {
   return item.lastRunAt ? `Last ${whenLabel(item.lastRunAt, now)}` : empty;
 }
 
+export function ScheduleSwitch({ item, onAction, disabled = false }) {
+  const { id, enabled, runsDisabled } = item;
+  if (item.watch?.closed || (!item.schedule && enabled)) return null;
+  return <Toggle hideLabel label={`Schedule for ${item.name}`} checked={enabled} disabled={disabled || (runsDisabled && !enabled)}
+    title={enabled ? 'Pause schedule' : 'Resume schedule'} onChange={on => onAction(id, on ? 'resume' : 'pause')} />;
+}
+
 // The directory and editor offer the same actions, subject to the same
 // machine policy. A paused item can still run once without being resumed.
 export function RunControls({ item, onAction, onEdit }) {
-  const { id, enabled, runsDisabled } = item;
+  const { id, runsDisabled } = item;
   const phase = executionPhase(item);
   const unavailable = item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
   return <>
-    {(item.schedule || !enabled) && <Toggle hideLabel label={`Schedule for ${item.name}`} checked={enabled} disabled={runsDisabled && !enabled}
-      title={enabled ? 'Pause schedule' : 'Resume schedule'} onChange={on => onAction(id, on ? 'resume' : 'pause')} />}
+    <ScheduleSwitch item={item} onAction={onAction} />
     {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}
       title={unavailable || 'Run once in the background'} aria-label={`Run now · ${item.name}`} aria-description={unavailable || undefined}> Run now</Button>}
     {onEdit && <IconButton icon="pencil" label={`Edit ${item.name}`} onClick={onEdit} />}

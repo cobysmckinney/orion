@@ -5,9 +5,10 @@ import { Icon, IconButton } from './Icons.jsx';
 import { BotAvatar, BotBadge } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { LogoMark } from './Logo.jsx';
+import { BRAND } from './brand.js';
 import { relativeTime } from './chat-store.js';
 import { orion, findBots, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
-import { Button, SearchField, whenLabel, useMinute, useChange, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
+import { SearchField, whenLabel, useMinute, useChange, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { PLACES, FOOT_PLACES } from './nav-view.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -35,7 +36,7 @@ export function SidebarOpener() {
 
 // There is one destination per bot, regardless of how many saved sessions
 // date from before the roster.
-const BotRow = memo(function BotRow({ bot, chat, draft, selected, onOpen, onManage, otherWork, onOpenWork }) {
+const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, onManage, otherWork, onOpenWork }) {
   const main = bot.id === MAIN_BOT;
   const now = useMinute();
   const { root, trigger, open, setOpen, act } = useMenu();
@@ -72,12 +73,14 @@ const BotRow = memo(function BotRow({ bot, chat, draft, selected, onOpen, onMana
   const age = chat?.sessionId || chat?.customTitle ? relativeTime(chat.lastActivity, now) : '';
   const extra = otherWork?.length ?? 0;
   const label = botRowLabel(bot, chat, presence, age) + (extra ? ` · ${extra} more in Options` : '');
-  return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}>
+  return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}
+    data-tile={tile || undefined} data-draft={unsent || undefined}>
     <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined}
       onClick={() => onOpen(bot.id)} onKeyDown={event => {
         if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) showMenu(event);
       }} title={label}>
-      <BotAvatar id={bot.id} state={state} />
+      <BotAvatar id={bot.id} size={tile ? 62 : 40} state={state} />
+      {main && tile && <span className="main-star" aria-hidden="true"><Icon name="star" size={12} /></span>}
       <span className="chat-text vstack">
         <span className="roster-name hstack"><span className="chat-title">{bot.name}</span>{' '}
           <BotBadge bot={bot} />{' '}
@@ -145,6 +148,8 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   const otherWork = useMemo(() => otherBotWork(list, bots, primary, savedDraft), [list, bots, primary, savedDraft]);
   const placeProps = { page, onNavigate };
   const entries = findBots(mainBot, bots, rail ? '' : query);
+  // Keep the same order and one focus stop per bot in every layout.
+  const tiles = !rail && !query && entries.length > 1;
   useLayoutEffect(() => {
     if (collapsed) return;
     if (query) scroll.current.scrollTop = 0;
@@ -176,25 +181,26 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   };
   return <aside id="sidebar" className={`sidebar${collapsed ? ' collapsed' : ''}${rail ? ' compact' : ''}${overlay ? ' overlay' : ''}`} aria-label="Bots and places" onKeyDown={event => { searchKeys(event); if (overlay) overlayKey(event); }}>
     <div className="sidebar-top hstack">
-      {!rail && <span className="brand inline-row"><LogoMark size={27} />Bots</span>}
+      {!rail && <span className="brand inline-row"><LogoMark size={30} />{BRAND}</span>}
       {!overlay && <IconButton icon="panel" size={18} label={rail ? 'Expand bot list' : 'Compact bot list'} onClick={() => { clear(); onCompact(!compact); }} />}
       {!rail && <IconButton ref={hide} icon="back" size={17} label="Hide sidebar" title={tip('Hide sidebar', 'toggle-sidebar')} onClick={onToggle} />}
-    </div>
-    <div className="bot-tools hstack">
       {!rail && <SearchField id="sidebar-search" inputRef={search} value={query} placeholder="Find a bot" label="Find a bot"
         title={tip('Find a bot', 'find-bot')} aria-controls="bots-list" onChange={setQuery} />}
-      <Button id="new-bot" variant="primary" icon="plus" iconSize={17} aria-label="New bot" title={tip('New bot', 'new-chat')}
-        onClick={() => { clear(); onNewBot(); }}>{!rail && 'New bot'}</Button>
+      <IconButton id="new-bot" icon="plus" size={20} label="New bot" title={tip('New bot', 'new-chat')}
+        onClick={() => { clear(); onNewBot(); }} />
     </div>
     <div ref={scroll} className="sidebar-scroll">
       <nav className="bots-group" aria-label="Bots">
         {query && <span className="sr-only" role="status">{entries.length === 1 ? 'One matching bot' : `${entries.length} matching bots`}</span>}
-        <ul id="bots-list" className="side-list vstack">{entries.map(bot => {
+        <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>{entries.map((bot, index) => {
           const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
           const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
-          return <BotRow key={bot.id} bot={bot} chat={chat} selected={selected}
-            draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
-            otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />;
+          return <React.Fragment key={bot.id}>
+            {tiles && index === 3 && <li className="roster-heading subtext" role="presentation">More bots</li>}
+            <BotRow bot={bot} chat={chat} selected={selected} tile={tiles && index < 3}
+              draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
+              otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />
+          </React.Fragment>;
         })}</ul>
         {!entries.length && <button type="button" className="side-empty subtext" onClick={clear}>No matches · Clear search</button>}
       </nav>

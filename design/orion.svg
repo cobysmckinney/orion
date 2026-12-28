@@ -1,25 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
   <title>Gizmo</title>
-  <defs>
-    <linearGradient id="tile" x2="0.32" y2="1">
-      <stop stop-color="#25233c"/>
-      <stop offset="1" stop-color="#11101f"/>
-    </linearGradient>
-    <linearGradient id="face" x1="0.32" x2="0.64" y2="1">
-      <stop stop-color="#a077ff"/>
-      <stop offset="0.55" stop-color="#8053f6"/>
-      <stop offset="1" stop-color="#6236db"/>
-    </linearGradient>
-  </defs>
-  <rect x="0.5" y="0.5" width="127" height="127" rx="34" fill="url(#tile)" stroke="#8178b0" stroke-opacity=".28"/>
-  <g transform="rotate(-22 64 64)" stroke-linecap="round">
-    <path d="M9 64a55 20 0 1 1 110 0" stroke="#aaa0f9" stroke-width="5" fill="none"/>
-    <circle cx="64" cy="64" r="41" fill="url(#face)"/>
-    <path d="M9 64a55 20 0 1 0 110 0" stroke="#f0edff" stroke-width="5" fill="none"/>
-    <circle cx="113" cy="55" r="6.8" fill="#ffcd63"/>
-  </g>
-  <g transform="translate(62 57) rotate(-9)" stroke="white" stroke-linecap="round" fill="none">
-    <path d="M-11-7Q-10.3 0-10.8 6.8" stroke-width="11.4"/>
-    <path d="M10.8-7.5Q12-.7 11.4 6" stroke-width="10.8"/>
+  <rect x=".75" y=".75" width="126.5" height="126.5" rx="33" fill="#0a0a0a" stroke="#404040" stroke-width="1.5"/>
+  <g transform="rotate(-12 64 64)">
+    <path fill="white" d="M55 25h18a37 37 0 0 1 0 74H54l-20 9a3 3 0 0 1-4-3.5l3-13A37 37 0 0 1 55 25Z"/>
+    <path d="M55 50v19m24-19v19" fill="none" stroke="#0a0a0a" stroke-width="12.5" stroke-linecap="round"/>
   </g>
 </svg>

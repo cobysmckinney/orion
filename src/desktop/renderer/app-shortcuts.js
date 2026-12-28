@@ -20,6 +20,11 @@ export function useAppShortcuts(run) {
   useEffect(() => {
     const perform = (id, index) => {
       if (!KNOWN.has(id) || (dictating() && !allowedWhileDictating(id))) return false;
+      if (id === 'close-tab' && document.querySelector('.place-dialog[open]') &&
+          !document.querySelector('dialog[open]:not(.place-dialog), [aria-modal=true]')) {
+        document.querySelector('.place-dialog[open]').requestClose();
+        return true;
+      }
       if (document.querySelector('dialog[open], [aria-modal=true]') && !id.startsWith('zoom-')) return false;
       latest.current(id, index);
       return true;

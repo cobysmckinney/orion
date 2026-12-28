@@ -2,10 +2,10 @@
 // The desktop smoke test exercises real saves through the sandboxed window.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { botLook, COLORS, SHAPES, MAIN_BOT, colorHex, facePaint } from "../src/desktop/renderer/bot-appearance.js";
-import { fromHex, readHex, toHex, wheelKey, wheelPick } from "../src/desktop/renderer/color-wheel.js";
+import { botAccent, botAccentStyle, botLook, BOT_PALETTE, COLORS, SHAPES, MAIN_BOT, colorHex, facePaint } from "../src/desktop/renderer/bot-appearance.js";
+import { contrast, themeTokens } from "../scripts/check-contrast.js";
 import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/renderer/bot-shape.js";
-import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook, starterProfiles } from "../src/desktop/renderer/bot-editor.js";
+import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook } from "../src/desktop/renderer/bot-editor.js";
 import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, upcomingDays } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
 import { panelLayout, sidebarForPanel } from "../src/desktop/renderer/panel-view.js";
@@ -171,12 +171,12 @@ test("adding colors preserves assigned faces, saved indices and random looks", (
   assert.deepEqual(plain, { shape: 3, color: 5 });
   assert.equal(colorHex(plain.color), "#f13966");
   assert.equal(new Set(COLORS.map(([, hex]) => hex)).size, COLORS.length);
-  for (let i = 0; i < 8; i++) assert.equal(facePaint(i).eyes, "white");
   for (const invalid of [null, [], { shape: -1, color: 1 }, { shape: "1", color: 4 },
     { shape: 0, color: 1.5 }, { shape: SHAPES.length, color: 0 }, { shape: 1, color: COLORS.length }]) {
     assert.deepEqual(botLook(scout.id, invalid), plain);
   }
-  assert.deepEqual(botLook(MAIN_BOT), { shape: 0, color: 0 });
+  assert.deepEqual(botLook(MAIN_BOT), { shape: 0, color: "#ffffff" });
+  assert.equal(colorHex(botLook(MAIN_BOT, { shape: 0, color: 0 }).color), "#8053f6", "a saved Violet still wins");
   assert.deepEqual(botLook(scout.id, { shape: 4, color: 1, svg: "<script>" }), { shape: 4, color: 1 });
   for (let shape = 0; shape < SHAPES.length; shape++) {
     for (let color = 0; color < COLORS.length; color++) {
@@ -186,6 +186,27 @@ test("adding colors preserves assigned faces, saved indices and random looks", (
       assert.deepEqual(botLook(MAIN_BOT, next), next);
     }
   }
+});
+
+test("bot accents and eyes keep contrast across themes, presets and custom colours", () => {
+  const themes = themeTokens();
+  const samples = [...COLORS.keys(), ...Object.values(BOT_PALETTE), "#000000", "#ffffff", "#ff00ff", "#00ff00", "#0000ff", "#ff0000", "#777777", "#e1e1e1"];
+  for (const color of samples) {
+    const face = facePaint(color);
+    assert.equal(face.fill, colorHex(color));
+    assert.ok(contrast(face.fill, face.eyes) >= 4.5);
+    for (const [theme, surface] of Object.entries(themes)) {
+      const { fill, onFill, text } = botAccent(color, theme === "dark");
+      assert.ok(contrast(fill, onFill) >= 4.5);
+      for (const token of ["ground", "rail", "panel", "raised", "selected", "hover", "well", "bubble"]) {
+        assert.ok(contrast(text, surface[token]) >= 4.5, `${theme} ${color} text on ${token}`);
+        if (token !== "bubble") assert.ok(contrast(fill, surface[token]) >= 3, `${theme} ${color} control on ${token}`);
+      }
+    }
+  }
+  assert.equal(botAccent(1, true).fill, colorHex(1), "keep the original fill when possible");
+  assert.equal(botAccent("#ffffff", false).fill, "#000000");
+  assert.deepEqual(botAccentStyle("var(--invalid)"), botAccentStyle("#ffffff"));
 });
 
 test("all presets are editable and keep the eyes on a finite face at the slider limits", () => {
@@ -213,31 +234,26 @@ test("saved custom shapes accept only known bases and bounded whole-number contr
   }
 });
 
-test("the wheel and keyboard share a hue, saturation and brightness, with exact hex input", () => {
-  for (const color of ["#000000", "#ffffff", "#888888", "#110001", ...COLORS.map(([, hex]) => hex)]) {
-    assert.equal(toHex(fromHex(color)), color);
+test("the twelve swatches and generated faces reuse supported colors without reindexing saved looks", () => {
+  const colors = Object.values(BOT_PALETTE).map(colorHex);
+  assert.equal(new Set(colors).size, 12);
+  assert.ok(colors.every(value => /^#[a-f0-9]{6}$/.test(value)));
+  assert.deepEqual(Object.keys(BOT_PALETTE), ["White", "Brown", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Gray", "Black"]);
+  for (const color of [...COLORS.keys(), "#ffffff", "#ba413c"]) {
+    const look = botLook(scout.id, { color, shape: 2 });
+    assert.equal(look.color, color);
+    const next = randomLook(look);
+    assert.ok(colors.includes(colorHex(next.color)));
+    assert.notEqual(colorHex(next.color), colorHex(color));
   }
-  assert.equal(readHex("  #a9E "), "#aa99ee");
-  assert.equal(readHex("A4BB01"), "#a4bb01");
-  for (const invalid of ["##f00", "4444", "black", "#+1f3", "##", "#fff0000a", "#a1b2cZ"]) assert.equal(readHex(invalid), null);
-  const red = fromHex("#ff0000");
-  assert.equal(toHex(wheelPick(red, 0, -1)), "#ff0000");
-  assert.equal(toHex(wheelPick(red, 0, 3)), "#00ffff");
-  assert.equal(toHex(wheelPick(red, 0, 0)), "#ffffff");
-  assert.equal(toHex(wheelPick(fromHex("#000000"), 0, -1)), "#ff0000");
-  assert.equal(toHex(wheelPick(fromHex("#666666"), 0, -1)), "#660000");
-  assert.equal(wheelKey(red, "ArrowLeft").hue, 359);
-  assert.equal(wheelKey(red, "ArrowUp").saturation, 1);
-  assert.equal(wheelKey(red, "ArrowDown", 10).saturation, .9);
-  assert.equal(wheelKey(red, "Tab"), null);
 });
 
-test("custom colors are opaque RGB values with visible eyes, never external paints or markup", () => {
+test("previously saved custom colors are opaque RGB values with visible eyes, never external paints or markup", () => {
   for (const color of ["#000000", "#FFFFFF", "#Ba415C"]) {
     const saved = botLook(scout.id, { shape: 4, color });
     assert.deepEqual(saved, { shape: 4, color: color.toLowerCase() });
     const next = randomLook(saved);
-    assert.ok(Number.isInteger(next.color) && colorHex(next.color));
+    assert.ok(Object.values(BOT_PALETTE).includes(next.color) && colorHex(next.color));
   }
   assert.notEqual(facePaint("#ffffff").eyes, facePaint("#000000").eyes);
   for (const color of [null, "0", "#fff", "#ff0a12cc", "red", "#1234g9", "url(https://example.org)", ["#abcdef"]]) {
@@ -258,45 +274,43 @@ test("only the matching instructions get a template suggestion, even after renam
   assert.equal(opening("Take meeting notes.").label, "Work with me");
 });
 
-test("suggestions keep the template identities until a name or a face is already in use", () => {
-  const inbox = BOT_STARTERS[0];
-  const occupied = [{ id: "old", name: "ｉｎｂｏｘ" }, { id: "two", name: "INBOX-2" }];
-  const oldFace = { color: colorHex(inbox.look.color).toUpperCase(), shape: shapeSettings(inbox.look.shape) };
-  const starters = starterProfiles(occupied, () => oldFace);
-  assert.equal(starters[0].name, "Inbox 3");
-  assert.notDeepEqual(starters[0].look, inbox.look);
-  assert.deepEqual(starters.slice(1), BOT_STARTERS.slice(1));
-  assert.deepEqual(starterProfiles(occupied.toReversed(), () => oldFace), starters);
-  assert.equal(inbox.name, "Inbox");
-  assert.deepEqual(inbox.look, { shape: 2, color: 2 });
+test("a fresh suggestion recognizes previously saved RGB colors and custom shapes without changing them", () => {
+  const first = editorForm(null, botLook).look;
+  const oldFace = { color: colorHex(first.color).toUpperCase(), shape: shapeSettings(first.shape) };
+  const profiles = [{ id: "old" }, { id: "two" }];
+  const lookup = id => id === "old" ? oldFace : { shape: 2, color: BOT_PALETTE.Green };
+  const next = editorForm(null, lookup, false, profiles).look;
+  assert.notEqual(next.shape, first.shape);
+  assert.notEqual(colorHex(next.color), colorHex(first.color));
+  assert.deepEqual(editorForm(null, lookup, false, profiles.toReversed()).look, next);
+  assert.deepEqual(oldFace.shape, shapeSettings(first.shape));
 });
 
-test("new profiles stay visually distinct through the 40-bot limit, including repeated templates", () => {
-  const key = look => `${look.shape}:${colorHex(look.color)}`;
+test("new profiles use all nine hues before repeating and stay distinct through the 40-bot limit", () => {
   const profiles = [orion], saved = new Map([[orion.id, botLook()]]);
-  const lookup = id => saved.get(id);
+  const faces = new Set(), colors = new Set();
   for (let i = 0; i < 40; i++) {
-    const choices = starterProfiles(profiles, lookup);
-    const blank = editorForm(null, lookup, false, choices);
-    const keys = [...saved.values(), ...choices.map(choice => choice.look)].map(key);
-    assert.equal(new Set(keys).size, keys.length);
-    const next = i % 2 ? blank : choices[2];
+    const { look } = editorForm(null, id => saved.get(id), false, profiles);
     const id = String(i);
-    profiles.push({ id, name: next.name || `My bot ${i}` });
-    saved.set(id, next.look);
+    profiles.push({ id });
+    saved.set(id, look);
+    assert.ok(Object.values(BOT_PALETTE).includes(look.color));
+    colors.add(colorHex(look.color));
+    faces.add(look.shape + ":" + colorHex(look.color));
+    assert.equal(colors.size, Math.min(9, i + 1));
+    assert.equal(faces.size, i + 1);
   }
-  assert.equal(new Set(profiles.map(bot => bot.name)).size, profiles.length);
 });
 
 test("starter profiles are on demand and a duplicate copies only its source's profile", () => {
   const fresh = editorForm(null, botLook);
-  assert.deepEqual([fresh.label, fresh.name, fresh.instructions], ["Custom", "", ""]);
+  assert.deepEqual([fresh.label, fresh.name, fresh.instructions], [undefined, "", ""]);
   assert.equal(briefingTask(fresh), null);
   assert.equal(scheduleFrom(fresh), null);
   assert.equal(fresh.learns, true);
   assert.equal(fresh.approvalMode, "auto");
   assert.deepEqual(BOT_STARTERS.map(s => s.label), ["Inbox", "Writing", "Research", "Briefing", "Custom"]);
-  assert.deepEqual(BOT_STARTERS.map(s => s.name), ["Inbox", "Writing", "Research", "Briefing", ""]);
+  assert.ok(BOT_STARTERS.every(item => !("look" in item) && !("name" in item)), "templates change only instructions");
   const briefing = { ...fresh, ...BOT_STARTERS[3] };
   assert.equal(briefingTask(briefing).schedule, "0 8 * * *");
   assert.equal(briefingTask(briefing).approvalMode, "ask");
@@ -304,7 +318,6 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.equal(briefingTask({ ...briefing, time: "14:35" }).schedule, "35 14 * * *");
   assert.equal(briefingTask({ ...briefing, daily: false }), null);
   assert.equal(briefingTask({ ...briefing, ...BOT_STARTERS[0] }), null);
-  for (const { look } of BOT_STARTERS) assert.deepEqual(botLook(scout.id, look), look);
   const item = { ...scout, name: "A".repeat(80), schedule: "10 9 * * 1-5", approvalMode: "auto", notebook: "private", runs: 8 };
   const entry = { type: "bot", item, id: item.id };
   const edit = editorForm(entry, botLook);
