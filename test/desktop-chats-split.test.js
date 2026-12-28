@@ -119,6 +119,9 @@ test("the background handoff finishes idle chats at once and tells the next wind
   assert.equal(handoffs.draining, true);
   assert.equal(handoffs.drainingChat(busy.id), true);
   assert.equal(handoffs.drainingChat(idle.id), false);
+  busy.agent.recoveryId = "recovery-fresh";
+  handoffs.reopenSessionChanged(busy);
+  assert.deepEqual(published.at(-1), [{ id: busy.id, sessionId: "recovery-fresh", done: false, reason: null }]);
   await until(() => idle.quits.length === 1, "the idle chat quits");
   busy.agent.busy = false;
   await until(() => done === 1, "draining ends");

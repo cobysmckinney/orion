@@ -364,7 +364,7 @@ export function createChatManager(options) {
       // The chat's own id: what the agent keeps per chat (its browser tabs)
       // follows the chat, through /new and /resume.
       chatId: id,
-      onReopenSessionChanged: persistList,
+      onReopenSessionChanged: () => handoffs.reopenSessionChanged(chat),
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with
       // the setting off.
