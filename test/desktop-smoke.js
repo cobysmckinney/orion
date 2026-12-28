@@ -815,43 +815,43 @@ try {
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
     await botOptions(id, 'Notebook');
-    await clickBot('.notebook-header .primary-button');
+    await clickBot('.bot-notebook .page-header .primary-button');
     await until("document.activeElement.matches('.bot-notebook-editor')");
     const sampleNotes = '## Where things are\n- Look under **Orders**. Keep <b>tags</b> as text.';
     await fill('.bot-notebook-editor', sampleNotes);
     await js("document.querySelector('.bot-notebook-editor').setSelectionRange(3, 8)");
-    await clickBot('.notebook-header .segmented button:last-child');
-    await until("document.querySelector('.notebook-sheet li strong')?.textContent === 'Orders'");
-    assert.equal(await js("document.querySelector('.notebook-sheet h3').innerText"), 'Where things are');
-    assert.equal(await js("document.querySelector('.notebook-sheet li').textContent"), 'Look under Orders. Keep <b>tags</b> as text.');
-    assert.equal(await js("getComputedStyle(document.querySelector('.notebook-sheet li'), '::marker').color"),
-      await js("getComputedStyle(document.querySelector('.bot-notebook .row-actions .primary-button')).backgroundColor"),
-      'bullets use the contrast-adjusted bot accent');
-    await clickBot('.notebook-header .segmented button:first-child');
+    await clickBot('.bot-notebook .page-header .segmented button:last-child');
+    await until("document.querySelector('.notebook-content li strong')?.textContent === 'Orders'");
+    assert.equal(await js("document.querySelector('.notebook-content h3').innerText"), 'Where things are');
+    assert.equal(await js("document.querySelector('.notebook-content li').textContent"), 'Look under Orders. Keep <b>tags</b> as text.');
+    assert.equal(await js("getComputedStyle(document.querySelector('.notebook-content li'), '::marker').color"),
+      await js("getComputedStyle(document.querySelector('.notebook-content li')).color"),
+      'bullets use the same ink as the note');
+    await clickBot('.bot-notebook .page-header .segmented button:first-child');
     await until("document.activeElement.matches('.bot-notebook-editor')");
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), sampleNotes);
     assert.deepEqual(await js('[document.activeElement.selectionStart, document.activeElement.selectionEnd]'), [3, 8]);
     const longDraft = 'A preference for this bot only.\n\n' + '- Check another order.\n'.repeat(60);
     await fill('.bot-notebook-editor', longDraft);
-    await clickBot('.notebook-header .segmented button:last-child');
-    await until("document.querySelectorAll('.notebook-sheet li').length === 60");
-    await js("document.querySelector('.bot-notebook .row-actions').scrollIntoView({ block: 'end' })");
+    await clickBot('.bot-notebook .page-header .segmented button:last-child');
+    await until("document.querySelectorAll('.notebook-content li').length === 60");
+    await js("document.querySelector('.bot-notebook .editor-actions').scrollIntoView({ block: 'end' })");
     // Another writer finishes after the editor loaded. No silent replacement,
     // and bring the warning into view even from the end of a long preview.
     await js(`window.orion.bots.action(${JSON.stringify(id)}, 'notebook', { text: 'Notes from a run', revision: 0 })`);
-    await clickBot('.bot-notebook .row-actions .primary-button');
+    await clickBot('.bot-notebook .editor-actions .primary-button');
     await until("document.querySelector('.notebook-review .notebook-notes')?.textContent.includes('Notes from a run')");
     await until("document.querySelector('.notebook-review').getBoundingClientRect().top >= 0");
     assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), longDraft);
-    assert.equal(await js("document.querySelector('.bot-notebook .row-actions .primary-button').disabled"), true);
+    assert.equal(await js("document.querySelector('.bot-notebook .editor-actions .primary-button').disabled"), true);
     await shot('notebook-review');
     await clickBot('.notebook-review button');
-    await until("document.activeElement.matches('.bot-notebook-editor') && !document.querySelector('.bot-notebook .row-actions .primary-button').disabled");
+    await until("document.activeElement.matches('.bot-notebook-editor') && !document.querySelector('.bot-notebook .editor-actions .primary-button').disabled");
     await fill('.bot-notebook-editor', 'My revised draft.');
-    await clickBot('.bot-notebook .row-actions .primary-button');
-    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent === 'My revised draft.'");
-    await until("document.activeElement.matches('.notebook-header .primary-button')");
-    await clickBot('.notebook-header [aria-expanded=false]');
+    await clickBot('.bot-notebook .editor-actions .primary-button');
+    await until("document.querySelector('.notebook-content .notebook-notes')?.textContent === 'My revised draft.'");
+    await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')");
+    await clickBot('.bot-notebook .page-header [aria-expanded=false]');
     const versions = '.bot-notebook-history';
     await clickBot(versions + ' .row:first-child .row-head');
     await clickBot(versions + ' .row:nth-child(2) .row-head');
@@ -865,9 +865,9 @@ try {
     await until("document.querySelectorAll('.bot-notebook-history .row').length === 3");
     assert.equal(await js("document.querySelectorAll('.bot-notebook-history .skill-diff').length"), 2);
     await clickBot(versions + ' .row:last-child .row-body button');
-    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent === 'Notes from a run'");
-    await clickBot('.notebook-header .text-button');
-    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent.includes('this bot only')");
+    await until("document.querySelector('.notebook-content .notebook-notes')?.textContent === 'Notes from a run'");
+    await clickBot('.notebook-footer .text-button');
+    await until("document.querySelector('.notebook-content .notebook-notes')?.textContent.includes('this bot only')");
     await clickBot('.bot-sections button:first-child');
     await fill('.bot-editor input', 'Updated form bot');
     await checkInstructionTemplates();
@@ -931,7 +931,7 @@ try {
     assert.equal(await ownsMemory(null), false);
     // Saving Profile must not close the other editors or submit their drafts.
     await clickBot('.bot-sections button:nth-child(3)');
-    await clickBot('.notebook-header .primary-button');
+    await clickBot('.bot-notebook .page-header .primary-button');
     await fill('.bot-notebook-editor', 'Still editing this note.');
     await clickBot('.bot-sections button:first-child');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);

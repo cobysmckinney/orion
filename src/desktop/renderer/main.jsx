@@ -10,7 +10,6 @@ import './schedule-preview.css';
 import './app-directory.css';
 import './place-dialog.css';
 import './bot-panel.css';
-import './bot-notebook.css';
 import { watchTyping } from './focus-policy.js';
 
 // A prompt must not take focus from someone who is typing.

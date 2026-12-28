@@ -1,1 +1,1 @@
-Bot notebooks have larger text, clearer headings and more space between sections. You can preview formatted notes before saving and open Versions at the top of the notebook to compare changes.
+Bot notebooks now use the same layout as Memory, with larger text and clearer spacing between sections. You can preview formatted notes before saving and open Versions to compare changes.

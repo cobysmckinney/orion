@@ -1206,7 +1206,7 @@ async function checkBotProfiles() {
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-starters button', '.bot-editor textarea', '.bot-appearance summary'],
-      Tasks: ['#new-task'], Notebook: ['.notebook-header [aria-expanded]', '.notebook-header .primary-button'],
+      Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
@@ -1223,19 +1223,19 @@ async function checkBotProfiles() {
     }
     if (section === 'Tasks') await checkTaskEditor(id, name);
     if (section === 'Notebook') {
-      await js("document.querySelector('.notebook-header .primary-button').focus()");
+      await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
       await press(' ', 32);
       await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
       await check('notebook editor', { from: 'place-back',
-        required: ['.notebook-header .segmented button:last-child', '.bot-notebook-editor',
-          '.bot-notebook .row-actions .outline-button', '.bot-notebook .row-actions .primary-button'] });
-      await js("document.querySelector('.notebook-header .segmented button:last-child').focus()");
+        required: ['.bot-notebook .page-header .segmented button:last-child', '.bot-notebook-editor',
+          '.bot-notebook .editor-actions .text-button', '.bot-notebook .editor-actions .primary-button'] });
+      await js("document.querySelector('.bot-notebook .page-header .segmented button:last-child').focus()");
       await press(' ', 32);
-      await until("document.querySelector('.notebook-sheet .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
+      await until("document.querySelector('.notebook-content .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
       await check('notebook preview', { keys: false });
-      await js("document.querySelector('.bot-notebook .row-actions .outline-button').focus()");
+      await js("document.querySelector('.bot-notebook .editor-actions .text-button').focus()");
       await press(' ', 32);
-      await until("document.activeElement.matches('.notebook-header .primary-button')", 'Cancel returns focus to Edit notebook');
+      await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')", 'Cancel returns focus to Edit notebook');
     }
   }
   await checkBotLibraries(id, name);
