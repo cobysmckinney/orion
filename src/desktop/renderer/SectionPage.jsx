@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { useLatest } from './ui.jsx';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Button, useLatest } from './ui.jsx';
 import { placeTitle } from './nav-view.js';
 import { CloseButton, IconButton } from './Icons.jsx';
 import { EditorDialog } from './EditorForm.jsx';
@@ -18,7 +18,7 @@ import { SidebarOpener } from './Sidebar.jsx';
 
 // Remount a library on owner change so drafts and late replies cannot cross bots.
 function placeContent({ page, review, chatId, list, owner, refresh, requests, handlers, onError, directory, timetable, onBack, onLibraryChanged,
-  providers, onProvidersChanged, update, onStartTour, unknownWindows }) {
+  providers, onProvidersChanged, update, onStartTour, unknownWindows, previous, rememberSearch }) {
   if (['memory', 'skills', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
   switch (page) {
     case 'apps': return <AppsPage owner={owner} profiles={directory.profiles} onSelect={requests.showBots}
@@ -27,10 +27,10 @@ function placeContent({ page, review, chatId, list, owner, refresh, requests, ha
     case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
       refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}
       onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
-    case 'skills': return <SkillsPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} onError={onError} onCompose={handlers.composeForBot} />;
+    case 'skills': return <SkillsPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.botFocus?.skillName} onError={onError} onCompose={handlers.composeForBot} />;
     case 'review': return <ReviewPage review={review} handlers={handlers} />;
-    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list}
-      handlers={handlers} onTasks={requests.showBots} refresh={refresh} />;
+    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list} previous={previous} rememberSearch={rememberSearch}
+      profiles={directory.profiles} handlers={handlers} onManage={requests.showBots} onMemory={requests.showMemory} refresh={refresh} />;
     case 'action-history': return <ChangesPage key={chatId} chatId={chatId} refresh={refresh} />;
     case 'usage': return <main className="page" aria-label="Usage"><UsageSettings refresh={refresh} /></main>;
     case 'help': return <HelpPage request={requests.helpRequest} />;
@@ -81,10 +81,18 @@ export function SectionPage(props) {
   const selected = props.page === 'bot-history' && props.list.find(chat => chat.id === props.chatId);
   const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
   const owner = props.directory.profiles.find(profile => profile.id === target);
-  const library = ['skills', 'memory', 'bot-history'].includes(props.page);
+  const library = ['skills', 'memory'].includes(props.page);
   const title = dialog && focus ? 'Create a bot' : focus?.section === 'appearance' ? 'Bot appearance'
     : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
-  const content = placeContent({ ...props, owner, onBack });
+  // Keep one return trip to a result's management page, never the rows
+  // themselves or any expiring references issued by the main process.
+  const [search, rememberSearch] = useState(null);
+  const { navigate } = props.requests;
+  const returnToResults = useCallback(() => navigate('bot-history'), [navigate]);
+  const previous = search?.chatId === props.chatId ? search : null;
+  const showResults = previous && previous.page === props.page && previous.target === target && !dialog;
+  useEffect(() => { if (search && !showResults) rememberSearch(null); }, [search, showResults]);
+  const content = placeContent({ ...props, owner, onBack, previous, rememberSearch });
   useEscapeBack(Boolean(content) && !dialog, onBack);
   if (!content) return null;
   if (dialog) return <EditorDialog label={title} className={`place-dialog ${focus ? 'creation-dialog' : 'directory-dialog'}`}
@@ -103,6 +111,7 @@ export function SectionPage(props) {
       <SidebarOpener />
       <IconButton id="place-back" icon="back" size={18} label="Back to bot" onClick={onBack} title="Back (Esc)" />
       <h1>{title}</h1>
+      {showResults && <Button small className="return-results" icon="search" onClick={returnToResults}>Back to results</Button>}
       {props.page === 'settings' && <SettingsStatus saving={props.requests.saving}
         error={props.requests.settingsError} saved={props.requests.settingsSaved} />}
     </header>

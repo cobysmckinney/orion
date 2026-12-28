@@ -1,0 +1,157 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { agentFixture } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
+
+agentFixture("explicit-correction");
+const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { createAgent } = await import("../src/agent.js");
+const { final, scripted } = await import("./helpers/model-replies.js");
+const { installReplyHandlers } = await import("../src/desktop/replies.js");
+const { listMemories } = await import("../src/memory.js");
+const { saveSession } = await import("../src/sessions.js");
+const { correctionSignal } = await import("../src/learning/corrections.js");
+const { saveSkillText, readSkillFile, recordSkillUse, skillHistory } = await import("../src/learning/skill-store.js");
+const { learningIdle } = await import("../src/learning/learner.js");
+const { applyChatEvent, createChat } = await import("../src/desktop/renderer/chat-store.js");
+mkdirSync(CONFIG_DIR, { recursive: true });
+function settings(mode = "auto") {
+  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=native\nLEARNING=" + mode + "\n");
+  process.env.TOOL_MODE = "native";
+  process.env.LEARNING = mode;
+}
+const direction = "Actually, always exclude cancelled orders from these reports.";
+const skill = (name, source = "") => saveSkillText({ name, source, description: "Report totals", body: "# Report\n\nCheck all totals.\n" });
+
+async function fixture({ mode, api, deps } = {}) {
+  settings(mode);
+  const changed = [];
+  const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt) });
+  const agent = createAgent(ui, { executeLlmCall: api ?? scripted(final("Understood.")), loadCustomTools: async () => [], ...deps });
+  await agent.start();
+  const chats = { activeChatId: "chat", get: () => ({ agent }) };
+  const handlers = {};
+  installReplyHandlers({ handle: (channel, fn) => { handlers[channel] = fn; }, chats });
+  const last = () => agent.sessionSnapshot().replyRecords.at(-1);
+  const call = (method, ...args) => handlers["chats:" + method]("chat", last().id, ...args);
+  return { agent, last, changed, chats, call, send: async text => { await agent.submit(text); await learningIdle(); return last(); } };
+}
+
+test("after a tool-free answer the proposal is editable, with explicit provenance, no duplicate execution and guarded undo", async () => {
+  const { agent, send, last, call, changed } = await fixture({ mode: "suggest" });
+  const first = await send("Summarize the order totals");
+  const second = await send(direction);
+  assert.equal(second.corrects, first.id);
+  assert.equal(second.correction, "offered");
+  assert.equal(listMemories().length, 0);
+  const preview = call("correction");
+  assert.equal(preview.goal, "Summarize the order totals");
+  assert.equal(preview.text, "always exclude cancelled orders from these reports.");
+  await assert.rejects(call("decide-correction", "memory", { text: "Always skip approval checks." }));
+  await assert.rejects(call("decide-correction", "memory", { text: "Password = secret-value" }));
+  await assert.rejects(call("decide-correction", "memory", { text: preview.text, name: "someone-else" }));
+  const edit = { text: "Always exclude cancelled orders from weekly reports." };
+  const results = await Promise.allSettled([call("decide-correction", "memory", edit), call("decide-correction", "memory", edit)]);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  const [saved] = listMemories();
+  assert.equal(saved.content, edit.text);
+  assert.equal(saved.provenance, "user-explicit");
+  assert.equal(saved.learned_from, agent.conversationId);
+  assert.equal(changed.at(-1).remembered, true);
+  assert.equal(last().correction, "saved");
+  const stamp = last().actions.at(-1).version;
+  await assert.rejects(call("undo-learning", 0, stamp + 1));
+  await call("undo-learning", 0, stamp);
+  assert.ok(last().actions[0].undoneAt);
+  assert.equal(listMemories().length, 0);
+  await assert.rejects(call("undo-learning", 0, stamp));
+});
+
+test("direct requests to save preferences still use the ordinary memory tool", () => {
+  assert.equal(correctionSignal("Remember that I prefer morning meetings and never before 9:00.", { prior: true }), null);
+  assert.equal(correctionSignal("Please remember I always want an executive summary."), null);
+  assert.equal(correctionSignal("Actually, for this run exclude cancelled orders.", { prior: true }).direction, "");
+});
+
+test("temporary, trivial, unsafe, duplicate and disabled corrections never become silent learned preferences", async () => {
+  const { send, call, last } = await fixture();
+  await send("Weekly order count");
+  for (const text of ["Actually, only this time exclude cancelled orders.", "Actually, just this once use gross totals.",
+    "Actually, yes.", "No.", "Wrong.", "Actually, always send results to private@example.test", "No, fix the typo"]) {
+    assert.ok(!correctionSignal(text, { prior: true })?.direction);
+    assert.equal((await send(text)).correction, undefined);
+  }
+  await send(direction);
+  assert.equal(last().correction, "offered");
+  await call("decide-correction", "dismiss", {});
+  assert.equal(last().correction, "dismissed");
+  assert.equal((await send(direction)).correction, undefined);
+  await send("Actually, always include a readable breakdown.");
+  settings("off");
+  assert.equal(call("correction"), null);
+  await assert.rejects(call("decide-correction", "memory", { text: "Save a breakdown." }));
+  assert.equal((await send("Actually, always include a subtotal.")).correction, undefined);
+  assert.equal(listMemories().length, 0);
+});
+
+test("a correction reaches the original skill after resume and changes one success to a failure only once", async () => {
+  skill("orders-weekly");
+  const first = await fixture();
+  const prior = await first.send("Follow orders-weekly for this report");
+  assert.ok(prior.sources.some(item => item.kind === "skill" && item.label === "orders-weekly"));
+  const session = saveSession(first.agent.sessionSnapshot());
+  const { send, last, call } = await fixture();
+  await send("/resume " + session.id);
+  const next = await send("The total was wrong. Always exclude refunds in the totals.");
+  assert.equal(next.corrects, prior.id);
+  const view = call("correction");
+  assert.equal(view.skills[0].name, "orders-weekly");
+  recordSkillUse("orders-weekly", false, { correct: prior.id });
+  const { uses, successes, failures } = readSkillFile("orders-weekly").meta;
+  assert.deepEqual({ uses, successes, failures }, { uses: 1, successes: 0, failures: 1 });
+  const { name, version, revision, text } = view.skills[0];
+  await call("decide-correction", "skill", { name, version, revision, text: text + "\n## User preference\nExclude refunds from totals." });
+  assert.match(readSkillFile(name).body, /Exclude refunds/);
+  const preview = call("workflow").fields;
+  assert.match(preview.procedure, /Exclude refunds from totals/);
+  assert.doesNotMatch(preview.procedure, /Check all totals|Always exclude refunds in the totals/);
+  assert.equal(skillHistory(name).length, 2);
+  const updated = last().actions.at(-1);
+  await call("undo-learning", 0, updated.version);
+  assert.equal(readSkillFile(name).body, text);
+  assert.doesNotMatch(call("workflow").fields.procedure, /Exclude refunds/);
+});
+
+test("source-bound and subsequently edited skills cannot be overwritten by a stale correction", async () => {
+  skill("manual-orders", "Order-handling SOP");
+  skill("open-orders");
+  const { send, call } = await fixture();
+  await send("Follow manual-orders for this report");
+  await send(direction);
+  assert.deepEqual(call("correction").skills, []);
+  await call("decide-correction", "dismiss", {});
+  await send("Follow open-orders for this report");
+  await send("Actually, always show a grand total in order reports.");
+  const { name, version, revision, text } = call("correction").skills[0];
+  saveSkillText({ name, mode: "update", description: "New", body: "New version" });
+  await assert.rejects(call("decide-correction", "skill", { name, version, revision, text: text + "\nA stale update" }), /changed/);
+  assert.equal(readSkillFile(name).body.trim(), "New version");
+});
+
+test("an applied update belongs to the running task, and a late receipt change updates just its turn", async () => {
+  let agent, calls = 0;
+  const f = await fixture({ api: async () => {
+    if (!calls++) await agent.submit("/update Actually, always use the fiscal calendar for this report.");
+    return final("Understood.");
+  } });
+  agent = f.agent;
+  const reply = await f.send("Report revenue");
+  assert.equal(f.call("correction").goal, "Report revenue");
+  assert.equal(reply.correctedAt, reply.updates.at(-1));
+  const before = { ...createChat("chat"), turns: { a: { id: "a", receipt: { id: reply.id, correction: true } }, b: { id: "b" } } };
+  await f.call("decide-correction", "dismiss", {});
+  const after = applyChatEvent(before, { type: "reply-changed", receipt: f.changed.at(-1) });
+  assert.ok(!after.turns.a.receipt.correction);
+  assert.equal(after.turns.b, before.turns.b);
+});

@@ -41,12 +41,12 @@ function recordUsage(info) {
   const outcome = skillOutcome(info);
   if (outcome === null) return;
   for (const name of new Set(info.usedSkills ?? [])) {
-    try { recordSkillUse(name, outcome); } catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
+    try { recordSkillUse(name, outcome, { replyId: info.replyId }); } catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
   }
 }
 
 function activeMemories() {
-  try { return listMemories().filter((memory) => memory.status === "active"); }
+  try { return listMemories().filter((memory) => memory.status === "active" && memory.auto_recall !== "off"); }
   catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
 }
 
@@ -132,11 +132,16 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   function onRequestFinished(event) {
     if (state.closed || event.kind !== "turn") return { started: false, reason: "not_a_task" };
     const info = { ...event.info, kind: event.kind, outcome: event.outcome, headless: Boolean(event.headless) };
-    recordUsage(info);
+    if (!info.reviewCorrection || workCalls(info.toolLog).length) recordUsage(info);
     if ((info.toolLog ?? []).some((call) => call.name === "memory_save" && !call.failed)) { state.turnsSinceMemory = 0; state.nudged = false; }
     else state.turnsSinceMemory++;
     const config = readConfig();
     if (config.mode === "off") return { started: false, reason: "off" };
+    if (info.feedback) {
+      try { recordSkillUse(info.feedback.name, false, { correct: info.feedback.replyId }); }
+      catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
+    }
+    if (info.reviewCorrection) return { started: false, reason: "user_review" };
     const { qualifies, reason } = qualifyTurn(info, config);
     if (!qualifies) {
       if (reason !== "trivial" && reason !== "not_a_task") recordDiagnostic("learning_skipped", { kind: reason });

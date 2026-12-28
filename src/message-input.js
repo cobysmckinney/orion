@@ -1,6 +1,18 @@
 // Shared by the agent and the desktop composer. Keep the message limit in
 // step with the objective a saved task can hold.
 export const MAX_TASK_TEXT_CHARS = 50_000;
+
+// The agent keeps one unread follow-up per task: a newer one replaces it. So
+// a follow-up sent while an earlier one is still unread carries that one's
+// text too, and neither is lost. pending: the task's update on record.
+export function combineFollowUps(pending, taskId, text) {
+  if (pending?.status !== 'received' || pending.taskId !== taskId || typeof pending.text !== 'string' || !pending.text.trim()) return text;
+  const combined = `${pending.text.trim()}\n\n${text}`;
+  if (combined.length > MAX_TASK_TEXT_CHARS) {
+    throw new Error('Your unread follow-ups are too long to send together. Wait until Gizmo has read the earlier one, then send this one.');
+  }
+  return combined;
+}
 export const TASK_BUSY = "Finish or stop the current task first.";
 
 // Splits "/name rest" into a lower-cased command word and its argument.

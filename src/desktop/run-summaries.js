@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
 import { ownerOf } from '../bot-tasks.js';
+import { isReplyWatch } from '../outlook-watch.js';
 import { savedSessionInfo } from '../sessions.js';
 import { executionSummary, listRunStems, runStartedOf } from '../run-records.js';
 import { needsReview, reviewFacts } from '../run-outcome.js';
@@ -71,7 +72,7 @@ export function jobIssues(job) {
     const run = executionSummary(job.id, stem);
     if (!run) { issues.push({ stem, unreadable: true }); continue; }
     if (!needsReview(run)) continue;
-    const text = run.errors[0] || (job.kind === 'outlook' ? run.report.split('\n\n', 1)[0] : run.report);
+    const text = run.errors[0] || (isReplyWatch(job) ? run.report.split('\n\n', 1)[0] : run.report);
     issues.push({ stem, started: run.started, ...reviewFacts(run), summary: reportExcerpt(text.replace(/\s+/g, ' '), 240).report });
   }
   return issues;

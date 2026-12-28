@@ -6,6 +6,7 @@ import { makeSessionId, pruneRecoverySessions } from "../sessions.js";
 import { discardStagedAttachments } from "../attachments.js";
 import { CONFIG_PATH, TOOLS_DIR } from "../constants.js";
 import { botKnowledge } from "../bot-knowledge.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 import { configuredApiKey, loadConfig, readSavedConfig, normalizeToolMode } from "../config.js";
 import { interactiveSetup } from "./setup.js";
 import { disposeFeatureStates, resetFeatureStates, settleFeatureStates } from "../features/index.js";
@@ -20,6 +21,7 @@ export function installLifecycle(ctx) {
     ctx.cancelSideQuestion();
     ctx.releaseCheckpoint();
     ctx.closed = true;
+    forgetTaskPermissions(ctx.activeTaskEvidence);
     discardStagedAttachments(ctx.stagedAttachments);
     ctx.operation?.controller.abort(new DOMException("Gizmo is closing.", "AbortError"));
     runtimeSessions.close();

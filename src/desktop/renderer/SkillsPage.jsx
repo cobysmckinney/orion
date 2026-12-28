@@ -56,7 +56,7 @@ function History({ botId, name, refresh, onChanged, onError }) {
   </div>;
 }
 
-function SkillRow({ botId, skill, onUse, onChanged, onError }) {
+function SkillRow({ botId, skill, onUse, onChanged, onError, focused }) {
   const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(false);
   const saved = () => { setEditing(false); onChanged(); };
@@ -68,7 +68,7 @@ function SkillRow({ botId, skill, onUse, onChanged, onError }) {
   // The title and summary are for people (#753); the id is what /skills run
   // and the model use, shown when the title does not already say it.
   const id = skillIdText(skill);
-  return <ExpandableRow data-skill-name={skill.name}
+  return <ExpandableRow data-skill-name={skill.name} focused={focused}
     title={<><span>{skillTitle(skill)}</span>{id && <code className="skill-id truncate caption">{id}</code>}{badge && <span className={skill.builtIn ? 'sr-only' : `tag ${badge.tone}`}>{badge.label}</span>}</>}
     sub={<>
       <div className="row-sub">{skillSummaryText(skill)}</div>
@@ -202,7 +202,7 @@ function PstackDialog({ botId, onClose, onChanged }) {
   </EditorDialog>;
 }
 
-export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded }) {
+export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded, focus }) {
   const navigate = useContext(NavigationContext);
   const [pstack, setPstack] = useState(false);
   const [version, setVersion] = useState(0);
@@ -231,6 +231,7 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
     {pstack && <PstackDialog botId={botId} onChanged={changed} onClose={() => setPstack(false)} />}
     {learning && <LearningMode mode={learning.mode} />}
     <LoadError request={skills} label="skills" />
+    {data && focus && !data.some(skill => skill.name === focus) && <p role="status">This skill is no longer in this bot’s library.</p>}
     <LoadError request={lessons} label="suggestions" />
     {learning && <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />}
     {data?.length > 0 && <div className="page-toolbar">
@@ -241,7 +242,7 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
       <h2 className="section-title">Yours</h2>
       <SkippedFiles files={skippedSkillFiles(learning)} />
       {personal.length
-        ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+        ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} focused={skill.name === focus} onUse={use} onChanged={changed} onError={onError} />)}</div>
         : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
     </>}
     {data && (!searching || builtIn.length > 0) && <>

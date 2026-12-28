@@ -2,6 +2,18 @@
 
 Select the bot you want to teach. It can learn a procedure from a manual, checklist or other source and save it as a skill for that bot.
 
+## Save a successful procedure
+
+On a completed answer, choose **Reply actions → Save workflow**. Gizmo drafts the steps locally from that task’s successful actions, sources and relevant corrections. It uses general descriptions to keep private material out of the draft. Fill in the inputs, what changes each time, connected accounts, expected output and checks for success. Remove anything personal. The draft carries no previous approval.
+
+Choose **Preview instructions** to read what will be saved without running tools or contacting accounts. Return to **Edit details** to change the draft. A skill stays with the current bot. A scheduled task opens the schedule editor for your confirmation. A specialist opens the new bot editor with separate knowledge. Each run follows its current permissions.
+
+## Teach a correction
+
+Correct Gizmo in a message or update the running task. For example, “Actually, always exclude cancelled orders from these reports.” If Gizmo offers to remember it, choose **Just this time**, **Remember for this bot** or, when available, **Update the relevant skill**. Check the exact wording and edit it before saving. You can undo an eligible change under that reply in **Action history**.
+
+The offer skips temporary directions, repeats and potentially sensitive details. It also respects the learning setting. Skills learned from a source stay protected. Update their original instructions and teach them again.
+
 ## Use /learn
 
 Type `/learn` and say what to learn from:

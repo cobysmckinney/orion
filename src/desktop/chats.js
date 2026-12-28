@@ -15,6 +15,8 @@ import { createReplayBuffer, REPLAY_LIMITS } from "./chats/replay-buffer.js";
 import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_SAVED_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
 import { createBotReports } from "./chats/bot-reports.js";
 import { createBackgroundHandoff, BACKGROUND_NOTES } from "./chats/background-handoff.js";
+import { createTaskQueues } from "./chats/task-queue.js";
+import { hasPendingTasks } from "../task-queue.js";
 import { createModelDone } from "./chats/model-done.js";
 import { bounded, quitChat } from "./chats/shared.js";
 import { isFailure } from "../outcomes.js";
@@ -128,7 +130,8 @@ export function createChatManager(options) {
   const readMaxWorking = () => (knownMaxWorking = normalizeMaxWorking(typeof options.maxWorking === "function" ? options.maxWorking() : options.maxWorking));
   const maxWorking = () => knownMaxWorking ?? readMaxWorking();
   const isWorking = (chat) => Boolean(chat.agent?.busy || chat.submitting);
-  const hasDraft = (chat) => chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
+  const hasQueue = chat => Boolean(chat.pending?.count || chat.queueWrites || chat.claiming || chat.queuedRun);
+  const hasDraft = (chat) => hasQueue(chat) || chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
   const workingCount = () => [...chats.values()].filter(isWorking).length;
   // The chat's own listeners must not break the chat.
   const reportRun = (event) => { try { onRun(event); } catch { /* a notice is best effort */ } };
@@ -175,6 +178,7 @@ export function createChatManager(options) {
     return {
       id: chat.id, title: titleOf(chat), customTitle: chat.customTitle, status: statusOf(chat),
       phase: chat.background ? BACKGROUND_PHASE : chat.phase, background: Boolean(chat.background), promptKind: chat.promptKind, outcome: chat.lastOutcome, unseen: chat.unseen,
+      ...(chat.pending && { pending: chat.pending }),
       active: chat.id === activeChatId, createdAt: chat.createdAt, lastActivity: chat.lastActivity,
       ...(chat.ui.prompting && { promptSince: chat.promptSince }),
       // A chat not opened yet (only the shown chat starts at launch) is not
@@ -274,12 +278,18 @@ export function createChatManager(options) {
       case "dismiss-prompt": if (!chat.ui.prompting) chat.promptKind = null; break;
       case "admin-session": chat.admin = event.active === true; break;
       // A new or resumed conversation: the view drops a queued note, so it is not sent either.
-      case "reset": chat.heldNotes = []; return;
+      case "reset": chat.heldNotes = []; chat.pending = null; return;
+      case "message":
+        if (event.entry?.role === "YOU" && chat.agent.conversation.length === 1) emitStatus();
+        return;
       // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
-      case "run-start": chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
+      case "run-start": chat.finishedQueueTurn = false; chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
       case "finished":
         chat.lastOutcome = event.outcome;
+        chat.finishedQueueTurn = true;
+        // Automatic continuations do not come through run().
+        if (!chat.submitting) queueMicrotask(() => taskQueues.finished(chat));
         chat.unseen = chat.id !== activeChatId;
         // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
@@ -297,6 +307,10 @@ export function createChatManager(options) {
 
   function forward(chat, event) {
     const tagged = { ...event, chatId: chat.id, seq: ++chat.seq };
+    // The renderer names turns by the sequence of their run-start. A
+    // follow-up crossing a queue transition must not reach the new task.
+    if (event.type === "run-start") chat.liveTurn = "turn-" + tagged.seq;
+    if (event.type === "finished" || event.type === "reset") chat.liveTurn = null;
     chat.replay.push(tagged);
     send(tagged);
     observe(chat, event);
@@ -364,6 +378,7 @@ export function createChatManager(options) {
       // The chat's own id: what the agent keeps per chat (its browser tabs)
       // follows the chat, through /new and /resume.
       chatId: id,
+      persistFirstMessage: true,
       onReopenSessionChanged: persistList,
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with
@@ -393,6 +408,7 @@ export function createChatManager(options) {
     if (!found || chat.agent.conversation.length) chat.restoreSessionId = null;
     if (chat.backgroundNote) { chat.ui.message("SYSTEM", BACKGROUND_NOTES[chat.backgroundNote]); chat.backgroundNote = null; }
     applySavedDirectory(chat);
+    taskQueues.restore(chat);
   }
 
   // The open-chat list is saved on every change, so its folder is the chat's
@@ -565,6 +581,29 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
+  function saveBeforeSwitch(chat) {
+    if (chat.closing || chat.opening || chat.starting || chat.background || isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    if (hasDraft(chat)) throw new Error("Finish the queue and send or clear staged messages before switching conversations.");
+    if (chat.agent.sessionSnapshot?.().openTask) throw new Error("Finish this bot’s task or choose Start a new task instead first.");
+    if (chat.agent.conversation.length && !chat.agent.persistConversation({ unsavedOnly: true })) throw new Error("Save the current conversation before switching.");
+  }
+
+  async function freshConversation(chatId) {
+    const chat = getForInput(chatId);
+    if (activeChatId !== chat.id || !configured) throw new Error("Open this conversation first.");
+    if (!chat.botId) return create();
+    saveBeforeSwitch(chat);
+    const owner = chat.botId;
+    const previous = chat.agent.conversationId;
+    await command(chat.id, "/new");
+    if (getForInput(chat.id) !== chat || chat.agent.conversationId === previous || chat.botId !== owner) throw new Error("The bot could not start a new conversation.");
+    chat.lastOutcome = null;
+    bindBot(chat, owner);
+    persistList();
+    emitStatus(true);
+    return summary(chat);
+  }
+
   function snapshot(chatId) {
     const chat = get(chatId);
     return { chatId: chat.id, seq: chat.seq, ...chat.replay.view() };
@@ -656,6 +695,10 @@ export function createChatManager(options) {
     if (!attachmentIds.length) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
+      if (command === "/new") {
+        if (argument) throw new Error("Use New conversation without extra text.");
+        return freshConversation(chatId);
+      }
       if (command === "/resume") {
         const { sessionId, here } = parseResume(argument);
         // Preserve the current bot, work and draft exactly as History does.
@@ -680,10 +723,11 @@ export function createChatManager(options) {
 
   // Runs input in a chat. Validation errors throw at once; the returned
   // promise (done) settles when the request ends.
-  function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null) {
+  function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null, independent = false) {
     const chat = getForInput(chatId);
+    if (!independent && (chat.claiming || chat.queuedRun)) throw new Error("A queued task is starting or finishing. Wait a moment, then try again.");
     assertCanSubmit(chat);
-    const { message, notes } = withHeldNotes(chat, text);
+    const { message, notes } = independent ? { message: text, notes: "" } : withHeldNotes(chat, text);
     const includedNotes = chat.heldNotes.length;
     const onMessageAccepted = () => {
       if (notes) {
@@ -697,7 +741,7 @@ export function createChatManager(options) {
     // cancels a Done Gizmo marked and that is still to happen.
     if (chat.settled) { chat.settled = false; chat.settledAt = null; chat.settledAuto = false; chat.settledByModel = false; }
     modelDoneRule.cancel(chat);
-    return { done: run(chat, () => chat.agent.submit(message, { attachments, onMessageAccepted, plainText: Boolean(notes), ...(board && { board }) })) };
+    return { done: run(chat, () => chat.agent.submit(message, { attachments, onMessageAccepted, plainText: independent || Boolean(notes), ...(independent && { independent }), ...(board && { board }) })) };
   }
 
   // --- Hand-back notes (#848) ------------------------------------------------
@@ -808,6 +852,7 @@ export function createChatManager(options) {
     if (chat.settled === settled) return { settled, activeChatId };
     if (settled) {
       if (chat.botId) throw new Error(BOT_CHAT_SETTLE);
+      if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before marking this conversation Done.");
       if (chat.background) throw new Error(BACKGROUND_BUSY);
       if (isWorking(chat) || chat.ui.prompting || chat.starting) throw new Error("Finish or stop the task before marking it Done.");
       // A chat not opened since launch has its conversation saved already.
@@ -935,6 +980,7 @@ export function createChatManager(options) {
       nameConversation(chat);
       persistList();
       emitStatus();
+      taskQueues.finished(chat);
     }
   }
 
@@ -999,6 +1045,7 @@ export function createChatManager(options) {
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (!configured || !chat.agent.ready || chat.starting) throw new Error(STARTING);
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before changing the working folder.");
     const applied = chat.agent.setDirectory(directory ?? chat.botFolder ?? null);
     chat.savedDirectory = undefined;
     recordChat(applied ? "set_directory" : "clear_directory");
@@ -1039,6 +1086,7 @@ export function createChatManager(options) {
   function close(chatId, { timeoutMs = 5000, discard = false } = {}) {
     const chat = get(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
+    if (hasQueue(chat)) throw new Error("Finish or remove queued tasks before closing this conversation.");
     // Marked before any work: agent.quit() closes the UI synchronously, and
     // that must not read as /exit.
     chat.closing = true;
@@ -1088,6 +1136,8 @@ export function createChatManager(options) {
   function chatWithSession(sessionId, saved) {
     return [...chats.values()].find((chat) => {
       if (chat.closing) return false;
+      // Identical imported conversation ids do not join two bot libraries.
+      if (saved && (saved.botChat ?? null) !== (chat.botId ?? null)) return false;
       // A chat openSession is still starting holds nothing yet; it matches
       // by the session it was created for.
       if (chat.opening) return chat.opening.sessionId === sessionId || Boolean(saved?.conversationId && chat.opening.conversationId === saved.conversationId);
@@ -1141,15 +1191,28 @@ export function createChatManager(options) {
 
   // Opens a saved conversation in a new chat, or focuses the chat that
   // already has it open.
-  async function openSession(sessionId, { here = false } = {}) {
+  async function openSession(sessionId, { here = false, expectedBot } = {}) {
     checkSessionRequest(sessionId, here);
     if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
     const saved = loadSession(sessionId);
+    if (expectedBot && (saved.botChat !== expectedBot || !sessionBot(saved))) throw new Error("This conversation no longer belongs to the selected bot.");
     const route = resumeRoute(sessionId, saved, { here });
+    if (expectedBot && (route.open ? route.open.botId !== expectedBot : !route.bot)) throw new Error("Open this conversation with its original bot.");
     if (route.open) return showSession(route.open);
-    // A conversation with a bot opens in that bot's chat.
-    if (route.bot) return openBot(saved.botChat, { sessionId });
+    // A specialist keeps its identity. Save its current conversation
+    // before switching, and never let an open task be displaced.
+    if (route.bot) {
+      const specialist = botChat(saved.botChat);
+      if (!specialist) return openBot(saved.botChat, { sessionId });
+      await whenStarted(specialist.id);
+      if (specialist.opening?.sessionId === sessionId) return showSession(specialist);
+      if (saved.conversationId && specialist.agent.conversationId === saved.conversationId) return showSession(specialist);
+      saveBeforeSwitch(specialist);
+      const pending = startResume(specialist, sessionId, saved, { here });
+      openingToShow = specialist.id;
+      return pending;
+    }
     return startResume(createChat(), sessionId, saved, { here, created: true });
   }
 
@@ -1170,6 +1233,7 @@ export function createChatManager(options) {
       const previous = chat.agent.conversation;
       await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`);
       getForInput(chat.id);
+      taskQueues.restore(chat);
       if (chat.agent.conversation === previous || (created && !chat.agent.conversation.length)) {
         throw new Error(created ? "The session was not resumed." : "The session was not resumed. See the conversation for details.");
       }
@@ -1198,6 +1262,7 @@ export function createChatManager(options) {
     if (route.open) return { chatId: (await showSession(route.open)).id };
     // A conversation with a bot continues in that bot's chat, not this one.
     if (route.bot) { const botChat = await openSession(sessionId); return { chatId: botChat.id }; }
+    if (hasQueue(chat)) throw new Error("Finish or remove the pending tasks before replacing this conversation.");
     await startResume(chat, sessionId, saved, { here });
     return { chatId };
   }
@@ -1206,7 +1271,9 @@ export function createChatManager(options) {
   // the recovery record that continued it. Runs as a command in the (idle) chat.
   async function deleteConversation(chatId, sessionId) {
     checkSessionRequest(sessionId, false);
-    const ids = conversations.history().find((item) => item.ids.includes(sessionId))?.ids ?? [sessionId];
+    const group = conversations.history().find((item) => item.ids.includes(sessionId));
+    if (hasPendingTasks(group?.conversationId || sessionId)) throw new Error("Reopen the conversation and review its queued tasks first.");
+    const ids = group?.ids ?? [sessionId];
     await command(chatId, `/sessions delete ${ids.join(" ")}`, { housekeeping: true });
     if (conversations.history().some((item) => item.ids.some((existing) => ids.includes(existing)))) {
       throw new Error("The conversation was not deleted. See the conversation for details.");
@@ -1230,6 +1297,7 @@ export function createChatManager(options) {
   async function deleteChat(chatId) {
     const chat = get(chatId);
     if (chat.botId) throw new Error(BOT_CHAT_DELETE);
+    if (hasQueue(chat)) throw new Error("Finish or remove the pending tasks before deleting this conversation.");
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening) throw new Error("Finish or stop the task before deleting this conversation.");
     const sessionId = reopenSessionOf(chat);
@@ -1279,12 +1347,35 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
+  // Claiming the issue never answers its approval. Return the chat to the
+  // renderer immediately so the user can see and answer the fresh prompt.
+  async function reviewAction(request, settleDecision) {
+    const { owner, workspace } = request;
+    const { id } = owner ? openBot(owner) : create({ title: request.text === null ? "Review scheduled folder" : "Review scheduled note" });
+    await whenStarted(id);
+    const chat = getForInput(id);
+    assertCanSubmit(chat);
+    if ((chat.botId ?? null) !== owner || hasDraft(chat) || chat.agent.sessionSnapshot().openTask) {
+      throw new Error("Finish the bot’s open task or draft before reviewing another change.");
+    }
+    if (!owner) setDirectory(id, workspace);
+    else if (!sameFile(chat.agent.directory ?? process.cwd(), workspace)) throw new Error("The bot’s working folder changed.");
+    modelDoneRule.cancel(chat);
+    void run(chat, async () => {
+      let result = "uncertain";
+      try { result = await chat.agent.reviewAction(request); }
+      finally { await settleDecision(result); }
+    });
+    return { chatId: id };
+  }
+
   // A computer change leaves the conversation, unsent draft and notebook
   // in place. End the old tabs before the next request can use a new profile.
   function computerChange(botId) {
     return {
       checkIdle() {
         const chat = botChat(botId);
+        if (chat && hasQueue(chat)) throw new Error("Finish or remove this bot’s queued tasks before changing its computer.");
         if (chat && busy(chat.id)) throw new Error("Finish or stop this bot's current work first.");
       },
       computerChanged(folder) {
@@ -1316,6 +1407,8 @@ export function createChatManager(options) {
     const orphaned = bound.filter(chat => !exists(chat.botId));
     for (const chat of orphaned) {
       endChat(chat, true);
+      // Never keep showing or advancing the removed bot's pending requests.
+      chat.pending = null;
       chat.botFolder = undefined;
       bindBot(chat, null);
     }
@@ -1428,6 +1521,13 @@ export function createChatManager(options) {
     return { max_working: maxWorking(), chats: [...chats.values()].map((chat) => ({ status: statusOf(chat), ...chat.agent.debugState?.() })) };
   }
 
+  const taskQueues = createTaskQueues({
+    chats, get: getForInput, active: () => activeChatId, working: isWorking, update: emitStatus,
+    closing: chat => quitting || handoffs.drainingChat(chat.id),
+    canStart: () => workingCount() < readMaxWorking(),
+    start: (chat, text, attachments, accepted) => submit(chat.id, text, attachments, accepted, null, true),
+  });
+
   const reports = createBotReports({
     chats, bots, botChat, isWorking, isQuitting: () => quitting, activeChatId: () => activeChatId, now, emitStatus,
     // A report saved in the already listed conversation is reachable even
@@ -1448,7 +1548,7 @@ export function createChatManager(options) {
     // History needs only this owner's live work. A normal list also reads
     // pin metadata for every chat waiting to restore, including other bots.
     historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
-    pickAttachments, submitDraft,
+    pickAttachments, submitDraft, taskQueues, freshConversation, reviewAction,
     list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
     openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,

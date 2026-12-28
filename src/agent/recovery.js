@@ -5,8 +5,10 @@ import { saveRecovery, saveRecoveryAsync, releaseRecovery, sessionExists } from 
 import { toolResultMessage } from "../protocol.js";
 import { reportIncident } from "../incidents.js";
 import { createTaskEvidence } from "../task-evidence.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 import { featureSessionFields, pickFeatureSessionFields, restoreFeatureSessionFields } from "../features/index.js";
 import { normalizeTaskNotes } from "../task-notes.js";
+import { recoveryReplies } from "./reply-record.js";
 import { RECOVERY_BOUNDARY } from "../context.js";
 
 export function installRecovery(ctx) {
@@ -23,6 +25,7 @@ export function installRecovery(ctx) {
   function conversationFields() {
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
       taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
+      replyRecords: ctx.replyRecords,
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
@@ -50,6 +53,9 @@ export function installRecovery(ctx) {
 
   function restoreTaskState(session) {
     const saved = session ?? {};
+    forgetTaskPermissions(ctx.activeTaskEvidence);
+    ctx.replyRecords = saved.replyRecords ?? [];
+    ctx.sourceLocations.clear();
     ctx.activeTaskEvidence = saved.taskEvidence ? createTaskEvidence(saved.taskEvidence.taskId, saved.taskEvidence) : null;
     // Per-task feature state (the batch ledger) is kept only for its task.
     restoreFeatureSessionFields(ctx.featureStates, saved, ctx.activeTaskEvidence?.taskId);
@@ -89,8 +95,9 @@ export function installRecovery(ctx) {
   // A scheduled or bot run's checkpoint names its job, like the session the
   // run saves (src/scheduler.js). Its job can then prune any checkpoint
   // left behind when the process was interrupted.
-  function recoveryState(messages) {
+  function recoveryState(messages, pending) {
     const state = sessionState(messages);
+    state.replyRecords = recoveryReplies(ctx, pending);
     return dependencies.scheduledJob
       ? { ...state, scheduled: dependencies.scheduledJob, scheduledBot: dependencies.scheduledBot } : state;
   }
@@ -125,12 +132,12 @@ export function installRecovery(ctx) {
   // thread (src/sessions.js saveRecoveryAsync). Resolves true once the record
   // is on disk, false when it could not be saved. A saveRecovery supplied by
   // the host (dependencies) is used as it is.
-  async function checkpointAsync(messages = ctx.conversation) {
+  async function checkpointAsync(messages = ctx.conversation, pending) {
     // A tool-round snapshot can include pending results. The end of the
     // request records the full conversation synchronously.
     recorded = null;
     try {
-      const state = recoveryState(messages), id = ctx.recoveryId;
+      const state = recoveryState(messages, pending), id = ctx.recoveryId;
       const saved = dependencies.saveRecovery ? dependencies.saveRecovery(state, id, recoveryOwner)
         : await saveRecoveryAsync(state, id, recoveryOwner);
       if (!saved?.superseded) noteCheckpoint(id);
@@ -153,7 +160,7 @@ export function installRecovery(ctx) {
 
   // Resolves whether the checkpoint was saved; awaited before any dispatch.
   function checkpointTools(history, tools, resultStart, nextIndex, mode) {
-    return checkpointAsync(pendingSnapshot(history, tools, resultStart, nextIndex, mode));
+    return checkpointAsync(pendingSnapshot(history, tools, resultStart, nextIndex, mode), tools.slice(nextIndex));
   }
 
   // A manual save or resumed session can still be reopened if a later

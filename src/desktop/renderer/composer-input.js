@@ -33,9 +33,9 @@ export function pasteAction({ hasFiles, text, busy = false }) {
   return busy ? 'refuse' : 'attach';
 }
 
-export const BUSY_ATTACH_MESSAGE = 'Files cannot be added while a task is running. Attach them to your next message, after the task ends.';
+export const BUSY_ATTACH_MESSAGE = 'Wait for this conversation to be ready before attaching files.';
 // Shown with attachments that were staged before the task started.
-export const STAGED_ATTACHMENTS_NOTE = 'Not sent with a follow-up. These stay here for your next message.';
+export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files. They’ll stay here until you send one.';
 
 // File copies and rejected sends can finish after a chat switch. A draft
 // may already include some of those files when the message box reopens.

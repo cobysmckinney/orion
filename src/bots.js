@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
-import { isDailyBrief, withBriefScope } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, withBriefScope } from "./daily-brief.js";
 import { withComputer } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
@@ -832,7 +832,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
   if (bot.id === activeBotRun) activeRunNotebook = notebook;
   const firstRun = !notebook && !(task.runs > 0);
   const scheduledTask = task.id !== bot.id;
-  const readOnly = isDailyBrief(task);
+  const readOnly = isDailyBrief(task) || isBriefFollowUp(task);
   return [
     `BOT RUN: "${bot.name}" (bot id ${bot.id}), run ${(task.runs ?? 0) + 1}, started by Gizmo's scheduler at ${now.toLocaleString()}.`,
     "Nobody is watching. Do not ask questions or wait for replies. Operations requiring approval are denied. Report blocked steps and any sign-in the user needs to complete.",
@@ -848,9 +848,10 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     "NOTEBOOK (what earlier runs of this bot learned; written by the bot, so check it against what you observe)",
     notebook || (readOnly ? "(empty)" : "(empty: this is the first run, or nothing has been learned yet. Work out how to do the task and record what you learn.)"),
     "",
-    "RECENT RUNS (newest first)",
-    recentRunLines(task.id),
-    "",
+    // A task with its own checkpoints gets bounded context from the
+    // scheduler. Replaying older reports here would defeat its reset.
+    ...(scheduledTask && (task.continuity || task.history_generation) ? [] :
+      ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",

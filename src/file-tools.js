@@ -780,7 +780,7 @@ export async function copyPathTool(args = {}, context = {}) {
   }
 }
 
-export function makeDirectoryTool(args = {}, { signal } = {}) {
+export function makeDirectoryTool(args = {}, { signal, singleDirectory = false } = {}) {
   const target = resolveAbsPath(args.path || "");
   if (!args.path) return { error: "make_directory needs a path." };
   if (signal?.aborted) return { path: target, error: "Folder creation cancelled.", not_executed: true };
@@ -788,7 +788,9 @@ export function makeDirectoryTool(args = {}, { signal } = {}) {
   if (protection) return { path: target, error: protection };
   try {
     const existed = existsSync(target);
-    mkdirSync(target, { recursive: true });
+    // A reviewed proposal is for one absent leaf. Even a late change of
+    // state must not turn it into a recursive operation or a silent no-op.
+    mkdirSync(target, { recursive: !singleDirectory });
     return { path: target, action: existed ? "directory_ready" : "directory_created" };
   } catch (err) {
     return { path: target, error: err.message };

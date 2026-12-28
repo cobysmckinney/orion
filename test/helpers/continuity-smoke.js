@@ -1,0 +1,336 @@
+// A focused run of desktop-smoke against its loopback provider and disposable
+// home. Exercises the real preload, IPC validation, agent and persistent stores.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+
+const firstRequest = 'Review the weekly order report';
+const correction = 'Actually, always exclude cancelled orders from these reports.';
+const planRequest = 'Organize the weekly order checks';
+const lastRequest = 'Review the next monthly report';
+const revisedRequest = 'Summarize the revised monthly report';
+const approvalRequest = 'Prepare a note for the next stock check';
+const folderRequest = 'Create the receipts folder in this workspace';
+let report, release, attempts = 0;
+
+// A controlled transport boundary gives the UI time to address a particular
+// step. Only the test can release this reply, not a renderer IPC method.
+export function continuityResponse(messages, lastText, response, { say, toolCall }) {
+  if (!report) return false;
+  // The host may append its own note after a tool result.
+  const requests = [firstRequest, correction, planRequest, approvalRequest, folderRequest, revisedRequest, 'For the current plan,', 'Continue the unfinished'];
+  const latest = messages.findLast(item => item.role === 'user' && requests.some(text => String(item.content).includes(text)));
+  if (latest) lastText = String(latest.content);
+  const received = id => messages.some(message => message.tool_call_id === id);
+  if (lastText.includes(approvalRequest)) {
+    if (!received('prepare_note')) toolCall(response, 'prepare_note', 'edit_file',
+      { path: 'Stock reminder.txt', old_str: '', new_str: 'Check the stock on Thursday.' });
+    else say(response, 'The note still needs your approval.');
+  } else if (lastText.includes(folderRequest)) {
+    if (!received('receipts_dir')) toolCall(response, 'receipts_dir', 'make_directory', { path: 'Receipts' });
+    else say(response, 'Finished reviewing the folder request.');
+  } else if (lastText.includes(firstRequest)) {
+    if (!received('order_file')) toolCall(response, 'order_file', 'read_file', { filename: report });
+    else say(response, 'Two orders appear in the weekly report.');
+  } else if (lastText.includes(correction)) say(response, 'I excluded cancelled orders. One order remains.');
+  else if (lastText.includes(planRequest)) {
+    if (!received('order_plan')) {
+      toolCall(response, 'order_plan', 'update_plan', { items: [
+        { text: 'Check the order file', status: 'done', note: 'Two rows inspected.' },
+        { text: 'Review totals for the week', status: 'in_progress' },
+        { text: 'Compare regional totals', status: 'pending' },
+        { text: 'Prepare the summary', status: 'pending' },
+      ] });
+    } else {
+      release = () => say(response, 'Results from the original request.');
+    }
+  } else if (lastText.includes(revisedRequest)) {
+    attempts++;
+    say(response, 'Reviewed the revised report once.');
+  } else if (lastText.includes('For the current plan,') || lastText.includes('Continue the unfinished')) {
+    say(response, 'Finished reviewing the revised plan.');
+  } else return false;
+  return true;
+}
+
+// Run axe in a separate world in the disposable app, without access to
+// its bridge and without changing the app's content security policy.
+export async function checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, contents }) {
+  const isolated = code => contents.executeJavaScriptInIsolatedWorld(303, [{ code }]);
+  const axe = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
+  await isolated(axe + '\n;true');
+  const audit = async label => {
+    // Measure the actual settled foreground and background. In particular,
+    // returning focus from a dialog can start the reply actions' fade.
+    await isolated(`new Promise(done => requestAnimationFrame(done)).then(() =>
+      Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition && a.playState === "running")
+        .map(a => a.finished.catch(() => null)))).then(() => true)`);
+    const issues = await isolated(`axe.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] },
+      resultTypes: ['violations'],
+    }).then(result => result.violations.map(v => [v.impact, v.id, v.nodes.slice(0, 3).map(node => node.target)]))`);
+    if (issues.length) console.log('Accessibility', label, JSON.stringify(issues));
+    assert.deepEqual(issues.filter(([impact]) => ['serious', 'critical'].includes(impact)), [], label);
+  };
+  const tab = async () => {
+    const event = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
+    const debug = contents.debugger;
+    const attach = !debug.isAttached();
+    if (attach) debug.attach();
+    try {
+      await debug.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
+      await debug.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    } finally { if (attach) debug.detach(); }
+  };
+  report = join(fixture, 'weekly-orders.txt');
+  writeFileSync(report, 'Order A, completed\nOrder B, cancelled\n');
+  const quoted = JSON.stringify;
+  const find = (selector, text) => text
+    ? '[...document.querySelectorAll(' + quoted(selector) + ')].find(b => b.textContent.trim() === ' + quoted(text) + ')'
+    : 'document.querySelector(' + quoted(selector) + ')';
+  const click = async (selector, text) => {
+    const button = find(selector, text);
+    await until(button + '?.matches(":enabled, summary")');
+    await js(button + '.click()');
+  };
+  const send = async text => {
+    await fill('#input', text);
+    await until('document.getElementById("input").value === ' + quoted(text));
+    await js('document.getElementById("composer").requestSubmit()');
+  };
+  const has = (selector, text) => until('document.querySelector(' + quoted(selector) + ')?.textContent.includes(' + quoted(text) + ')');
+  const openWorkflow = async () => {
+    await js('[...document.querySelectorAll(\'[aria-label="Reply actions"]\')].at(-1).click()');
+    await click('.reply-menu button', 'Save workflow');
+    await until('!!document.querySelector(".workflow-form")');
+  };
+  const noOverflow = () => js('document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("dialog[open], #composer")].every(el => el.scrollWidth <= el.clientWidth + 1)');
+  const capture = async label => {
+    assert.ok(await noOverflow(), label + ' fits at the normal width');
+    let inspected = false;
+    await shotAcross(label, async () => {
+      await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      assert.ok(await noOverflow(), label + ' fits the resized window');
+      if (label === 'composer-plan') {
+        const cutoff = await js('Math.round(document.getElementById("composer").getBoundingClientRect().bottom - innerHeight)');
+        assert.ok(cutoff <= 1, 'Expanded plan pushed the composer off screen by ' + cutoff + 'px');
+      }
+      if (label === 'permission-scopes' || label === 'confirm-note') {
+        const target = label === 'permission-scopes' ? 'always-back' : 'prompt-label';
+        await until(`(() => {
+          const viewport = document.getElementById('conversation').getBoundingClientRect();
+          const focus = document.activeElement.getBoundingClientRect();
+          return document.activeElement.id === ${quoted(target)} &&
+            focus.top >= viewport.top && focus.bottom <= viewport.bottom + 1;
+        })()`);
+      }
+    }, async (theme, width) => {
+      inspected = true;
+      await audit([label, theme, width].join(' '));
+    });
+    if (!inspected) await audit(label);
+  };
+
+  await send(firstRequest);
+  await has('#messages', 'Two orders appear');
+  await until(idle);
+  await click('.reply-tabs button', 'Sources and context · 1');
+  await has('.reply-panel', 'weekly-orders.txt');
+  await has('.reply-panel', 'read');
+  await capture('sources');
+  await click('.reply-tabs button', 'Sources and context · 1');
+  await send(correction);
+  await has('.reply-correction', 'Should I remember that?');
+  await click('.reply-correction button', 'Remember for this bot');
+  await until('document.activeElement?.matches(".reply-editor textarea")');
+  const learned = 'Always exclude cancelled orders from weekly reports.';
+  await fill('.reply-editor textarea', learned);
+  await capture('correction');
+  await click('.reply-editor button', 'Save preference');
+  await until('!document.querySelector(".reply-editor")');
+  await has('#messages', 'Saved for this bot');
+  await openWorkflow();
+  assert.equal(await js('document.querySelectorAll(".workflow-form input, .workflow-form textarea").length'), 11);
+  await until('document.activeElement.matches(".workflow-form select")');
+  await tab();
+  await until('document.activeElement === document.querySelector(".workflow-form input")');
+  await capture('workflow-editor');
+  await click('.workflow-editor button', 'Preview instructions');
+  await has('.workflow-preview', learned);
+  assert.equal(await js('document.querySelector(".workflow-preview").textContent.includes("Order B")'), false);
+  await until('document.activeElement.matches(".workflow-scroll")');
+  await capture('workflow');
+  await click('.workflow-editor button', 'Edit details');
+  await until('document.activeElement.matches(".workflow-form select")');
+  await fill('.workflow-form select', 'specialist');
+  await click('.workflow-editor button', 'Review new bot');
+  await until('document.querySelector(".bot-editor textarea")?.value.includes(' + quoted(learned) + ')');
+  await capture('workflow-specialist');
+  await click('#place-back');
+  await has('#messages', 'Saved for this bot');
+  await openWorkflow();
+  await fill('.workflow-form select', 'schedule');
+  await click('.workflow-editor button', 'Choose schedule');
+  await until('document.querySelector(".task-dialog textarea")?.value.includes(' + quoted(learned) + ')');
+  assert.equal(await js('document.querySelector(".task-dialog form").checkValidity()'), false);
+  await capture('workflow-schedule');
+  await click('.task-dialog button', 'Cancel');
+  await click('#place-back');
+  await has('#messages', 'Saved for this bot');
+  await openWorkflow();
+  await click('.workflow-editor button', 'Save skill');
+  await has('.workflow-editor [role=status]', 'as a skill for this bot');
+  await click('.workflow-editor button', 'Done');
+  await click('.reply-tabs button', 'Action history · 2');
+  await has('.reply-panel:last-of-type', 'Undo change');
+  await click('.reply-panel button', 'Undo change');
+  await click('dialog[open] button', 'Undo change');
+  await has('#messages', 'Undone');
+  assert.equal(await js('document.querySelector(".reply-details:has(.reply-panel) .reply-tabs").textContent.includes("Saved for this bot")'), false,
+    'saving a workflow on the same reply cannot keep an undone preference marked as saved');
+  assert.equal(await js('document.querySelector(".reply-panel").textContent.includes("preference-")'), false);
+  await capture('earlier-actions');
+
+  const previous = await selectedChat();
+  await click('#start-conversation');
+  await waitFor(async () => (await selectedChat()) !== previous);
+  await until('!document.querySelector("#messages .turn") && ' + idle);
+  await send(planRequest);
+  await waitFor(() => !!release);
+  await until('document.querySelectorAll("#plan li").length === 4');
+  await click('.plan-head');
+  await until('!document.querySelector("#plan li")');
+  await click('.plan-head');
+  await click('.plan-done button');
+  await has('.plan-step-dialog', 'Two rows inspected.');
+  await click('.plan-step-dialog button', 'Close');
+  await click('.composer-destinations button', 'Queue next task');
+  await send(lastRequest);
+  await has('.task-queue', 'Task queue · 1');
+  await capture('composer-plan');
+  await click('.task-queue button');
+  await click('.queue-dialog button', 'Pause queue');
+  await has('.queue-dialog', 'Resume queue');
+  await click('.queue-dialog button', 'Edit');
+  await fill('.queue-dialog textarea', revisedRequest);
+  await click('.queue-dialog button', 'Save task');
+  await has('.queue-instructions', revisedRequest);
+  await capture('queue');
+  await click('.queue-dialog button', 'Close');
+  await fill('#input', 'A draft addressed to the running task');
+  await click('.plan-pending button');
+  await has('.plan-step-dialog', 'Compare regional totals');
+  await capture('plan-step');
+  await click('.plan-step-dialog button', 'Pause before step');
+  await until('!document.querySelector(".plan-step-dialog")');
+  release();
+  await has('.continuing-chip', 'Resume task');
+  await has('.changed-task', 'Choose where to send');
+  assert.ok(await js('document.getElementById("send").disabled'));
+  await js('document.getElementById("composer").requestSubmit()');
+  assert.equal(await js('document.getElementById("input").value'), 'A draft addressed to the running task');
+  await click('.composer-destinations button', 'Send now');
+  await until('!document.getElementById("send").disabled');
+  await fill('#input', '');
+  assert.equal(attempts, 0, 'a paused plan never starts a later task');
+  await click('.continuing-chip button', 'Resume task');
+  await until(idle + ' && !document.querySelector(".continuing-chip")');
+  await click('.task-queue button');
+  await click('.queue-dialog button', 'Resume queue');
+  await has('#messages', 'Reviewed the revised report once.');
+  await until(idle + ' && !document.querySelector(".task-queue")');
+  assert.equal(attempts, 1);
+  assert.equal(await js('document.getElementById("messages").textContent.includes(' + quoted(lastRequest) + ')'), false);
+  await checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab });
+  report = null;
+}
+
+async function checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab }) {
+  const { spawnJobProcess } = await import('../../src/scheduler.js');
+  const { addJob, removeJob } = await import('../../src/schedule.js');
+  const { childEnv } = await import('../../src/env-names.js');
+  const folder = join(fixture, 'review workspace');
+  mkdirSync(folder);
+  const workspace = realpathSync.native(folder);
+  const job = addJob({ name: 'Stock check', schedule: 'every 1h', workspace, prompt: approvalRequest, approvalMode: 'ask' });
+  try {
+    const run = await spawnJobProcess(job, { timeoutMs: 90000, env: childEnv('OWNER_NOTIFIES', '1') });
+    assert.ok(['Blocked', 'Partial'].includes(run.outcome), JSON.stringify(run));
+    assert.equal(existsSync(join(folder, 'Stock reminder.txt')), false);
+    await click('#nav-review');
+    await click('.review-row button', 'Review proposal');
+    await has('.review-decision', 'Stock reminder.txt');
+    await click('.review-decision button', 'Edit');
+    await fill('.review-edit input', 'Inventory.txt');
+    const note = 'Check the inventory on Friday.';
+    await fill('.review-edit textarea', note);
+    await until('document.querySelector(".review-decision h3").textContent.includes("Inventory.txt")');
+    await capture('review-note');
+    await click('.review-decision button', 'Approve and continue');
+    await until('document.querySelector("#confirm")?.getAttribute("aria-disabled") === "false"');
+    await has('#prompt', 'Inventory.txt');
+    assert.equal(await js('!!document.querySelector("#always")'), false, 'the one-step review must never grant longer access');
+    await js('document.getElementById("prompt-label").focus()');
+    await until('document.activeElement?.id === "prompt-label"');
+    assert.equal(existsSync(join(folder, 'Inventory.txt')), false);
+    await capture('confirm-note');
+    await click('.composer-destinations button', 'Queue next task');
+    await until('!document.getElementById("input").disabled && !document.getElementById("update-task").hidden');
+    await send('Keep waiting for the file decision.');
+    await has('.task-queue', 'Task queue · 1');
+    assert.equal(existsSync(join(folder, 'Inventory.txt')), false, 'a queued task cannot authorize a waiting action');
+    await click('.task-queue button');
+    await click('.queue-dialog button', 'Remove');
+    await has('.queue-dialog', 'No more queued tasks');
+    await click('.queue-dialog button', 'Close');
+    await has('#prompt', 'Inventory.txt');
+    await click('#confirm');
+    await has('#messages', 'Created the text note and checked its contents.');
+    await until(idle);
+    assert.equal(readFileSync(join(folder, 'Inventory.txt'), 'utf8'), note);
+    assert.equal(existsSync(join(folder, 'Stock reminder.txt')), false);
+    // The ordinary interactive default can already create folders. Install
+    // the user's Ask rule only in this throwaway profile for scope review.
+    const { addApprovalRuleAsync } = await import('../../src/approvals.js');
+    await addApprovalRuleAsync({ tool: 'make_directory', decision: 'ask' });
+    await send(folderRequest);
+    await until('document.querySelector("#always")?.getAttribute("aria-disabled") === "false"');
+    await click('#always');
+    await until('document.querySelector("#allow-bot")?.getAttribute("aria-disabled") === "false"');
+    await has('#prompt', 'Allow for this task');
+    await has('#prompt', 'Always allow for all bots');
+    await until('document.activeElement?.id === "always-back"');
+    await capture('permission-scopes');
+    await tab();
+    await until('document.activeElement?.id === "allow-task"');
+    await tab();
+    await until('document.activeElement?.id === "allow-bot"');
+    assert.ok(await js('document.activeElement.getAttribute("aria-describedby").split(" ").includes("always-scope")'));
+    await click('#allow-bot');
+    await has('#messages', 'Finished reviewing the folder request.');
+    await until(idle);
+    assert.equal(existsSync(join(folder, 'Receipts')), true);
+    await click('#settings');
+    await click('#settings-tab-permissions');
+    await has('.scoped-permissions', 'Revoke');
+    await js('document.querySelector(".scoped-permissions").scrollIntoView({block:"center"})');
+    await capture('permission-settings');
+    await click('.scoped-list button', 'Revoke');
+    await click('.scoped-list button', 'Confirm revoke');
+    await has('.scoped-permissions', 'Permission revoked.');
+    assert.equal(await js('!!document.querySelector(".scoped-list button")'), false);
+    await click('#place-back');
+    await click('#chat-menu-toggle');
+    await click('#bot-tasks');
+    const row = '.row[data-task-id="' + job.id + '"]';
+    await click(row + ' .row-head');
+    await click(row + ' .task-history summary');
+    await has(row + ' .task-history-body', 'The run needs review.');
+    await js('document.querySelector(' + JSON.stringify(row + ' .task-history') + ').scrollIntoView({block:"center"})');
+    await capture('recurring-history');
+    await click(row + ' .task-history-reset button', 'Reset history');
+    await click(row + ' .task-history-reset button', 'Confirm reset');
+    await has(row + ' .task-history', 'No checks saved');
+  } finally { removeJob(job.id); }
+}

@@ -264,12 +264,12 @@ test("a paste that carries text is pasted as text, even with an image beside it"
 
 // --- Files and a running task (#106) --------------------------------------------
 
-test("files pasted while a task runs are refused with a reason, and pasted text still goes in", () => {
+test("when the conversation cannot accept files, paste explains why and still accepts text", () => {
   assert.equal(pasteAction({ hasFiles: true, text: "", busy: true }), "refuse");
   assert.equal(pasteAction({ hasFiles: true, text: "", busy: false }), "attach");
   assert.equal(pasteAction({ hasFiles: true, text: "use this layout", busy: true }), "text");
   assert.equal(pasteAction({ hasFiles: false, text: "use this layout", busy: true }), "text");
-  assert.match(BUSY_ATTACH_MESSAGE, /while a task is running/);
+  assert.match(BUSY_ATTACH_MESSAGE, /Wait for this conversation to be ready/);
 });
 
 test("a follow-up can be sent while attachments staged earlier wait for the next message", () => {

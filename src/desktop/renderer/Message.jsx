@@ -1,4 +1,6 @@
-import React, { memo, useContext } from 'react';
+import React, { memo, useContext, useState } from 'react';
+import { WorkflowEditor } from './WorkflowEditor.jsx';
+import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { BRAND } from './brand.js';
@@ -9,28 +11,35 @@ import { Icon, IconButton } from './Icons.jsx';
 import { useChatActions } from './chat-actions.js';
 import { repeatDraft, skillDraft } from './bot-editor.js';
 
-function ReplyMenu({ request }) {
+function ReplyMenu({ request, receipt }) {
+  const chatId = useContext(ReplyChat);
+  const [workflow, setWorkflow] = useState(false);
+  const canDraft = chatId && receipt?.workflow;
   const actions = useChatActions();
   const bot = useContext(SpeakingBot);
   const { open, setOpen, root, trigger, act } = useMenu();
   return <div className="tool-menu-root" ref={root}>
     <IconButton ref={trigger} icon="more" label="Reply actions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
     {open && <div className="tool-menu reply-menu" role="menu" aria-label="Reply actions" onKeyDown={onMenuKeys}>
-      <MenuItem autoFocus onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
+      {canDraft && <MenuItem autoFocus onClick={act(() => setWorkflow(true))}>
+        <Icon name="layers" size={16} />Save workflow
+      </MenuItem>}
+      <MenuItem autoFocus={!canDraft} onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
         <Icon name="clock" size={16} />Repeat on a schedule
       </MenuItem>
       <MenuItem onClick={act(() => actions.draftSkill(bot, skillDraft(request)))}>
-        <Icon name="layers" size={16} />Draft a skill
+        <Icon name="pencil" size={16} />Draft a skill
       </MenuItem>
     </div>}
+    {workflow && <WorkflowEditor chatId={chatId} id={receipt.id} close={() => setWorkflow(false)} />}
   </div>;
 }
 
 // A message's own actions (Copy), shown when it is hovered or focused.
-export function MessageActions({ text, request, label = 'Copy', title = 'Copy as Markdown' }) {
+export function MessageActions({ text, request, receipt, label = 'Copy', title = 'Copy as Markdown' }) {
   if (!String(text ?? '').trim()) return null;
   return <div className="message-actions"><CopyButton text={text} label={label} title={title} />
-    {request && <ReplyMenu request={request} />}</div>;
+    {request && <ReplyMenu request={request} receipt={receipt} />}</div>;
 }
 
 export function Author({ label, error = false, state, children }) {
@@ -106,6 +115,7 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
     <Author error={error} label={reply ? author || BRAND : ROLE_LABELS[entry.role] || entry.role} />
     {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} /> : <Markdown text={entry.text} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}
-    {(reply || entry.role === 'RUN REPORT') && <MessageActions text={entry.text} request={reply && request} />}
+    {entry.receipt && <ReplyDetails receipt={entry.receipt} />}
+    {(reply || entry.role === 'RUN REPORT') && <MessageActions text={entry.text} request={reply && request} receipt={entry.receipt} />}
   </Container>;
 });

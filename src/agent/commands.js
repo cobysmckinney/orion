@@ -15,7 +15,8 @@ import { createCustomToolFile } from "../custom-tool-template.js";
 import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
 import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
-import { MAX_TASK_TEXT_CHARS, parseInput } from "../message-input.js";
+import { acceptPlanRequest, planRequest } from "./plan-controls.js";
+import { MAX_TASK_TEXT_CHARS, parseInput, combineFollowUps } from "../message-input.js";
 
 // A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,6 +47,18 @@ export function installCommands(ctx) {
         ctx.operation.controller.signal.aborted) {
       return display('Task', 'Update requires a running task and a message of at most 50000 characters: /update <message>. Nothing queued.');
     }
+    if (!queueUpdate(message)) return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
+  }
+
+  function controlPlan(revision, index, action, text = "") {
+    const change = planRequest(ctx, revision, index, action, text);
+    const message = combineFollowUps(ctx.latestTaskUpdate, ctx.activeTaskEvidence.taskId, change);
+    if (!queueUpdate(message)) throw new Error("The change could not be saved. The plan is unchanged.");
+    acceptPlanRequest(ctx, index, action);
+    return true;
+  }
+
+  function queueUpdate(message) {
     const taskId = ctx.activeTaskEvidence.taskId;
     const previousUpdate = ctx.latestTaskUpdate;
     const previousPending = ctx.operation.pendingUpdate;
@@ -57,10 +70,11 @@ export function installCommands(ctx) {
       ctx.operation.pendingUpdate = previousPending;
       ctx.operation.steeringRevision = previousRevision;
       ctx.latestTaskUpdate = previousUpdate;
-      return display('Task', 'Your follow-up was not saved, so it was not queued. Try again.');
+      return false;
     }
     ui.activity(`Follow-up queued for task ${taskId}: applied before another action or the final reply. Effects already dispatched are not undone.`);
-    return ctx.followUp('queued', message);
+    ctx.followUp('queued', message);
+    return true;
   }
 
   function newCommand(argument) {
@@ -151,7 +165,7 @@ export function installCommands(ctx) {
   // Check every file before starting a request. A failed read must not
   // change the outcome of the previous task or consume a draft.
   function startMessage(offered, request) {
-    const staged = [...ctx.stagedAttachments.values()];
+    const staged = offered.independent ? [] : [...ctx.stagedAttachments.values()];
     const attachments = [...staged, ...offered.attachments];
     if (attachments.length > MAX_ATTACHMENTS) {
       return display("Attach", `At most ${MAX_ATTACHMENTS} attachments per message. Remove some files and try again.`);
@@ -166,15 +180,16 @@ export function installCommands(ctx) {
       for (const file of staged) ctx.stagedAttachments.delete(file.id);
       offered.onMessageAccepted?.();
     };
-    return ctx.startRequest({ ...request, run: current => request.run(current, { attachments, attachmentText, accepted }) });
+    return ctx.startRequest({ ...request, run: current => request.run(current, { attachments, attachmentText, accepted, independent: offered.independent }) });
   }
 
   // Runs text as a turn. linkedTaskId continues the active task (/continue);
   // without it the text starts a new task.
-  function startTurn(text, offered, { linkedTaskId = null, userMessage }) {
+  function startTurn(text, offered, { linkedTaskId = null, userMessage, direction = userMessage }) {
     return startMessage(offered, {
       kind: "turn", state: "Thinking", taskTurn: true, checkpointAfter: true, userMessage, linkedTaskId,
-      run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board }, linkedTaskId),
+      run: (current, files) => ctx.runTurn(text, current, { ...files, board: offered.board,
+        direction: direction && !offered.automatic }, linkedTaskId),
     });
   }
 
@@ -186,7 +201,7 @@ export function installCommands(ctx) {
     if (message.length > MAX_TASK_TEXT_CHARS) return display("Task", "Follow-up message exceeds the 50000-character limit; nothing executed.");
     if (ctx.refuseWhenBusy(raw, true)) return;
     const text = message || (endsWithPost(ctx.conversation) ? CONTINUE_BEFORE_POST : CONTINUE_TEXT);
-    return startTurn(text, offered, { linkedTaskId: ctx.activeTaskEvidence.taskId, userMessage: false });
+    return startTurn(text, offered, { linkedTaskId: ctx.activeTaskEvidence.taskId, userMessage: false, direction: Boolean(message) });
   }
 
   // /docs lists the manual's topics, /docs <topic> shows one. The desktop
@@ -409,7 +424,7 @@ export function installCommands(ctx) {
       return display("Task", "Objective exceeds the 50000-character task metadata limit. Split the request into smaller explicitly linked steps; nothing was sent or executed.");
     }
     // An unfinished task (the host's own record of how it ended) continues.
-    return startTurn(input, offered, { userMessage: true, linkedTaskId: ctx.continuableTaskId() });
+    return startTurn(input, offered, { userMessage: true, linkedTaskId: offered.independent ? null : ctx.continuableTaskId() });
   }
 
   // options.attachments: files already stored by storeAttachment*.
@@ -417,7 +432,7 @@ export function installCommands(ctx) {
     const attachments = Array.isArray(options.attachments) ? options.attachments : [];
     const input = raw.trim() || (attachments.length ? "Please look at the attached files." : "");
     if (!input || ctx.closed) return;
-    const offered = { attachments, onMessageAccepted: options.onMessageAccepted };
+    const offered = { attachments, onMessageAccepted: options.onMessageAccepted, automatic: options.automatic === true };
 
     // A browser note prefixed to plain text can start with a slash. Only
     // the command the user actually typed in the composer is a command.
@@ -434,11 +449,14 @@ export function installCommands(ctx) {
     const request = { raw, offered, command, quiet: options.housekeeping === true };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
-    if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });
+    if (!isCommand) return submitText(input, raw, { ...offered, board: options.board, independent: options.independent === true });
     if (!handler) return display("Error", `Unknown command: ${command}. Type /help.`);
     return handler(argument, request);
   }
 
   // Everything a message or command starts runs in the chat's working folder.
-  return { submit: (raw, options) => ctx.inWorkspace(() => submit(raw, options)) };
+  return {
+    submit: (raw, options) => ctx.inWorkspace(() => submit(raw, options)),
+    controlPlan: (...args) => ctx.inWorkspace(() => controlPlan(...args)),
+  };
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Button, Empty, useLoader, useMinute, useOfferedFilter } from './ui.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { RunReport } from './RunReport.jsx';
@@ -9,12 +9,20 @@ import { formatDate } from './date-format.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { EXPIRED_ISSUES_PER_JOB, RUNS_KEPT_PER_JOB } from '../../run-report-text.js';
 import { reviewRunCount } from '../../run-outcome.js';
+import { REVIEW_KINDS, reviewLine } from '../../run-review-facts.js';
 import { isSuccess } from '../../outcomes.js';
 
 const api = window.orion;
 const states = {
   verified: 'Verified', submitted: 'Submitted', outcome_unknown: 'Check result',
   failed: 'Failed', not_executed: 'Did not run', unchanged: 'Unchanged',
+  denied: 'Declined', skipped: 'Skipped unattended', blocked: 'Policy block', uncertain: 'Check result',
+};
+
+const decisions = {
+  ready: 'Awaiting approval', checking: 'Approval open in chat', completed: 'Created and checked',
+  denied: 'Declined in chat', blocked: 'Continuation blocked', failed: 'Creation failed',
+  uncertain: 'Check the destination before retrying', stale: 'Proposal changed', expired: 'Proposal expired',
 };
 
 function when(value) {
@@ -28,13 +36,14 @@ const actionLabels = new Map([
 ]);
 
 function actionLabel(label) {
-  return actionLabels.get(label) ?? label.replace(/^edit_file on /, 'Edit ').replace(/^move_path on /, 'Move ');
+  return actionLabels.get(label) ?? label.replace(/^edit_file on /, 'Edit ').replace(/^move_path on /, 'Move ')
+    .replace(/^make_directory on /, 'Create folder ');
 }
 
 function Receipts({ actions }) {
   if (!actions.length) return null;
   return <><ul className="receipt-list">{actions.map(action => <li key={action.id}>
-    <span className="receipt-state" data-state={action.state}>{states[action.state] ?? 'Check result'}</span>
+    <span className="receipt-state" data-state={action.approvalStatus ?? action.state}>{states[action.approvalStatus ?? action.state] ?? 'Check result'}</span>
     <span>{actionLabel(action.label)}
       {action.fileChecked && <span className="caption"> · File contents matched</span>}
       {action.inspectedAt && <span className="caption"> · Checked {when(action.inspectedAt)}, still uncertain</span>}
@@ -46,42 +55,110 @@ function Receipts({ actions }) {
   </>;
 }
 
-function RunDetail({ id, onOpenSession }) {
+function Proposal({ item, proposal, next, disabled }) {
+  const file = typeof proposal.text === 'string';
+  const original = file ? proposal.filename : proposal.folder;
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(original);
+  const [text, setText] = useState(proposal.text);
+  const changed = name !== original || text !== proposal.text;
+  const valid = !!name.trim() && !/[\\/:]/.test(name) && name === name.trim() && (!file || /\.txt$/i.test(name) && !!text.trim());
+  const reset = () => { setName(original); setText(proposal.text); setEditing(false); };
+  const edit = changed ? { name, ...(file && { text }) } : undefined;
+  return <section className="review-decision" aria-label={file ? 'Proposed text note' : 'Proposed folder'}>
+    <h3>Create <bdi>{name}</bdi></h3>
+    <p className="review-destination">In <code><bdi>{proposal.parent}</bdi></code></p>
+    {editing ? <fieldset className="review-edit" disabled={disabled}>
+      <label className="field">
+        <span>{file ? 'New file name ending in .txt' : 'New folder name'}</span>
+        <input autoFocus maxLength={100} value={name} onChange={event => setName(event.target.value)} />
+      </label>
+      {file && <label className="field">
+        <span>Note to create</span>
+        <textarea rows={5} maxLength={700} value={text} onChange={event => setText(event.target.value)} />
+        <small>Plain text only. Leave out links, personal information and credentials.</small>
+      </label>}
+      {!valid && <p role="alert">Enter a name without a path{file ? ' and add the text for this note' : ''}.</p>}
+    </fieldset> : file && <pre className="proposed-note">{proposal.text}</pre>}
+    <p>{item.bot} will ask again in chat before creating just this {file ? 'note' : 'folder'}. This won’t replace anything, rerun the task or change its schedule.</p>
+    <div className="review-decision-actions">
+      <Button small variant="primary" disabled={disabled || !valid} onClick={() => next.run(proposal.ticket, edit)}>
+        {next.saving ? 'Opening approval…' : 'Approve and continue'}
+      </Button>
+      {editing ? <Button small disabled={disabled} onClick={reset}>Cancel edit</Button>
+        : <Button small disabled={disabled} onClick={() => setEditing(true)}>Edit</Button>}
+      <span className="caption">Expires {when(proposal.expiresAt)}</span>
+    </div>
+  </section>;
+}
+
+function ReviewDecision({ item, run, next, disabled }) {
+  const now = useMinute();
+  const proposal = run.continuation;
+  const state = proposal?.state === 'ready' && Date.parse(proposal.expiresAt) <= now ? 'expired' : proposal?.state;
+  if (state === 'ready') return <Proposal key={proposal.ticket} item={item} proposal={proposal} next={next} disabled={disabled} />;
+  if (state) return <p role="status" className="review-decision" data-state={state}>
+    <strong>{decisions[state]}</strong>
+    {state === 'completed' && '. The original report below still shows what the scheduled run skipped.'}
+    {state === 'denied' && '. This step won’t run again without new instructions.'}
+    {['blocked', 'expired', 'stale', 'failed'].includes(state) && '. Check the current task and destination in chat before making a new request.'}
+    {state === 'uncertain' && '. The approval was interrupted and the change may already have happened.'}
+  </p>;
+  if (run.review?.uncertain) return <p className="review-decision">Check the destination. The change may already have happened.</p>;
+  if (run.review?.blocked) return <p className="review-decision">A policy blocked this step. Review the restrictions with the bot before changing the task.</p>;
+  if (run.review?.denied) return <p className="review-decision">You declined this step. It needs new instructions to proceed.</p>;
+  if (run.review?.skipped) return <p className="review-decision">No one was available to approve this step. Review the current details and edit the follow-up in chat.</p>;
+  return null;
+}
+
+function RunDetail({ item, handlers, next, disabled }) {
   return <div className="review-details">
-    <RunReport id={id}>{(run, body) => <>
+    <RunReport key={item.continuation} id={item.id}>{(run, body) => <>
+      <ReviewDecision item={item} run={run} next={next} disabled={disabled} />
+      {!run.actions.length && run.review?.steps?.length > 0 && <ul className="review-steps">
+        {run.review.steps.map(({ status, kind }, index) => <li key={index}>{REVIEW_KINDS[kind]} · {states[status]}</li>)}
+      </ul>}
       <Receipts actions={run.actions} />
       {run.errors.length > 0 && <p>{run.errors.join('\n')}</p>}
       {body}
-      {run.sessionId && onOpenSession && <Button small onClick={() => onOpenSession(run.sessionId)}>Open saved run</Button>}
+      {item.owner !== MAIN_BOT ? <Button small onClick={() => handlers.openBot(item.owner)}>Open bot conversation</Button>
+        : run.sessionId && <Button small onClick={() => handlers.openSession(run.sessionId)}>Open saved run</Button>}
     </>}</RunReport>
   </div>;
 }
 
 function ReviewRow({ item, handlers, onMark, saving }) {
   const [open, setOpen] = useState(false);
+  const detailId = useId();
   const followUp = useSubmission(() => handlers.reviewRun(item, when(item.started)));
-  const issues = [!isSuccess(item.outcome) && item.outcome,
-    item.refused > 0 && `${item.refused} skipped for approval`,
+  const next = useSubmission((ticket, edit) => handlers.continueReview(item, ticket, edit), () => setOpen(false));
+  const disabled = saving || followUp.saving || next.saving;
+  const issues = [decisions[item.continuation] || (!isSuccess(item.outcome) && !item.review && item.outcome),
+    !item.continuation && item.refused > 0 && `${item.refused} skipped for approval`, reviewLine(item.review),
     item.gaps > 0 && `${item.gaps} ${item.gaps === 1 ? 'gap' : 'gaps'}`,
     !item.gaps && item.partial && 'Incomplete coverage',
     item.errorCount > 0 && `${item.errorCount} ${item.errorCount === 1 ? 'error' : 'errors'}`].filter(Boolean);
   return <li className="review-row">
     <div className="review-meta">
       {item.bot !== item.task && <strong>{item.bot}</strong>}<span className="caption">{item.count && 'Through '}{when(item.started)}</span>
-      <span className="review-status">{item.count ? `${item.count} earlier ${item.count === 1 ? 'issue' : 'issues'}` : issues.join(' · ') || item.outcome}</span>
+      <span className="review-status" data-state={item.continuation}>{item.count ? `${item.count} earlier ${item.count === 1 ? 'issue' : 'issues'}` : issues.join(' · ') || item.outcome}</span>
     </div>
     <h2>{item.task}{item.watch?.subject && ` · ${item.watch.subject}`}</h2>
     {item.expired ? <p className="subtext">{item.count > 1 ? 'These reports have expired.' : 'This report has expired.'}</p>
-      : open ? <RunDetail id={item.id} onOpenSession={item.owner === MAIN_BOT ? handlers.openSession : null} /> : <p className="subtext">{item.summary || 'No written report.'}</p>}
+      : <div id={detailId}>{open ? <RunDetail item={item} handlers={handlers} next={next} disabled={disabled} />
+        : <p className="subtext">{item.summary || 'No written report.'}</p>}</div>}
     {followUp.error && <p role="alert">{followUp.error}</p>}
+    {next.error && <p role="alert">{next.error}</p>}
     <div className="page-actions">
       {item.watch && <Button small variant="primary" icon="clock" onClick={() => handlers.openRun({ jobId: item.watch.id })}>Open watch</Button>}
       {!item.expired && <>
-        <Button small variant={item.watch ? 'outline' : 'primary'} icon="chat" disabled={saving || followUp.saving} onClick={() => followUp.run()}>Review in chat</Button>
-        <Button small aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide report' : 'View report'}</Button>
+        <Button small variant={item.watch || item.continuation ? 'outline' : 'primary'} icon="chat" disabled={disabled} onClick={() => followUp.run()}>
+          {item.review ? 'Review and edit in chat' : 'Review in chat'}</Button>
+        <Button small aria-expanded={open} aria-controls={detailId} variant={!open && item.continuation === 'ready' ? 'primary' : 'outline'}
+          onClick={() => { next.setError(''); setOpen(!open); }}>{open ? 'Hide report' : item.continuation === 'ready' ? 'Review proposal' : 'View report'}</Button>
       </>}
-      <Button small icon="check" disabled={saving || followUp.saving} onClick={() => onMark(item, true)}>
-        {item.count > 1 ? `Mark ${item.count} reviewed` : 'Mark reviewed'}
+      <Button small icon="check" disabled={disabled} onClick={() => onMark(item, true)}>
+        {item.count > 1 ? `Mark ${item.count} reviewed` : item.continuation === 'ready' ? 'Dismiss' : 'Mark reviewed'}
       </Button>
     </div>
   </li>;
@@ -125,8 +202,8 @@ export function ReviewPage({ review, handlers }) {
       <Button small icon="reload" onClick={review.reload}>Refresh</Button>
     </div>
     {visible.length > 0 && <p className="subtext">
-      {visible.some(item => !item.expired) && 'Review in chat drafts a follow-up for you. '}
-      Mark reviewed clears the issue from this list.
+      {visible.some(item => !item.expired) && 'Review in chat drafts a follow-up you can edit before sending. '}
+      Mark reviewed dismisses the issue without running anything.
     </p>}
     <LoadError request={review} label="scheduled runs" loading />
     {error && <p role="alert">{error}</p>}

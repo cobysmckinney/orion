@@ -68,19 +68,24 @@ function removeSkillFile(path) {
 // A skill's Markdown file owns the lock for both extensions and its history.
 // Decide the change from the active text under that lock, including the
 // version it replaces. A move or removal returns no text to write.
-function changeSkill(name, change) {
+function changeSkill(name, change, asyncWrite = false) {
   const path = skillPath(name);
   let result, converted;
-  skillFile(path).update((raw) => {
+  const apply = (raw) => {
     const current = raw === null ? readSkillFile(name) : { name, path, raw, ...parseLearnedSkill(raw) };
     const { text, ...summary } = change(current);
     result = summary;
     if (text !== undefined && current && current.path !== path) converted = current;
     return text;
-  });
-  // Only retire a .txt original once the replacement is safely on disk.
-  if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
-  return result;
+  };
+  function finish() {
+    // Only retire a .txt original once the replacement is safely on disk.
+    if (converted && readSkillText(converted.path) === converted.raw) removeSkillFile(converted.path);
+    return result;
+  }
+  if (asyncWrite) return skillFile(path).updateAsync(apply).then(finish);
+  skillFile(path).update(apply);
+  return finish();
 }
 
 // The active file of a personal skill (.md, or .txt for hand-written ones).
@@ -149,6 +154,17 @@ export function saveSkillText(options) {
   return changeSkill(name, (existing) => nextSkill(existing, options));
 }
 
+// Wait for another writer off the desktop thread. The caller's last
+// ownership and permission check runs under the same lock as the edit.
+export async function saveSkillTextAsync(options, check) {
+  const name = checkName(options.name);
+  if (holdsControlCharacters(options.body)) throw new Error("Remove control characters before saving.");
+  return changeSkill(name, existing => {
+    check();
+    return nextSkill(existing, options);
+  }, true);
+}
+
 function nextSkill(existing, { name, description, body, source = "", sessionId = "", mode = "create", expected = null }) {
   if (expected && !skillMatches(existing, expected)) {
     throw Object.assign(new Error(`${name} changed since it was read. Read it again and repeat the correction.`), { code: "ESTALESKILL" });
@@ -213,6 +229,13 @@ export function undoSkillChange(name, version) {
   return changeSkill(name, (current) => undoVersion(name, version, current));
 }
 
+export async function undoReplySkill(name, version, revision) {
+  return changeSkill(name, current => {
+    if (!revision || !skillMatches(current, { version, revision })) throw new Error("This skill changed after the reply. Review its history instead.");
+    return undoVersion(name, version, current);
+  }, true);
+}
+
 function undoVersion(name, version, current) {
   if (!current) throw new Error(`No skill named ${name}.`);
   if (!current.meta) throw new Error(`Gizmo has not changed ${name}. There is nothing to undo.`);
@@ -236,7 +259,8 @@ function undoVersion(name, version, current) {
   return { action: "removed", name, version: currentVersion };
 }
 
-const statsOf = (meta) => (meta ? { uses: meta.uses, successes: meta.successes, failures: meta.failures, last_used: meta.last_used } : {});
+const statsOf = (meta) => (meta ? { uses: meta.uses, successes: meta.successes, failures: meta.failures, last_used: meta.last_used,
+  recent_successes: meta.recent_successes || undefined } : {});
 
 // Restores an earlier version's text as a new version.
 export function restoreSkillVersion(name, version) {
@@ -379,8 +403,31 @@ export function skillUseCounts() {
 // Counts one use of a skill. Learned and learning-updated skills keep their
 // counts in their own front matter; built-in and hand-written skills in
 // ~/.edith/learning/skill-stats.json, so their files are never rewritten.
-export function recordSkillUse(name, success) {
+export function recordSkillUse(name, success, { replyId, correct } = {}) {
   const timestamp = now();
+  // A short, bounded receipt for a successful use. Consume it under the
+  // same lock as the counters. Reopening an older save or correcting the
+  // same result twice cannot turn a different success into a failure.
+  function count(stats) {
+    const marks = String(stats.recent_successes ?? "").split(",").filter(value => /^[0-9a-f]{16}$/.test(value));
+    const mark = (correct || replyId) && fileRevision(String(correct || replyId)).slice(0, 16);
+    if (correct) {
+      if (!marks.includes(mark) || !(stats.successes > 0)) return null;
+      marks.splice(marks.indexOf(mark), 1);
+      stats.successes--;
+    } else {
+      stats.uses = (stats.uses | 0) + 1;
+      stats.last_used = timestamp;
+      if (success === true) {
+        stats.successes = (stats.successes | 0) + 1;
+        if (mark) marks.push(mark);
+      }
+    }
+    if (success === false) stats.failures = (stats.failures | 0) + 1;
+    if (marks.length) stats.recent_successes = marks.slice(-12).join(",");
+    else delete stats.recent_successes;
+    return stats;
+  }
   const current = SKILL_FILE_NAME.test(String(name)) ? readSkillFile(name) : null;
   if (current?.meta) {
     // Counted under the file's lock: a chat and a scheduled run using the
@@ -389,21 +436,18 @@ export function recordSkillUse(name, success) {
     skillFile(current.path).update((raw) => {
       const skill = raw === null ? null : parseLearnedSkill(raw);
       if (!skill?.meta) return undefined;
-      meta = { ...skill.meta, uses: skill.meta.uses + 1, last_used: timestamp };
-      if (success === true) meta.successes++;
-      if (success === false) meta.failures++;
+      meta = count({ ...skill.meta });
+      if (!meta) return undefined;
       return formatFrontMatter(statsOf(meta), raw) + skill.body;
     });
-    if (meta) return meta;
+    if (meta || correct) return meta;
   }
   let entry;
   statsStore().update((stored) => {
     const stats = { ...stored };
     entry = Object.hasOwn(stats, name) && stats[name] && typeof stats[name] === "object" ? { ...stats[name] } : { uses: 0, successes: 0, failures: 0 };
-    entry.uses = (entry.uses | 0) + 1;
-    if (success === true) entry.successes = (entry.successes | 0) + 1;
-    if (success === false) entry.failures = (entry.failures | 0) + 1;
-    entry.last_used = timestamp;
+    entry = count(entry);
+    if (!entry) return undefined;
     stats[name] = entry;
     const names = Object.keys(stats);
     if (names.length > 500) for (const old of names.slice(0, names.length - 500)) delete stats[old];

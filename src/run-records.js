@@ -337,9 +337,11 @@ export function parseLegacyRunRecord(markdown, { requireRecord = false } = {}) {
   if (requireRecord && (!outcome || !normalized.includes(REPORT_HEADING))) return null;
   const coverage = COVERAGE.exec(field("Subagent coverage") ?? "");
   const actions = /^(\d+) attempted, (\d+) verified$/.exec(field("Actions") ?? "");
+  const review = /^(\d+) skipped, (\d+) blocked, (\d+) declined, (\d+) uncertain$/.exec(field("Review") ?? "");
   return runView({
     started: field("Started"), finished: field("Finished"), outcome, session: field("Session"),
     approval: legacyApproval(field("Approval")),
+    review: review && { skipped: Number(review[1]), blocked: Number(review[2]), denied: Number(review[3]), uncertain: Number(review[4]) },
     provider: field("Model provider"),
     actionCounts: actions && { attempted: Number(actions[1]), verified: Number(actions[2]) },
     workspace: field("Workspace"), evidence: field("Evidence"),
@@ -360,6 +362,7 @@ function runMarkdown(job, record, reply) {
     ...(record.provider ? [`- Model provider: ${record.provider}`] : []),
     ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
+    ...(record.review ? [`- Review: ${record.review.skipped} skipped, ${record.review.blocked} blocked, ${record.review.denied} declined, ${record.review.uncertain} uncertain`] : []),
     ...(coverage ? [`- Subagent coverage: ${coverage.partial ? "partial" : "complete"}; gaps ${coverage.gaps}; sources ${coverage.artifacts}; changes ${coverage.changes} (private session refs; tool results only)`] : []),
     // Lets a reader of the Markdown alone (an older Gizmo) find where the reply ends.
     reportLengthLine(reply), "",
@@ -398,7 +401,7 @@ export function removeRunRecords(id) {
 
 // Writes the record of a run and returns the path of its Markdown. record:
 // { started, finished (ISO times), outcome, reply, errors[], sessionId,
-// workspace?, evidence?, coverage?, approval? ({ mode, refused }) }.
+// workspace?, evidence?, coverage?, approval? ({ mode, refused }), review? }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   if (!isRunStart(record.started)) throw new Error("Invalid run start time.");

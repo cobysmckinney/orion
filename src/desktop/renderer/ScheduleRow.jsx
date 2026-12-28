@@ -6,6 +6,8 @@ import { jobErrorText, isHealthJob, healthSummaryText, healthTagClass, healthCha
 import { RunControls, ScheduleFooter, useRunTime } from './ScheduleParts.jsx';
 import { botStatus, waitingReportsText } from './bots-view.js';
 import { WatchDetails } from './OutlookWatch.jsx';
+import { ScheduleHistory } from './ScheduleHistory.jsx';
+import { NOTIFICATION_MODES } from '../../task-notifications.js';
 
 // Opening a task marks its results seen. Reports from bots are read in chat.
 export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
@@ -29,10 +31,12 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
       {health && <span className={healthTagClass(job)}>Health check</span>}</>}
     sub={<><div className="row-sub">
       {describeSchedule(item.schedule)}
+      {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
     </div>{failure && <div className="row-error">{failure}</div>}</>}>
     {job?.watch ? <WatchDetails watch={job.watch} checks={job.runs} /> : <p className="row-text">{bot ? bot.mission : health ? healthOptionsText(job) : job.prompt}</p>}
     {changes.length > 0 && <ul className="row-text">{changes.map((line, index) => <li key={index}>{line}</li>)}</ul>}
+    {job?.notificationMode && <ScheduleHistory job={job} />}
     <ScheduleFooter bot={bot} job={job} onAction={onAction} onOpenSession={onOpenSession} />
   </ExpandableRow>;
 }

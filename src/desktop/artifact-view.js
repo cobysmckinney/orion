@@ -16,6 +16,7 @@ import { HTML_ARTIFACT_CSP, artifactWebPreferences, createArtifactSession, lockP
 import { printHtmlToPdf } from "./pdf-print.js";
 import { validPanelBounds } from "./zoom.js";
 import { recordDiagnostic } from "../diagnostics.js";
+import { artifactStamp } from "./artifact-actions.js";
 
 const CONFIRMATION_MS = 750;
 const LINK_INTERVAL_MS = 800;
@@ -74,7 +75,10 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
 
   // A closed chat can disappear while the worker reads a file.
   function currentFile(chatId, record) {
-    try { return sameFile(lookup(chatId, record.id), record); }
+    try {
+      const current = lookup(chatId, record.id);
+      return sameFile(current, record) && current.conversationId === record.conversationId && current.botId === record.botId;
+    }
     catch { return false; }
   }
 
@@ -136,6 +140,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
     try {
       await artifacts.ready;
       if (signal.aborted) return null;
+      const stamp = artifactStamp(record.path);
       const result = await readPreview(record, { signal });
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
@@ -146,8 +151,12 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
       target.webContents.setZoomLevel(0);
       place();
       await target.webContents.loadURL(published.url);
+      const identity = await stamp;
       if (signal.aborted) return null;
       if (!currentFile(chatId, record)) { closePreview(); return null; }
+      // Main alone keeps the source and its identity at preview time.
+      // The renderer receives only the public fields in viewState().
+      if (!shown.problem) shown.source = { chatId, record, identity };
       // A successful navigation to Chromium's PDF viewer does not tell us
       // whether the viewer decoded and displayed any pages.
       const confirmed = record.kind !== "pdf" && attached && usable();
@@ -199,6 +208,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
 
   return {
     user,
+    displayed: () => shown && !shown.problem ? shown.source : null,
     // The artifact host (src/artifacts/host.js): preview confirmation and offline PDF printing.
     confirmPreview,
     printPdf: (html, options, context = {}) => printHtmlToPdf(artifacts, html, options, context),

@@ -291,7 +291,7 @@ export function createTuiController({ now = Date.now } = {}) {
   const cancelCard = (card) => card.resolve(card.cancelValue);
 
   function approvalChoices(card) {
-    return card.allowAlways ? ["yes", "no", "always"] : ["yes", "no"];
+    return ["yes", "no", ...(card.allowTask ? ["task"] : []), ...(card.allowBot ? ["bot"] : []), ...(card.allowAlways ? ["always"] : [])];
   }
 
   function chooseApproval(card, choice) {
@@ -299,7 +299,7 @@ export function createTuiController({ now = Date.now } = {}) {
       setHint(TOO_SOON_TEXT);
       return;
     }
-    card.resolve(choice === "yes" ? true : choice === "always" ? "always" : false);
+    card.resolve(choice === "yes" ? true : choice === "no" ? false : choice);
   }
 
   function answerQuestion(card, text) {
@@ -321,6 +321,8 @@ export function createTuiController({ now = Date.now } = {}) {
       const letter = input?.toLowerCase();
       if (letter === "y") chooseApproval(card, "yes");
       else if (letter === "n") chooseApproval(card, "no");
+      else if (letter === "t" && card.allowTask) chooseApproval(card, "task");
+      else if (letter === "b" && card.allowBot) chooseApproval(card, "bot");
       else if (letter === "a" && card.allowAlways) chooseApproval(card, "always");
       else if (key.leftArrow || key.rightArrow || key.tab) {
         card.choice = (card.choice + (key.leftArrow ? -1 : 1) + choices.length) % choices.length;
@@ -765,8 +767,8 @@ export function createTuiController({ now = Date.now } = {}) {
     async confirmTool(tool, options = {}) {
       const { signal } = options;
       if (closed || signal?.aborted) return false;
-      const { risky, elevated, heading, privileges, always, alwaysText, unavailableText, effect } = approvalText(tool, options);
-      const note = always ? `Always ${alwaysText}` : unavailableText;
+      const { risky, elevated, heading, privileges, always, task, bot, alwaysText, unavailableText, effect } = approvalText(tool, options);
+      const note = bot ? plain(`A longer permission ${alwaysText}`) : always ? `Always ${alwaysText}` : unavailableText;
       const label = describeTool(tool);
       // The live area must fit the screen: long details (a diff, a script)
       // go into the scrollback right above the card.
@@ -780,7 +782,7 @@ export function createTuiController({ now = Date.now } = {}) {
       const card = {
         kind: "approval", heading, tone: risky || elevated ? "warn" : "normal",
         body,
-        privileges, note, allowAlways: always, choice: 1, cancelValue: false,
+        privileges, note, allowAlways: always, allowTask: task, allowBot: bot, choice: 1, cancelValue: false,
         onResolve: (value) => out(value
           ? color.dim(`  ${color.green("✓")} ${value === "always" ? "Always allowed" : "Approved"} · ${label}`)
           : color.dim(`  ${color.red("✗")} Declined · ${label}`)),

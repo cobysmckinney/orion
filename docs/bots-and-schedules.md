@@ -76,6 +76,21 @@ Edit a task in place to keep its past reports. For a standalone Gizmo task, **Ma
 
 On desktop, `/schedule` opens the selected bot’s tasks. Use `/schedule list` for that bot’s task ids or `/schedule pause|resume|run|remove <id>` to manage one. In the terminal you can manage tasks across all bots.
 
+### Compare recurring checks
+
+Expand a recurring task and open **Task history**. You can see the latest attempt, up to eight successful runs, the last verified checks and what changed. Each task keeps its own history, even when several belong to the same bot. Gizmo gives the next run a short recap, including any processed items, observations, outstanding work and progress markers the bot recorded.
+
+Gizmo compares current source results with the previous complete check. A failed read, a cached page, an incomplete list or a missing check leaves that baseline in place. A report by itself cannot establish a baseline. If the task starts checking different sources, review the reports before choosing **Reset history**. Confirm the reset to clear the recap, comparisons and pending digest. It keeps run reports and the bot’s notebook. Changing instructions or switching a brief’s source also starts a fresh history.
+
+For a browser check, ask for a full read of the same page on each run. Opening the page, taking an outline or reading just one field cannot establish a comparison. Gizmo compares fingerprints of the address and visible text. **Task history** shows whether the page changed.
+
+Choose **Notifications** when creating or editing a recurring task. Every run still saves a report.
+
+- **Always** sends an alert after every run. Existing tasks start here.
+- **Changes only** waits for a difference after the first verified check. Gizmo also alerts you if it cannot make a reliable comparison or something needs your attention.
+- **Attention only** alerts you to problems, requests for review and outstanding work.
+- **Daily digest** counts runs, changes and alerts. The first run at least 24 hours after the count starts delivers the digest. Open **Task history → Latest digest** for up to six distinct recent results. Problems and outstanding work still alert you right away.
+
 ### Set up a daily brief
 
 Choose **Tasks → Set up a daily brief** on any bot. Under **Required sources**, choose Microsoft 365 or Google Workspace. Check the displayed account, time and next run before saving. For Google, [connect Gmail and Calendar](connected-apps.md#google-workspace) and turn on **Allow scheduled reads**.
@@ -84,17 +99,25 @@ The scheduled brief and its helpers can only read. Editing the prompt keeps that
 
 Earlier daily brief templates continue to use Microsoft 365 until you switch them. Keep the suggested headings for an interactive list.
 
-Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox. **Dismiss** hides an item in the current view, with **Undo** to bring it back. **Watch for a reply** opens the Outlook picker. Reading a brief creates no follow-up tasks.
+Read the source and check time beside each item. **Could not check** lists gaps the bot found. **Show draft** reveals suggested wording to copy or revise. **Draft a reply** prepares a request in the message box. Neither action writes to your mailbox.
 
-### Watch for an Outlook reply
+Choose **Dismiss** to hide an item or open **Resolve, snooze or follow up** for more choices.
 
-1. Sign in to [Microsoft 365](microsoft-365.md) in **Settings → Accounts** with a connection Gizmo can save on this computer.
-2. Choose **Tasks → Watch for a reply** or use that action on a brief. Review the account and choose a recent conversation. Search by subject if needed. Each search lists conversations from up to 50 messages.
-3. Choose **Reply received** or **Still waiting at deadline**, an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
+- **Resolve** marks the item handled in Gizmo. You can **Undo** a decision from the brief.
+- **Later today** snoozes the item for three hours or until midnight, whichever comes first. **Tomorrow** and a date you choose bring it back at 8 a.m. local time.
+- **Follow up** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel.
 
-Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts and sent copies. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report includes a link when Outlook provides one. Only the chosen event or a problem sends a notification.
+These decisions stay on this computer and leave the mailbox and calendar alone. Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
-Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch. If the thread is too large to check in full (over five pages of up to 100 messages), Gizmo reports the gap.
+### Watch for an Outlook or Gmail reply
+
+1. Save the connection on this computer under **Settings → Accounts**. For Outlook, sign in to [Microsoft 365](microsoft-365.md). For Gmail, [connect Google Workspace](connected-apps.md#google-workspace) with Gmail access and turn on **Allow scheduled reads**.
+2. Choose **Tasks → Watch for a reply** or use that action on a brief. Pick **Outlook** or **Gmail**, check the account and select a conversation. Search by subject if needed. Outlook lists conversations from up to 50 messages and Gmail from up to 20. A matching brief link can highlight a conversation in the current results. Check the sender and subject before saving.
+3. Choose **Reply received**, **Still waiting at deadline** or **Reply or deadline**. The last option alerts you once, whichever happens first. Set an interval from five minutes to one day and a local deadline within 90 days. Review the next time and maximum number of checks, then confirm. The initial read establishes which messages are already there.
+
+Gizmo reads headers and compares message identifiers locally, without calling a model or changing mail. It ignores drafts, sent copies and messages from your own address. Each successful check updates **Last checked**. An incoming reply or the deadline ends the watch. The final report links to the thread when available. Only the chosen event or a problem sends a notification.
+
+Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. **Cancel watch** stops checks and removes the watch. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch, even when reconnecting the same Gmail address. Gizmo reports a gap if it cannot read the complete thread within the limit of 500 messages or five Outlook pages.
 
 ### When tasks run
 
@@ -122,7 +145,7 @@ Gizmo works on its own. An unattended task skips any step that requires approval
 
 Older tasks that required approval for changes keep that restriction, even if you edit the task or convert it to a bot. You can ask the bot to complete a skipped step while you’re there to review it.
 
-After a task finishes, Gizmo sends a notification with the outcome and up to 200 characters from the report. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
+Task notifications can include the outcome and up to 200 characters from the report. [Choose when to receive them](#compare-recurring-checks) for recurring tasks. If a task times out, crashes, fails to start or is interrupted, the scheduler records what happened and what to check. Gizmo keeps the five newest scheduled sessions per task and stores reports under `~/.orion/schedule-runs/<id>`.
 
 ## Working with a specialist
 

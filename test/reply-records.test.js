@@ -1,0 +1,237 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { agentFixture } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
+
+const { workspace } = agentFixture("reply-records");
+const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { createAgent } = await import("../src/agent.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
+const { loadSession, saveSession } = await import("../src/sessions.js");
+const { historyEntries } = await import("../src/agent/history-view.js");
+const { startReply, observeCall, observeRequest, finishReplyRecord } = await import("../src/agent/reply-record.js");
+const { savedReplies, sourceUrl, MAX_REPLIES, MAX_REPLY_ITEMS } = await import("../src/reply-records.js");
+const { installReplyHandlers } = await import("../src/desktop/replies.js");
+const { listFileChanges, undoFileChange } = await import("../src/file-undo.js");
+const { memoryView, memoryRevision, saveMemory, setMemoryRecall, listMemories } = await import("../src/memory.js");
+const { recalledMemoriesNote } = await import("../src/learning/memory-note.js");
+mkdirSync(CONFIG_DIR, { recursive: true });
+writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=native\nLEARNING_MODE=off\n");
+process.env.TOOL_MODE = "native";
+const at = new Date().toISOString();
+
+async function run(text, ...replies) {
+  const ui = recordingUi({ also: ["replyChanged"] });
+  ui.confirmTool = async () => true;
+  const runs = [];
+  ui.endRun = (outcome, options) => runs.push({ outcome, ...options });
+  const agent = createAgent(ui, { executeLlmCall: scripted(...replies), loadCustomTools: async () => [] });
+  await agent.start();
+  await agent.submit(text);
+  return { agent, runs, state: agent.sessionSnapshot() };
+}
+
+test("only an unchanged new memory can be undone from its original reply, including after another turn", async () => {
+  const input = { name: "fixture-totals", type: "preference", description: "Show totals", content: "Always show a grand total on the last row." };
+  const { agent, runs } = await run(input.content, callsWith("memory_save", input), final("Saved."), final("OK."));
+  const id = runs.at(-1).receipt.id;
+  const actions = {};
+  installReplyHandlers({ handle: (name, fn) => { actions[name] = fn; }, chats: { activeChatId: "one", get: () => ({ agent }) } });
+  const inspect = () => actions["chats:reply"]("one", id).actions[0];
+  const undo = version => actions["chats:undo-learning"]("one", id, 0, version);
+  const change = inspect();
+  assert.equal(change.library, "memory");
+  assert.equal(change.available, true);
+  assert.equal(change.state, "completed");
+  assert.ok(!JSON.stringify(change).includes(input.content));
+  await agent.submit("Thank you");
+  await undo(change.version);
+  assert.ok(inspect().undoneAt);
+  assert.ok(!listMemories().some(item => item.name === input.name));
+  await assert.rejects(undo(change.version));
+  const second = await run(input.content, callsWith("memory_save", input), final("Saved."));
+  const other = {};
+  installReplyHandlers({ handle: (name, fn) => { other[name] = fn; }, chats: { activeChatId: "two", get: () => ({ agent: second.agent }) } });
+  const secondId = second.runs.at(-1).receipt.id;
+  const inspectSecond = () => other["chats:reply"]("two", secondId).actions[0];
+  assert.equal(inspectSecond().available, true);
+  saveMemory({ ...input, content: "Show totals in the footer instead." });
+  assert.equal(inspectSecond().available, false);
+  await assert.rejects(other["chats:undo-learning"]("two", secondId, 0, inspectSecond().version));
+  assert.match(listMemories().find(item => item.name === input.name).content, /footer/);
+});
+
+test("host reads survive a saved session and belong to the last visible reply, never to a model request", async () => {
+  const filename = join(workspace, "orders.txt");
+  writeFileSync(filename, "private-fixture-content");
+  const { state, agent, runs } = await run("Read my order file", callsWith("read_file", { filename }), final("Read it."));
+  const receipt = runs.at(-1).receipt;
+  assert.equal(receipt.sources, 1);
+  assert.equal(state.replyRecords[0].id, receipt.id);
+  assert.equal(state.replyRecords[0].sources[0].access, "read");
+  assert.equal(agent.replyLocation(receipt.id, 0), filename);
+  assert.ok(!JSON.stringify(state.replyRecords).includes("private-fixture-content"));
+  assert.ok(!JSON.stringify(state.messages).includes(receipt.id));
+  const saved = loadSession(saveSession(state).id);
+  const shown = historyEntries(saved.messages, { replies: saved.replyRecords });
+  assert.deepEqual(shown.filter(entry => entry.receipt).map(entry => entry.text), ["Read it."]);
+  assert.equal(shown.at(-1).receipt.id, receipt.id);
+  const handlers = {}, revealed = [];
+  const chats = { activeChatId: "one", get: () => ({ agent }) };
+  installReplyHandlers({ handle: (name, fn) => { handlers[name] = fn; }, chats, reveal: path => revealed.push(path) });
+  assert.equal(handlers["chats:reply"]("one", receipt.id).sources[0].reveal, true);
+  assert.throws(() => handlers["chats:reply"]("other", receipt.id), /Reopen/);
+  assert.throws(() => handlers["chats:reply"]("one", randomUUID()), /no longer/);
+  await handlers["chats:reveal-source"]("one", receipt.id, 0);
+  assert.deepEqual(revealed, [filename]);
+  const pending = handlers["chats:reveal-source"]("one", receipt.id, 0);
+  chats.activeChatId = "other";
+  await assert.rejects(pending, /Reopen/);
+  assert.equal(revealed.length, 1);
+  chats.activeChatId = "one";
+  await agent.submit("/new");
+  assert.equal(agent.replyLocation(receipt.id, 0), undefined);
+  assert.throws(() => handlers["chats:reply"]("one", receipt.id), /no longer/);
+});
+
+test("real Excel and offline page writes keep the writer’s checks and formats, without retaining contents in receipts", async () => {
+  const { draftWorkflow } = await import("../src/learning/workflow.js");
+  const { state } = await run("Prepare the weekly order report",
+    callsWith("write_document", { path: join(workspace, "Orders.xlsx"),
+      sheets: [{ name: "Orders", rows: [["Reference", "Total"], ["private-fixture", 212]] }] }),
+    callsWith("create_artifact", { type: "html", title: "Report", path: join(workspace, "Orders.html"), html: "<p>private-fixture</p>" }),
+    final("The report is ready."));
+  const [reply] = savedReplies(JSON.parse(JSON.stringify(state.replyRecords)));
+  assert.deepEqual(reply.actions.map(action => [action.tool, action.state, action.format]),
+    [["write_document", "verified", "xlsx"], ["create_artifact", "verified", "html"]]);
+  assert.equal(reply.sources.filter(item => item.access === "verified").length, 2);
+  assert.ok(reply.actions.every(action => action.verifiedAt));
+  assert.doesNotMatch(JSON.stringify(reply), /private-fixture|<p>|sha256/);
+  const draft = draftWorkflow({ state, reply });
+  assert.match(draft.output, /Excel workbook, offline HTML page/);
+  assert.doesNotMatch(draft.procedure, /Orders\.xlsx|private-fixture/);
+});
+
+test("an earlier edit carries the exact verified action id and can be reversed only while unchanged", async () => {
+  const path = join(workspace, "report.txt");
+  writeFileSync(path, "Original report");
+  const { state, agent } = await run("Edit report", callsWith("edit_file", { path, old_str: "Original", new_str: "Revised" }),
+    callsWith("read_file", { filename: path }), final("Revised."));
+  const [action] = state.replyRecords[0].actions;
+  assert.equal(action?.undo, "edit");
+  assert.equal(action.state, "verified");
+  assert.ok(action.verifiedAt);
+  const scope = { conversationId: agent.conversationId, botId: null, directory: agent.directory };
+  const files = await listFileChanges(scope);
+  const file = files.find(item => item.actionId === action.id);
+  assert.equal(file.kind, "edit");
+  await agent.submit("Thanks");
+  assert.deepEqual(agent.sessionSnapshot().replyRecords[0].actions, [action]);
+  writeFileSync(path, "A later edit");
+  await assert.rejects(undoFileChange(scope, file.id, () => true), /changed|different/i);
+  assert.equal(readFileSync(path, "utf8"), "A later edit");
+});
+
+test("a later verified read updates only the matching earlier action of the continued task", () => {
+  const id = randomUUID(), taskId = randomUUID(), other = randomUUID();
+  const action = { tool: "edit_file", id: taskId + ":1", label: "Edit file", state: "submitted", at };
+  const reply = { taskId, id, sentAt: at, sources: [], actions: [action, { ...action, id: taskId + ":2" }], outcome: "Interrupted" };
+  const verifiedAt = new Date(Date.parse(at) + 3000).toISOString(), updated = [];
+  const turn = { taskEvidence: { taskId }, userMessage: { sent_at: verifiedAt } };
+  const ctx = { ui: { replyChanged: receipt => updated.push(receipt.id) }, sourceLocations: new Map(),
+    replyRecords: savedReplies([reply, { ...reply, id: other, taskId: randomUUID() }]),
+    activeTaskEvidence: { records: () => [{ archived: [], actions: [
+      { name: "edit_file", id: action.id, state: "verified", verification: { observation: { observedAt: verifiedAt } } },
+    ] }] } };
+  startReply(turn);
+  finishReplyRecord(ctx, { turn }, "Finished");
+  const [original, unrelated, resumed] = ctx.replyRecords;
+  assert.deepEqual(updated, [id]);
+  assert.deepEqual(original.actions.map(item => item.state), ["verified", "submitted"]);
+  assert.equal(original.actions[0].verifiedAt, verifiedAt);
+  assert.equal(unrelated.actions[0].state, "submitted");
+  assert.deepEqual(resumed.actions, []);
+  assert.deepEqual(original.sources, []);
+});
+
+test("web coverage, helper work and failures are factual, bounded and omit bearer links and arguments", () => {
+  const turn = { taskEvidence: { taskId: randomUUID() }, userMessage: { sent_at: at }, sentSkills: ["report"], sentMemories: new Map([["week-start", "b".repeat(64)]]) };
+  const ctx = { actionIds: new Map(), replyRecords: [], sourceLocations: new Map(), activeTaskEvidence: { records: () => [] } };
+  const current = { turn };
+  startReply(turn);
+  observeRequest(turn);
+  const observe = (name, args, result, read = true, helper = false) =>
+    observeCall(ctx, { current, agent: helper ? { name: "researcher" } : null }, { name, args }, result, !!result.error, read);
+  observe("web_search", { query: "private-fixture" }, { results: ["https://never-opened.invalid"] });
+  observe("browser", { operation: "open", url: "https://host.invalid/hello?secret=yes" }, {});
+  observe("web_fetch", { url: "https://host.invalid/report?secret=yes" }, { content: "private-fixture", truncated: true }, true, true);
+  observe("web_fetch", { url: "https://unavailable.invalid" }, { error: "private-fixture" });
+  observe("graph_request", { path: "/me/calendar/events" }, { status: 403 });
+  observe("browser", { operation: "open", url: "https://missing.invalid" }, { ok: true, http_status: 404 });
+  observe("browser", { operation: "snapshot" }, { url: "https://partial.invalid", content: "private-fixture", page_truncated: true });
+  observe("graph_request", { path: "/$batch" }, { status: 200, data: { responses: [{ status: 403 }] } });
+  observe("custom", {}, { destination: "private-fixture", saved_path: "private-fixture" }, false);
+  observe("run_shell", { command: "private-fixture" }, { error: "private-fixture", outcome_unknown: true }, false);
+  observe("edit_file", {}, { error: "early refusal", not_executed: true }, false);
+  const summary = finishReplyRecord(ctx, current, "Partial");
+  const [record] = ctx.replyRecords;
+  assert.deepEqual(record.sources.map(s => s.access), ["recalled", "loaded", "searched", "opened", "read", "unavailable", "unavailable",
+    "unavailable", "read", "read"]);
+  assert.equal(record.sources[4].helper, true);
+  assert.ok(record.sources[4].incomplete);
+  assert.equal(summary.unavailable, 3);
+  assert.ok(record.sources.slice(-2).every(item => item.incomplete));
+  assert.deepEqual(record.actions.slice(-2).map(action => action.state), ["unknown", "skipped"]);
+  assert.doesNotMatch(JSON.stringify(record), /private-fixture|never-opened|secret=yes/);
+  assert.equal(sourceUrl("https://u:p@host.invalid/"), "");
+  assert.equal(sourceUrl("https://host.invalid/reset/token"), "https://host.invalid/");
+  assert.equal(sourceUrl("file:///bogus"), "");
+  assert.equal(sourceUrl("https://example.invalid/s/37b129350dbbf00c7cb6cd0da9?tracking=1"), "https://example.invalid/");
+  assert.equal(sourceUrl("https://example.invalid/%2574oken/x"), "https://example.invalid/");
+  const bloated = Array.from({ length: 400 }, () => ({ ...record, id: randomUUID(), sources: Array(200).fill(record.sources[0]) }));
+  const bounded = savedReplies([...bloated, {}, { ...record, actions: [{ ...record.actions[0], path: "hidden" }] }]);
+  assert.ok(bounded.length <= MAX_REPLIES && bounded.length > 1);
+  assert.equal(bounded.at(-1).id, record.id);
+  assert.ok(bounded.every(item => item.sources.length <= MAX_REPLY_ITEMS));
+  assert.ok(!JSON.stringify(bounded).includes("hidden"));
+  assert.ok(JSON.stringify(bounded).length < 193000);
+  const reused = savedReplies(bounded);
+  assert.equal(reused.at(-1), bounded.at(-1), "repeat checkpoints reuse validated entries");
+  assert.throws(() => { reused.at(-1).actions[0].label = "changed"; }, TypeError);
+  const stopped = { ...record, outcome: "Interrupted" };
+  const resumed = historyEntries([{ role: "user", content: "A check", sent_at: record.sentAt }], { replies: [stopped] });
+  assert.equal(resumed.at(-1).receipt.id, record.id);
+  assert.match(resumed.at(-1).text, /No final answer/);
+});
+
+test("excluding one memory removes it from the next prefix and recall while preserving edits and stale checks", async () => {
+  const fields = { name: "order-policy", type: "preference", description: "Cancelled orders", content: "Exclude cancelled orders from weekly summaries." };
+  saveMemory(fields);
+  const recall = () => recalledMemoriesNote("Show cancelled orders");
+  assert.match(recall(), /Exclude cancelled orders/);
+  const current = () => listMemories().find(m => m.name === fields.name);
+  const before = memoryRevision(current());
+  const { agent, runs, state } = await run("Show cancelled orders", final("Checked."));
+  const id = runs.at(-1).receipt.id;
+  const handlers = {};
+  installReplyHandlers({ handle: (key, fn) => { handlers[key] = fn; }, chats: { activeChatId: "one", get: () => ({ agent }) } });
+  const source = () => handlers["chats:reply"]("one", id).sources.find(row => row.label === fields.name);
+  assert.equal(source().preview, fields.content);
+  assert.equal(source().stamp, undefined);
+  assert.doesNotMatch(JSON.stringify(state.replyRecords), /Exclude cancelled orders/);
+  await setMemoryRecall(fields.name, before, false);
+  assert.equal(recall(), "");
+  assert.equal(source().excluded, true);
+  assert.equal(source().preview, undefined);
+  assert.ok(!memoryView().memories.some(m => m.name === fields.name));
+  await assert.rejects(setMemoryRecall(fields.name, before, true), /changed/);
+  saveMemory({ ...fields, content: "Hide cancelled orders." });
+  assert.equal(current().auto_recall, "off");
+  await setMemoryRecall(fields.name, memoryRevision(current()), true);
+  assert.match(recall(), /Hide cancelled orders/);
+  assert.equal(source().changed, true);
+  assert.equal(source().preview, undefined);
+});

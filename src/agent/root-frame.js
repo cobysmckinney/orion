@@ -9,6 +9,8 @@
 // the last-round wrap-up, a final reply that marks the work done and the
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
+import { noteDirection } from "../learning/corrections.js";
+import { startReply, observeRequest } from "./reply-record.js";
 import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constants.js";
 import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
@@ -18,7 +20,10 @@ import { createTaskEvidence, taskOutcome, isVerifiable, openActions, describeAct
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
+import { publishPlan, isPlanRequest, PlanPaused } from "./plan-controls.js";
+import { dispatchReviewAction } from "./review-action.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
@@ -39,6 +44,15 @@ export function openActionsNotice(outcome, open) {
 // What a saved session may hold (src/sessions.js). The root frame compacts
 // before its history gets there (frame.storage).
 const SESSION_LIMITS = Object.freeze({ maxBytes: MAX_SESSION_BYTES, maxMessages: MAX_SESSION_MESSAGES });
+
+// A follow-up can change an unrelated part of the task. Keep explicit
+// refusals until the user asks to revisit one, including across a resume.
+// A new destination has its own operation key and needs no reset here.
+function newDirection(text) {
+  const value = text.trim();
+  if (isContinuation(value) || isPlanRequest(value) || /\b(?:no|not|never|don['’]?t|skip|cancel|without|avoid|instead)\b/i.test(value)) return false;
+  return /^(?:please\s+)?(?:retry|try (?:.{1,160}\s+)?again|ask (?:me )?again|reconsider|go ahead (?:with|and)|i (?:changed my mind|now want|now allow|approve|authorize)|you (?:may|can) now)\b/i.test(value);
+}
 
 export function installRootFrame(ctx) {
   const { ui, activeSkills, isCurrent } = ctx;
@@ -89,6 +103,7 @@ export function installRootFrame(ctx) {
       checkpointTools: (history, tools, resultStart, nextIndex) => ctx.checkpointTools(history, tools, resultStart, nextIndex, mode),
       views: { response: () => createResponseView(ui, mode === "bridge"), thinking: () => createThinkingView(ui) },
       requestContext: () => ctx.rootRequestContext(turn),
+      onRequest: () => observeRequest(turn),
       compact: (buildMessages, measuredTools) => ctx.compactRootHistory(turn, buildMessages, measuredTools),
       // The conversation is what sessions and recovery checkpoints save.
       storage: SESSION_LIMITS,
@@ -97,15 +112,17 @@ export function installRootFrame(ctx) {
     return turn;
   }
 
-  async function runTurn(text, current, { attachments, attachmentText, accepted, board }, linkedTaskId = null) {
+  async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
+    if (linkedTaskId && direction && newDirection(text)) ctx.activeTaskEvidence.denials.clear();
     if (!linkedTaskId) {
+      forgetTaskPermissions(ctx.activeTaskEvidence);
       ctx.activeTaskEvidence = createTaskEvidence(randomUUID(), null, text);
       restoreFeatureSessionFields(ctx.featureStates, {}, ctx.activeTaskEvidence.taskId);
       // An unmistakable continuation ("continue", "next batch") keeps the
       // workflows loaded for the task it continues (#792).
-      const carried = isContinuation(text) ? [...activeSkills] : [];
+      const carried = !independent && isContinuation(text) ? [...activeSkills] : [];
       ctx.taskWorkspace = { taskId: ctx.activeTaskEvidence.taskId, plan: [],
         methods: carried.map((name) => ({ name, input: { name }, receipt: "skill_loaded" })) };
       ctx.plan = [];
@@ -131,6 +148,7 @@ export function installRootFrame(ctx) {
       selectedSkills: new Set(),
     });
     current.turn = turn;
+    if (linkedTaskId) publishPlan(ctx, current);
 
     if (ui.viewMode === "splash") {
       ui.enterConversation();
@@ -143,6 +161,8 @@ export function installRootFrame(ctx) {
     // so a continued (or automatically resumed) task keeps its own results
     // whole and only older tasks' results are shortened.
     turn.userMessage = turn.history.at(-1);
+    startReply(turn);
+    if (!independent) noteDirection(ctx, turn, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
@@ -159,7 +179,11 @@ export function installRootFrame(ctx) {
     // it (src/protocol.js, deliveries).
     const required = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText: text }));
     if (required.length) turn.userMessage.tool_groups = required;
+    // A first task can spend minutes waiting on its very first model call.
+    // Give pending work a conversation to recover even during that wait.
+    if (ctx.dependencies.persistFirstMessage && turn.history.length === 1) await ctx.checkpointAsync();
     try {
+      if (current.review) return await dispatchReviewAction(ctx, turn);
       await refreshTurnContext(turn);
       if (board) {
         await startBotBoard(ctx, turn, board);
@@ -187,6 +211,12 @@ export function installRootFrame(ctx) {
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Keep a provisional correction out of durable knowledge until the
+    // user chooses to save it. This covers nested calls in the same task.
+    admitProposal(turn, tool) {
+      if (!turn.reviewedDirection || !["memory_save", "save_skill", "update_skill", "bot_notebook"].includes(tool.name)) return null;
+      return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
+    },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,
     // A final reply that also marks the work done (mark_done and nothing
@@ -259,7 +289,10 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
+    if (!isPlanRequest(update.text) && newDirection(update.text)) ctx.activeTaskEvidence.denials.clear();
     current.lastUpdate = update;
+    turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
+    if (!isPlanRequest(update.text)) noteDirection(ctx, turn, update.text, true);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the
     // evidence, approvals and remaining budget.
@@ -275,6 +308,9 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     ctx.followUp('applied', update.text);
     ui.message('YOU', update.text);
     ui.activity(`Follow-up applied to task ${update.taskId}. Effects already dispatched are not undone; pending proposals need a fresh reply.`);
+    // Stop at the next safe boundary. A model checklist cannot prove
+    // which upcoming action starts the selected step.
+    if (current.planPause != null) throw new PlanPaused(current.planPause);
     return true;
   }
 

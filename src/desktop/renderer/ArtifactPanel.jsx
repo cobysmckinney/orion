@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState, memo } from 'react';
-import { Button } from './ui.jsx';
+import React, { useEffect, useLayoutEffect, useRef, useState, memo } from 'react';
+import { Button, FormError } from './ui.jsx';
+import { useSubmission } from './EditorForm.jsx';
+import { SECTION_LIMIT } from './file-draft.js';
 import { Icon, IconButton, CloseButton } from './Icons.jsx';
 import { PanelHead } from './PanelHead.jsx';
 import { useStage } from './use-stage.js';
@@ -31,7 +33,7 @@ function useArtifactPage(chatId, artifact, onError) {
   const load = (action) => {
     const mine = ++request.current;
     setView(null);
-    action().then(state => { if (request.current === mine) setView(state ?? { note: '', problem: '' }); },
+    action().then(state => { if (request.current === mine) setView(state ?? { problem: 'The file changed. Reload it to continue.' }); },
       error => { if (request.current === mine) { setView({ note: '', problem: error?.message || 'The document could not be shown.' }); onError(error); } });
   };
   useEffect(() => { load(() => api.artifacts.show(chatId, artifact.id)); }, [chatId, artifact.id, artifact.version, artifact.updatedAt, artifact.name]);
@@ -56,7 +58,7 @@ function useRequestedLink(artifactKey) {
 // of them, then the one picked. head: the panel's switch and buttons
 // (PanelHead). artifact: the one shown, or null when the chat has none;
 // artifacts: every artifact of the chat, for switching between them.
-export const FilesPanel = memo(function FilesPanel({ chatId, conversation, artifact, artifacts, head, onPick, onOpenLink, onError }) {
+export const FilesPanel = memo(function FilesPanel({ chatId, conversation, conversationId, artifact, artifacts, head, onPick, onDraft, onOpenLink, onError }) {
   return <section id="artifact-panel" className="browser-panel vstack artifact-panel"
     role={head.solo ? 'main' : undefined} aria-label={`Files from ${head.botName}`}>
     {head.solo && <h1 className="sr-only">Files from {head.botName}</h1>}
@@ -66,7 +68,8 @@ export const FilesPanel = memo(function FilesPanel({ chatId, conversation, artif
         onClick={() => onPick(item.id)} title={item.title}><Icon name={kindIcon(item.kind)} size={15} /><span>{item.title}</span></button>)}
     </div>}
     {artifact
-      ? <FileView key={`${chatId}:${conversation}`} chatId={chatId} artifact={artifact} onOpenLink={onOpenLink} onError={onError} />
+      ? <FileView key={`${chatId}:${conversation}`} chatId={chatId} conversationId={conversationId}
+        artifact={artifact} onDraft={onDraft} onOpenLink={onOpenLink} onError={onError} />
       : <div className="browser-empty vstack files-empty">
         <Icon name="doc" size={30} />
         <h2>No files yet</h2>
@@ -76,7 +79,7 @@ export const FilesPanel = memo(function FilesPanel({ chatId, conversation, artif
 });
 
 // One document of the chat, shown in the panel's page (a native view).
-function FileView({ chatId, artifact, onOpenLink, onError }) {
+function FileView({ chatId, conversationId, artifact, onDraft, onOpenLink, onError }) {
   const stage = useRef(null);
   const covered = useStage(stage, true, api.artifacts.setBounds);
   const { view, reload } = useArtifactPage(chatId, artifact, onError);
@@ -104,6 +107,11 @@ function FileView({ chatId, artifact, onOpenLink, onError }) {
         <IconButton id="artifact-reveal" icon="folder" label="Show in its folder" onClick={act('reveal')} />
       </div>
     </header>
+    {view && !view.problem && view.chatId === chatId && view.id === artifact.id && view.version === artifact.version &&
+      (conversationId
+        ? <FileActions key={`${conversationId}:${artifact.id}:${artifact.version}:${artifact.updatedAt}`}
+          chatId={chatId} conversationId={conversationId} artifact={artifact} onDraft={onDraft} />
+        : <p className="artifact-note" role="status">Open the conversation to ask about this file.</p>)}
     {note && <p className={`artifact-note${view?.problem ? ' artifact-problem' : ''}`} role={view?.problem ? 'alert' : 'note'}>{note}</p>}
     {saved && <p className="artifact-note" role="status">{saved}</p>}
     {link && <div className="artifact-link hstack" role="status">
@@ -115,4 +123,62 @@ function FileView({ chatId, artifact, onOpenLink, onError }) {
       <p className="browser-stage-note caption">{covered ? 'The document is hidden while something is open over it.' : view === null ? 'Opening…' : ''}</p>
     </div>
   </>;
+}
+
+// Inline controls keep focus and the section field outside the native
+// preview. No page text, selection or script crosses into the renderer.
+function FileActions({ chatId, conversationId, artifact, onDraft }) {
+  const [more, setMore] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  const [section, setSection] = useState('');
+  const toggle = useRef(null);
+  const explain = useRef(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const { run, saving, error, setError } = useSubmission(async action => {
+    const prepared = await onDraft({ chatId, conversationId, artifact, action, section, current: () => mounted.current });
+    if (prepared && mounted.current) { setSection(''); setExplaining(false); setMore(false); }
+  });
+  const closeSection = () => { setExplaining(false); setError(''); explain.current?.focus(); };
+  const escape = event => {
+    if (event.key !== 'Escape' || (!more && !error)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (saving) return;
+    if (explaining) closeSection();
+    else { setMore(false); setError(''); toggle.current?.focus(); }
+  };
+  return <div className="file-actions" role="group" aria-label="File actions" aria-busy={saving} onKeyDown={escape}>
+    <div className="file-actions-row">
+      <Button small icon="chat" aria-disabled={saving} onClick={() => run('ask')}>Ask about this file</Button>
+      <Button small variant="text" aria-disabled={saving} onClick={() => run('summarize')}>Summarize</Button>
+      <Button small variant="text" ref={toggle} aria-expanded={more} aria-controls="more-file-actions"
+        aria-label="More file actions" aria-disabled={saving}
+        onClick={() => { if (!saving) { setMore(!more); setExplaining(false); setError(''); } }}>
+        More <Icon name="chevron" size={13} />
+      </Button>
+    </div>
+    <div id="more-file-actions" hidden={!more}>
+      <div className="file-actions-row">
+        <Button small variant="text" ref={explain} aria-expanded={explaining} aria-disabled={saving}
+          onClick={() => { if (!saving) { setExplaining(!explaining); setError(''); } }}>Explain this section</Button>
+        <Button small variant="text" aria-disabled={saving} onClick={() => run('suggest')}>Suggest improvements</Button>
+        <Button small variant="text" aria-disabled={saving} onClick={() => run('revise')}>Create a revised version</Button>
+        <Button small variant="text" aria-disabled={saving} onClick={() => run('compare')}>Compare with another file</Button>
+      </div>
+      {explaining && <form className="file-section" onSubmit={event => { event.preventDefault(); run('explain'); }}>
+        <label>Which part should I explain?
+          <textarea rows={2} autoFocus required maxLength={SECTION_LIMIT} value={section} readOnly={saving}
+            placeholder="Enter a page, heading, cell range or excerpt" onChange={event => setSection(event.target.value)} />
+        </label>
+        <div className="file-actions-row">
+          <Button small type="submit" variant="primary" disabled={!section.trim()} aria-disabled={saving}>Add to draft</Button>
+          <Button small variant="text" aria-disabled={saving} onClick={() => { if (!saving) closeSection(); }}>Cancel</Button>
+        </div>
+      </form>}
+    </div>
+    <p className="caption" role="status">{saving ? 'Preparing attachments…' :
+      'Adds a copy to a draft you can edit before sending.'}{more && !saving && ' Revisions request a new file.'}</p>
+    <FormError>{error}</FormError>
+  </div>;
 }

@@ -111,7 +111,9 @@ export function installCommandHandlers(ctx) {
       ctx.publishContinuation();
       // The reader sees the conversation and one short line; the caution
       // about saved requests (ctx.resumeNotice) is for the model.
-      for (const entry of historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" })) ui.message(entry.role, entry.text);
+      for (const entry of historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge", replies: ctx.replyRecords })) {
+        ui.message(entry.role, entry.text, entry.receipt ? { receipt: entry.receipt } : undefined);
+      }
       ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
         foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);

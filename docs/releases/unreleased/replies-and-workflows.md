@@ -1,0 +1,1 @@
+Open Sources and context or Action history under a reply to see what Gizmo accessed or changed. Review recalled memories and undo eligible changes. Turn a correction into a preference or an update to a skill after checking the wording. Use Save workflow on a successful reply to preview and reuse the procedure as a skill, scheduled task or specialist.

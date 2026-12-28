@@ -8,6 +8,7 @@ import { join, dirname, basename, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { CONFIG_DIR } from "./constants.js";
 import { readJobs, updateJobs } from "./schedule.js";
+import { isReplyWatch } from "./outlook-watch.js";
 import { recordedResultSince } from "./run-records.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { processAlive, PROCESS_STARTED_AT, heartbeatStopped, beatStoppedTwice, touchLock } from "./process-owner.js";
@@ -73,11 +74,10 @@ export function recoverInterruptedJobs(jobs, unfinished) {
   const recovered = updateJobs((entries) => entries.map((job) => {
     if (!abandoned(job)) return job;
     const saved = recordedResultSince(job.id, job.last_run_at);
-    // A claimed slot is already spent. A watch's final slot is the one
-    // exception: its next check is capped at the same deadline until the
-    // child closes the watch. Never repeat that check automatically.
+    // An interrupted watch needs a mailbox check by the user. Never
+    // automatically replay a final slot capped at the same deadline.
     const next = withoutChild(job);
-    if (job.kind === "outlook" && Date.parse(job.next_run_at) <= Date.parse(job.last_run_at)) {
+    if (isReplyWatch(job) && (!saved || Date.parse(job.next_run_at) <= Date.parse(job.last_run_at))) {
       next.enabled = false;
       next.next_run_at = null;
     }

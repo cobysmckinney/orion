@@ -5,6 +5,7 @@ import {
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { hasPendingTasks, forgetTaskQueue } from "./task-queue.js";
 import { retryWhileBusy, withStoreLock } from "./store-file.js";
 import { fileRevision, readFileRevision, writeExclusiveFile } from "./file-writes.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
@@ -20,6 +21,8 @@ import { validTaskEvidence } from './task-evidence.js';
 import { validOpenTask } from './agent/continuation.js';
 import { validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
+import { stepNote, stepActivity } from "./plan-details.js";
+import { savedReplies } from "./reply-records.js";
 import { validateFeatureSessionFields, featureSessionKeepKey, featureSessionKeepFields } from './features/session-fields.js';
 import { processAlive, PROCESS_STARTED_AT } from './process-owner.js';
 import { normalizeTaskNotes } from './task-notes.js';
@@ -182,7 +185,7 @@ const PLAN_STATUSES = new Set(["pending", "in_progress", "done", "blocked"]);
 function validPlan(plan) {
   if (!Array.isArray(plan)) return [];
   return plan.slice(0, 30).filter((item) => record(item) && typeof item.text === "string" && item.text.trim() && PLAN_STATUSES.has(item.status))
-    .map((item) => ({ text: item.text.slice(0, 200), status: item.status }));
+    .map((item) => ({ text: item.text.slice(0, 200), status: item.status, ...stepNote(item), ...stepActivity(item) }));
 }
 // A personal skill is named after its file, and nothing stops a file from
 // being called "weekly report.md", "inbox.v2.md" or "Prüfung.md". Any such
@@ -254,6 +257,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     // The folder the chat chose to work in (src/workspace.js); absent when it
     // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
+    ...(rest.replyRecords?.length && { replyRecords: savedReplies(rest.replyRecords) }),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,
   };
 }
@@ -547,7 +551,10 @@ function dropStoredResults(conversations) {
   try { remaining = savedConversations(completeListing()); } catch { return; }
   if (!remaining) return;
   const gone = new Set(conversations.filter(id => !remaining.has(id)));
-  for (const id of gone) removeConversationResults(id);
+  for (const id of gone) {
+    removeConversationResults(id);
+    forgetTaskQueue(id);
+  }
   if (gone.size) pruneFileChanges({ conversations: gone });
 }
 
@@ -1008,7 +1015,7 @@ function pruneToBudget(openChats, limits, sessions) {
   for (const entry of withoutKeptRecords(sessions)) featureKept.delete(entry.id);
   const byId = new Map(sessions.map((entry) => [entry.id, entry]));
   const jobs = bytes > limits.bytes && sessions.some((entry) => entry.scheduled) ? jobIdsForPruning() : null;
-  const mayGo = (group) => !group.kept && group.ids.every((id) => {
+  const mayGo = (group) => !group.kept && !hasPendingTasks(group.conversationId || group.id) && group.ids.every((id) => {
     const entry = byId.get(id);
     return !openChats.has(id) && !featureKept.has(id) && entry.scheduled === group.scheduled && !(entry.recovery && ownerAlive(entry.owner));
   });
@@ -1185,6 +1192,7 @@ export function releaseRecovery(id, ownerToken) {
 export function deleteSession(id, ownerToken) {
   const { session, key } = readStoredSession(id);
   assertRecoveryAvailable(session, ownerToken);
+  if (hasPendingTasks(session.conversationId || id)) throw new Error("Finish or remove the queued tasks before deleting this conversation.");
   const file = removeRecord(id, key);
   forgetIndexed([id]);
   dropStoredResults([session.conversationId || id]);

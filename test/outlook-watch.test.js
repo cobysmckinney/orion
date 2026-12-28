@@ -231,6 +231,17 @@ test('a pause wins over a check in progress, keeps history and resumes at the de
   assert.equal(listRunStems(job.id).length, 2);
 });
 
+test('an Outlook reply or deadline watch preserves the older reply-only mode and also reports an empty deadline', async () => {
+  const { watchView } = await import('../src/graph/outlook-watch.js');
+  const box = mailbox();
+  const job = await box.create({ mode: 'both', until: 3 });
+  assert.equal(job.outlook.mode, 'reply');
+  assert.equal(watchView(findJob(job.id)).watch.mode, 'both');
+  assert.match((await box.check(job.id, 3)).reply, /No incoming reply/);
+  assert.equal(box.alerts.length, 1);
+  assert.equal(findJob(job.id).enabled, false);
+});
+
 test('the deadline alert requires a successful read and ignores replies received after the cutoff', async () => {
   const box = mailbox();
   const job = await box.create({ mode: 'deadline', until: 2 });
@@ -374,4 +385,15 @@ test('expired sign-in, unsafe web links and changed selection never supply actio
   assert.match(result.reply, /sign-in changed or expired/);
   assert.doesNotMatch(result.reply, /attacker/);
   assert.equal(findJob(job.id).enabled, false);
+});
+
+test('an Outlook brief link can highlight only a unique matching conversation from the signed-in mailbox', async () => {
+  const box = mailbox();
+  const link = box.messages[0].webLink;
+  const view = await box.picker.threads('', link);
+  assert.equal(view.suggested, view.rows[0].choice);
+  assert.equal((await box.picker.threads('', link + 'different')).suggested, undefined);
+  box.messages.push(mail('other', box.start, { webLink: link, conversationId: 'other' }));
+  assert.equal((await box.picker.threads('', link)).suggested, undefined);
+  assert.ok(box.reads.every(read => read.pathname.endsWith('/me/messages') && !read.searchParams.has('$filter')));
 });

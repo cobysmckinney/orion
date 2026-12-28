@@ -1,31 +1,28 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { formatDate } from './date-format.js';
-import { Button, Empty, FormError, SearchField, useLoader } from './ui.jsx';
-import { Icon, IconButton } from './Icons.jsx';
+import { Button, Empty, Field, FormError, SearchField, useLoader } from './ui.jsx';
+import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { LoadError } from './LoadError.jsx';
 import { RunReport } from './RunReport.jsx';
 import { Markdown } from './Markdown.jsx';
 import { useSubmission } from './EditorForm.jsx';
+import { historyChat, historyKey } from './search-view.js';
 
+const api = window.orion;
 const FILTERS = [
   ['all', 'All'], ['chats', 'Conversations'], ['pinned', 'Pinned'],
   ['reports', 'Reports'], ['tasks', 'Tasks'], ['files', 'Files'],
+  ['memories', 'Memories'], ['skills', 'Skills'],
 ];
-const TYPES = { chat: ['chat', 'Conversation'], report: ['doc', 'Report'], task: ['clock', 'Task'], file: ['folder', 'File'] };
-const keyOf = row => row.reportId ?? row.jobId ?? [row.type, row.chatId || row.sessionId,
-  row.artifactId ?? row.fileId ?? row.attachmentId ?? (row.inChat ? row.at + row.name : '')].join('/');
-
-// An artifact id belongs to one conversation. /new can reuse both the
-// chat id and 'a1'. Fall back to the checked save if that happens.
-function liveChat(row, list, owner) {
-  return row.chatId && list.find(chat => chat.id === row.chatId && (chat.botId ?? MAIN_BOT) === owner &&
-    (chat.conversationId ? chat.conversationId === row.conversationId : chat.sessionId && chat.sessionId === row.sessionId));
-}
+const FILES = [['files', 'All files'], ['documents', 'Documents'], ['attachments', 'Attachments']];
+const TYPES = { chat: ['chat', 'Conversation'], report: ['doc', 'Report'], task: ['clock', 'Task'],
+  file: ['folder', 'Document'], memory: ['memory', 'Memory'], skill: ['layers', 'Skill'] };
+const profileName = bot => bot.qualifiedName ?? bot.name;
 
 function SavedChat({ chatId, row, onResume }) {
   const [page, setPage] = useState(row.page ?? 0);
-  const detail = useLoader(() => window.orion.historyDetail(chatId, row.sessionId, page), null, page);
+  const detail = useLoader(() => api.historyDetail(chatId, row.sessionId, page, row.reference), null, page);
   if (!detail.data) return <LoadError request={detail} label="saved conversation" loading />;
   const { report, pageCount, truncated, entries } = detail.data;
   return <>
@@ -44,35 +41,34 @@ function SavedChat({ chatId, row, onResume }) {
   </>;
 }
 
-function HistoryRow({ row, chatId, owner, list, handlers, onTasks, expanded, onExpand }) {
-  const [icon, type] = TYPES[row.type];
-  const live = liveChat(row, list, owner.id);
-  const preview = row.type === 'report' || (row.type === 'chat' && !live && row.sessionId);
+function HistoryRow({ row, chatId, profile, list, handlers, inspect, expanded, onExpand }) {
+  const attached = row.type === 'file' && row.status === 'Attachment';
+  const [icon, type] = attached ? ['clip', 'Attachment'] : TYPES[row.type];
+  const live = historyChat(row, list, MAIN_BOT);
+  // A pinned reference can be read beside a draft even if its chat
+  // is open. Other live matches open directly, including completed work.
+  const preview = row.type === 'report' || (row.type === 'chat' && !!row.sessionId && (!live || row.pinned));
   const folder = row.type === 'file' && !row.inChat && (!row.artifactId || !live?.ready);
   const open = useSubmission(async () => {
     if (preview) return onExpand();
-    if (row.type === 'task') return onTasks(owner.id, 'tasks', row.jobId);
+    if (['task', 'memory', 'skill'].includes(row.type)) return inspect(row);
     if (row.type === 'file') {
-      if (row.fileId && live) return window.orion.chats.revealFile(live.id, row.fileId);
+      if (row.fileId && live) return api.chats.revealFile(live.id, row.fileId);
       if (row.inChat && live) return handlers.openWork(live.id);
-      if (folder && row.sessionId && !row.fileId) return window.orion.revealHistoryFile(chatId, row.sessionId, row.attachmentId ?? row.artifactId);
-      if (live?.ready && row.artifactId) {
-        handlers.openWork(live.id);
-        handlers.chatActions.openArtifact(live.id, row.artifactId);
-        return;
-      }
+      if (folder && row.sessionId && !row.fileId) return api.revealHistoryFile(chatId, row.sessionId, row.attachmentId ?? row.artifactId, row.reference);
+      if (live?.ready && row.artifactId) return handlers.chatActions.openHistoryFile(live.id, row);
     } else if (live) return handlers.openWork(live.id);
     throw new Error('This item is no longer available. Refresh history.');
   });
-  const meta = [type, row.pinned && 'Pinned', row.done && 'Done', row.status].filter(Boolean).join(' · ');
+  const meta = [type, row.pinned && 'Pinned', row.done && 'Done', !attached && row.status].filter(Boolean).join(' · ');
   const action = folder ? 'Show in folder' : row.inChat ? 'Open conversation' : preview ? (expanded ? 'Hide' : 'Read') : 'Open';
-  return <li className="history-item" data-kind={row.type} data-history-chat={row.chatId}>
+  return <li className="history-item" data-kind={row.type} data-owner={row.owner} data-history-chat={row.chatId}>
     <button className="history-hit" type="button" onClick={() => open.run()} aria-disabled={open.saving || undefined}
       aria-expanded={preview ? expanded : undefined} title={action}>
       <Icon name={row.pinned ? 'pin' : icon} size={17} />
       <span className="history-copy">
         <span className="history-meta caption">
-          <span>{meta}</span>{row.at > 0 && <time dateTime={new Date(row.at).toISOString()}>
+          <span><b>{profile ? profileName(profile) : row.bot}</b> · {meta}</span>{row.at > 0 && <time dateTime={new Date(row.at).toISOString()}>
             {formatDate(row.at, { dateStyle: 'medium', timeStyle: 'short' })}</time>}
         </span>
         <strong>{row.title}{row.name && row.name !== row.title && <span className="caption"> · {row.name}</span>}</strong>
@@ -85,31 +81,65 @@ function HistoryRow({ row, chatId, owner, list, handlers, onTasks, expanded, onE
     {preview && expanded && <div className="history-body">
       {row.type === 'report' ? <RunReport id={row.reportId} initialPage={row.page}>{(run, body) => <>
         {run.errors.length > 0 && <p>{run.errors.join('\n')}</p>}{body}
-      </>}</RunReport> : <SavedChat chatId={chatId} row={row} onResume={owner.id === MAIN_BOT ? handlers.openSession : null} />}
+      </>}</RunReport> : <SavedChat chatId={chatId} row={row} onResume={live ? () => handlers.openWork(live.id)
+        : row.owner === MAIN_BOT ? handlers.openSession
+        : profile ? () => handlers.openHistoryChat(chatId, row) : null} />}
     </div>}
   </li>;
 }
 
 // The owner key on HistoryPage resets query, paging and focus when the
 // selected bot changes. useLoader hides the old hits during the debounce.
-export function HistoryPage({ chatId, owner, list, handlers, onTasks, refresh }) {
+export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage, onMemory, refresh, rememberSearch, previous }) {
   const input = useRef(null), results = useRef(null);
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [starts, setStarts] = useState([0]);
+  const restore = useRef(previous);
+  const [query, setQuery] = useState(previous?.query ?? '');
+  const [filter, setFilter] = useState(previous?.filter ?? 'all');
+  const [scope, setScope] = useState(previous?.scope ?? 'current');
+  const [from, setFrom] = useState(previous?.from ?? '');
+  const [through, setThrough] = useState(previous?.through ?? '');
+  const [starts, setStarts] = useState(previous?.starts ?? [0]);
   const [expanded, setExpanded] = useState(null);
   const offset = starts.at(-1);
-  const key = JSON.stringify([query, filter, offset]);
-  const request = useLoader(() => window.orion.searchHistory(chatId, query, filter, offset), refresh, key, query ? 160 : 0);
+  // Returning to the same text is a fresh search. Its former saved-file
+  // references expired as soon as the user changed the query.
+  const key = useMemo(() => [query, filter, starts, scope, from, through, refresh], [query, filter, starts, scope, from, through, refresh]);
+  const invalidRange = from && through && from > through;
+  const request = useLoader(() => invalidRange ? null : api.searchHistory(chatId, query, filter, offset, scope, from, through), null, key, query ? 160 : 0);
   const { items = [], next, incomplete } = request.data ?? {};
-  const name = owner.qualifiedName ?? owner.name;
+  const selected = scope === 'current' ? owner : profiles.find(bot => bot.id === scope);
+  const name = scope === 'all' ? 'all bots' : selected ? profileName(selected) : 'unavailable bot';
+  const files = FILES.some(([kind]) => kind === filter);
+  useEffect(() => () => { api.cancelHistory(chatId).catch(() => {}); }, [chatId, key]);
   useLayoutEffect(() => { input.current.focus(); }, []);
-  function change(text, kind) {
-    setQuery(text);
-    setFilter(kind);
+  useLayoutEffect(() => {
+    // Results may have changed. Reissue the local query and restore the
+    // same result only if the user hasn't moved on while it loaded.
+    if (!restore.current || !request.data) return;
+    const visit = restore.current;
+    restore.current = null;
+    if (document.activeElement !== input.current) return;
+    const index = request.data.items.findIndex(item => historyKey(item) === visit.anchor);
+    if (index < 0) return;
+    results.current.closest('.history-page').scrollTop = visit.scroll;
+    const button = results.current.querySelectorAll('.history-hit')[index];
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: 'nearest' });
+  }, [request.data]);
+  function inspect(row) {
+    const page = { task: 'bots', memory: 'memory', skill: 'skills' }[row.type];
+    rememberSearch?.({ chatId, page, target: row.owner, query, filter, scope, from, through, starts,
+      scroll: results.current.closest('.history-page').scrollTop, anchor: historyKey(row) });
+    if (row.type === 'memory') return onMemory(row.owner, row.name);
+    return onManage(row.owner, row.type === 'task' ? 'tasks' : 'skills', row.jobId ?? row.name);
+  }
+  function change(set, value) {
+    restore.current = null;
+    set(value);
     setStarts([0]);
     setExpanded(null);
   }
+  function clearDates() { change(setFrom, ''); setThrough(''); }
   function page(stack) {
     setExpanded(null);
     setStarts(stack);
@@ -118,7 +148,7 @@ export function HistoryPage({ chatId, owner, list, handlers, onTasks, refresh })
   function keys(event) {
     if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const search = event.target === input.current;
-    if (search && event.key === 'Escape' && query) { event.preventDefault(); change('', filter); return; }
+    if (search && event.key === 'Escape' && query) { event.preventDefault(); change(setQuery, ''); return; }
     if (!search && !event.target.matches('.history-hit')) return;
     if (!['ArrowDown', 'ArrowUp'].includes(event.key) && !(search && event.key === 'Enter')) return;
     const buttons = [...results.current.querySelectorAll('.history-hit:enabled')];
@@ -133,27 +163,45 @@ export function HistoryPage({ chatId, owner, list, handlers, onTasks, refresh })
     <div className="hstack history-query">
       <SearchField id="history-search" inputRef={input} data-page-search="true" value={query}
         label={`Search history for ${name}`} placeholder="Search by name, date or words…" maxLength={200}
-        onChange={text => change(text, filter)} />
-      <IconButton icon="reload" label="Refresh history" onClick={() => { setExpanded(null); request.reload(); }} />
+        onChange={text => change(setQuery, text)} />
+      <IconButton icon="reload" label="Refresh history" onClick={() => { setExpanded(null); setStarts([...starts]); }} />
     </div>
+    <div className="history-range">
+      <Field label="Bot">
+        <select id="history-scope" value={scope} onChange={event => change(setScope, event.target.value)}>
+          <option value="current">{profileName(owner)} (this bot)</option>
+          <option value="all">All bots</option>
+          {profiles.filter(bot => bot.id !== owner.id).map(bot => <option key={bot.id} value={bot.id}>{profileName(bot)}</option>)}
+          {!selected && scope !== 'all' && <option value={scope}>Bot unavailable</option>}
+        </select>
+      </Field>
+      <Field label="From"><input id="history-from" type="date" value={from} max={through || '9999-12-31'} onChange={event => change(setFrom, event.target.value)} /></Field>
+      <Field label="Through"><input id="history-through" type="date" value={through} min={from} max="9999-12-31" onChange={event => change(setThrough, event.target.value)} /></Field>
+      {(from || through) && <CloseButton label="Clear dates" onClick={clearDates} />}
+    </div>
+    {invalidRange && <FormError>Choose an end date on or after the start date.</FormError>}
     <div className="segmented" role="group" aria-label="History filters">
-      {FILTERS.map(([id, label]) => <button key={id} type="button" data-filter={id} aria-pressed={filter === id}
-        onClick={() => change(query, id)}>{label}</button>)}
+      {FILTERS.map(([id, label]) => <button key={id} type="button" data-filter={id} aria-pressed={id === 'files' ? files : filter === id}
+        onClick={() => change(setFilter, id)}>{label}</button>)}
     </div>
+    {files && <div className="history-file-types" role="group" aria-label="File types">
+      {FILES.map(([id, label]) => <button key={id} type="button" aria-pressed={filter === id}
+        onClick={() => change(setFilter, id)}>{label}</button>)}
+    </div>}
     <p className="caption history-status" role="status">{request.data
       ? `${items.length} ${items.length === 1 ? 'result' : 'results'}${offset || next != null ? ' on this page' : ''} · On this computer`
-      : !request.error && 'Searching on this computer…'}</p>
+      : !invalidRange && !request.error && 'Searching on this computer…'}</p>
     <LoadError request={request} label="history" />
     {incomplete && <p className="page-note">Some items couldn’t be checked. Refresh history to search again.</p>}
     <ul className="history-results" ref={results} aria-label="Search results">
-      {items.map(row => <HistoryRow key={keyOf(row)} row={row} chatId={chatId} owner={owner} list={list}
-        handlers={handlers} onTasks={onTasks} expanded={expanded === keyOf(row)}
-        onExpand={() => setExpanded(expanded === keyOf(row) ? null : keyOf(row))} />)}
+      {items.map(row => <HistoryRow key={historyKey(row)} row={row} chatId={chatId} profile={profiles.find(bot => bot.id === row.owner)} list={list}
+        handlers={handlers} inspect={inspect} expanded={expanded === historyKey(row)}
+        onExpand={() => setExpanded(expanded === historyKey(row) ? null : historyKey(row))} />)}
     </ul>
     {request.data && !items.length && <Empty title={next != null || offset ? 'No matches on this page'
-      : query.trim() ? 'No matches' : filter === 'pinned' ? 'No pinned conversations' : 'Nothing here yet'}>
-      {filter === 'all' && !query.trim() ? `Conversations, reports, tasks and files for ${name} will appear here.`
-        : <Button variant="text" small onClick={() => { change('', 'all'); input.current.focus(); }}>Show all history</Button>}
+      : query.trim() || from || through ? 'No matches' : filter === 'pinned' ? 'No pinned conversations' : 'Nothing here yet'}>
+      {filter === 'all' && !query.trim() && !from && !through ? `Conversations, reports, tasks, files, memories and skills for ${name} will appear here.`
+        : <Button variant="text" small onClick={() => { clearDates(); setQuery(''); setFilter('all'); input.current.focus(); }}>Clear filters</Button>}
     </Empty>}
     {(offset > 0 || next != null) && <div className="row-actions">
       {offset > 0 && <Button small onClick={() => page(starts.slice(0, -1))}>Newer items</Button>}

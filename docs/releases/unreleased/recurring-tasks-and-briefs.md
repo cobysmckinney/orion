@@ -1,0 +1,1 @@
+Recurring tasks now remember prior checks and show what changed. Open Task history to inspect or reset that context, and choose alerts for changes, attention, a daily digest or every run. In a daily brief you can dismiss, resolve or snooze items, or review a read-only follow-up task before saving. Watch for a reply now works with Gmail as well as Outlook.

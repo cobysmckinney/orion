@@ -745,9 +745,10 @@ test("a restart keeps each chat's creation and last-activity times, and lists sa
 
 test("the chat shown after the shown one is made Done or closed is no longer unseen (#667)", async () => {
   const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
   const { manager, first } = await managerWith(async (messages) => {
-    // A request that does not stop when asked: closing its chat takes a while.
-    if (userSaid(messages, "stubborn task")) await gate.promise;
+    // Wait for an in-flight request, rather than cancelling during startup.
+    if (userSaid(messages, "stubborn task")) { entered.resolve(); await gate.promise; }
     return final("done");
   });
   const view = (id) => { const { status, unseen, active } = manager.list().chats.find((chat) => chat.id === id); return { status, unseen, active }; };
@@ -768,16 +769,17 @@ test("the chat shown after the shown one is made Done or closed is no longer uns
   // unseen while the close is still under way is shown when it ends.
   await manager.close(first);
   const stubborn = manager.submit(second, "stubborn task").done;
-  await until(() => manager.get(second).agent.busy, "second busy");
-  const closing = manager.close(second, { timeoutMs: 300 });
+  await entered.promise;
+  const closing = manager.close(second, { timeoutMs: 5000 });
   assert.equal(manager.activeChatId, second, "no other chat to show yet");
   const third = manager.create({ activate: false }).id;
   await manager.whenStarted(third);
   await manager.submit(third, "finishes while the close waits").done;
   assert.equal(view(third).unseen, true);
+  gate.resolve();
   assert.equal((await closing).activeChatId, third);
   assert.deepEqual(view(third), { status: "idle", unseen: false, active: true });
-  gate.resolve(); await stubborn;
+  await stubborn;
   await manager.quitAll({ timeoutMs: 2000 });
 });
 

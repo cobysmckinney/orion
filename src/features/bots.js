@@ -235,7 +235,7 @@ function chatTurnFinished(event, state) {
   if (event.kind !== "turn" || event.headless) return;
   const bot = chatBot(state);
   const info = event.info ?? {};
-  if (!bot || !String(info.userText ?? "").trim()) return;
+  if (!bot || info.reviewCorrection || !String(info.userText ?? "").trim()) return;
   try {
     if (!savedNotebook(info, bot.id)) recordChatExchange(bot.id, { user: info.userText, reply: info.finalText });
     if (pendingChat(bot.id).length) state.reviewer.schedule(bot.id, { callModel: event.callModel, notify: event.notify, activity: event.activity });

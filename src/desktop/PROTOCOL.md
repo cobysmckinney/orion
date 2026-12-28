@@ -36,6 +36,13 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 <!-- BEGIN GENERATED ipc chats: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
+| `reply(chatId, replyId)` | Reply details | Bounded access and action records for a reply in the current conversation. No tool inputs or page contents. |
+| `workflow(chatId, replyId)` | Editable workflow | Build a local draft using the selected successful reply. No model, account or tool is called. |
+| `prepareWorkflow(chatId, replyId, destination, fields)` | | Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation. |
+| `correction(chatId, replyId)` | Editable proposal | Recheck the original user correction and eligible personal skills for this bot. |
+| `decideCorrection(chatId, replyId, choice, edit)` | | Dismiss or save an inspected correction. Main rechecks eligibility, owner, content, learning settings and skill revision. |
+| `undoLearning(chatId, replyId, index, version)` | | Undo the selected library change only while its saved version is still current. |
+| `revealSource(chatId, replyId, index)` | | Show a document in its folder using a live record of the read. A saved conversation cannot supply a path. |
 | `changes(chatId)` | `{ actions, files, scope }` | Latest task receipts and retained local file changes for this conversation. The opaque scope binds confirmation to the same conversation. |
 | `undoChange(chatId, scope, id)` | `{ id, undoneAt }` | After confirmation, reverse an eligible file edit or move if the target is unchanged. No paths come from the window. |
 | `clearChanges(chatId, scope)` | count | After confirmation, discard this conversation’s retained restore copies. Does not remove the task evidence. |
@@ -49,6 +56,10 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `activate(chatId)` | `Snapshot` | Marks the chat shown (clears `done`/unseen) and returns its snapshot. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
+| `newConversation(chatId)` | ChatSummary | Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner. |
+| `taskQueue(chatId)` | Task queue | Pending messages for the active conversation. Files are shown by name only. |
+| `enqueue(chatId, conversationId, id, text, attachmentIds = [])` | Task queue | Queue plain text and staged attachments as an independent task. A unique message id prevents duplicate acceptance. |
+| `editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | Task queue | Bound to the reviewed revision. Only pending messages can be moved or edited. use-folder checks a host-issued review value in text and leaves the queue paused. Interrupted claims cannot run again. |
 | `submit(chatId, text, attachmentIds = [], invitees?)` | `undefined` | Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order. They get the message text and the board for that request only. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer, or when `maxWorking` chats are already working. |
 | `cancel(chatId)` | `true` | Stop button: dismisses that chat's prompt and cancels its request only. |
 | `setReasoning(chatId, visible)` | `visible` | "Show reasoning in replies": a boolean (validated in the preload and main). The main process owns the flag, which `/thinking` also toggles; the chat's `reasoning-visible` event reports it. |
@@ -57,9 +68,10 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `openDirectory(chatId)` | `true` | Opens the chat's folder (`meta.directory`), or the default workspace without one, in the file manager. The folder is the chat's own; the renderer sends none. Rejects when it no longer exists. |
 | `revealFile(chatId, fileId)` | `true` | "Show in folder" for a file a reply wrote: selects it in the file manager (`shell.showItemInFolder`), never opens it. `fileId` is an id from that chat's `turn-files` events; main looks the path up in the chat's own record. Rejects any id the chat did not record (`That file is not one this chat recorded.`) and a file that is gone. |
 | `closeAdmin(chatId)` | `boolean` | Ends that chat's elevated (Administrator) PowerShell session (`true` if one was running). The header's "Admin session ×" button. |
-| `answer(chatId, requestId, value)` | `boolean` | `value`: `null` (dismiss/deny), or a string. Confirm prompts take `'approve'`, `'always'` (when `allowAlways`), anything else denies. `false` if that prompt is no longer pending. |
+| `answer(chatId, requestId, value)` | `boolean` | `value`: `null` (dismiss/deny), or a string. Confirm prompts take `'approve'`, `'always'` (all bots), `'bot'` or `'task'` only when offered. Anything else denies. `false` if that prompt is no longer pending. |
 | `answerCredential(chatId, requestId, value)` | `boolean` | Answers a `credential` prompt only. `value`: `{ username, password }` (strings, at most 256 / 1024 characters, no other keys) or `null` (cancel). Validated in the preload, in main and in the chat UI; the password stays in the main process (stored with DPAPI) and is never echoed back in any event. `answer()` cannot answer a credential prompt, and this cannot answer any other prompt. |
-| `taskState(chatId)` | `{ taskId, status }` | For in-flight follow-ups. |
+| `taskState(chatId)` | `{ taskId, status, turn }` | For in-flight follow-ups. Match turn to the displayed run-start before updating the task. |
+| `controlPlan(chatId, revision, index, action, text = '')` | boolean | Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation. |
 | `updateTask(chatId, taskId, text)` | `boolean` | A follow-up for the running task (`/update`): text of at most 50,000 characters, no attachments. `true` once it is queued; the chat then gets `follow-up` events (see Events). The agent keeps one unread follow-up per task, so one sent while an earlier one is still unread is combined with it (earlier text, blank line, new text) and neither is lost. |
 | `sideQuestion(chatId, text)` | `true` | A side question (`/btw`): at most 4,000 characters, validated in the preload and main. Works whether or not the chat is working and changes neither its status, its conversation nor its task. The answer arrives as `side` events. A newer question replaces one still being answered. |
 | `dismissSide(chatId, id)` | `boolean` | The side answer's panel was closed: stops question `id` if it is still being answered (`true` when it was). |
@@ -173,9 +185,11 @@ Conversation storage and window preferences (`window.orion`)
 <!-- BEGIN GENERATED ipc history: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `searchHistory(chatId, query, filter, offset = 0)` | `{ items, next, incomplete }` | One batch of local matches for the current bot. An empty query shows recent work. Use next as the offset for older items. |
-| `historyDetail(chatId, sessionId, page = 0)` | `{ report, pageCount, truncated, entries? }` | A page of an earlier conversation with this bot. Reading it leaves the live chat and draft alone. |
-| `revealHistoryFile(chatId, sessionId, id)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
+| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `{ items, next, incomplete }` | Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items. |
+| `cancelHistory(chatId)` | `true` | Stop outstanding reads for this visit and forget its result references. |
+| `historyDetail(chatId, sessionId, page = 0, reference?)` | `{ report, pageCount, truncated, entries? }` | Read a conversation without changing the chat or draft. Another bot’s conversation requires the reference from its current search result. |
+| `openHistoryChat(chatId, sessionId, reference?)` | ChatSummary | Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview. |
+| `revealHistoryFile(chatId, sessionId, id, reference?)` | `true` | Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id. |
 | `historyStorage()` | `{ conversations, kept, bytes, unreadable: { count, folder }, limits: { conversations, bytes } }` | Conversation storage and limits in Settings, Data and transfer. Scheduled results also count toward storage. |
 | `preferences()` | `{ autoDoneDays, showUsage, modelDone, theme, botLooks, animateBots }` | The window's own preferences, from `~/.orion/desktop-preferences.json` (not the config, which 6.4 reads). `autoDoneDays`: a chat idle this many days becomes Done by itself, checked hourly (0: never; one of 0, 1, 3, 7, 14, 30; default 7). Never a chat that is working, waiting on the user, has an unread result, is pinned, is a bot's or is shown. `showUsage`: tokens and cost under replies and in the chat's menu; off for a new install, on for one used before. `theme`: `system`, `light` or `dark` (Settings, General, Appearance), applied by main through `nativeTheme.themeSource` before the window opens, so every page that follows `prefers-color-scheme` (the splash too) has it. |
 | `setPreferences(changes)` | the same view | Saves `{ autoDoneDays?, showUsage?, modelDone?, theme?, botLooks?, animateBots? }` after checking every value. Avatar choices in `botLooks` map a bot id or `main` to a shape and color. Motion uses a boolean. A read returns null for either field until set, so this window can migrate older choices. |
@@ -519,6 +533,7 @@ the renderer, in either direction.
 | --- | --- | --- |
 | `show(chatId, id)` | `ArtifactView` | Loads the artifact into the panel's page. Rejects for an id the chat does not list. |
 | `reload()` | `ArtifactView` or `null` | Reads the shown artifact's file again. |
+| `stage(chatId, conversationId, id, version, updatedAt, compare = false)` | an array of staged attachments | Copy the document on display into an unsent draft for the current conversation. For comparison, main asks for one other file and stages both together. Cancelling returns an empty list. |
 | `clear()` | `true` | The panel closed: the page shows nothing. |
 | `setBounds(bounds)` | `true` | As `browser.setBounds`: where the page is drawn, or `null` to hide it. |
 | `saveAs(chatId, id)` | file name or `null` | The main process shows a save dialog and copies the file there; `null` when cancelled. |
@@ -992,6 +1007,13 @@ in main.
 <!-- BEGIN GENERATED ipc index: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Channel | Arguments checked in the preload and in main | Refused as |
 | --- | --- | --- | --- |
+| `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |
+| `chats.correction(chatId, replyId)` | `chats:correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid correction. |
+| `chats.decideCorrection(chatId, replyId, choice, edit)` | `chats:decide-correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `choice`: `'dismiss'`, `'memory'` or `'skill'`; `edit`: an object | Invalid correction. |
+| `chats.undoLearning(chatId, replyId, index, version)` | `chats:undo-learning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79; `version`: a safe integer, at least 1 | Invalid saved change. |
+| `chats.revealSource(chatId, replyId, index)` | `chats:reveal-source` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79 | Invalid source. |
 | `chats.changes(chatId)` | `chats:changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.undoChange(chatId, scope, id)` | `chats:undo-change` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank; `id`: text of at most 64 characters, not blank | Invalid change. |
 | `chats.clearChanges(chatId, scope)` | `chats:clear-changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank | Invalid conversation. |
@@ -1005,6 +1027,10 @@ in main.
 | `chats.activate(chatId)` | `chats:activate` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.snapshot(chatId)` | `chats:snapshot` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.openSession(sessionId, here = false)` | `chats:open-session` | none | |
+| `chats.newConversation(chatId)` | `chats:new-conversation` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.taskQueue(chatId)` | `chats:task-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.enqueue(chatId, conversationId, id, text, attachmentIds = [])` | `chats:enqueue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `text`: text of at most 50000 characters; `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this request and its attachments. |
+| `chats.editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | `chats:edit-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `action`: `'pause'`, `'resume'`, `'remove'`, `'up'`, `'down'`, `'edit'`, `'files'` or `'use-folder'`; `id`: `null` or undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) (default `null`); `text`: text of at most 50000 characters (default `''`); `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this queue change. |
 | `chats.submit(chatId, text, attachmentIds = [], invitees?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 4 distinct bot ids (including `main` for Gizmo) (optional) | |
 | `chats.cancel(chatId)` | `chats:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.setReasoning(chatId, visible)` | `chats:set-reasoning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `visible`: a boolean | Invalid reasoning setting. |
@@ -1016,6 +1042,7 @@ in main.
 | `chats.answer(chatId, requestId, value)` | `chats:answer` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.answerCredential(chatId, requestId, value)` | `chats:answer-credential` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `value`: `{ username, password }` (text) or `null` | Invalid credential answer. |
 | `chats.taskState(chatId)` | `chats:task-state` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `chats.controlPlan(chatId, revision, index, action, text = '')` | `chats:control-plan` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `index`: a safe integer, from 0 to 29; `action`: `'instruct'`, `'skip'`, `'pause'`, `'up'` or `'down'`; `text`: text of at most 2000 characters (default `''`) | Invalid plan change. |
 | `chats.updateTask(chatId, taskId, text)` | `chats:task-update` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.sideQuestion(chatId, text)` | `chats:side-question` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `text`: text of at most 4000 characters, not blank | Type a question of at most 4,000 characters after /btw. |
 | `chats.dismissSide(chatId, id)` | `chats:side-dismiss` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: a safe integer | Invalid side question. |
@@ -1029,9 +1056,11 @@ in main.
 | `chats.onEvent(cb)` | `event` (subscription) | none | |
 | `chats.routing(chatId)` | `chats:routing` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.context(chatId)` | `chats:context` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
-| `searchHistory(chatId, query, filter, offset = 0)` | `history:search` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `query`: text of at most 200 characters; `filter`: `'all'`, `'chats'`, `'pinned'`, `'reports'`, `'tasks'` or `'files'`; `offset`: a safe integer, at least 0 (default `0`) | Invalid history search. |
-| `historyDetail(chatId, sessionId, page = 0)` | `history:detail` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid conversation. |
-| `revealHistoryFile(chatId, sessionId, id)` | `history:reveal` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved document or attachment id (`/^(?:a[1-9][0-9]{0,5}\|h[0-9a-f]{64})$/`) | Invalid file. |
+| `searchHistory(chatId, query, filter, offset = 0, scope = 'current', from = '', through = '')` | `history:search` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `query`: text of at most 200 characters; `filter`: `'all'`, `'chats'`, `'pinned'`, `'reports'`, `'tasks'`, `'files'`, `'documents'`, `'attachments'`, `'memories'` or `'skills'`; `offset`: a safe integer, at least 0 (default `0`); `scope`: text of at most 8 characters, not blank (default `'current'`); `from`: text of at most 10 characters (default `''`); `through`: text of at most 10 characters (default `''`) | Invalid history search. |
+| `cancelHistory(chatId)` | `history:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
+| `historyDetail(chatId, sessionId, page = 0, reference?)` | `history:detail` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`); `reference`: text of 32 to 32 characters (optional) | Invalid conversation. |
+| `openHistoryChat(chatId, sessionId, reference?)` | `history:open-chat` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `reference`: text of 32 to 32 characters (optional) | Invalid conversation. |
+| `revealHistoryFile(chatId, sessionId, id, reference?)` | `history:reveal` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `sessionId`: text of at most 160 characters, not blank; `id`: a saved document or attachment id (`/^(?:a[1-9][0-9]{0,5}\|h[0-9a-f]{64})$/`); `reference`: text of 32 to 32 characters (optional) | Invalid file. |
 | `historyStorage()` | `sessions:storage` | none | |
 | `preferences()` | `preferences:get` | none | |
 | `setPreferences(changes)` | `preferences:set` | `changes`: an object | Invalid preferences. |
@@ -1071,6 +1100,7 @@ in main.
 | `browser.openBookmark(bookmarkId, chatId?)` | `browser:bookmark-open` | `bookmarkId`: a bookmark id (`/^b[1-9][0-9]{0,8}$/`); `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) (optional) | Invalid bookmark. |
 | `artifacts.show(chatId, id)` | `artifacts:show` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`) | |
 | `artifacts.reload()` | `artifacts:reload` | none | |
+| `artifacts.stage(chatId, conversationId, id, version, updatedAt, compare = false)` | `artifacts:stage` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`); `version`: a safe integer, at least 1; `updatedAt`: a safe integer, at least 0; `compare`: a boolean (default `false`) | Invalid file reference. |
 | `artifacts.clear()` | `artifacts:clear` | none | |
 | `artifacts.setBounds(bounds)` | `artifacts:bounds` | `bounds`: `{ x, y, width, height }` (whole numbers from 0 to 20000) or `null` | Invalid artifact bounds. |
 | `artifacts.saveAs(chatId, id)` | `artifacts:save-as` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: an artifact id (`/^a[1-9][0-9]{0,5}$/`) | |
@@ -1092,6 +1122,7 @@ in main.
 | `permissions()` | `permissions` | none | |
 | `addPermission(rule)` | `permission-add` | none | |
 | `removePermission(index, id)` | `permission-remove` | `index`: a safe integer; `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid rule removal. |
+| `removeScopedPermission(scope, bot, id)` | `permission-revoke` | `scope`: `'task'` or `'bot'`; `bot`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid scoped permission. |
 | `movePermission(index, direction, id)` | `permission-move` | `index`: a safe integer; `direction`: `'up'` or `'down'`; `id`: a rule id (`/^[0-9a-f]{16}$/`) | Invalid rule move. |
 | `subagents.view()` | `subagents` | none | |
 | `subagents.save(settings)` | `subagents-save` | none | |
@@ -1101,6 +1132,7 @@ in main.
 | `memories(botId)` | `memories` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
 | `relatedMemories(botId, query)` | `memory-related` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `query`: text of at most 512 characters, not blank | Invalid memory query. |
 | `saveMemory(botId, fields)` | `memory-save` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `fields`: an object | Invalid memory. |
+| `setMemoryRecall(botId, name, revision, enabled)` | `memory-recall` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters; `enabled`: a boolean | Invalid memory preference. |
 | `deleteMemory(botId, name, revision?)` | `memory-delete` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 64 characters; `revision`: text of 64 to 64 characters (optional) | Invalid memory. |
 | `undoMemory(botId, name, version)` | `memory-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid memory. |
 | `skills(botId)` | `skills` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
@@ -1121,9 +1153,16 @@ in main.
 | `review.list()` | `review-list` | none | |
 | `review.detail(id, page = 0)` | `review-detail` | `id`: text of at most 160 characters, not blank; `page`: a safe integer, at least 0 (default `0`) | Invalid run. |
 | `review.mark(id, done)` | `review-mark` | `id`: text of at most 160 characters, not blank; `done`: a boolean | Invalid review. |
+| `review.continue(id, ticket, edit?)` | `review-continue` | `id`: text of at most 160 characters, not blank; `ticket`: a rule id (`/^[0-9a-f]{16}$/`); `edit`: a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters (optional) | Invalid review decision. |
 | `schedule()` | `schedule` | none | |
-| `outlook.threads(subject)` | `outlook-threads` | `subject`: text of at most 120 characters | Invalid Outlook subject. |
-| `outlook.watch(choice, botId, mode, minutes, deadline)` | `outlook-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'` or `'deadline'`; `minutes`: a safe integer, from 5 to 1440; `deadline`: a safe integer, at least 1 | Invalid Outlook watch. |
+| `brief.status(botId, keys)` | `brief-status` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid brief items. |
+| `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
+| `taskHistory.view(id)` | `task-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid task. |
+| `taskHistory.reset(id, revision)` | `task-history-reset` | `id`: a bot id (`/^[a-f0-9]{8}$/`); `revision`: text of at most 64 characters, not blank | Invalid task history. |
+| `outlook.threads(subject, hint = '')` | `outlook-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Outlook subject. |
+| `outlook.watch(choice, botId, mode, minutes, deadline)` | `outlook-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Outlook watch. |
+| `gmail.threads(subject, hint = '')` | `gmail-threads` | `subject`: text of at most 120 characters; `hint`: text of at most 2048 characters (default `''`) | Invalid Gmail subject. |
+| `gmail.watch(choice, botId, mode, minutes, deadline)` | `gmail-watch` | `choice`: text of at most 64 characters, not blank; `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `mode`: `'reply'`, `'deadline'` or `'both'`; `minutes`: `5`, `15`, `30`, `60`, `240` or `1440`; `deadline`: a safe integer, at least 1 | Invalid Gmail watch. |
 | `createScheduledTask(fields)` | `schedule-create` | none | |
 | `scheduleAction(id, action, payload = null)` | `schedule-action` | `id`: text; `action`: text | Invalid scheduled task action. |
 | `bots.view()` | `bots` | none | |

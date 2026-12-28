@@ -6,6 +6,7 @@ import { reportRendererError } from './error-report.js';
 import '../style.css';
 import './review.css';
 import './history.css';
+import './artifact-actions.css';
 import './schedule-preview.css';
 import './app-directory.css';
 import './place-dialog.css';

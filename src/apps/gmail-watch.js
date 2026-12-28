@@ -1,0 +1,185 @@
+// The desktop chooses a conversation from fresh mailbox data. A hint from
+// a brief may highlight one of those choices. It never supplies a request.
+import { decideApproval, loadApprovalRules } from '../approvals.js';
+import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
+import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
+import { WATCH_MINUTES, WATCH_MODES, watchTiming } from '../outlook-watch.js';
+import { finishWatch, headerText, messageStamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { appService } from './index.js';
+import { isGmailId } from './google.js';
+import { AppProblem } from './request.js';
+
+const incomplete = 'Could not check the whole Gmail thread. Check the mailbox before trying again.';
+const changed = 'The Google sign-in changed or expired. Check Settings → Accounts and create a new watch for this mailbox.';
+const permission = 'Gmail reads need permission. Check your rules before watching a thread.';
+const disabled = 'Save the Google connection on this computer and allow scheduled reads in Settings → Accounts.';
+const grant = 'Reconnect Google Workspace with Gmail access in Settings → Accounts.';
+const missing = 'Connect Google Workspace with Gmail access and allow scheduled reads in Settings → Accounts.';
+
+function problem(error) {
+  if (error instanceof AppProblem) {
+    switch (error.reason) {
+      case 'changed': case 'expired': return changed;
+      case 'disabled': return disabled;
+      case 'permissions': return grant;
+      case 'unconfigured': return missing;
+      case 'storage': return 'Unlock secure storage and check the Google connection in Settings → Accounts.';
+    }
+  }
+  return [permission, SCHEDULE_BLOCKED].includes(error?.message) ? error.message : incomplete;
+}
+
+function checkRules(policy) {
+  if (policy.disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
+  const { rules } = loadApprovalRules();
+  for (const action of ['gmail_search', 'gmail_read']) {
+    const tool = { name: 'app_read', args: { app: 'google', action } };
+    if (toolDisabled(tool.name, policy) || decideApproval(tool, {
+      readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes(tool.name),
+    }).decision !== 'allow') throw new Error(permission);
+  }
+}
+
+const gmailLink = id => isGmailId(id) ? 'https://mail.google.com/mail/#all/' + id : '';
+const hintPattern = /^https:\/\/mail\.google\.com\/mail\/(?:u\/\d+\/)?#(?:all|sent|inbox)\/([a-zA-Z0-9_-]{1,128})$/;
+
+// Only one unambiguous address can determine whether a message was sent
+// by the user. Do not mistake an address in a display name for the sender.
+function address(value) {
+  if (typeof value !== 'string' || value.length > 1024 || /[\r\n\0]/.test(value)) return '';
+  const text = value.trim();
+  const email = (/^(?:"(?:[^"\\]|\\.)*"|[^"<>;,]*)\s*<([^<>]+)>$/.exec(text)?.[1] ?? text).trim().toLowerCase();
+  return /^[^<>\s@,;"]+@[a-z0-9.-]+$/.test(email) ? email : '';
+}
+
+function mailbox(email) {
+  let [user, domain] = email.split('@');
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  if (domain === 'gmail.com') user = user.replaceAll('.', '');
+  return user.split('+')[0] + '@' + domain;
+}
+
+function field(row, name) {
+  const headers = row.payload?.headers;
+  if (!Array.isArray(headers)) throw new Error(incomplete);
+  const values = headers.filter(h => typeof h?.name === 'string' && h.name.toLowerCase() === name);
+  if (values.length > 1 || (values.length && typeof values[0].value !== 'string')) throw new Error(incomplete);
+  return values[0]?.value;
+}
+
+function metadata(row, threadId) {
+  if (!isGmailId(row?.id) || !isGmailId(threadId) || row.threadId !== threadId ||
+      !Array.isArray(row.labelIds) || row.labelIds.some(label => typeof label !== 'string' || !label)) throw new Error(incomplete);
+  if (row.labelIds.includes('DRAFT')) return null;
+  const at = Number(row.internalDate);
+  if (typeof row.internalDate !== 'string' || !/^\d{1,16}$/.test(row.internalDate) || !Number.isFinite(new Date(at).getTime())) throw new Error(incomplete);
+  const from = address(field(row, 'from'));
+  const sender = field(row, 'sender');
+  const sent = row.labelIds.includes('SENT');
+  if (!sent && (!from || (sender !== undefined && !address(sender)))) throw new Error(incomplete);
+  return { stamp: messageStamp(row.id), from, sender: address(sender), at, sent };
+}
+
+async function readThread(service, account, threadId, check, now) {
+  const messages = await service.gmailHeaders(account, { threadId }, { signal: AbortSignal.timeout(45000), check });
+  const rows = messages.map(message => metadata(message, threadId)).filter(Boolean);
+  const checked = now();
+  if (!rows.length || rows.some(row => row.at > checked) || new Set(rows.map(row => row.stamp)).size !== rows.length) throw new Error(incomplete);
+  return rows;
+}
+
+export function gmailPicker({ service = appService, save = addJobAsync, now = Date.now, policy = machinePolicy() } = {}) {
+  const choices = watchChoices(now);
+  const check = () => checkRules(policy);
+  async function threads(subject = '', hint = '') {
+    if (typeof subject !== 'string' || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw new Error('Check the search text.');
+    try {
+      check();
+      const account = service.gmailAccount();
+      if (!address(account.address)) throw new AppProblem(changed, 'changed');
+      const messages = await service.gmailHeaders(account, { subject }, { signal: AbortSignal.timeout(45000), check });
+      const suggestedId = typeof hint === 'string' && hintPattern.exec(hint)?.[1];
+      const seen = new Set();
+      const rows = [];
+      let suggested;
+      for (const message of messages) {
+        const id = message?.threadId;
+        const item = metadata(message, id);
+        if (!item || seen.has(id)) continue;
+        seen.add(id);
+        const title = headerText(field(message, 'subject')) || 'Untitled conversation';
+        const choice = choices.offer({ id, anchor: item.stamp, title, account });
+        rows.push({ choice, title, from: headerText(item.from), received: new Date(item.at).toISOString() });
+        if (id === suggestedId) suggested = choice;
+      }
+      return { account: headerText(account.address), rows, ...(suggested && { suggested }) };
+    } catch (error) {
+      throw new Error(problem(error));
+    }
+  }
+
+  async function watch(choice, botId, mode, minutes, deadline) {
+    const { id, anchor, title, account } = choices.select(choice, botId, mode, minutes, deadline);
+    const started = now();
+    let rows;
+    try { rows = await readThread(service, account, id, check, now); }
+    catch (error) { throw new Error(problem(error)); }
+    if (!rows.some(row => row.stamp === anchor)) throw new Error(incomplete);
+    const checked = now();
+    if (checked < started) throw new Error(incomplete);
+    choices.consume(choice, minutes, deadline);
+    return save({ name: 'Gmail reply watch', botId, kind: 'gmail',
+      schedule: 'every ' + minutes + 'm', prompt: 'Check this Gmail thread for incoming replies.',
+      gmail: { id, title, account, ...watchAlerts(mode), minutes, deadline, started, checked, baseline: rows.map(row => row.stamp) } },
+    undefined, () => {
+      // The user may have switched accounts while waiting for the schedule lock.
+      watchTiming(minutes, deadline, now());
+      try { check(); service.gmailAccount(account); }
+      catch (error) { throw new Error(problem(error)); }
+    });
+  }
+  return { threads, watch };
+}
+
+export function gmailWatchView(job) {
+  const { id, account, title, deadline, checked, closed, gap } = job.gmail;
+  return { name: 'Gmail · ' + headerText(title), watch: { provider: 'Gmail', account: headerText(account?.address),
+    deadline, checked, closed, mode: watchMode(job.gmail), link: gmailLink(id), gap } };
+}
+
+function validWatch(watch, start) {
+  return isGmailId(watch.id) && typeof watch.account?.ref === 'string' && watch.account.ref && address(watch.account.address) &&
+    WATCH_MODES.includes(watch.mode) && WATCH_MINUTES.includes(watch.minutes) &&
+    Number.isSafeInteger(watch.started) && Number.isSafeInteger(watch.checked) && Number.isSafeInteger(watch.deadline) &&
+    watch.started <= watch.checked && watch.checked <= start && watch.deadline > watch.started &&
+    watch.deadline - watch.started <= 90 * 86400000 && Array.isArray(watch.baseline) && watch.baseline.length &&
+    watch.baseline.length <= 500 && watch.baseline.every(id => typeof id === 'string' && /^[\w-]{43}$/.test(id)) &&
+    new Set(watch.baseline).size === watch.baseline.length;
+}
+
+export async function checkGmail(job, { service = appService, now = Date.now, update = updateJobsAsync, policy = machinePolicy() } = {}) {
+  const watch = job.gmail;
+  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return { outcome: 'Finished', quiet: true };
+  const start = now();
+  const check = () => {
+    checkRules(policy);
+    if (!sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+  };
+  function accessProblem() {
+    try { checkRules(policy); service.gmailAccount(watch.account); }
+    catch (error) { return problem(error); }
+  }
+  let match, gap;
+  try {
+    if (!validWatch(watch, start) || job.schedule !== 'every ' + watch.minutes + 'm') throw new Error(incomplete);
+    const rows = await readThread(service, watch.account, watch.id, check, now);
+    if (now() < start) throw new Error(incomplete);
+    const current = new Set(rows.map(row => row.stamp));
+    if (watch.baseline.some(id => !current.has(id))) throw new Error(incomplete);
+    const self = mailbox(address(watch.account.address));
+    match = rows.some(row => !row.sent && !watch.baseline.includes(row.stamp) &&
+      row.at >= watch.started && row.at <= watch.deadline && mailbox(row.from) !== self &&
+      (!row.sender || mailbox(row.sender) !== self));
+  } catch (error) { gap = problem(error); }
+  return finishWatch(job, { start, checked: now(), match, gap, link: gmailLink(watch.id), label: 'Gmail', update, accessProblem });
+}

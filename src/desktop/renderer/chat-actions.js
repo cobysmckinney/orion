@@ -6,9 +6,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.js';
+import { prepareFileDraft } from './file-draft.js';
+import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
 
-const api = window.orion;
+export const api = window.orion;
 
 export const ChatActionsContext = createContext(null);
 // The actions for the shown chat's controls (one object, one identity).
@@ -104,6 +106,20 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, []);
   const openSession = useCallback(id => resume(id), []);
+  const openHistoryChat = useCallback(async (chatId, row) => {
+    const state = storeRef.current;
+    const current = state.list.find(item => item.botId === row.owner);
+    const draft = current && savedDraft(current.id);
+    if (draft?.text || draft?.attachments?.length || draft?.failedCount) {
+      setToast('Send or clear this bot’s draft before switching conversations.');
+      return;
+    }
+    const stillHere = beginVisit();
+    try {
+      const opened = await api.openHistoryChat(chatId, row.sessionId, row.reference);
+      if (stillHere()) showChat(opened.id, false);
+    } catch (error) { report(error); }
+  }, []);
   const cancelWorkspacePrompt = useCallback(() => setWorkspacePrompt(null), []);
 
   // Setup is done (Settings, Models or the first-run screens): the chat
@@ -149,9 +165,35 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       return opened.id;
     } catch (error) { report(error); return null; }
   }, []);
+  const newConversation = useCallback(async chatId => {
+    const state = storeRef.current;
+    const current = state.list.find(item => item.id === chatId);
+    if (!current || chatId !== state.selectedChatId) return;
+    const draft = savedDraft(chatId);
+    if (current.botId && (draft?.text || draft?.attachments?.length || draft?.failedCount)) {
+      setToast('Send or clear this bot’s draft before starting a new conversation.');
+      return;
+    }
+    const stillHere = beginVisit();
+    try {
+      const opened = await api.chats.newConversation(chatId);
+      if (stillHere()) showChat(opened.id, false);
+    } catch (error) { report(error, chatId); }
+  }, []);
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
   }, []);
+  const continueReview = useCallback(async (item, ticket, edit) => {
+    const { chats, list } = storeRef.current;
+    const existing = item.owner !== MAIN_BOT && list.find(chat => chat.botId === item.owner);
+    if (existing && chats[existing.id]) {
+      const problem = reviewDraftProblem(chats[existing.id], existing, savedDraft(existing.id), 'reviewing a new step');
+      if (problem) throw new Error(problem);
+    }
+    const stillHere = beginVisit();
+    const { chatId } = await api.review.continue(item.id, ticket, edit);
+    if (stillHere()) openWork(chatId);
+  }, [savedDraft]);
   const composeForBot = useCallback(async (botId, text) => {
     const chatId = await openBot(botId);
     if (chatId) compose(text, { chatId, append: true });
@@ -216,9 +258,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
       } finally { recovering.current.delete(id); }
     },
     showHelp: topic => pages.showHelp(topic),
-    updateTask: async (chatId, text) => {
+    updateTask: async (chatId, text, turn) => {
       const state = await api.chats.taskState(chatId);
-      if (!state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
+      if (!turn || state.turn !== turn || !state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
         throw new Error('Your follow-up did not reach the task. It may have just finished.');
       }
     },
@@ -245,7 +287,8 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     attach: pages.requestAttach,
     navigate, report, restoreUnsent, useModel: switchModel, openRun,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
-    runBot, manageBot, closeChat, newBot,
+    runBot, manageBot, closeChat, newBot, newConversation,
+    specialistDraft: draft => showBots('new', 'profile', null, null, draft),
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
     draftSkill: (botId, text) => {
       const { selectedChatId: chatId, chats, list } = storeRef.current;
@@ -265,7 +308,21 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     toggleActivity: () => dispatch({ type: 'drawer' }),
     toggleBrowser: layout.toggleBrowser,
     // An artifact card: the document in the Files panel.
+    openLibrary: (botId, kind, name) => kind === 'memory' ? showMemory(botId ?? MAIN_BOT, name) : showBots(botId ?? MAIN_BOT, 'skills', name),
     openArtifact: layout.showArtifact,
+    openHistoryFile: (chatId, row) => {
+      const file = historyArtifact(storeRef.current.chats[chatId], row);
+      if (!file) throw new Error('This file changed. Refresh history to find it again.');
+      layout.showChatInView(chatId);
+      layout.showArtifact(chatId, file.id);
+    },
+    fileDraft: async request => {
+      const prepared = await prepareFileDraft(request, {
+        api, state: () => storeRef.current, savedDraft, input: () => document.getElementById('input'), compose,
+      });
+      if (prepared) layout.showChatInView(null);
+      return prepared;
+    },
     // The header's Files button (toggleArtifacts in workspace-layout.js).
     toggleArtifacts: layout.toggleArtifacts,
     saveDraft: (chatId, value) => drafts.current.set(chatId, value),
@@ -309,8 +366,8 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   return {
     chatActions, restoreUnsent, doneNotice, undoDone, dismissDone, showDoneByOrion,
     savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
-    resume, openSession,
+    resume, openSession, openHistoryChat,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
-    openBot, composeForBot, reviewRun, manageBot, newBot, openWork, openRun,
+    openBot, composeForBot, reviewRun, continueReview, manageBot, newBot, openWork, openRun,
   };
 }

@@ -468,8 +468,43 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 /* A problem's next steps: Try again, Troubleshooting (#752). */
 .problem-actions { margin-top: 8px; padding-left: 33px; }
 /* Copy on a message or reply: shown while it is hovered or has focus. */
+.reply-details { margin: 6px 0 2px; font-size: var(--t-small); }
+.reply-correction { margin: 10px 0; padding: 8px 10px; background: var(--panel); border-radius: 10px; }
+.reply-correction .reply-tabs > span { font-weight: 550; }
+.reply-editor .editor { background: transparent; padding: 0; margin: 0; overflow-wrap: anywhere; }
+.reply-editor :is(.field, .page-note) { margin-top: 12px; }
+.reply-editor textarea { width: 100%; max-height: 48dvh; resize: vertical; line-height: 1.5; }
+.reply-editor .editor-actions { flex-wrap: wrap; }
+.task-dialog.workflow-editor[open] { width: min(680px, 94vw); display: flex; flex-direction: column; }
+.workflow-editor h2 { margin: 0 0 10px; }
+.workflow-form { min-height: 0; display: flex; flex-direction: column; }
+.workflow-scroll { min-height: 0; overflow: auto; padding: 3px 8px 5px 3px; overscroll-behavior: contain; }
+.workflow-scroll > fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
+.workflow-form .editor-actions { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.workflow-form [role=alert] { color: var(--danger); margin-block: 8px 0; max-height: 20dvh; overflow: auto; }
+.workflow-preview { padding: 14px; border-radius: 10px; background: var(--panel); }
+.workflow-preview p { color: var(--muted); margin-top: 0; }
+.workflow-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 10px; }
+.workflow-preview h3, .workflow-preview h4 { margin-block: 1.1em .35em; }
+.workflow-preview :is(h3, h4) + pre { margin-top: 0; }
+.workflow-preview pre { white-space: pre-wrap; font: var(--t-ui)/1.55 var(--sans); overflow-wrap: anywhere; }
+.message-actions:has(dialog[open]) { opacity: 1; }
+.reply-tabs, .reply-item { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
+.reply-tabs .small-button { color: var(--muted); padding: 0 4px; }
+.reply-tabs .small-button[aria-expanded="true"] { color: var(--accent-ink); background: var(--selected); }
+.reply-panel { margin: 6px 0 8px; padding: 8px 14px; border-left: 2px solid var(--line-strong); overflow-wrap: anywhere; }
+.reply-panel p { margin: 4px 0; }
+.reply-panel ul { list-style: none; margin: 0; padding: 0; }
+.reply-panel li { padding: 8px 0; }
+.reply-panel li + li { border-top: 1px solid var(--line); }
+.reply-panel .row-actions { margin: 5px 0 0; flex-wrap: wrap; }
+.reply-item > span:first-child { font-weight: 550; min-width: 0; }
+.reply-item time { margin-left: auto; }
+.reply-panel a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+.reply-details .reply-warning { color: var(--attention); }
 .message-actions { display: flex; gap: 4px; margin-top: 4px; opacity: 0; transition: opacity .12s; }
 .message:hover > .message-actions, .turn:hover > .message-actions, .message-actions:focus-within { opacity: 1; }
+.message-actions:focus-within { transition: none; }
 .message-notice > .message-actions { padding-left: 25px; }
 .message-reply > .message-actions, .turn > .message-actions { padding-left: 4px; }
 .message-user > .message-actions { justify-content: flex-end; }
@@ -677,6 +712,24 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 
 /* Chat footer: plan, status, composer */
 .chat-footer { position: relative; flex: none; padding: 0 var(--gutter) 14px; }
+.composer-destinations { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 2px; }
+.composer .changed-task { margin: 4px 10px; color: var(--ink); }
+.composer-destinations button, .task-queue button {
+  min-height: 30px; padding: 5px 10px; color: var(--muted); border-radius: 16px;
+  font-size: var(--t-small); font-weight: 550; line-height: 1.35;
+}
+.composer-destinations button[aria-pressed=true] { color: var(--accent-ink); background: var(--raised); }
+.composer-destinations button:hover:not(:disabled), .task-queue button:hover { background: var(--hover); color: var(--ink); }
+.task-queue { padding: 0 0 5px; }
+.task-queue button { gap: 6px; }
+.manage-queue { color: var(--accent-ink); margin-left: 4px; }
+.queue-dialog h2 { margin: 0; }
+.queue-dialog p { margin: 8px 0 12px; overflow-wrap: anywhere; }
+.queue-dialog ol { padding-left: 22px; margin: 12px 0 0; }
+.queue-dialog li { border-top: 1px solid var(--line); padding: 12px 0; }
+.queue-dialog summary { cursor: pointer; margin: 8px 0; overflow-wrap: anywhere; }
+.queue-dialog .queue-instructions { white-space: pre-wrap; }
+.queue-dialog .wrap-row { gap: 4px; }
 .chat-footer > * { max-width: var(--column); margin-left: auto; margin-right: auto; }
 .jump-latest { position: absolute; left: 50%; top: -46px; transform: translateX(-50%); z-index: 2; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 16px; background: var(--raised); color: var(--ink); font-size: var(--t-small); font-weight: 600; box-shadow: 0 8px 20px var(--shadow); }
 .jump-latest:hover { border-color: var(--line-strong); }
@@ -685,18 +738,37 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .plan-head span { margin-left: auto; color: var(--faint); font-weight: 400; font-variant-numeric: tabular-nums; }
 .plan-head[aria-expanded=false] svg { transform: rotate(-90deg); }
 .plan-items { list-style: none; margin: 0; padding: 0 12px 9px; max-height: 150px; overflow: auto; }
-.plan-item { display: flex; gap: 10px; padding: 3px 0; }
+@media (max-height: 560px) {
+  /* Leave room for an update while the plan and queue are both open. */
+  .plan-items { max-height: clamp(60px, 100vh - 390px, 150px); padding-bottom: 0; }
+  .plan-head { padding-block: 4px; }
+  .chat-body:not(.landing) #composer:not(:has(.attachment-chips,.failed-sends,.invitation-bar)) { gap: 4px; padding-block: 4px; }
+  #plan { margin-bottom: 5px; }
+  .task-queue { padding-bottom: 2px; }
+}
+.plan-item button { display: flex; align-items: center; gap: 8px; padding: 4px; width: 100%; min-height: 30px; border-radius: 7px; text-align: left; color: inherit; }
+.plan-item button:hover { background: var(--hover); }
+.plan-text { overflow-wrap: anywhere; }
+.plan-action { flex: none; margin-left: auto; font-size: var(--t-small); font-weight: 550; color: var(--accent-ink); max-width: 40%; }
+.plan-step-dialog h2 { margin-bottom: 0; }
+.plan-step-dialog :is(p,li) { overflow-wrap: anywhere; }
+.plan-step-dialog .step-title { font-weight: 600; }
+.plan-step-dialog .wrap-row { gap: 6px; }
+.plan-step-dialog .editor { margin-top: 14px; }
+.plan-step-dialog .editor p { margin-block: 6px; }
+.plan-step-dialog .editor fieldset { margin: 0; padding: 0; }
+.plan-step-dialog .editor textarea { resize: vertical; }
 .plan-mark { flex: 0 0 14px; text-align: center; color: var(--faint); }
 .plan-in_progress { color: var(--ink); }
 .plan-in_progress .plan-mark { color: var(--working); }
-.plan-done { color: var(--faint); text-decoration: line-through; }
+.plan-done .plan-text { color: var(--faint); text-decoration: line-through; }
 .plan-done .plan-mark { color: var(--success); text-decoration: none; }
 .plan-blocked .plan-mark { color: var(--danger); }
 .status-line { padding: 0 4px 6px; color: var(--working); font-size: var(--t-small); }
 .force-quit { gap: 10px; padding: 6px 2px; }
 
 /* The unfinished task the next message continues, just above the message box. */
-.continuing-chip { gap: 10px; min-width: 0; padding: 0 4px 6px; color: var(--muted); font-size: var(--t-small); }
+.continuing-chip { flex-wrap: wrap; gap: 6px 10px; min-width: 0; padding: 0 4px 6px; color: var(--muted); font-size: var(--t-small); }
 .continuing-text, .folder-name, .model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .continuing-chip .link-button { flex-shrink: 0; padding: 0; border: 0; background: none; color: var(--attention); font-size: var(--t-small); text-decoration: underline; cursor: pointer; }
 
@@ -710,7 +782,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 /* While a question is open leave the space to the request and its choices.
    Keep drafts full size if a prompt arrived halfway through typing. */
 #composer:has(#input:disabled:placeholder-shown) { gap: 4px; padding: 6px 10px; border-radius: 14px; box-shadow: none; }
-#input:disabled:placeholder-shown { min-height: 28px; max-height: 28px; font-size: var(--t-ui); }
+#input:disabled:placeholder-shown { min-height: 28px; max-height: 28px; padding-block: 2px; font-size: var(--t-ui); }
 .composer-dock:has(#input:disabled)::before { display: none; }
 .composer-tools { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; anchor-name: --tools; }
 .composer-tools .icon-button { border-radius: 50%; }
@@ -888,6 +960,8 @@ dialog .toast { max-height: 20dvh; }
 .place { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .place-nav { gap: 8px; min-height: 56px; padding: 0 16px; border-bottom: 1px solid var(--line); }
 .place-nav h1 { font-size: var(--t-title); font-weight: 600; }
+.place-nav:has(.return-results) h1 { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.place-nav .return-results { flex: none; }
 .settings-intro { margin: -8px 0 18px; color: var(--muted); }
 .page { flex: 1; min-height: 0; overflow: auto; padding: 26px max(28px, (100% - 860px) / 2) 60px; container-type: inline-size; }
 .page-header { gap: 12px 20px; margin-bottom: 20px; }

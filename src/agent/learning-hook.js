@@ -1,6 +1,7 @@
 // Connects the agent to feature modules that act after a request ends (the
 // learning loop in src/learning/): what the task did, a side model call on
 // the same provider and model, and the notice path back to the chat.
+import { changeReply } from "./reply-record.js";
 import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { looksLikeCorrection } from "../learning/digest.js";
@@ -63,6 +64,7 @@ export function installLearningHook(ctx) {
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
+      replyId: turn.replyRecord?.id, reviewCorrection: !!turn.reviewedDirection, feedback: turn.feedback,
       finalText: finalReply(turn.history, Math.max(0, start)) };
   }
 
@@ -79,7 +81,13 @@ export function installLearningHook(ctx) {
     // is an ordinary turn) is not reviewed for more.
     const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;
     if (!info) return;
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...baseEvent(), kind: request.kind, outcome, info });
+    const event = baseEvent();
+    const recordNotice = notice => {
+      if (event.conversationId !== ctx.conversationId || ctx.closed) return;
+      if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
+      notify(notice);
+    };
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, notify: recordNotice, kind: request.kind, outcome, info });
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

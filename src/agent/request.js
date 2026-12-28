@@ -2,6 +2,8 @@
 // /models or /tools test): the operation record, its whole-request
 // deadline, telemetry and usage, error reporting, and the final checkpoint.
 import { readTunables } from "../config.js";
+import { PlanPaused } from "./plan-controls.js";
+import { finishReplyRecord } from "./reply-record.js";
 import { taskOutcome } from "../task-evidence.js";
 import { reportIncident } from "../incidents.js";
 import { partialOutcome, isSuccess } from "../outcomes.js";
@@ -193,7 +195,14 @@ export function installRequests(ctx) {
     } catch (err) {
       // Out of quota everywhere with a known reset: the task pauses and
       // continues by itself then, instead of needing attention.
-      const pausedUntil = !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
+      if (err instanceof PlanPaused && current.planPause != null && !controller.signal.aborted && isCurrent(current)) {
+        // A deliberate pause releases the live request. Only a user can
+        // start the next turn. Recovery keeps the same task and evidence.
+        outcome = "Paused";
+        ui.message("SYSTEM", err.message);
+        return;
+      }
+      const pausedUntil = current.planPause == null && !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
       outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : pausedUntil ? "Paused" : "Needs attention";
       failure = err;
       if (isCurrent(current)) await reportFailure(current, err, request, pausedUntil);
@@ -206,6 +215,9 @@ export function installRequests(ctx) {
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
+        let receipt;
+        try { receipt = finishReplyRecord(ctx, current, outcome); }
+        catch { ui.activity("Some reply details could not be saved.", "warning"); }
         if (request.checkpointAfter || returned) checkpointAfter(current);
         ctx.operation = null;
         ui.setState("Ready");
@@ -216,6 +228,7 @@ export function installRequests(ctx) {
         ui.endRun?.(outcome, {
           ...(current.doneSignal === true && isSuccess(outcome) && { done: true }),
           ...(hasActions && { hasActions: true }),
+          ...(receipt && typeof ui.replyChanged === "function" && { receipt }),
         });
         ui.focusInput();
       }

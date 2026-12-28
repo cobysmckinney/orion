@@ -107,7 +107,7 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
 }
 
 // An open memory's text, facts and actions.
-export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onDelete, onOpenSession, onJump }) {
+export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfirm, onRecall, onDelete, onOpenSession, onJump }) {
   const facts = memoryFacts(memory, memories, whenLabel);
   const related = relatedMemory(memory, memories);
   const predecessor = willReactivateOnDelete(memory, memories);
@@ -117,6 +117,9 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
     <p className="memory-file caption">Saved as <code>{memory.name}.md</code></p>
     <div className="row-actions">
       <Button small icon="pencil" disabled={busy} onClick={() => onEdit(memory)}> Edit</Button>
+      {onRecall && memory.status !== 'replaced' && <Button small disabled={busy} onClick={() => onRecall(memory)}>
+        {memory.excluded ? 'Include in automatic recall' : 'Exclude from automatic recall'}
+      </Button>}
       {canConfirmMemory(memory) && <Button small icon="check" disabled={busy} onClick={() => onConfirm(memory)}> Confirm</Button>}
       <CopyButton text={memory.content} label="Copy" />
       {memory.learnedFrom?.sessionId && <Button small onClick={() => onOpenSession(memory.learnedFrom.sessionId)}>Open the conversation</Button>}
@@ -129,18 +132,19 @@ export function MemoryDetails({ memory, memories, busy = false, onEdit, onConfir
 }
 
 // focused: a nonce when the page was opened on this memory (View on its chat notice).
-export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onDelete, onOpenSession, onJump, changed, onReview }) {
+export function MemoryRow({ memory, memories, focused, isEditing = false, busy = false, draft, onDraft, onEdit, onSave, onCancelEdit, onConfirm, onRecall, onDelete, onOpenSession, onJump, changed, onReview }) {
   const origin = provenanceTag(memory);
   return <ExpandableRow focused={focused} meta={whenLabel(memory.updated)} data-memory-name={memory.name}
     title={<>
       <span>{memory.description || memory.name}</span><span className="tag">{typeLabel(memory.type)}</span>
+      {memory.excluded && <span className="tag">Recall off</span>}
       {origin && <span className={`tag ${origin.tone}`}>{origin.label}</span>}
       {scopeTags(memory).map(label => <span className="tag" key={label}>{label}</span>)}
     </>}
     sub={<div className="row-sub row-preview">{memory.content}</div>}>
     {isEditing
       ? <MemoryEditor key={memory.name} inline memory={memory} memories={memories} draft={draft} onDraft={onDraft} onSave={onSave} onCancel={onCancelEdit} changed={changed} onReview={onReview} />
-      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onDelete={onDelete}
+      : <MemoryDetails memory={memory} memories={memories} busy={busy} onEdit={onEdit} onConfirm={onConfirm} onRecall={onRecall} onDelete={onDelete}
           onOpenSession={onOpenSession} onJump={onJump} />}
   </ExpandableRow>;
 }
@@ -334,6 +338,15 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     });
   });
 
+  const toggleRecall = memory => {
+    if (busyNames.has(memory.name)) return;
+    withBusy(memory.name, () => api.setMemoryRecall(botId, memory.name, memory.revision, !!memory.excluded).then(next => {
+      setData(next);
+      onChanged();
+      setNotice({ text: memory.excluded ? 'Automatic recall is back on.' : 'Excluded from automatic recall. Earlier messages stay in this conversation.' });
+    }).catch(problem => { reload(); onError(problem); }));
+  };
+
   const confirmInferred = memory => {
     if (busyNames.has(memory.name)) return;
     const payload = confirmMemoryPayload(memory);
@@ -414,7 +427,7 @@ export const MemoryPage = memo(function MemoryPage({ botId, refresh, focus, onEr
     changed={Boolean(editing?.revision && editing.revision !== memory.revision)}
     onReview={() => setEditing(previous => ({ ...memory, draft: previous.draft }))}
     onEdit={edit} onSave={save} onCancelEdit={() => setEditing(null)}
-    onConfirm={confirmInferred} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
+    onConfirm={confirmInferred} onRecall={toggleRecall} onDelete={remove} onOpenSession={onOpenSession} onJump={jumpToMemory} />;
 
   return <LibraryPanel label="Memory" embedded={embedded}>
     <PageHeader description="Review what Gizmo remembers. Project and app memories apply only in that context.">

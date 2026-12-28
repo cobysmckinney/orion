@@ -516,21 +516,23 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       // What, Where, Undo and Why first, when Gizmo can say them; then the request itself.
       const effect = approval.effect ? `${terminalText(approval.effect)}\n\n` : "";
       out(`\n${heading}\n${effect}${formatToolApproval(tool, { color })}\n\n${approval.privileges}`);
-      if (approval.always) out(color.dim(`  a = always: ${approval.alwaysText}`));
+      if (approval.bot) out(color.dim(`  A longer permission ${terminalText(approval.alwaysText)}`));
+      else if (approval.always) out(color.dim(`  a = always: ${approval.alwaysText}`));
       else if (approval.unavailableText) out(color.dim(`  ${approval.unavailableText}`));
       if (hasDraft() && !await settleDraft(signal)) return false;
       for (;;) {
         let elapsed = 0;
-        const answer = await readLine(approval.always ? "  Approve? [y/N/a=always] › " : "  Approve? [y/N] › ",
+        const answer = await readLine(approval.bot ? `  Approve? [y=once/N${approval.task ? "/t=task" : ""}/b=bot/a=all] › ` : approval.always ? "  Approve? [y/N/a=always] › " : "  Approve? [y/N] › ",
           { signal, fresh: true, onElapsed: (ms) => { elapsed = ms; } });
         const choice = answer?.trim().toLowerCase();
-        const approves = choice === "y" || (approval.always && choice === "a");
+        const approves = choice === "y" || (approval.always && choice === "a") ||
+          (approval.task && choice === "t") || (approval.bot && choice === "b");
         if (approves && typed && elapsed < APPROVAL_ARM_DELAY_MS) {
           out(color.yellow(`  ${TOO_SOON_TEXT}`));
           continue;
         }
         if (!approves) return false;
-        return choice === "a" ? "always" : true;
+        return choice === "a" ? "always" : choice === "b" ? "bot" : choice === "t" ? "task" : true;
       }
     },
 

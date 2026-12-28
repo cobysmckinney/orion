@@ -3,6 +3,7 @@
 // what they said, what Gizmo answered, and one short line about the resume.
 import { HOST_RESULT_PREFIX, isRealUserMessage, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
+import { replySummary } from "../reply-records.js";
 import { postedLabel } from "./host-posts.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
@@ -30,8 +31,19 @@ const postedAfter = (note, next) => (postedLabel(note) && next?.role === "assist
 // HISTORY is the user's own message and Gizmo a reply; TOOL HISTORY (results,
 // client notes, the compaction summary) is diagnostic detail. A message the
 // host placed appears under its label, without its note.
-export function historyEntries(conversation, { bridge = false } = {}) {
+export function historyEntries(conversation, { bridge = false, replies = [] } = {}) {
   const entries = [];
+  // Only the last visible answer belongs to a receipt. Intermediate prose,
+  // posted reports and the hidden operation results are not separate turns.
+  const byTime = new Map(replies.map(reply => [reply.updates.at(-1) ?? reply.sentAt, reply]));
+  let receipt, answer;
+  const attach = () => {
+    if (!receipt) return;
+    if (answer) answer.receipt = replySummary(receipt);
+    else if (receipt.actions.length || receipt.sources.length) {
+      entries.push({ role: "SYSTEM", text: receipt.outcome + " · No final answer was recorded.", receipt: replySummary(receipt) });
+    }
+  };
   for (let index = 0; index < conversation.length; index++) {
     const message = conversation[index];
     const content = typeof message.content === "string" ? message.content : "";
@@ -42,14 +54,18 @@ export function historyEntries(conversation, { bridge = false } = {}) {
     } else if (isSummary(message)) {
       entries.push({ role: "SYSTEM", text: SUMMARY_NOTE }, { role: "TOOL HISTORY", text: content });
     } else if (isRealUserMessage(message)) {
+      attach();
+      receipt = byTime.get(message.sent_at);
+      answer = null;
       if (content.trim()) entries.push({ role: "HISTORY", text: content });
     } else if (message.role === "assistant") {
       const text = replyProse(content, bridge);
-      if (text) entries.push({ role: "ORION", text });
+      if (text) entries.push(answer = { role: "ORION", text });
     } else if (content.trim()) {
       entries.push({ role: "TOOL HISTORY", text: content });
     }
   }
+  attach();
   return entries;
 }
 

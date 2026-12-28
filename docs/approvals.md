@@ -17,11 +17,36 @@ An approval leads with what will happen, in plain words that Gizmo's code writes
 
 These are written for shell deletes and moves, file changes, saved documents, browser forms that are filled in or sent, and Microsoft 365 requests. Other tools keep their usual description. Under them is the request itself: the exact command is shown for risky and Administrator actions (it is the record of what was approved) and under Details for routine ones. The desktop card, the terminal and the plain line-by-line terminal show the same lines.
 
-On the desktop card "Don't allow" has the focus for risky and Administrator actions, "Allow once" accepts nothing for a moment after the card appears, and no shortcut approves. "Always allow…" first shows what the saved rule would cover, with its own "Always allow" and "Back".
+On the desktop card, **Don't allow** has the focus for risky, Administrator and mandatory reviews. The approval buttons wait a moment before accepting a click. If you decline, Gizmo won’t ask again for that operation in the same task without new instructions. Simply resuming the task keeps that decision.
 
-In the terminal, press **y** to allow once or **n** to decline. Press **a** for **Always allow** only if the prompt offers it. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
+## Choose who can use a permission
 
-A scheduled task cannot wait for your answer. It skips any step that requires approval and explains it in the task report. You can ask the bot to complete that step while you are there. See [Approvals for scheduled tasks](bots-and-schedules.md#approvals).
+For eligible file changes and local commands, choose **Allow for longer…** to inspect the scope. The card shows the folder or exact destination and names the bot. **Back** or Esc returns to the original decision.
+
+| Choice | What happens |
+| --- | --- |
+| **Allow once** | Gizmo can take this one action. The next matching request follows your existing rules. |
+| **Allow for this task** | The open task and its helpers can repeat matching actions. Finishing or replacing the task, closing the chat or restarting Gizmo clears this permission. |
+| **Always allow for this bot** | Only the named bot gains this permission, including in future chats and its scheduled tasks. |
+| **Always allow for all bots** | A rule at the top of your global list covers every bot, including new bots and scheduled work. |
+
+Gizmo saves a permission only after the action succeeds. Task and bot permissions can answer the same **Ask** prompt again. A different matching **Ask** rule needs a new decision. Blocks, mandatory review and administrator restrictions still apply. For actions where only a global rule is available, **Always allow…** shows its full scope first.
+
+Open **Settings → Rules** and filter **Task and bot permissions** by bot. Choose **Revoke**, then **Confirm revoke**. Review global rules separately because another matching allowance may still apply. Task permissions stay in memory. Gizmo keeps bot permissions in `bot-permissions.json`, separate from global rules so an older copy cannot apply one to every bot. For local shell commands this file stores a fingerprint of the command, working folder and script versions. Match the permission number in chat to the one in Settings when several commands use the same folder.
+
+In the terminal, press **y** to allow once or **n** to decline. When offered, **t** means this task, **b** this bot and **a** all bots. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
+
+## Review a scheduled run
+
+A scheduled task cannot wait for your answer. In **Needs review**, open the report to inspect results and see what was skipped because nobody was available, what a policy blocked and what you declined. If an outcome is uncertain, check the destination first. A change might already have happened.
+
+**Review and edit in chat** opens an editable follow-up with the owning bot. You decide what to send. **Mark reviewed** dismisses a report without running anything. Undo restores the issue. It cannot repeat a decision.
+
+For a single proposed folder or short plain-text note inside the task’s workspace, **Review proposal** shows the destination, content if applicable, and expiry. **Edit** changes the name in the same folder or the proposed note. **Approve and continue** opens a fresh approval in chat. Check the final details before choosing **Allow once**. **Dismiss** leaves the destination alone.
+
+Gizmo checks the same local account, bot, task, saved receipt, permissions and destination again. The parent must still exist and be writable, the destination must still be absent, and this must be the latest run, less than 24 hours old. Notes must be short, nonsensitive `.txt` files. Nothing is overwritten. A changed destination, an interrupted decision or a refusal requires new instructions. After you decline, repeat runs of the same task keep that destination blocked until you change its instructions. Other operations, including sending messages and running commands, require review in chat.
+
+See [Approvals for scheduled tasks](bots-and-schedules.md#approvals).
 
 ## Approval rules
 

@@ -1,6 +1,7 @@
 // Connected app tools are strictly read-only. Connecting, choosing
 // scopes and allowing background use are desktop user actions.
 import { appService } from "../apps/index.js";
+import { checkGmail, gmailWatchView } from "../apps/gmail-watch.js";
 import { appProblem } from "../apps/request.js";
 import { param, toolDefinition } from "./tool-definition.js";
 
@@ -27,6 +28,11 @@ export function createAppsFeature(service = appService) {
 
   return {
     name: "apps",
+    jobKinds: { gmail: {
+      label: "Gmail reply watch", evidence: "Read-only Gmail header check",
+      run: job => checkGmail(job, { service }), view: gmailWatchView,
+      keep: result => ["Finished", "Partial"].includes(result.outcome) ? {} : { enabled: false, next_run_at: null },
+    } },
     group: {
       id: "apps", title: "Connected apps",
       summary: "Read connected apps such as Gmail, Google Calendar, Drive, Slack, Notion and Linear.",

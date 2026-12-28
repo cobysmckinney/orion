@@ -10,7 +10,7 @@ import { SkillsPage } from './SkillsPage.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { SchedulerLine, NotebookDiff, useNotebookVersions, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
-import { OutlookWatch } from './OutlookWatch.jsx';
+import { ReplyWatch } from './OutlookWatch.jsx';
 import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
 import { notebookAuthorText, diffCountText, orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
@@ -232,7 +232,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const main = target === orion.id;
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
-      : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
+      : <BotEditor entry={entry} draft={focus.draft} specialist={focus.specialist} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
@@ -253,7 +253,7 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     {data && <ScheduleFileNotice notice={data.scheduler?.fileNotice} />}
     {editor()}
     {review && <DeleteBotDialog bot={review} onDelete={removeBot} onCancel={() => setRemoving(null)} />}
-    {draft?.watch && profile && <OutlookWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
+    {draft?.watch && profile && <ReplyWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft && !draft.watch && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>
       <TaskEditor owner={profile} {...draft} host={data} onSave={saveTask} onCancel={closeTask} />

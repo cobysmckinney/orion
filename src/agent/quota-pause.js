@@ -50,7 +50,7 @@ export function installQuotaPause(ctx) {
     if (ctx.closed || ctx.generation !== job.generation || ctx.activeTaskEvidence?.taskId !== job.taskId || ctx.operation) return;
     resumes.set(job.taskId, (resumes.get(job.taskId) ?? 0) + 1);
     ui.message("SYSTEM", "The usage limit has reset. Continuing the paused task.");
-    ctx.submit(`/continue ${job.taskId} ${RESUME_TEXT}`);
+    ctx.submit(`/continue ${job.taskId} ${RESUME_TEXT}`, { automatic: true });
   }
 
   // Returns true when an automatic continuation was pending.

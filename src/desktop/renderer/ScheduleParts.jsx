@@ -84,7 +84,7 @@ export function SchedulerLine({ scheduler, background, count = 0 }) {
   return <>
     <details className="scheduler-note page-note" open={notice.tone === 'warning'}>
       <summary>{notice.text}</summary>
-      <p>{notice.details} Each run saves a report and sends a notification. {background?.supported && <SettingsLink tab="general" anchor="window" />}</p>
+      <p>{notice.details} Each run saves a report. Choose notifications when editing a recurring task. {background?.supported && <SettingsLink tab="general" anchor="window" />}</p>
     </details>
   </>;
 }
@@ -165,7 +165,9 @@ export function ScheduleFooter({ bot, job, onAction, onOpenSession }) {
     <div className="row-actions">
       {job?.lastSession && <Button small onClick={() => onOpenSession(job.lastSession)}>Open last run</Button>}
       {bot ? <ConfirmButton confirmLabel="Confirm removal" onConfirm={() => onAction(bot.id, 'timing', null)}>Remove schedule</ConfirmButton>
-        : <ConfirmButton confirmLabel="Confirm delete" onConfirm={() => onAction(job.id, 'remove')}>Delete task</ConfirmButton>}
+        : <ConfirmButton confirmLabel="Confirm delete" onConfirm={() => onAction(job.id, 'remove')}>
+          {job.watch ? job.watch.closed ? 'Delete watch' : 'Cancel watch' : 'Delete task'}
+        </ConfirmButton>}
     </div>
   </>;
 }
