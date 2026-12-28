@@ -506,6 +506,22 @@ async function checkBotGroups() {
   await until("!document.querySelector('.group-dialog')", 'save the group with the unavailable member');
   await js("a11yDemo.deliver({ type: 'schedule-changed' })");
   await until("document.querySelectorAll('.group-recipients li').length === 2 && !document.getElementById('send').disabled", 'both recipients return with the directory');
+  // A confirmed deletion also updates preferences. An already open
+  // editor must not write the deleted member back when saving its draft.
+  await click('.group-head .icon-button');
+  await until("document.activeElement.id === 'group-name'", 'the editor is open before deletion');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const [group] = (await orion.preferences()).botGroups;
+    await orion.setPreferences({ botGroups: [{ ...group, botIds: group.botIds.filter(id => id !== '${missing}') }] });
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('.group-members input[value="${missing}"]') &&
+    document.querySelectorAll('.group-members input:checked').length === 1`, 'a confirmed deletion also clears the open draft');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog') && document.querySelectorAll('.group-recipients li').length === 1", 'the deleted member stays removed');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
   await click('.invited-bots button');
   await until("!document.getElementById('input').value", 'removing a group removes the mention');
   await js("document.querySelector('.group-head .icon-button').focus()");
