@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { removeTree } from "./helpers/fixture-home.js";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { ADMIN_TEMP_PREFIX, adminOnlyDacl, adminTempLines, makeAdminTemp, useAdminTemp, withAdminTemp } from "../src/update/admin-temp.js";
@@ -25,7 +26,7 @@ function folder(t, prefix = "wingman-admin-temp-") {
   t.after(() => {
     // Limited to administrators, the test can remove its folders once their permissions are back.
     if (process.platform === "win32") spawnSync(icacls(), [path, "/reset", "/T", "/C", "/Q"]);
-    rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeTree(path);
   });
   return path;
 }
@@ -221,11 +222,14 @@ test(`the elevated steps stop before running anything when their temporary folde
     .replace("$tempAcl.SetAccessRuleProtection($true, $false)", "$tempAcl.SetAccessRuleProtection($false, $true)")
     .replace("$tempOwner = 'S-1-5-32-544'", `$tempOwner = '${ownSid()}'`);
   assert.ok(script.includes("SetAccessRuleProtection($false, $true)"));
-  const result = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  // PowerShell can wrap a formatted error at any word when TEMP is long.
+  // Inspect the actual exception message before console or CLIXML formatting.
+  const checked = `try {\r\n${script}\r\n} catch { Write-Output $_.Exception.Message; exit 1 }`;
+  const result = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(checked, "utf16le").toString("base64")],
     { encoding: "utf8" });
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.doesNotMatch(result.stdout, /ran/);
-  assert.match(result.stdout + result.stderr, /could not limit .* to administrators, so nothing was run/);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /^ran\r?$/m);
+  assert.match(result.stdout, /^Gizmo could not limit .+ to administrators, so nothing was run\.$/m);
 });
 
 // The uninstaller's administrator's steps (#826): started by a PowerShell
@@ -236,7 +240,7 @@ test(`the uninstaller's administrator's steps run after the PowerShell that star
   const said = join(base, "ran.txt");
   const steps = `Start-Sleep -Seconds 3\r\nSet-Content -LiteralPath '${said.replaceAll("'", "''")}' -Value $PID`;
   const started = spawnPowerShellSync(host, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(adminStepsLauncher(host.path), "utf16le").toString("base64")],
-    { encoding: "utf8", windowsHide: true, env: { ...process.env, WINGMAN_ADMIN_STEPS: Buffer.from(steps, "utf16le").toString("base64") } });
+    { encoding: "utf8", windowsHide: true, env: { ...process.env, ORION_ADMIN_STEPS: Buffer.from(steps, "utf16le").toString("base64") } });
   assert.equal(started.status, 0, started.stdout + started.stderr);
   assert.equal(existsSync(said), false, "not yet: the starting PowerShell does not wait for them");
   for (let waited = 0; waited < 60 && !existsSync(said); waited++) await new Promise((done) => setTimeout(done, 500));
@@ -287,8 +291,8 @@ test(`Remove-TreeNoFollow removes a tree and keeps what its junctions point to (
 // --- In the source --------------------------------------------------------------------
 
 // The installers run on their own, so they hold the same lines.
-test("install.ps1 and install-wingman.ps1 hold the same Remove-TreeNoFollow as Wingman", () => {
-  for (const file of ["site/public/install.ps1", "scripts/install-wingman.ps1"]) {
+test("install.ps1 and install-orion.ps1 hold the same Remove-TreeNoFollow as Gizmo", () => {
+  for (const file of ["site/public/install.ps1", "scripts/install-orion.ps1"]) {
     const definition = /^( *)function Remove-TreeNoFollow \{\r?\n([\s\S]*?)\r?\n\1\}/m.exec(read(file));
     assert.ok(definition, file);
     assert.deepEqual(definition[2].split(/\r?\n/).map((line) => line.trim()), [...REMOVE_TREE_NO_FOLLOW_BODY], file);
@@ -320,7 +324,7 @@ test("elevated and SYSTEM code sets TEMP and TMP to the administrators' temporar
 // Nothing elevated removes a tree with Remove-Item -Recurse, which in
 // Windows PowerShell 5.1 goes through a junction.
 test("no elevated PowerShell removes a tree with Remove-Item -Recurse", () => {
-  for (const file of ["src/update/elevate.js", "src/update/uninstall.js", "src/update/admin-temp.js", "site/public/install.ps1", "scripts/install-wingman.ps1"]) {
+  for (const file of ["src/update/elevate.js", "src/update/uninstall.js", "src/update/admin-temp.js", "site/public/install.ps1", "scripts/install-orion.ps1"]) {
     const code = read(file).split(/\r?\n/).filter((line) => !/^\s*(#|\/\/)/.test(line)).join("\n")
       // The registry key of the detection value, and the advice an uninstall prints for an administrator to type.
       .replace(/Remove-Item -LiteralPath '\$\{DETECTION_KEY_POWERSHELL\}' -Recurse/g, "")

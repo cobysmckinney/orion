@@ -2,7 +2,7 @@
 // 0.6B, exported to int8 ONNX by sherpa-onnx. Its files are pinned by size
 // and SHA-256 in parakeet-model.json and downloaded only when the user asks,
 // into ~/.edith/models/<id>: from the model's GitHub Release
-// (model-<id>), else from Wingman's release tree (models/<id>/).
+// (model-<id>), else from Gizmo's release tree (models/<id>/).
 // A file is kept only after it matched; .complete marks a verified set, so
 // status checks never hash the ~650 MB of model files.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -43,7 +43,7 @@ export const modelDirectory = (manifest, root = MODELS_DIR) => join(root, manife
 // its own name (created by .github/workflows/release-assets.yml).
 export const modelReleaseTag = manifest => `model-${manifest.id}`;
 // Where the model's files are served, in the order they are tried: the
-// model's release, then the release tree (WINGMAN_UPDATE_URL moves both;
+// model's release, then the release tree (ORION_UPDATE_URL moves both;
 // src/update/release-envelope.js, updateSources).
 export function modelBaseUrls(manifest, env = process.env) {
   const sources = updateSources(updateBaseUrl(env));
@@ -70,9 +70,9 @@ export function modelPaths(manifest, directory = modelDirectory(manifest)) {
 
 // A file left by an earlier, interrupted download is kept when it already
 // matches, so a second try fetches only what is missing.
-async function alreadyVerified(entry, path) {
+async function alreadyVerified(entry, path, signal) {
   if (fileSize(path) !== entry.size) return false;
-  const { size, sha256 } = await hashFile(path);
+  const { size, sha256 } = await hashFile(path, { signal });
   if (size === entry.size && sha256 === entry.sha256) return true;
   rmSync(path, { force: true });
   return false;
@@ -85,6 +85,7 @@ async function alreadyVerified(entry, path) {
 // file is not asked again (baseUrl: a single one).
 export async function downloadModel(manifest, { directory = modelDirectory(manifest), baseUrl, baseUrls = baseUrl ? [baseUrl] : modelBaseUrls(manifest),
   downloads, onProgress = () => {}, signal } = {}) {
+  signal?.throwIfAborted();
   const places = [...baseUrls];
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   rmSync(join(directory, COMPLETE_MARKER), { force: true });
@@ -93,11 +94,12 @@ export async function downloadModel(manifest, { directory = modelDirectory(manif
   for (const entry of manifest.files) {
     signal?.throwIfAborted();
     const path = join(directory, entry.file);
-    if (!await alreadyVerified(entry, path)) await downloadModelFile(entry, path, places, {
+    if (!await alreadyVerified(entry, path, signal)) await downloadModelFile(entry, path, places, {
       downloads, signal, onProgress: received => onProgress({ received: done + Math.min(received, entry.size), total }) });
     done += entry.size;
     onProgress({ received: done, total });
   }
+  signal?.throwIfAborted();
   writeFileSync(join(directory, COMPLETE_MARKER), `${JSON.stringify({ id: manifest.id,
     files: Object.fromEntries(manifest.files.map(entry => [entry.file, entry.sha256])) })}\n`);
 }
@@ -111,7 +113,7 @@ async function downloadModelFile(entry, path, places, { downloads, signal, onPro
       return await downloadRelease(entry, path, {
         baseUrl: places[0], retrieve: downloads.retrieve, downloadFile: downloads.downloadFile ?? null, signal,
         onProgress: ({ received }) => onProgress(received),
-        mismatch: `The downloaded ${entry.file} did not match the size and SHA-256 Wingman expects, so it was deleted. Try again.`,
+        mismatch: `The downloaded ${entry.file} did not match the size and SHA-256 Gizmo expects, so it was deleted. Try again.`,
       });
     } catch (error) {
       if (!error.notFound || places.length < 2) throw error;

@@ -1,39 +1,44 @@
-import React, { useEffect, useRef } from 'react';
-import { Icon } from './Icons.jsx';
-import { SettingsPanel } from './SettingsPanel.jsx';
+import React, { useEffect } from 'react';
+import { useLatest } from './ui.jsx';
+import { placeTitle } from './nav-view.js';
+import { IconButton } from './Icons.jsx';
+import { SettingsPanel, SettingsStatus } from './SettingsPanel.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { BotsPage } from './BotsPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
-import { ScriptsPage } from './ScriptsPage.jsx';
-import { ChangesPage } from './ChangesPage.jsx';
+import { AppsPage } from './AppsPage.jsx';
+import { ReviewPage, ChangesPage } from './ReviewPage.jsx';
 import { HistoryPage } from './HistoryPage.jsx';
+import { UsageSettings } from './UsageSettings.jsx';
+import { libraryOwnerProps, orion } from './bots-view.js';
 import { HelpPage } from './HelpPage.jsx';
 import { escapeGoesBack } from './place-keys.js';
 import { SidebarOpener } from './Sidebar.jsx';
 
-// A handler that does nothing, with one identity (a memoized page keeps its props).
-const NOTHING = () => {};
-
-// The place's page: Memory, Bots (with the scheduled tasks), Skills, Scripts and Changes
-// (Windows admin pack), History, Help or Settings; null for the chat.
-function placeContent({ page, refresh, featurePacks, sessions, openSessionIds, requests, handlers, onError, onBotsChanged,
-  providers, onProvidersChanged, updateStatus, onUpdateStatus, onStartTour, onBeforeRestart, preferences, onPreferences, unknownWindows, textSize, onTextSize }) {
-  const windowsAdmin = featurePacks?.windowsAdmin === true;
+// Remount a library on owner change so drafts and late replies cannot cross bots.
+function placeContent({ page, review, chatId, list, owner, refresh, requests, handlers, onError, directory, timetable, onBack, onLibraryChanged,
+  providers, onProvidersChanged, update, onStartTour, unknownWindows }) {
+  if (['memory', 'skills', 'bot-history'].includes(page) && !owner) return <main className="page">This bot is unavailable.</main>;
   switch (page) {
-    case 'memory': return <MemoryPage refresh={refresh} focus={requests.memoryFocus} onError={onError} onChanged={NOTHING} onOpenSession={handlers.openSession} />;
-    case 'bots': return <BotsPage refresh={refresh} focus={requests.botFocus} view={requests.botsView} onView={requests.setBotsView} onChanged={onBotsChanged} onError={onError} onChat={handlers.openBot} onTeach={handlers.teachBot}
-      onOpenSession={handlers.openSession} />;
-    case 'skills': return <SkillsPage refresh={refresh} onError={onError} onCompose={requests.compose} />;
-    case 'scripts': return windowsAdmin ? <ScriptsPage refresh={refresh} onError={onError} onCompose={requests.compose} /> : null;
-    case 'changes': return windowsAdmin ? <ChangesPage refresh={refresh} onError={onError} onCompose={requests.compose} /> : null;
-    case 'history': return <HistoryPage sessions={sessions} openSessionIds={openSessionIds} onResume={handlers.resumeFromHistory} onDelete={handlers.deleteSession}
-      onRename={handlers.renameSession} onKeep={handlers.keepSession} onSearch={handlers.searchSessions} focusSearch={requests.historySearch} />;
-    case 'help': return <HelpPage request={requests.helpRequest} onError={onError} />;
-    case 'settings': return <SettingsPanel initial={requests.settings} tab={requests.settingsTab} onTab={requests.setSettingsTab} onSave={requests.saveSettings} onError={onError}
-      onEditGuidance={handlers.editGuidance} refresh={refresh} configWarnings={requests.configWarnings}
-      providers={providers} onProvidersChanged={onProvidersChanged} onUseModel={handlers.switchModel} onStartTour={onStartTour} onBeforeRestart={onBeforeRestart}
-      updateStatus={updateStatus} onUpdateStatus={onUpdateStatus} saving={requests.savingSettings} error={requests.settingsError}
-      preferences={preferences} onPreferences={onPreferences} unknownWindows={unknownWindows} textSize={textSize} onTextSize={onTextSize} />;
+    case 'apps': return <AppsPage owner={owner} profiles={directory.profiles} onSelect={requests.showBots}
+      onCompose={handlers.composeForBot} onError={onError} onChanged={onLibraryChanged} />;
+    case 'memory': return <MemoryPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} focus={requests.memoryFocus} onError={onError} onOpenSession={handlers.openSession} />;
+    case 'bots': return <BotsPage key={requests.botFocus?.nonce} bots={directory} tasks={timetable} focus={requests.botFocus}
+      refresh={refresh} onLibraryChanged={onLibraryChanged} onCompose={handlers.composeForBot}
+      onEdit={handlers.manageBot} onCancel={onBack} onError={onError} onChat={handlers.openBot} onOpenSession={handlers.openSession} />;
+    case 'skills': return <SkillsPage key={owner.id} {...libraryOwnerProps(owner.id, onLibraryChanged)} refresh={refresh} onError={onError} onCompose={handlers.composeForBot} />;
+    case 'review': return <ReviewPage review={review} handlers={handlers} />;
+    case 'bot-history': return <HistoryPage key={chatId + owner.id} chatId={chatId} owner={owner} list={list}
+      handlers={handlers} onTasks={requests.showBots} refresh={refresh} />;
+    case 'action-history': return <ChangesPage key={chatId} chatId={chatId} refresh={refresh} />;
+    case 'usage': return <main className="page" aria-label="Usage"><UsageSettings refresh={refresh} /></main>;
+    case 'help': return <HelpPage request={requests.helpRequest} />;
+    case 'settings': return <SettingsPanel loads={requests.loads} target={requests.settingsTarget} onTab={requests.setSettingsTab} onSave={requests.saveSettings} onError={onError}
+      configWarnings={requests.configWarnings}
+      providers={providers} onProvidersChanged={onProvidersChanged} onUseModel={handlers.switchModel} onStartTour={onStartTour}
+      update={update} values={requests.displayed.settings} unknownWindows={unknownWindows}
+      preferences={requests.displayed.preferences} onPreferences={requests.savePreferences}
+      textSize={requests.displayed.textSize} onTextSize={requests.chooseTextSize} />;
     default: return null;
   }
 }
@@ -41,33 +46,48 @@ function placeContent({ page, refresh, featurePacks, sessions, openSessionIds, r
 // Escape goes back to the chat while a place is shown, unless something in
 // the window uses the key first (escapeGoesBack).
 function useEscapeBack(shown, onBack) {
-  const back = useRef(onBack);
-  back.current = onBack;
+  const back = useLatest(onBack);
   useEffect(() => {
     if (!shown) return undefined;
-    const onKey = event => { if (escapeGoesBack(event, document)) { event.preventDefault(); back.current(); } };
+    const onKey = event => {
+      // A disabled field loses focus while saving. Escape must not discard
+      // that editor before a refusal can return the draft to the user.
+      if (!escapeGoesBack(event, document) || document.querySelector('.place [aria-busy=true]')) return;
+      event.preventDefault();
+      back.current();
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [shown]);
 }
 
-// A place in the main area, in the chat's stead: Settings, History, Skills...
-// It replaces the place shown before it; "Back to chat",
+// A place in the main area, in the chat's stead: Settings, Usage, Skills...
+// It replaces the place shown before it; "Back to bot",
 // Escape or Ctrl+W return to the chat (onBack). The pages are memoized and
 // every handler given to them keeps one identity, so a streamed frame does
 // not re-render them. requests: the pages' requests (usePageRequests);
 // handlers: the window's chat handlers (useChatHandlers).
 export function SectionPage(props) {
-  const content = placeContent(props);
-  useEscapeBack(Boolean(content), props.onBack);
+  const focus = props.page === 'bots' && props.requests.botFocus;
+  const creating = focus?.target === 'new' || focus?.section === 'duplicate';
+  const onBack = props.onBack;
+  const selected = props.page === 'bot-history' && props.list.find(chat => chat.id === props.chatId);
+  const target = props.page === 'bot-history' ? selected && (selected.botId ?? orion.id) : props.requests.botFocus?.target;
+  const owner = props.directory.profiles.find(profile => profile.id === target);
+  const library = ['skills', 'memory', 'bot-history'].includes(props.page);
+  const title = creating ? 'New bot' : focus?.section === 'appearance' ? 'Bot appearance'
+    : library && owner ? `${owner.qualifiedName ?? owner.name} · ${placeTitle(props.page)}` : placeTitle(props.page);
+  const content = placeContent({ ...props, owner, onBack });
+  useEscapeBack(Boolean(content), onBack);
   if (!content) return null;
   return <div className="place" data-place={props.page}>
-    <div className="place-nav">
+    <header className="place-nav hstack">
       <SidebarOpener />
-      <button type="button" id="place-back" className="text-button place-back" onClick={props.onBack} title="Back to chat (Esc)">
-        <Icon name="back" size={15} />Back to chat
-      </button>
-    </div>
+      <IconButton id="place-back" icon="back" size={18} label="Back to bot" onClick={onBack} title="Back (Esc)" />
+      <h1>{title}</h1>
+      {props.page === 'settings' && <SettingsStatus saving={props.requests.saving}
+        error={props.requests.settingsError} saved={props.requests.settingsSaved} />}
+    </header>
     {content}
   </div>;
 }

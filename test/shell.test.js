@@ -4,21 +4,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, realpathSync, linkSync,
-} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 // A home directory with spaces gets its own 8.3 short name on Windows.
-const home = mkdtempSync(join(tmpdir(), "edith shell "));
-process.env.HOME = home; process.env.USERPROFILE = home;
-const workspace = join(home, "workspace");
-mkdirSync(workspace);
-process.chdir(workspace);
+fixtureHome("test shell", { workspace: true });
 const constants = await import("../src/constants.js");
 const { runShellTool, buildPowerShellScript, createOutputBuffer, SHELL_HEAD_CHARS, cleanStderr } = await import("../src/shell.js");
 const { boundToolResult } = await import("../src/tool-results.js");
-test.after(() => { process.chdir(tmpdir()); rmSync(home, { recursive: true, force: true, maxRetries: 5 }); });
 const windows = process.platform === "win32";
 
 // 1. Native exit codes survive the PowerShell wrapper.
@@ -72,4 +64,20 @@ test("PowerShell stderr keeps a native program's text that comes before the CLIX
   const cleaned = cleanStderr('native-err\r\n#< CLIXML\r\n<Objs><S S="Error">ps-err_x000D__x000A_</S></Objs>');
   assert.equal(cleaned, "native-err\r\nps-err");
   assert.equal(cleanStderr("plain text"), "plain text");
+});
+
+test("PowerShell stderr keeps text written around the envelope and shows every message stream", () => {
+  const document = '<Objs Version="1.1.0.1"><Obj S="progress" RefId="0"><MS /></Obj><S S="warning">careful</S><S S="Error">ps-err_x000D__x000A_</S></Objs>';
+  assert.equal(cleanStderr(`#< CLIXML\r\nnative\r\n${document}`), "native\r\nWARNING: careful\nps-err");
+  assert.equal(cleanStderr(`#< CLIXML\r\n${document}after`), "WARNING: careful\nps-err\nafter");
+  assert.equal(cleanStderr('#< CLIXML\r\n<Objs><S S="Error">tab_x0009_ literal _x005F_x000A_ &amp;lt;</S></Objs>'), "tab\t literal _x000A_ &lt;");
+  // The shortened middle can hold the document's start.
+  assert.equal(cleanStderr('#< CLIXML\r\nnative … omitted … <S S="Error">late</S></Objs>'), "native … omitted … late");
+});
+
+test("a warning does not hide the error or a native program's stderr", { skip: !windows, timeout: 60_000 }, async () => {
+  const result = await runShellTool({ command: "Write-Warning 'careful'; cmd /c 'echo native 1>&2'; throw 'boom'" });
+  assert.equal(result.exit_code, 1);
+  for (const text of ["careful", "native", "boom"]) assert.ok(result.stderr.includes(text), result.stderr);
+  assert.doesNotMatch(result.stderr, /CLIXML|<Objs|<S /);
 });

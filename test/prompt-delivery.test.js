@@ -10,7 +10,6 @@ import { TOOL_DEFINITIONS } from "../src/tool-definitions.js";
 import { leanResults, shrinkToolResults } from "../src/context.js";
 import { modelProfile, defaultProfile } from "../src/model-profiles.js";
 import { runtimeInput, TURN_TAIL } from "../src/model-runtimes/common.js";
-import { PROPOSE_PLAN_DEFINITION } from "../src/agent/modes.js";
 import { MAX_WORKFLOW_CHARS } from "../src/constants.js";
 
 const skills = readBuiltInSkills();
@@ -39,6 +38,19 @@ function request(history, { profile = claude, activeSkills = [], toolGroups = []
   return buildRequestMessages({ history, profile, skills, toolDefinitions, categories, taskStart,
     turnState: { now: new Date("2026-12-12T10:00:00Z"), activeSkills, toolGroups } });
 }
+
+test("pstack needs a named request even if an earlier model recorded the skill as active", () => {
+  const skill = { name: "pstack-example", description: "Example workflow", content: "Only named invocations should get this text.",
+    learned: { source: "https://raw.githubusercontent.com/cursor/plugins/main/pstack/skills/example/SKILL.md" } };
+  const build = (...requests) => buildRequestMessages({
+    history: requests.map(content => ({ role: "user", content })), profile: nativeApi, skills: [skill], toolDefinitions: TOOL_DEFINITIONS,
+    taskStart: requests.length - 1, turnState: { activeSkills: [skill.name] },
+  }).map(textOf).join("\n");
+  assert.equal(build("Review this task").includes(skill.content), false);
+  assert.equal(build("Use pstack-example").includes(skill.content), true);
+  assert.equal(build("Use pstack-example", "Continue").includes(skill.content), true);
+  assert.equal(build("Use pstack-example", "Start a separate task").includes(skill.content), false);
+});
 
 test("a workflow loaded with use_skill is sent once, after its result, and the turn context only names it", () => {
   const history = [
@@ -143,34 +155,34 @@ test("a self-contained bridge request (an API gateway) keeps the workflow in its
   const last = textOf(messages.at(-1));
   assert.match(last, /ACTIVE WORKFLOWS \(follow these for the current task\)\n### Skill: data-entry/);
   assert.match(last, /\[Workflow troubleshooting omitted to stay within the workflow budget/);
-  const turnContext = last.slice(last.lastIndexOf("WINGMAN TURN CONTEXT"));
+  const turnContext = last.slice(last.lastIndexOf("GIZMO TURN CONTEXT"));
   const workflowText = turnContext.split(/\n(?=### Skill: |\[Workflow )/).filter((part) => part.startsWith("### Skill: "))
     .reduce((sum, part) => sum + part.length, 0);
   assert.ok(workflowText <= MAX_WORKFLOW_CHARS);
   // A personal workflow that could never fit is read once from its file.
-  const long = { name: "month-end", content: "# Month end\n\nClose the month.\n\n" + "Step. ".repeat(2_000), path: "/home/u/.wingman/skills/month-end.md" };
+  const long = { name: "month-end", content: "# Month end\n\nClose the month.\n\n" + "Step. ".repeat(2_000), path: "/home/u/.orion/skills/month-end.md" };
   const personal = buildRequestMessages({ history: [{ role: "user", content: "Use month-end now" }], profile: defaultProfile("bridge"),
     skills: [...skills, long], toolDefinitions: TOOL_DEFINITIONS, turnState: {} });
-  assert.match(textOf(personal.at(-1)), /\[Workflow month-end is too long to include in every step; read it once from \/home\/u\/\.wingman\/skills\/month-end\.md with read_file/);
+  assert.match(textOf(personal.at(-1)), /\[Workflow month-end is too long to include in every step; read it once from \/home\/u\/\.orion\/skills\/month-end\.md with read_file/);
 });
 
 test("in the history path, a personal workflow too long to carry is read once from its file", () => {
-  const long = { name: "month-end", content: "# Month end\n\nClose the month.\n\n" + "Step. ".repeat(2_000), path: "/home/u/.wingman/skills/month-end.md" };
+  const long = { name: "month-end", content: "# Month end\n\nClose the month.\n\n" + "Step. ".repeat(2_000), path: "/home/u/.orion/skills/month-end.md" };
   const messages = buildRequestMessages({ history: [{ role: "user", content: "Use month-end now" }], profile: claude,
     skills: [...skills, long], toolDefinitions: TOOL_DEFINITIONS, turnState: {} });
   const all = messages.map(textOf).join("\n");
-  assert.match(all, /\[Workflow month-end is too long to include; read it once from \/home\/u\/\.wingman\/skills\/month-end\.md with read_file/);
+  assert.match(all, /\[Workflow month-end is too long to include; read it once from \/home\/u\/\.orion\/skills\/month-end\.md with read_file/);
   assert.doesNotMatch(all, /Step\. Step\. Step\./);
 });
 
-test("the runtime's system prompt is the same across a tool-group load and an approval-mode switch", () => {
+test("the runtime's system prompt is the same across a tool-group load and a change in turn-specific restrictions", () => {
   const ask = { "Tool approval": "required", "Approval mode": "ASK MODE." };
-  const plan = { "Tool approval": "autonomous (no host confirmation)", "Approval mode": "PLAN MODE (read-only)." };
+  const auto = { "Tool approval": "autonomous (no host confirmation)", "Approval mode": "AUTO MODE." };
   const start = [{ role: "user", content: "Import the rows of export.csv as a batch." }];
   const before = runtimeInput(request(start, { categories: ask }));
   const loaded = [...start, ...bridgeRound("load_tools", { groups: ["batch"] }, {
     action: "tools_loaded", loaded: [{ id: "batch", title: "CSV batch ledger", tools: ["batch_begin"] }], note: "Loaded." })];
-  const afterMessages = request(loaded, { categories: plan, toolGroups: ["batch"], toolDefinitions: [...TOOL_DEFINITIONS, PROPOSE_PLAN_DEFINITION] });
+  const afterMessages = request(loaded, { categories: auto, toolGroups: ["batch"] });
   const after = runtimeInput(afterMessages);
   assert.equal(after.instructions, before.instructions);
   assert.match(after.instructions, /its tools and their arguments come with the result, for use from your next step/);
@@ -178,10 +190,9 @@ test("the runtime's system prompt is the same across a tool-group load and an ap
   const carrier = textOf(afterMessages.find((message) => /Requested operation: load_tools/.test(textOf(message))));
   assert.match(carrier, /TOOL GROUP batch \(CSV batch ledger\), loaded for this conversation\. Its operations:\n\nbatch_begin \[/);
   assert.equal(occurrences(after.text, "TOOL GROUP batch"), 1);
-  // The mode's own operation and the mode itself are in the turn context.
   const tail = tailOf(afterMessages);
-  assert.match(tail, /OPERATION OF THIS MODE\npropose_plan \[read-only\]/);
-  assert.match(tail, /PLAN MODE/);
+  assert.match(tail, /AUTO MODE/);
+  assert.doesNotMatch(tail, /propose_plan|PLAN MODE/);
   assert.doesNotMatch(after.instructions, /propose_plan/);
 });
 
@@ -200,11 +211,11 @@ test("a group a call loaded, or the user's message brought in, is sent after tha
   assert.match(textOf(compacted.find((message) => message.role === "user")), /TOOL GROUP batch/);
 });
 
-test("the native API profiles send Wingman's instructions as a system message, or a developer one for reasoning models (#791)", () => {
+test("the native API profiles send Gizmo's instructions as a system message, or a developer one for reasoning models (#791)", () => {
   const history = [{ role: "user", content: "Hello" }];
   const system = request(history, { profile: nativeApi });
   assert.equal(system[0].role, "system");
-  assert.match(system[0].content, /^WINGMAN LOCAL CLIENT CONTEXT\nYou are Wingman, a general-purpose AI agent/);
+  assert.match(system[0].content, /^GIZMO LOCAL CLIENT CONTEXT\nYou are Gizmo, a general-purpose AI agent/);
   const reasoning = modelProfile({ kind: "api", apiUrl: "https://api.openai.com/v1", model: "o3" }, { toolMode: "native" });
   assert.equal(request(history, { profile: reasoning })[0].role, "developer");
   // A provider that refuses both gets them as user text first, the 6.4 layout.
@@ -212,10 +223,10 @@ test("the native API profiles send Wingman's instructions as a system message, o
   const user = request(history, { profile: refusing });
   assert.equal(user.length, 1);
   assert.equal(user[0].role, "user");
-  assert.match(user[0].content, /^WINGMAN LOCAL CLIENT CONTEXT\nYou are Wingman[\s\S]*Hello/);
+  assert.match(user[0].content, /^GIZMO LOCAL CLIENT CONTEXT\nYou are Gizmo[\s\S]*Hello/);
 });
 
 test("a subagent's instructions say whose task it is doing", () => {
   const messages = buildRequestMessages({ history: [{ role: "user", content: "Find the file." }], profile: claude, subagent: true, turnState: {} });
-  assert.match(textOf(messages[0]), /^WINGMAN LOCAL CLIENT CONTEXT\nYou are a Wingman subagent: Wingman, a general-purpose AI agent/);
+  assert.match(textOf(messages[0]), /^GIZMO LOCAL CLIENT CONTEXT\nYou are a Gizmo subagent: Gizmo, a general-purpose AI agent/);
 });

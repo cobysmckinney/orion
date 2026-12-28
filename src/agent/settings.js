@@ -1,35 +1,50 @@
-// Agent configuration state: extensions (skills and custom tools), AGENTS.md
-// guidance, the tool-round limit, and model/tool-mode/provider changes.
+// Agent configuration state: extensions (skills and custom tools),
+// the tool-round limit, and model/tool-mode/provider changes.
 // Every model and tool-mode change goes through selectModel and setToolMode,
 // so the saved provider list stays in step.
 import { CONFIG_PATH } from "../constants.js";
+import { TASK_BUSY } from "../message-input.js";
+import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { parseSetting } from "../settings-registry.js";
-import { TOOL_DEFINITIONS, isReadOnlyTool } from "../tool-definitions.js";
+import { ALL_TOOL_DEFINITIONS, definitionsForSkills, isReadOnlyTool } from "../tool-definitions.js";
 import { readSubagentProfiles, delegateTaskDefinition } from "../subagents/profiles.js";
 import { readSubagentSettings, applySubagentSettings } from "../subagents/settings.js";
 import {
-  readSavedConfig, saveConfig, readAgentsContext, readWorkspaceGuidance, saveGuidance,
-  normalizeConfigValue, normalizeToolMode, guidanceSharingEnabled, ensureExtensionDirs, freshConfigWarnings,
+  readSavedConfig, saveConfig,
+  normalizeConfigValue, normalizeModelId, normalizeToolMode, ensureExtensionDirs, freshConfigWarnings,
 } from "../config.js";
+import { apiDialect, checkEnvisionToken } from "../envision.js";
 import { changeModel } from "../api.js";
-import { readBuiltInSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
+import { readBundledSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
 import { TOOL_REGISTRY } from "../tools.js";
-import { workspaceAgentsPath } from "../paths.js";
-import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage } from "../providers.js";
+import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage, offeredEnvisionModel } from "../providers.js";
 import { CLIPBOARD_TOOL_NAMES, clipboardAvailable } from "../clipboard.js";
 import { bindFeatureHandlers } from "../features/index.js";
 import { MARK_DONE_NAME, markDoneOffered } from "./mark-done.js";
 
-export const OTHER_WORK_ACTIVE_MESSAGE = "Another chat is working. Wait for it or stop it before changing the model, provider or tool mode.";
+export const OTHER_WORK_ACTIVE_MESSAGE = "Another task is running. Finish or stop it before changing the model, provider or tool mode.";
 
 export function installSettings(ctx) {
   const { ui, dependencies, agentToolHandlers, checkCurrent } = ctx;
+  const managed = dependencies.machinePolicy ?? machinePolicy();
+
+  // Discovery should describe the same accounts this run may use. The
+  // dispatcher still enforces host policy for each actual tool call.
+  function featureAccess() {
+    return {
+      headless: () => ctx.isHeadless(),
+      allows: (name, args = {}) => ctx.combinedToolDefinitions.some(tool => tool.function.name === name)
+        && !dependencies.admitTool?.({ name, args }),
+    };
+  }
 
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
-    const skills = [...readBuiltInSkills(), ...personal.skills];
-    const tools = await (dependencies.loadCustomTools ?? loadCustomTools)();
+    const skills = [...readBundledSkills(personal.skills), ...personal.skills];
+    // An extension's effect is self-declared. A read-only run must not even
+    // execute the module to discover its tools.
+    const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
     if (current) checkCurrent(current);
     if (ctx.closed) return;
     ctx.userSkills = skills;
@@ -47,22 +62,29 @@ export function installSettings(ctx) {
     // is left out when Settings switches delegation (or every subagent) off.
     const delegate = delegateTaskDefinition(ctx.subagentProfiles);
     if (!ctx.subagentProfiles.length) excluded.add(delegate.function.name);
-    ctx.combinedToolDefinitions = [
-      ...TOOL_DEFINITIONS.map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
+    const definitions = [
+      ...definitionsForSkills(skills).map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
-    ].filter((definition) => !excluded.has(definition.function.name));
-    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, headless: () => ctx.isHeadless(),
+    ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
+    // Mixed tools can offer a narrower schema. Their effect is checked
+    // again at dispatch, before any saved approval rule can allow a change.
+    ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
+      .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
+      .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
+    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.
       holdDeadline: () => { ctx.dropDoneSignal(); return ctx.operation?.deadline?.hold() ?? (() => {}); } }), ...agentToolHandlers,
-      load_tools: (args) => ctx.loadToolsHandler(args), propose_plan: (args, context) => ctx.proposePlan(args, context),
+      load_tools: (args) => ctx.loadToolsHandler(args),
       ask_user: (args, context) => ctx.askUser(args, context), mark_done: () => ctx.markDone() };
     for (const tool of ctx.userTools) {
       if (!tool.error) {
         ctx.combinedToolRegistry[tool.name] = tool.execute;
       }
     }
+    const offered = new Set(ctx.combinedToolDefinitions.map(tool => tool.function.name));
+    for (const name of Object.keys(ctx.combinedToolRegistry)) if (!offered.has(name)) delete ctx.combinedToolRegistry[name];
   }
 
   // A file in ~/.edith/skills, ~/.edith/tools or ~/.edith/subagents that
@@ -77,27 +99,19 @@ export function installSettings(ctx) {
 
   // Personal subagents in ~/.edith/subagents, with the overrides from
   // Settings applied. A file's problems are reported once, not on every turn.
-  // subagentProfiles: the ones Wingman may delegate to; allSubagentProfiles:
+  // subagentProfiles: the ones Gizmo may delegate to; allSubagentProfiles:
   // every one defined, for /subagents. A listed custom tool counts as
   // read-only when its file says so, like a built-in one.
   function refreshSubagents() {
-    const definitions = [...TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
+    const definitions = [...ALL_TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
     const { profiles, warnings } = readSubagentProfiles({ isReadOnlyTool: (name) => isReadOnlyTool(name, definitions) });
     const { settings, warning } = readSubagentSettings();
     if (warning) warnings.push(warning);
     ctx.allSubagentProfiles = profiles;
     ctx.subagentSettings = settings;
     ctx.subagentProfiles = applySubagentSettings(profiles, settings);
+    if (dependencies.readOnly) ctx.subagentProfiles = ctx.subagentProfiles.filter(profile => profile.readOnly);
     reportOncePerChange("subagentWarnings", warnings);
-  }
-
-  function refreshGuidance() {
-    const guidance = readAgentsContext();
-    ctx.guidanceText = guidance.text;
-    // Said once per change, not on every turn: a long file stays long.
-    reportOncePerChange("guidanceWarnings", guidance.warnings.map((warning) => `Guidance warning: ${warning}`));
-    ctx.guidanceEnabled = guidanceSharingEnabled();
-    ctx.publishMeta();
   }
 
   // Re-read each request so editing ~/.edith/config takes effect without a
@@ -150,7 +164,6 @@ export function installSettings(ctx) {
     const provider = selectedProvider();
     if (ctx.selection && !provider) ctx.selection = null;
     ctx.toolMode = provider ? providerToolMode(provider) : normalizeToolMode(process.env.TOOL_MODE);
-    ctx.guidanceEnabled = guidanceSharingEnabled();
     publishMeta();
     return true;
   }
@@ -160,15 +173,16 @@ export function installSettings(ctx) {
   // within: the request making the change itself (/models picks a model
   // inside its own request), which must not count as the chat being busy.
   function useChatModel({ providerId, model }, { within = null } = {}) {
-    if (ctx.operation && ctx.operation !== within) throw new Error("Finish or stop the current task in this chat first.");
+    if (ctx.operation && ctx.operation !== within) throw new Error(TASK_BUSY);
     const provider = findProvider(providerId);
     if ((provider.kind ?? "api") === "api" && !provider.apiKey) throw new Error(`${provider.name} has no saved API key. Add one in Settings, AI model.`);
-    const chosen = normalizeConfigValue("MODEL", String(model ?? "").trim());
+    const chosen = normalizeModelId(String(model ?? "").trim(), provider.dialect);
+    if (provider.dialect === "envision") offeredEnvisionModel(provider, chosen);
     if (!chosen) throw new Error("Choose a model.");
     ctx.selection = { providerId: provider.id, model: chosen };
     ctx.toolMode = providerToolMode(provider);
     publishMeta();
-    ui.activity(`This chat now uses ${chosen} via ${provider.name} (${ctx.toolMode} tool mode)`);
+    ui.activity(`Now using ${chosen} via ${provider.name} (${ctx.toolMode} tool mode)`);
     return { ...ctx.selection };
   }
 
@@ -184,7 +198,8 @@ export function installSettings(ctx) {
     assertNoOtherWork();
     const url = normalizeConfigValue("API_URL", apiUrl);
     if (!apiKey && endpointNeedsKey(url)) throw new Error(keyNeededMessage(url));
-    const values = { API_URL: url, ...(apiKey ? { API_KEY: normalizeConfigValue("API_KEY", apiKey) } : {}) };
+    const dialect = apiDialect(url, url === process.env.API_URL ? process.env.API_DIALECT : "openai");
+    const values = { API_DIALECT: dialect, API_URL: url, ...(apiKey ? { API_KEY: normalizeConfigValue("API_KEY", apiKey) } : {}) };
     saveConfig(values);
     Object.assign(process.env, values);
     publishMeta();
@@ -193,17 +208,25 @@ export function installSettings(ctx) {
     return url;
   }
 
-  function updateConfigValue(key, value) {
+  function updateConfigValue(key, value, apiUrl) {
     assertNoOtherWork();
+    if (key === "API_KEY") {
+      if (!apiUrl) throw new Error("Set the API endpoint before changing its key.");
+      if (!sameEndpoint(apiUrl, process.env.API_URL)) throw new Error("The active address changed. Enter the key for the new address.");
+    }
+    if (process.env.API_DIALECT === "envision") {
+      if (key === "API_KEY") checkEnvisionToken(value);
+      if (key === "TOOL_MODE" && normalizeToolMode(value) !== "bridge") throw new Error("Envision uses the text bridge.");
+    }
     if (key === 'TOOL_MODE' && process.env.MODEL_RUNTIME && process.env.MODEL_RUNTIME !== 'api' && normalizeToolMode(value) !== 'bridge') {
-      throw new Error('Local sign-in providers use Wingman’s text bridge.');
+      throw new Error('Local sign-in providers use Gizmo’s text bridge.');
     }
     const normalized =
       key === "TOOL_MODE"
         ? normalizeToolMode(value)
-        : normalizeConfigValue(key, value);
+        : key === "MODEL" ? normalizeModelId(value, process.env.API_DIALECT) : normalizeConfigValue(key, value);
 
-    saveConfig({ [key]: normalized });
+    const saved = saveConfig({ [key]: normalized }, key === "API_KEY" ? { forApiUrl: apiUrl } : undefined);
     process.env[key] = normalized;
 
     if (key === "TOOL_MODE") {
@@ -211,22 +234,10 @@ export function installSettings(ctx) {
     }
 
     publishMeta();
-    ui.activity(`${key} updated in ${CONFIG_PATH}`);
+    ui.activity(saved ? `${key} updated in ${CONFIG_PATH}`
+      : "API key updated for this session. Saved settings are unchanged.");
     settingsChanged();
     return normalized;
-  }
-
-  async function editAgents() {
-    refreshGuidance();
-    // The file of the folder this chat works in, named once: the save runs
-    // after the editor closes.
-    const path = workspaceAgentsPath();
-    const original = readWorkspaceGuidance(path);
-    const saved = await ui.editGuidance(original, (draft) => saveGuidance(draft, original, path));
-    if (saved !== null) {
-      refreshGuidance();
-      ui.activity(`AGENTS.md saved (${saved.length} characters; ${ctx.guidanceEnabled ? "enabled" : "disabled"})`);
-    }
   }
 
   // Model and tool-mode changes from /model, /models, /tools and Settings all
@@ -235,7 +246,7 @@ export function installSettings(ctx) {
     const provider = selectedProvider();
     if (provider) {
       // A chat's own provider: its tool mode is a provider setting.
-      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Wingman’s text bridge.");
+      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Gizmo’s text bridge.");
       updateActiveProvider({ toolMode: value }, undefined, provider.id);
       ctx.toolMode = normalizeToolMode(value);
       publishMeta();
@@ -252,7 +263,7 @@ export function installSettings(ctx) {
     if (selectedProvider()) {
       const { model } = useChatModel({ providerId: ctx.selection.providerId, model: id }, { within });
       try { updateActiveProvider({ model }, undefined, ctx.selection.providerId); } catch (err) { ui.activity(`Provider list not updated: ${err.message}`, "warning"); }
-      if (ui.viewMode === "conversation") ui.message("SYSTEM", `Active model for this chat: ${model}`);
+      if (ui.viewMode === "conversation") ui.message("SYSTEM", `Active model: ${model}`);
       return;
     }
     assertNoOtherWork();
@@ -268,10 +279,10 @@ export function installSettings(ctx) {
 
   // Switches endpoint, key, model and tool mode together (a saved provider).
   // The config file is updated too, since scheduled runs read it.
-  function useProvider({ name, apiUrl, apiKey, model, toolMode: mode, kind = 'api' }) {
+  function useProvider({ name, apiUrl, apiKey, model, toolMode: mode, kind = 'api', dialect }) {
     if (ctx.operation) throw new Error("Finish or stop the current task first.");
     assertNoOtherWork();
-    const values = providerConfigValues({ kind, apiUrl, apiKey, model, toolMode: mode });
+    const values = providerConfigValues({ kind, dialect, apiUrl, apiKey, model, toolMode: mode });
     saveConfig(values);
     Object.assign(process.env, values);
     ctx.toolMode = values.TOOL_MODE;
@@ -280,5 +291,5 @@ export function installSettings(ctx) {
     settingsChanged();
   }
 
-  return { refreshExtensions, refreshSubagents, refreshGuidance, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, editAgents, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
+  return { featureAccess, refreshExtensions, refreshSubagents, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
 }

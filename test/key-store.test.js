@@ -4,25 +4,21 @@
 // them. The keys here are made-up fixtures and are never printed.
 //
 // Most tests use an in-memory backend; one Windows test runs real DPAPI.
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-key-store-"));
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home;
+const { root: fixture, home, teardown } = fixtureHome("key-store");
 delete process.env.API_KEY;
 
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const keys = await import("../src/key-store.js");
 const backends = await import("../src/key-backends.js");
-const { readSavedConfig, saveConfig, loadConfig } = await import("../src/config.js");
+const { readSavedConfig, saveConfig, saveConfigAsync, saveApiSetup, loadConfig } = await import("../src/config.js");
 const providers = await import("../src/providers.js");
-const { exportData } = await import("../src/data-transfer.js");
+const { exportData, importData, importPreviewForDesktop } = await import("../src/data-transfer.js");
 const { safeConfig, buildDebugPack } = await import("../src/debug.js");
 const { createTokenStore } = await import("../src/graph/token-store.js");
 const { isPrivateConfigFile } = await import("../src/paths.js");
@@ -55,17 +51,12 @@ function useStore(options = {}) {
 }
 
 beforeEach(() => {
-  rmSync(CONFIG_DIR, { recursive: true, force: true });
+  removeTree(CONFIG_DIR);
   mkdirSync(CONFIG_DIR, { recursive: true });
   writeFileSync(CONFIG_PATH, "API_URL=https://gateway.example/v1\nAPI_KEY=sk-config-fixture\nMODEL=model-a\nSEARCH_PROVIDER=brave\nSEARCH_API_KEY=search-fixture\n");
   keys.resetKeyStoreForTests();
 });
-after(() => {
-  keys.resetKeyStoreForTests();
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+teardown(keys.resetKeyStoreForTests);
 
 test("under the test runner there is no store unless a test gives one, and keys stay in the files", () => {
   assert.equal(keys.keyStore().active, false);
@@ -76,7 +67,7 @@ test("under the test runner there is no store unless a test gives one, and keys 
   assert.equal(keys.keySavedNote(), "saved in plain text on disk");
 });
 
-test("the first read moves config keys into the store; while copies are kept the file still has them for an older Wingman", () => {
+test("the first read moves config keys into the store; while copies are kept the file still has them for an older Gizmo", () => {
   const backend = useStore();
   const config = readSavedConfig();
   assert.equal(config.API_KEY, "sk-config-fixture");
@@ -98,6 +89,45 @@ test("the first read moves config keys into the store; while copies are kept the
   assert.match(keys.keySavedNote(), /in a test store, with a plain-text copy for older versions/);
 });
 
+test("an interrupted change never associates the new stored value with the old address", () => {
+  const backend = useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  // Simulate a successful backend write followed by a failed index write.
+  backend.secrets.set("config:API_KEY", "different-fixture");
+  keys.clearKeyStoreCaches();
+  const item = { name: "config:API_KEY", binding: "https://gateway.example/v1" };
+  const store = keys.keyStore();
+  assert.equal(store.resolve([item]).values.get(item.name), "");
+  assert.deepEqual(store.readForExport([item]), { values: [""], unavailable: true });
+  assert.equal(readSavedConfig().SEARCH_API_KEY, "search-fixture");
+  backend.secrets.set(item.name, "sk-config-fixture");
+  assert.equal(store.resolve([item]).values.get(item.name), "sk-config-fixture");
+});
+
+test("newer index metadata survives an older writer updating a saved key", () => {
+  useStore();
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...saved, future: { feature: true } }));
+  saveConfig({ API_KEY: "replacement-fixture" });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).future, { feature: true });
+});
+
+test("a same-size address change with preserved mtime invalidates the key index cache", async () => {
+  useStore({ keepPlainCopies: false });
+  readSavedConfig();
+  const path = join(KEYS, "index.json");
+  const index = readFileSync(path, "utf8");
+  const fixedTime = 1_600_000_000;
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeFileSync(path, index.replace("gateway.example", "another.example"));
+  utimesSync(path, fixedTime, fixedTime);
+  assert.equal(readSavedConfig().API_KEY, undefined);
+});
+
 test("without copies, a migrated key leaves the file and is read back from the store", () => {
   const backend = useStore({ keepPlainCopies: false });
   assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
@@ -108,7 +138,7 @@ test("without copies, a migrated key leaves the file and is read back from the s
   assert.equal(config.API_KEY, "sk-config-fixture");
   assert.equal(config.SEARCH_API_KEY, "search-fixture");
   assert.ok(backend.calls.get > 0);
-  // A key saved through Wingman goes only to the store.
+  // A key saved through Gizmo goes only to the store.
   saveConfig({ API_KEY: "sk-new-config" });
   assert.doesNotMatch(configText(), /sk-new-config/);
   assert.equal(readSavedConfig().API_KEY, "sk-new-config");
@@ -117,6 +147,55 @@ test("without copies, a migrated key leaves the file and is read back from the s
   assert.equal(readSavedConfig().SEARCH_API_KEY, undefined);
   assert.equal(backend.secrets.has("config:SEARCH_API_KEY"), false);
 });
+
+for (const storage of ["file only", "compatibility copy"]) {
+  test(`an address-only change cannot associate an existing key with another provider (${storage})`, async () => {
+    if (storage === "compatibility copy") useStore();
+    readSavedConfig();
+    const changed = { API_URL: "https://elsewhere.example/v1" };
+    const before = configText();
+    assert.throws(() => saveConfig(changed), /address changed/);
+    await assert.rejects(saveConfigAsync(changed), /address changed/);
+    assert.equal(configText(), before);
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    await saveConfigAsync({ API_URL: "https://GATEWAY.example:443/v1/" });
+    assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
+    saveConfig({ ...changed, API_KEY: "replacement-fixture" });
+    assert.equal(readSavedConfig().API_KEY, "replacement-fixture");
+  });
+}
+
+for (const keepPlainCopies of [true, false]) {
+  test(`setup leaves a saved key without an address alone (plain copy ${keepPlainCopies})`, () => {
+    const backend = useStore({ keepPlainCopies });
+    writeFileSync(CONFIG_PATH, "API_KEY=orphan-fixture\n");
+    const saved = readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const address = "https://other.invalid/v1";
+    assert.equal(saveApiSetup({ API_URL: address, MODEL: "temporary" }, saved, address), false);
+    assert.equal(configText(), before);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "orphan-fixture");
+  });
+
+  test(`a key for another session address never reaches the protected store (plain copy ${keepPlainCopies})`, async () => {
+    const backend = useStore({ keepPlainCopies });
+    readSavedConfig();
+    const before = configText();
+    const writes = backend.calls.put;
+    const changed = { API_KEY: "sk-other-fixture" };
+    const options = { forApiUrl: "https://gateway.example/v2" };
+    assert.equal(saveConfig(changed, options), false);
+    assert.equal(await saveConfigAsync(changed, options), false);
+    assert.equal(backend.calls.put, writes);
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-config-fixture");
+    assert.equal(configText(), before);
+    assert.equal(await saveConfigAsync(changed, { forApiUrl: "https://GATEWAY.example:443/v1/" }), true);
+    assert.equal(readSavedConfig().API_KEY, "sk-other-fixture");
+    assert.equal(backend.secrets.get("config:API_KEY"), "sk-other-fixture");
+  });
+}
 
 test("a migrated config key is used only for the address it was saved for", () => {
   useStore({ keepPlainCopies: false });
@@ -129,7 +208,7 @@ test("a migrated config key is used only for the address it was saved for", () =
   assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
 });
 
-test("a key changed in the file by an older Wingman wins, and a copy it removed means the key was deleted", () => {
+test("a key changed in the file by an older Gizmo wins, and a copy it removed means the key was deleted", () => {
   const backend = useStore();
   readSavedConfig();
   writeFileSync(CONFIG_PATH, configText().replace("sk-config-fixture", "sk-changed-by-6.4"));
@@ -211,6 +290,26 @@ test("without copies, provider keys leave providers.json and only reach their ow
   assert.equal(backend.secrets.has("provider:p-22222222"), false);
 });
 
+test("providers imported with the same id keep separate keys, edits and selections", () => {
+  useStore({ keepPlainCopies: false });
+  const other = provider({ name: "Other", apiUrl: "https://other.example/v1", apiKey: "sk-other-fixture" });
+  const third = provider({ id: "p-11111111-2", name: "Third", apiUrl: "https://third.example/v1", apiKey: "sk-third-fixture" });
+  writeProvidersFile([provider(), other, third]);
+  const first = providers.readProviders();
+  const ids = first.providers.map((entry) => entry.id);
+  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids[0], provider().id);
+  assert.equal(ids[2], third.id);
+  assert.equal(first.active, ids[0]);
+  assert.deepEqual(first.providers.map((entry) => entry.apiKey), [provider().apiKey, other.apiKey, third.apiKey]);
+  keys.clearKeyStoreCaches();
+  assert.deepEqual(providers.readProviders().providers.map((entry) => entry.id), ids);
+  providers.saveProvider({ id: ids[1], name: "Renamed", apiUrl: other.apiUrl });
+  assert.deepEqual(providers.readProviders().providers.map((entry) => entry.name), ["Gateway", "Renamed", "Third"]);
+  providers.deleteProvider(ids[1]);
+  assert.deepEqual(providers.readProviders().providers.map((entry) => entry.apiKey), [provider().apiKey, third.apiKey]);
+});
+
 test("a store that cannot be read just now never loses a provider's key on the next write", () => {
   const backend = useStore({ keepPlainCopies: false });
   writeProvidersFile([provider()]);
@@ -222,7 +321,7 @@ test("a store that cannot be read just now never loses a provider's key on the n
   assert.equal(providers.readProviders().providers[0].apiKey, "sk-provider-fixture");
 });
 
-test("an older Wingman after a migration without copies finds no key and asks for it again", () => {
+test("an older Gizmo after a migration without copies finds no key and asks for it again", () => {
   useStore({ keepPlainCopies: false });
   writeProvidersFile([provider()]);
   readSavedConfig(); providers.readProviders();
@@ -233,6 +332,76 @@ test("an older Wingman after a migration without copies finds no key and asks fo
   keys.configureKeyStoreForTests({ backend: null });
   assert.equal(readSavedConfig().API_KEY, undefined);
   assert.equal(providers.readProviders().providers[0].apiKey, "");
+});
+
+test("including keys in an export leaves the source keyring and settings alone", () => {
+  const backend = useStore({ keepPlainCopies: false });
+  writeProvidersFile([provider()]);
+  const before = configText();
+  const file = providersFile();
+  exportData(join(fixture, "export-no-migration"), { home, withKeys: true });
+  assert.deepEqual(backend.calls, { put: 0, get: 0, remove: 0 });
+  assert.equal(existsSync(KEYS), false);
+  assert.equal(configText(), before);
+  assert.deepEqual(providersFile(), file);
+});
+
+test("an export reports unavailable protected keys without listing their names or losing the settings", () => {
+  useStore({ keepPlainCopies: false });
+  writeProvidersFile([provider()]);
+  readSavedConfig(); providers.readProviders();
+  useStore({ keepPlainCopies: false, failGet: true });
+  const { folder, manifest } = exportData(join(fixture, "export-locked"), { home, withKeys: true });
+  const warning = manifest.not_moved.find((line) => /protected API keys could not be read/i.test(line));
+  assert.ok(warning);
+  assert.doesNotMatch(JSON.stringify(manifest), /fixture|API_KEY|Gateway|p-11111111/);
+  assert.ok(manifest.categories.some((entry) => entry.id === "providers"));
+  assert.ok(manifest.categories.some((entry) => entry.id === "config"));
+  const target = join(fixture, "import-locked");
+  assert.ok(importPreviewForDesktop(folder, { home: target }).notMoved.includes(warning));
+  assert.ok(importData(folder, { home: target }).redo.includes(warning));
+});
+
+test("the keyring fills only the matching address when exported provider ids repeat", () => {
+  useStore({ keepPlainCopies: false });
+  writeProvidersFile([provider()]);
+  providers.readProviders();
+  writeProvidersFile([provider({ apiKey: "" }), provider({ apiKey: "", apiUrl: "https://other.example/v1" })]);
+  const { folder } = exportData(join(fixture, "export-repeated"), { home, withKeys: true });
+  const saved = JSON.parse(readFileSync(join(folder, "edith-data", "providers.json"), "utf8"));
+  assert.equal(saved.providers[0].apiKey, "sk-provider-fixture");
+  assert.equal(saved.providers[1].apiKey, "");
+});
+
+test("an export resolves copied provider ids the same way as Settings, even at the same address", () => {
+  useStore({ keepPlainCopies: false });
+  const first = provider();
+  const second = provider({ id: first.id + "-3", apiKey: "second-fixture" });
+  const reserved = provider({ id: first.id + "-2", apiKey: "reserved-fixture" });
+  writeProvidersFile([first, second, reserved]);
+  providers.readProviders();
+  // An imported or hand-edited file repeats an id. A second copy has no key.
+  const blank = provider({ apiKey: "" });
+  writeProvidersFile([blank, { ...blank, name: "Duplicate", extra: true }, blank, { ...reserved, apiKey: "" }]);
+  const before = providersFile();
+  const shown = providers.readProviders().providers;
+  assert.deepEqual(shown.map(p => p.apiKey), [first.apiKey, second.apiKey, "", reserved.apiKey]);
+  const { folder } = exportData(join(fixture, "export-copied-ids"), { home, withKeys: true });
+  const saved = JSON.parse(readFileSync(join(folder, "edith-data", "providers.json"), "utf8"));
+  assert.deepEqual(saved.providers.map(p => p.apiKey), shown.map(p => p.apiKey));
+  assert.equal(saved.providers[1].extra, true);
+  assert.deepEqual(providersFile(), before);
+});
+
+test("an unrecognized provider cannot borrow a recognized provider's key on export", () => {
+  useStore({ keepPlainCopies: false });
+  writeProvidersFile([provider()]);
+  providers.readProviders();
+  writeProvidersFile([provider({ apiKey: "", toolMode: "future-mode" }), provider({ apiKey: "" })]);
+  const { folder } = exportData(join(fixture, "export-unknown-copy"), { home, withKeys: true });
+  const saved = JSON.parse(readFileSync(join(folder, "edith-data", "providers.json"), "utf8"));
+  assert.equal(saved.providers[0].toolMode, "future-mode");
+  assert.deepEqual(saved.providers.map(p => p.apiKey), ["", provider().apiKey]);
 });
 
 test("an export carries keys from the store only when asked, in plain text", () => {
@@ -282,14 +451,14 @@ test("DPAPI: keys cross to PowerShell on stdin, never on its command line", () =
   assert.equal(request.items[0].path, join(fixture, "dpapi", "config-API_KEY.bin"));
   assert.equal(Buffer.from(request.items[0].data, "base64").toString("utf8"), "sk-dpapi-fixture");
   assert.match(runs[0].script, /Protect\(\$plain, \$entropy, \[Security\.Cryptography\.DataProtectionScope\]::CurrentUser\)/);
-  assert.match(runs[0].script, /Protect-EdithPath \$request\.directory \$true/);
+  assert.match(runs[0].script, /Protect-StorePath \$request\.directory \$true/);
   // A failure names no key.
   const failing = backends.dpapiBackend({ directory: join(fixture, "dpapi"), run: () => ({ code: 1, stdout: "", stderr: "bad sk-dpapi-fixture" }) });
   assert.throws(() => failing.put([{ name: "config:API_KEY", value: "sk-dpapi-fixture" }]), (error) => !error.message.includes("sk-dpapi-fixture"));
   assert.throws(() => backends.dpapiFile(fixture, "../escape"), /Invalid saved key name/);
 });
 
-test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+function keychainFixture(override = () => null) {
   const calls = [];
   const items = new Map();
   const run = (command, args, options) => {
@@ -301,14 +470,20 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
       }
       return { status: 0, stdout: "", stderr: "" };
     }
+    const account = args[args.indexOf("-a") + 1];
+    const response = override(args[0], account);
+    if (response) return response;
     if (args[0] === "find-generic-password") {
-      const account = args[args.indexOf("-a") + 1];
       return items.has(account) ? { status: 0, stdout: `${items.get(account)}\n`, stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
     }
-    if (args[0] === "delete-generic-password") { items.delete(args[args.indexOf("-a") + 1]); return { status: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "delete-generic-password") return { status: items.delete(account) ? 0 : 44, stdout: "", stderr: "" };
     throw new Error(`unexpected ${args[0]}`);
   };
-  const backend = backends.keychainBackend({ run });
+  return { backend: backends.keychainBackend({ run }), calls, items };
+}
+
+test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+  const { backend, calls, items } = keychainFixture();
   const long = `refresh-${"x".repeat(4000)}`;
   backend.put([{ name: "config:API_KEY", value: "sk-keychain-fixture" }, { name: "graph:signin", value: long }]);
   for (const call of calls) assert.equal(call.args.some((arg) => arg.includes("sk-keychain") || arg.includes("refresh-")), false);
@@ -319,6 +494,69 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
   assert.equal(backend.get(["provider:p-1"]).has("provider:p-1"), false);
   backend.remove(["graph:signin"]);
   assert.equal(items.size, 1);
+});
+
+test("Keychain: a locked, timed-out or damaged header is not a missing key", () => {
+  const name = "config:API_KEY";
+  for (const response of [
+    { status: 36, stderr: "denied private-fixture", stdout: "private-fixture" },
+    { status: null, signal: "SIGTERM", error: new Error("timeout private-fixture") },
+    { status: 44, error: new Error("interrupted private-fixture") },
+    { status: 0, stdout: "" },
+    { status: 0, stdout: "broken.private-fixture" },
+    { status: 0, stdout: "101.private-fixture" },
+  ]) {
+    const { backend, calls } = keychainFixture(() => response);
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not be read." });
+    assert.deepEqual(calls.map(({ args }) => args[0]), ["find-generic-password", "find-generic-password"]);
+  }
+});
+
+test("Keychain: failed commands never expose a child error or an echoed chunk", () => {
+  const name = "config:API_KEY";
+  const backend = backends.keychainBackend({ run(command, args, options) {
+    if (args[0] === "-i") return { status: 0, stderr: `error: ${options.input.split("\n")[0]}` };
+    throw new Error("private-fixture");
+  } });
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  assert.throws(() => backend.put([{ name, value: "x".repeat(2000) }]), { message: "The Keychain did not save the key." });
+});
+
+test("Keychain: existing encoded keys still read, but a corrupt value or unreadable part fails", () => {
+  const name = "graph:signin";
+  const { backend, items } = keychainFixture((operation, account) =>
+    account === `${name}#1` && operation === "find-generic-password" ? { status: 1, stderr: "denied private-fixture" } : null);
+  items.set(name, "1.Zml4dHVyZQ==");
+  assert.equal(backend.get([name]).get(name), "fixture");
+  items.set(name, "1.not-base64!");
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  backend.put([{ name, value: "x".repeat(2000) }]);
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+});
+
+test("Keychain: interrupted removal keeps the count until every part is gone and can be retried", () => {
+  const name = "graph:signin";
+  for (const blocked of [`${name}#2`, name]) {
+    const deletes = [];
+    let locked = true;
+    const { backend, items } = keychainFixture((operation, account) => {
+      if (operation !== "delete-generic-password") return;
+      deletes.push(account);
+      if (locked && account === blocked) return { status: 1, stderr: "denied private-fixture" };
+    });
+    backend.put([{ name, value: "x".repeat(4000) }]);
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not remove the key." });
+    assert.ok(items.has(name) && items.has(blocked));
+    assert.ok(!items.has(deletes[0]), "at least one secondary part was removed");
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    locked = false;
+    backend.remove([name]);
+    assert.equal(deletes.at(-1), name);
+    assert.equal(items.size, 0);
+    backend.remove([name]);
+    assert.equal(backend.get([name]).has(name), false);
+  }
 });
 
 test("Secret Service: secret-tool reads the key from stdin and is found only at a fixed path", () => {
@@ -343,6 +581,24 @@ test("Secret Service: secret-tool reads the key from stdin and is found only at 
   assert.equal(backends.systemSecretBackend({ platform: "linux", exists: (path) => path === "/usr/local/bin/secret-tool" }).kind, "secret-service");
   assert.equal(backends.systemSecretBackend({ platform: "darwin", exists: () => true }).kind, "keychain");
   assert.equal(backends.systemSecretBackend({ platform: "freebsd" }), null);
+});
+
+test("Secret Service: disconnect tolerates a missing key but reports a locked, interrupted or failed keyring", () => {
+  const name = "app:slack-test";
+  const use = result => backends.secretServiceBackend({ command: "/usr/bin/secret-tool", run: () => result });
+  const absent = use({ status: 1, stdout: "", stderr: "" });
+  assert.equal(absent.get([name]).size, 0);
+  assert.doesNotThrow(() => absent.remove([name]));
+  for (const result of [
+    { status: null, signal: "SIGTERM", error: new Error("timeout") },
+    { status: 1, stderr: "locked private data" },
+    { status: 1, stdout: "unexpected private data" },
+    { status: 2, stderr: "" },
+  ]) {
+    const backend = use(result);
+    assert.throws(() => backend.get([name]), { message: "The keyring could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The keyring could not remove the saved key." });
+  }
 });
 
 test("Windows: a key sealed with DPAPI reads back exactly, and the file does not hold it", { skip: !windows && "DPAPI is Windows only" }, () => {
@@ -376,7 +632,15 @@ test("macOS and Linux keep the Microsoft 365 sign-in in the keyring across resta
   const restarted = createTokenStore({ directory, platform: "linux", backend });
   assert.deepEqual(await restarted.load(), record);
   assert.equal(restarted.readAccount().username, "ada@contoso.example");
+  const controller = new AbortController();
+  const pending = store.save({ ...record, tenant: "different" }, { signal: controller.signal });
+  controller.abort(new Error("cancelled while waiting for the lock"));
+  await assert.rejects(pending, /cancelled/);
+  assert.deepEqual(await restarted.load(), record);
+  const over = store.version();
   assert.equal(await restarted.clear(), true);
+  assert.equal(await store.save(record, { over }), null, "a late refresh cannot undo sign-out");
+  assert.equal(store.readAccount(), null);
   assert.equal(backend.secrets.size, 0);
   assert.equal(await restarted.load(), null);
   // Without a keyring the sign-in stays in memory, as before.

@@ -1,20 +1,49 @@
+// Also isolate the launcher and update records when run outside the lanes.
+import "./helpers/machine-guard.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import childProcess, { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 import { join, resolve } from "node:path";
 import { downloadBuffer } from "../src/update/transport.js";
 import { generateReleaseKeyPair, signRelease, verifyRelease } from "../src/update/signing.js";
 import { RELEASE_PUBLIC_KEYS } from "../src/update/release-key.js";
 import { currentRelease, isNewer, parseChannelManifest, safeReleasePath, sameCommit } from "../src/update/release.js";
-import { activateVersion, channelManifest, checkChannel, downloadRelease, extractZip, installBlocker, lockFingerprint, pruneVersions, removeTree, selectChannel, stageVersion } from "../src/update/updater.js";
-import { activeVersionEntry, channelCommit, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, runningRecordsKnown, versionPath, writeActive } from "../src/update/versions.js";
+import { activateVersion, channelManifest, checkChannel, downloadRelease, extractZip, hashFile, installBlocker, lockFingerprint, pruneVersions, removeTree, selectChannel, stageVersion } from "../src/update/updater.js";
+import { activeVersionEntry, channelCommit, folderId, homeTag, installRoot, lockStaging, readActive, registerRunningVersion, registerThisRelease, releaseCommitOf, runningCommits, versionPath, writeActive } from "../src/update/versions.js";
 import { runningPointerText } from "../src/update/running-folder.js";
 import { createUpdateController } from "../src/desktop/updates.js";
 import { zipFiles } from "../scripts/zip.js";
+
+test("desktop startup reads a checkout's commit and date with a single Git call", t => {
+  const root = temporaryFolder("orion-checkout-", t);
+  mkdirSync(join(root, ".git"));
+  const calls = [];
+  const git = t.mock.method(childProcess, "execFileSync", (exe, args, options) => {
+    calls.push({ exe, args, cwd: options.cwd });
+    return "abc1234\n2026-12-01T12:34:56+00:00\n";
+  });
+  syncBuiltinESMExports();
+  try {
+    const controller = createUpdateController({ packageRoot: root, env: {}, platform: "linux" });
+    const { current, blocker } = controller.view();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].exe, "git");
+    assert.equal(calls[0].cwd, root);
+    assert.ok(calls[0].args.includes("--format=%h%n%cI"));
+    assert.equal(current.commit, "abc1234");
+    assert.equal(current.releasedAt, "2026-12-01T12:34:56+00:00");
+    assert.match(blocker, /git checkout/);
+    controller.dispose();
+  } finally {
+    git.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("HTTP downloads stream with limits, report missing files, and never downgrade HTTPS", async (t) => {
   const payload = Buffer.alloc(200_000, 7);
@@ -120,7 +149,7 @@ test("channel manifests list every file safely and expire", () => {
   const duplicate = channelRelease({ "src/main.js": "a" }, { files: [["src/main.js", sha(Buffer.from("a")), 1], ["SRC/Main.js", sha(Buffer.from("a")), 1]] });
   assert.throws(() => parseChannelManifest(duplicate.bytes, "stable"), /twice/);
   const noMain = channelRelease({ "README": "docs" });
-  assert.throws(() => parseChannelManifest(noMain.bytes, "stable"), /does not contain Wingman/);
+  assert.throws(() => parseChannelManifest(noMain.bytes, "stable"), /does not contain Gizmo/);
   const badModules = channelRelease({ "src/main.js": "a" }, { modules: { fingerprint: "a".repeat(64), builds: { "win32-x64": { file: "../x.zip", size: 1, sha256: "b".repeat(64) } } } });
   assert.throws(() => parseChannelManifest(badModules.bytes, "stable"), /invalid values/);
   // The source archive is optional, and named by its own SHA-256.
@@ -142,8 +171,7 @@ function archivedRelease(files, { archived = files, ...options } = {}) {
 }
 
 test("a release with a source archive stages from that one download, checked file by file", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-source-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-source-", t);
   installedCopy(root, { files: { "src/same.js": "// unchanged" } });
   const files = { "src/main.js": "// new main", "src/same.js": "// unchanged", "src/empty.txt": "", "docs/a b.txt": "spaced",
     "scripts/run.cmd": "@echo off\r\n", "package-lock.json": lockText(), "package.json": JSON.stringify({ version: "5.2.0" }) };
@@ -180,8 +208,7 @@ test("a release with a source archive stages from that one download, checked fil
 });
 
 test("checking a channel verifies its manifest and picks the newer of beta and stable", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-check-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-check-", t);
   installedCopy(root);
   const stable = channelRelease({ "src/main.js": "// stable" });
   const beta = channelRelease({ "src/main.js": "// beta" }, { channel: "beta", commit: "beefbeef1234", releasedAt: "2026-11-26T10:00:00Z" });
@@ -195,29 +222,60 @@ test("checking a channel verifies its manifest and picks the newer of beta and s
   server.files["channels/beta.json"] = channelRelease({ "src/main.js": "// old beta" }, { channel: "beta", commit: "beefbeef1234", releasedAt: "2026-11-20T10:00:00Z" }).bytes;
   server.files["channels/beta.json.sig"] = Buffer.from(signRelease(server.files["channels/beta.json"], keys.privateKey));
   assert.equal((await checkChannel(root, "beta", options)).latest.commit, "abcdef123456", "a newer stable reaches beta users too");
-  await assert.rejects(checkChannel(root, "stable", { ...options, publicKeys: RELEASE_PUBLIC_KEYS, signatureRetryMs: 0 }), /not signed by the Wingman release key/);
+  await assert.rejects(checkChannel(root, "stable", { ...options, publicKeys: RELEASE_PUBLIC_KEYS, signatureRetryMs: 0 }), /not signed by the Gizmo release key/);
   await assert.rejects(channelManifest("stable", { ...options, now: Date.parse("2027-06-01T00:00:00Z") }), /expired on 2027-05-01/);
   // A server with no channel manifest has no release.
   const empty = await releaseServer(t, {});
   assert.equal(await channelManifest("stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
   assert.equal(await channelManifest("beta", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), null);
-  await assert.rejects(checkChannel(root, "stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), /No Wingman release has been published/);
+  await assert.rejects(checkChannel(root, "stable", { baseUrl: empty.baseUrl, publicKeys: [keys.publicKey] }), /No Gizmo release has been published/);
+  mkdirSync(join(root, "versions"), { recursive: true });
+  writeFileSync(join(root, "versions", "active.json"), "{");
+  await assert.rejects(checkChannel(root, "stable", options), /active\.json/, "do not compare with a different installed release");
   assert.match(installBlocker({ checkout: true }, { EDITH_NODE: "node" }), /git checkout/);
   assert.match(installBlocker({ checkout: false }, {}), /shortcut/);
 });
 
 test("a download that does not match the signed checksum is discarded", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "edith-update-download-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = temporaryFolder("orion-update-download-", t);
   const { manifest } = release(Buffer.from("expected bytes"));
   const retrieve = async (_url, onChunk) => { onChunk(Buffer.from("tampered bytes")); };
   await assert.rejects(downloadRelease(manifest, join(directory, "r.zip"), { baseUrl: "https://x/", retrieve }), /did not match its signed checksum/);
   assert.equal(existsSync(join(directory, "r.zip")) || existsSync(join(directory, "r.zip.part")), false);
 });
 
+test("a download cancelled at the last chunk cannot replace the earlier file", async (t) => {
+  const directory = temporaryFolder("orion-update-cancel-", t);
+  const target = join(directory, "r.zip");
+  const bytes = Buffer.from("valid new copy");
+  const { manifest } = release(bytes);
+  for (const direct of [true, false]) {
+    writeFileSync(target, "previous");
+    const controller = new AbortController();
+    const options = direct
+      ? { downloadFile: async (_url, part) => { writeFileSync(part, bytes); controller.abort(new Error("cancelled")); } }
+      : { retrieve: async (_url, onChunk) => { onChunk(bytes); controller.abort(new Error("cancelled")); } };
+    await assert.rejects(downloadRelease(manifest, target, { ...options, signal: controller.signal }), /cancelled/);
+    assert.equal(readFileSync(target, "utf8"), "previous");
+    assert.deepEqual(readdirSync(directory), ["r.zip"]);
+  }
+});
+
+test("cancelling a file hash closes the file before reporting the cancellation", async (t) => {
+  const directory = temporaryFolder("orion-hash-cancel-", t);
+  const file = join(directory, "pending.zip");
+  writeFileSync(file, "file to verify");
+  const controller = new AbortController();
+  const hashing = hashFile(file, { signal: controller.signal });
+  controller.abort(new Error("Cancelled during verification"));
+  await assert.rejects(hashing, error => error === controller.signal.reason);
+  unlinkSync(file);
+  assert.deepEqual(readdirSync(directory), []);
+  await assert.rejects(hashFile(file), error => error.code === "ENOENT");
+});
+
 test("staging downloads only changed files, reuses dependencies and prepares the runtime", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-stage-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-stage-", t);
   installedCopy(root, { files: { "src/same.js": "// unchanged", "src/old-only.js": "// removed in the release" } });
   const files = { "src/main.js": "// new main", "src/same.js": "// unchanged", "src/added.js": "// added", "src/empty.txt": "",
     "src/copy.js": "// added", "package-lock.json": lockText(), "package.json": JSON.stringify({ version: "5.2.0" }),
@@ -274,10 +332,9 @@ test("staging downloads only changed files, reuses dependencies and prepares the
 // #630: the dependencies archive is unpacked into the folder that already
 // holds the checked release. Windows' programs stand in as `run`.
 test("when tar.exe fails, the fallback unpack keeps what the folder already held", (t) => {
-  const staging = mkdtempSync(join(tmpdir(), "edith-update-unpack-"));
-  t.after(() => rmSync(staging, { recursive: true, force: true }));
+  const staging = temporaryFolder("orion-update-unpack-", t);
   mkdirSync(join(staging, "src"));
-  writeFileSync(join(staging, "src", "main.js"), "// Wingman");
+  writeFileSync(join(staging, "src", "main.js"), "// Gizmo");
   const windows = { env: { SystemRoot: String.raw`C:\Windows` }, platform: "win32", exists: () => true };
   const failingTar = (leaves) => (command, args) => {
     if (!command.endsWith("tar.exe")) return { status: 0 };
@@ -285,7 +342,7 @@ test("when tar.exe fails, the fallback unpack keeps what the folder already held
     return { status: 1, stderr: "tar.exe: Can't unlink already-existing object" };
   };
   assert.equal(extractZip("modules.zip", staging, { ...windows, run: failingTar("half-unpacked") }), "Expand-Archive");
-  assert.equal(readFileSync(join(staging, "src", "main.js"), "utf8"), "// Wingman");
+  assert.equal(readFileSync(join(staging, "src", "main.js"), "utf8"), "// Gizmo");
 
   // A folder that was empty is still cleared of what tar.exe left.
   const empty = join(staging, "empty");
@@ -294,8 +351,7 @@ test("when tar.exe fails, the fallback unpack keeps what the folder already held
 });
 
 test("one failed download stops the others, and staging fails with its error once they have ended", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-parallel-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-parallel-", t);
   installedCopy(root);
   const staged = channelRelease({ "src/main.js": "// new main", "src/a.js": "// a", "src/b.js": "// b", "src/c.js": "// c" }, { commit: "feedfeed1234" });
   const wrong = `objects/${sha(Buffer.from("// new main"))}`;
@@ -326,17 +382,406 @@ test("one failed download stops the others, and staging fails with its error onc
   assert.equal(running.size, 0);
 });
 
-test("channels keep their own release, the launcher picks the active one, and unused releases are pruned", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-versions-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+test("cancellation during runtime preparation cannot publish or restamp a release", async t => {
+  const root = temporaryFolder("orion-stage-abort-", t);
   installedCopy(root);
-  const fakeVersion = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const staged = channelRelease({ "src/main.js": "// new", "src/desktop/electron-runtime.json": "{}" });
+  const manifest = parseChannelManifest(staged.bytes, "stable");
+  const server = await releaseServer(t, published(staged));
+  const controller = new AbortController();
+  const options = { root, baseUrl: server.baseUrl, record: () => {} };
+  const folder = versionPath(root, manifest.commit);
+  await assert.rejects(stageVersion(manifest, { ...options, signal: controller.signal,
+    prepareRuntime: async () => { controller.abort(new Error("closed during preparation")); } }), /closed during preparation/);
+  assert.equal(existsSync(folder), false);
+  assert.equal(existsSync(join(root, "versions", `.staging-${manifest.commit}`)), false);
+  await stageVersion(manifest, options);
+  const original = readFileSync(join(folder, "release.json"), "utf8");
+  await assert.rejects(stageVersion({ ...manifest, channel: "beta" }, { ...options, signal: controller.signal }), /closed during preparation/);
+  assert.equal(readFileSync(join(folder, "release.json"), "utf8"), original);
+});
+
+function completeRelease(root, commit) {
+  const directory = versionPath(root, commit);
+  mkdirSync(join(directory, "src"), { recursive: true });
+  writeFileSync(join(directory, "src", "main.js"), "");
+  writeFileSync(join(directory, ".complete"), "");
+  return directory;
+}
+
+function pruningFixture(t) {
+  const root = temporaryFolder("orion-pruning-", t);
+  const directory = join(root, "versions");
+  const stable = completeRelease(root, "aaaaaaaaaaaa");
+  const previous = completeRelease(root, "bbbbbbbbbbbb");
+  const modules = join(directory, "modules");
+  const dependencies = join(modules, "f".repeat(64), "node_modules");
+  mkdirSync(dependencies, { recursive: true });
+  symlinkSync(dependencies, join(previous, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  mkdirSync(join(directory, "running"));
+  writeActive(root, { channel: "stable", stable: "aaaaaaaaaaaa", previous: { stable: "bbbbbbbbbbbb" } });
+  return { root, directory, stable, previous, modules, dependencies, selection: join(directory, "active.json") };
+}
+
+test("an unreadable release selection never authorizes cleanup or a channel change", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  const original = readFileSync(selection, "utf8");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === selection) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      return read(file, ...args);
+    });
+    assert.equal(activeVersionEntry(root), null, "startup can still use the original launcher");
+    pruneVersions(root);
+    for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
+    assert.throws(() => selectChannel(root, "beta"), /active\.json.*check.*access/i);
+  } finally { restore(); }
+  assert.equal(readFileSync(selection, "utf8"), original);
+});
+
+test("a missing or damaged release selection keeps all releases and their dependencies", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  unlinkSync(selection);
+  for (const damaged of [null, "{", "[]", "{}", '{"channel":"stable","stable":"not a commit"}',
+    '{"channel":"stable","stable":"aaaaaaaaaaaa","previous":{"stable":"invalid"}}']) {
+    if (damaged) writeFileSync(selection, damaged);
+    pruneVersions(root);
+    for (const path of [stable, previous, dependencies]) assert.ok(existsSync(path), path);
+    if (damaged) {
+      assert.throws(() => activateVersion(root, "stable", { commit: "cccccccccccc" }, { resultPath: null }), /active\.json.*rename.*installer/i);
+      assert.equal(readFileSync(selection, "utf8"), damaged);
+    }
+  }
+});
+
+test("an incomplete inventory cannot remove shared dependencies or authorize runtime cleanup", t => {
+  const { root, directory, previous, dependencies } = pruningFixture(t);
+  for (const [method, read, blocked] of [
+    ["readdirSync", readdirSync, directory],
+    ["realpathSync", realpathSync, join(previous, "node_modules")],
+  ]) {
+    const { spy, restore } = spyOnFs(t, method);
+    try {
+      spy.mock.mockImplementation((file, ...args) => {
+        if (file === blocked) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+        return read(file, ...args);
+      });
+      const remaining = pruneVersions(root);
+      assert.ok(existsSync(dependencies), method);
+      if (method === "readdirSync") assert.equal(remaining, null, "skip runtime cleanup");
+    } finally { restore(); }
+  }
+  unlinkSync(join(previous, ".complete"));
+  assert.equal(pruneVersions(root), null);
+  assert.ok(existsSync(dependencies));
+});
+
+test("a release missing its entry point keeps other fallback candidates", t => {
+  const { root, stable } = pruningFixture(t);
+  const fallback = completeRelease(root, "cccccccccccc");
+  unlinkSync(join(stable, "src", "main.js"));
+  assert.equal(pruneVersions(root), null);
+  assert.ok(existsSync(fallback));
+});
+
+test("a listing that omits the previous release cannot orphan its shared dependencies", t => {
+  const { root, directory, dependencies } = pruningFixture(t);
+  const read = readdirSync;
+  const { spy, restore } = spyOnFs(t, "readdirSync");
+  try {
+    spy.mock.mockImplementation((path, ...args) => {
+      const names = read(path, ...args);
+      return path === directory ? names.filter(name => name !== "bbbbbbbbbbbb") : names;
+    });
+    assert.equal(pruneVersions(root), null);
+    assert.ok(existsSync(dependencies));
+  } finally { restore(); }
+});
+
+test("cleanup keeps unrelated folders and never lists dependencies through a linked parent", t => {
+  const { root, directory, modules } = pruningFixture(t);
+  const other = join(directory, "other");
+  mkdirSync(join(modules, "notes"));
+  mkdirSync(join(modules, "e".repeat(64)));
+  const archive = join(modules, `.staging-${"d".repeat(64)}.modules.zip`);
+  writeFileSync(archive, "");
+  pruneVersions(root);
+  assert.ok(existsSync(join(modules, "notes")));
+  assert.equal(existsSync(join(modules, "e".repeat(64))), false);
+  assert.equal(existsSync(archive), false, "remove a dependency archive left by an interrupted update");
+  removeTree(modules);
+  mkdirSync(join(other, "d".repeat(64)), { recursive: true });
+  symlinkSync(other, modules, process.platform === "win32" ? "junction" : "dir");
+  pruneVersions(root);
+  assert.ok(existsSync(join(other, "d".repeat(64))));
+});
+
+test("an absent previous release does not prevent cleanup of later releases", t => {
+  const { root, selection, stable, previous, dependencies } = pruningFixture(t);
+  const unused = completeRelease(root, "cccccccccccc");
+  const original = readFileSync(selection, "utf8");
+  removeTree(previous);
+  const stat = lstatSync;
+  const { spy, restore } = spyOnFs(t, "lstatSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === previous) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+      return stat(file, ...args);
+    });
+    assert.equal(pruneVersions(root), null, "cannot confirm whether the previous release is gone");
+    assert.ok(existsSync(unused) && existsSync(dependencies));
+  } finally { restore(); }
+  assert.deepEqual(pruneVersions(root), [stable]);
+  assert.ok(existsSync(stable));
+  assert.equal(existsSync(unused), false);
+  assert.equal(existsSync(dependencies), false);
+  assert.equal(readFileSync(selection, "utf8"), original, "pruning never rewrites the channel selection");
+});
+
+test("a second update in the same process cannot take a live staging lock", t => {
+  const root = temporaryFolder("orion-stage-owner-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  assert.equal(readFileSync(path, "utf8"), String(process.pid), "older launchers can still read the pid");
+  assert.equal(lockStaging(root), null);
+  release();
+  const next = lockStaging(root);
+  release();
+  assert.ok(existsSync(path), "calling the old cleanup twice cannot remove the next lock");
+  next();
+  assert.equal(existsSync(path), false);
+});
+
+test("staging cleanup leaves another writer's lock in place", t => {
+  const root = temporaryFolder("orion-stage-replaced-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  writeFileSync(path, "1234567");
+  release();
+  assert.equal(readFileSync(path, "utf8"), "1234567");
+});
+
+test("a busy staging lock is released without a restart, even after the first cleanup gives up", t => {
+  const root = temporaryFolder("orion-stage-held-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  let attempts = 0;
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === path) {
+        attempts++;
+        throw Object.assign(new Error("Sharing violation"), { code: "EPERM" });
+      }
+      return unlink(file);
+    });
+    release();
+    assert.ok(existsSync(path));
+    assert.ok(attempts > 0 && attempts < 20);
+  } finally { restore(); }
+  const next = lockStaging(root);
+  assert.equal(typeof next, "function");
+  release();
+  assert.equal(lockStaging(root), null, "a late retry cannot delete the next update's lock");
+  next();
+  assert.equal(existsSync(path), false);
+});
+
+test("staging cleanup checks ownership again after a sharing violation", t => {
+  const root = temporaryFolder("orion-stage-busy-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const release = lockStaging(root);
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation(file => {
+      if (file === path && !replaced) {
+        replaced = true;
+        unlink(path);
+        writeFileSync(path, "7654321", { flag: "wx" });
+        throw Object.assign(new Error("Busy"), { code: "EBUSY" });
+      }
+      return unlink(file);
+    });
+    release();
+    release();
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(path, "utf8"), "7654321");
+});
+
+test("staging can recover after a brief refusal to delete either lock", t => {
+  const root = temporaryFolder("orion-stage-recover-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  const unlink = unlinkSync;
+  const { spy, restore } = spyOnFs(t, "unlinkSync");
+  const blocked = new Set([path, path + ".lock"]);
+  try {
+    spy.mock.mockImplementation(file => {
+      if (blocked.delete(file)) throw Object.assign(new Error("Busy"), { code: "EPERM" });
+      return unlink(file);
+    });
+    const release = lockStaging(root, { isAlive: () => false });
+    assert.equal(typeof release, "function");
+    release();
+  } finally { restore(); }
+  assert.equal(blocked.size, 0);
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
+});
+
+test("staging retries busy creation of the lock and its recovery lock, but reports lasting errors", t => {
+  const root = temporaryFolder("orion-stage-open-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  const open = openSync;
+  const { spy, restore } = spyOnFs(t, "openSync");
+  const blocked = new Set([path, path + ".lock"]);
+  let denied = false, attempts = 0;
+  try {
+    spy.mock.mockImplementation((file, flags, ...args) => {
+      if (flags === "wx" && blocked.delete(file)) throw Object.assign(new Error("Busy"), { code: "EPERM" });
+      if (denied && file === path) {
+        attempts++;
+        throw Object.assign(new Error("Denied"), { code: "EACCES" });
+      }
+      return open(file, flags, ...args);
+    });
+    const release = lockStaging(root, { isAlive: () => false });
+    assert.equal(typeof release, "function");
+    release();
+    assert.equal(blocked.size, 0);
+    denied = true;
+    assert.throws(() => lockStaging(root), { code: "EACCES" });
+    assert.ok(attempts > 1 && attempts < 20);
+  } finally { restore(); }
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
+});
+
+test("a staging lock replaced during creation cannot authorize an update, even with the same PID", t => {
+  const root = temporaryFolder("orion-stage-write-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const close = closeSync;
+  const { spy, restore } = spyOnFs(t, "closeSync");
+  let replaced = false;
+  try {
+    spy.mock.mockImplementation(fd => {
+      close(fd);
+      if (!replaced) {
+        replaced = true;
+        renameSync(path, path + ".old");
+        writeFileSync(path, String(process.pid), { flag: "wx" });
+      }
+    });
+    assert.equal(lockStaging(root), null);
+  } finally { restore(); }
+  assert.ok(replaced);
+  assert.equal(readFileSync(path, "utf8"), String(process.pid));
+});
+
+test("a staging lock held open after creation is cleaned up without another update", async t => {
+  const root = temporaryFolder("orion-stage-scan-", t);
+  const path = join(root, "versions", ".staging.lock");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path) throw Object.assign(new Error("Sharing violation"), { code: "EBUSY" });
+      return read(file, ...args);
+    });
+    assert.throws(() => lockStaging(root), { code: "EBUSY" });
+    assert.ok(existsSync(path), "the first attempts could not verify ownership");
+  } finally { restore(); }
+  for (let n = 0; n < 100 && existsSync(path); n++) await new Promise(resolve => { setTimeout(resolve, 20); });
+  assert.equal(existsSync(path), false, "recheck the file and remove it once it can be read");
+});
+
+test("a failed PID write cannot leave a partial staging lock that looks like another process", t => {
+  const root = temporaryFolder("orion-stage-partial-", t);
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    spy.mock.mockImplementation((fd, text) => {
+      assert.equal(typeof fd, "number");
+      write(fd, text.slice(0, -1));
+      throw Object.assign(new Error("Full"), { code: "ENOSPC" });
+    });
+    assert.throws(() => lockStaging(root), { code: "ENOSPC" });
+  } finally { restore(); }
+  assert.deepEqual(readdirSync(join(root, "versions")), []);
+});
+
+test("a crash during staging recovery and a reused process ID still allow a later update", t => {
+  const root = temporaryFolder("orion-stage-retry-", t);
+  const directory = join(root, "versions");
+  mkdirSync(directory);
+  const path = join(directory, ".staging.lock");
+  for (const entry of [path, path + ".lock"]) {
+    writeFileSync(entry, String(process.pid));
+    utimesSync(entry, new Date(1), new Date(1));
+  }
+  const release = lockStaging(root);
+  assert.equal(typeof release, "function");
+  assert.deepEqual(readdirSync(directory), [".staging.lock"]);
+  release();
+  assert.deepEqual(readdirSync(directory), []);
+});
+
+test("another updater recovering a stale staging lock keeps its turn", t => {
+  const root = temporaryFolder("orion-stage-reclaim-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "5678");
+  writeFileSync(path + ".lock", "4321");
+  assert.equal(lockStaging(root, { isAlive: pid => pid === 4321 }), null);
+  assert.equal(readFileSync(path, "utf8"), "5678");
+  assert.equal(readFileSync(path + ".lock", "utf8"), "4321");
+});
+
+test("staging recovery stops if an empty file is replaced by a fresh empty lock", t => {
+  const root = temporaryFolder("orion-stage-empty-", t);
+  const path = join(root, "versions", ".staging.lock");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(path, "");
+  utimesSync(path, new Date(1), new Date(1));
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  let seen = 0;
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path && ++seen === 2) {
+        unlinkSync(path);
+        writeFileSync(path, "", { flag: "wx" });
+      }
+      return read(file, ...args);
+    });
+    assert.equal(lockStaging(root), null);
+    assert.ok(seen >= 2);
+  } finally { restore(); }
+  assert.equal(readFileSync(path, "utf8"), "");
+});
+
+test("a missing active or running release still prevents cleanup", t => {
+  const { root, stable, dependencies } = pruningFixture(t);
+  const unused = completeRelease(root, "cccccccccccc");
+  registerRunningVersion(root, "dddddddddddd", 515151);
+  assert.equal(pruneVersions(root, { isAlive: () => true }), null);
+  assert.ok(existsSync(unused) && existsSync(dependencies));
+  removeTree(stable);
+  assert.equal(pruneVersions(root, { isAlive: () => false }), null);
+  assert.ok(existsSync(unused) && existsSync(dependencies));
+});
+
+test("channels keep their own release, the launcher picks the active one, and unused releases are pruned", (t) => {
+  const root = temporaryFolder("orion-update-versions-", t);
+  installedCopy(root);
+  const fakeVersion = commit => completeRelease(root, commit);
   assert.equal(activeVersionEntry(root), null, "no update yet: the install folder runs itself");
   const stableDir = fakeVersion("aaaaaaaaaaaa");
   const betaDir = fakeVersion("bbbbbbbbbbbb");
@@ -395,50 +840,53 @@ test("channels keep their own release, the launcher picks the active one, and un
 // Program Files\Wingman, or the shared folder could not be made; or naming a
 // folder that is no longer the recorded one) removes no release in that run.
 test("without running records to rely on, pruning removes no release", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "wingman unknown running "));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const release = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const root = temporaryFolder("orion unknown running ", t);
+  const release = commit => completeRelease(root, commit);
   const old = release("aaaaaaaaaaaa"), older = release("cccccccccccc"), current = release("bbbbbbbbbbbb");
   writeActive(root, { channel: "stable", stable: "bbbbbbbbbbbb", beta: null });
   mkdirSync(join(root, "versions", ".staging-1"), { recursive: true });
   const pointer = join(root, "versions", "running");
-  const elsewhere = mkdtempSync(join(tmpdir(), "wingman records "));
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const elsewhere = temporaryFolder("orion records ", t);
   for (const [what, text] of [["a pointer naming no folder", runningPointerText(null)],
+    ["a partial pointer", "{"],
     ["a pointer naming a folder that is no longer the recorded one", runningPointerText({ folder: elsewhere, id: "0:1" })],
     ["a pointer in a format this release does not know", JSON.stringify({ format: 99, folder: elsewhere, id: "0:1" })]]) {
     writeFileSync(pointer, text);
-    assert.equal(runningRecordsKnown(root), false, what);
+    assert.equal(runningCommits(root, { requireKnown: true }), null, what);
     const remaining = pruneVersions(root, { isAlive: () => false });
     assert.ok(existsSync(old) && existsSync(older) && existsSync(current), `${what}: every release is kept`);
     assert.equal(remaining.length, 3, what);
   }
   assert.equal(existsSync(join(root, "versions", ".staging-1")), false, "a half-staged folder is no release: it still goes");
+  // A pointer to the right folder still cannot tell us what to prune
+  // if we cannot read a live record or list the folder.
+  writeFileSync(pointer, runningPointerText({ folder: elsewhere, id: folderId(elsewhere) }));
+  const record = join(elsewhere, "1234.json");
+  writeFileSync(record, JSON.stringify({ pid: 1234, commit: "aaaaaaaaaaaa" }));
+  for (const [method, denied] of [["readFileSync", record], ["readdirSync", elsewhere]]) {
+    const read = method === "readFileSync" ? readFileSync : readdirSync;
+    const { spy, restore } = spyOnFs(t, method);
+    try {
+      spy.mock.mockImplementation((path, ...args) => {
+        if (path === denied) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+        return read(path, ...args);
+      });
+      assert.equal(pruneVersions(root, { isAlive: () => true }).length, 3, method);
+      assert.ok(existsSync(record));
+    } finally { restore(); }
+  }
   // With records to rely on (#924's folder of records), the same prune removes them.
   rmSync(pointer);
   mkdirSync(pointer);
-  assert.equal(runningRecordsKnown(root), true);
+  assert.deepEqual(runningCommits(root, { requireKnown: true }), new Set());
   pruneVersions(root, { isAlive: () => false });
   assert.equal(existsSync(old) || existsSync(older), false, "unused releases go once the records can be relied on");
   assert.ok(existsSync(current));
 });
 
 test("a desktop process started detached keeps its release installed until it exits (#381)", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith detached "));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const release = (commit) => {
-    const directory = versionPath(root, commit);
-    mkdirSync(join(directory, "src"), { recursive: true });
-    writeFileSync(join(directory, "src", "main.js"), "");
-    writeFileSync(join(directory, ".complete"), "");
-    return directory;
-  };
+  const root = temporaryFolder("orion detached ", t);
+  const release = commit => completeRelease(root, commit);
   const oldRelease = release("aaaaaaaaaaaa");
   const newRelease = release("bbbbbbbbbbbb");
   assert.equal(releaseCommitOf(oldRelease), "aaaaaaaaaaaa");
@@ -469,8 +917,7 @@ test("a desktop process started detached keeps its release installed until it ex
 // there (or a record that is not one) must never have it read, write or
 // remove anything elsewhere. Junctions need no administrator.
 test("running records are read, written and removed only in the folder itself, and only records", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "wingman running records "));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion running records ", t);
   const link = process.platform === "win32" ? "junction" : "dir";
   const victim = join(root, "admin-only");
   mkdirSync(victim);
@@ -512,8 +959,7 @@ test("running records are read, written and removed only in the folder itself, a
 });
 
 test("the launcher starts the active release, and the install folder's copy when it cannot load", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith launcher "));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion launcher ", t);
   mkdirSync(join(root, "src", "update"), { recursive: true });
   cpSync(new URL("../src/main.js", import.meta.url), join(root, "src", "main.js"));
   cpSync(new URL("../src/entry-point.js", import.meta.url), join(root, "src", "entry-point.js"));
@@ -546,14 +992,21 @@ test("the launcher starts the active release, and the install folder's copy when
   writeFileSync(join(root, "versions", "active.json"), JSON.stringify({ channel: "stable", stable: "abcdef123456", beta: null, previous: { stable: "0123456789ab" } }));
   const fellBack = run();
   assert.equal(fellBack.stdout.trim(), "previous desktop");
-  assert.match(fellBack.stderr, /could not load .*; starting Wingman 5\.1\.0\./);
+  assert.match(fellBack.stderr, /could not load .*; starting Gizmo 5\.1\.0\./);
   const update = spawnSync(process.execPath, [join(root, "src", "main.js"), "update", "--channel", "stable", "--future-flag", "1"], { encoding: "utf8" });
   assert.equal(update.stdout.trim(), "previous update --channel stable", "an older release gets only the update options it knows");
 });
 
+test("a failed release selection leaves the previous destination alone and no partial file", (t) => {
+  const root = temporaryFolder("orion-release-selection-", t);
+  const versions = join(root, "versions");
+  mkdirSync(join(versions, "active.json"), { recursive: true });
+  assert.throws(() => writeActive(root, { channel: "beta" }));
+  assert.deepEqual(readdirSync(versions), ["active.json"]);
+});
+
 test("the Updates controller checks, downloads in the background, switches channels and restarts", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-controller-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-controller-", t);
   installedCopy(root);
   const releases = { stable: { commit: "aaaaaaaaaaaa", channel: "stable", version: "5.2.0", releasedAt: "2026-11-25T00:00:00Z", notes: "n", files: [] },
     beta: { commit: "bbbbbbbbbbbb", channel: "beta", version: "5.3.0-beta.1", releasedAt: "2026-11-26T00:00:00Z", notes: "b", files: [] } };
@@ -584,12 +1037,20 @@ test("the Updates controller checks, downloads in the background, switches chann
   assert.equal(ready.ready.commit, "aaaaaaaaaaaa", "a newer release downloads by itself and is ready");
   // Since when it waits (the update line grows more insistent with it, #736).
   assert.ok(Math.abs(Date.parse(ready.ready.since) - Date.now()) < 60_000, ready.ready.since);
+  const waiting = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  utimesSync(join(versionPath(root, ready.ready.commit), ".complete"), waiting, waiting);
+  utimesSync(join(root, "versions", "active.json"), waiting, waiting);
+  const since = controller.view().ready.since;
+  assert.ok(Math.abs(Date.parse(since) - waiting.getTime()) < 1000);
+  selectChannel(root, "stable"); // the scheduled updater found the same release
+  assert.equal(controller.view().ready.since, since, "an up-to-date check keeps the reminder's age");
   assert.equal(ready.phase, "idle");
   assert.ok(phases.includes("downloading"));
   assert.equal(JSON.stringify(ready).includes("sha256"), false, "the view carries no transfer details");
   await controller.setChannel("beta");
   await settle();
   assert.equal(controller.view().ready.commit, "bbbbbbbbbbbb");
+  assert.notEqual(controller.view().ready.since, since, "choosing a different release starts the reminder afresh");
   assert.equal(controller.view().channel, "beta");
   await controller.setChannel("stable");
   await settle();
@@ -601,8 +1062,7 @@ test("the Updates controller checks, downloads in the background, switches chann
   await assert.rejects(controller.setChannel("nightly"), /stable or beta/);
 
   // A git checkout neither checks on its own nor switches channels.
-  const checkout = mkdtempSync(join(tmpdir(), "edith-update-checkout-"));
-  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const checkout = temporaryFolder("orion-update-checkout-", t);
   installedCopy(checkout);
   rmSync(join(checkout, "release.json"));
   mkdirSync(join(checkout, ".git"));
@@ -623,8 +1083,7 @@ const noUpdateTask = {
 };
 
 function controllerFor(t, overrides = {}) {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-controller-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-controller-", t);
   installedCopy(root);
   const latest = { commit: "aaaaaaaaaaaa", channel: "stable", version: "5.2.0", releasedAt: "2026-11-25T00:00:00Z", notes: "n", files: [] };
   const staged = [];
@@ -636,6 +1095,21 @@ function controllerFor(t, overrides = {}) {
     ...overrides });
   return { root, latest, staged, controller, settle: () => new Promise((done) => setTimeout(done, 30)) };
 }
+
+test("the desktop reports a damaged selection before checking the wrong release channel", async t => {
+  const checks = [];
+  const { root, controller, staged } = controllerFor(t, { check: async (_, channel) => checks.push(channel) });
+  t.after(() => controller.dispose());
+  const selection = join(root, "versions", "active.json");
+  mkdirSync(join(root, "versions"));
+  writeFileSync(selection, "{");
+  const view = await controller.checkNow();
+  assert.equal(view.phase, "error");
+  assert.match(view.error, /active\.json/);
+  assert.deepEqual(checks, []);
+  assert.deepEqual(staged, []);
+  assert.equal(readFileSync(selection, "utf8"), "{");
+});
 
 test("an update that cannot take the staging lock says why instead of failing silently", async (t) => {
   const { root, staged, controller, settle } = controllerFor(t);
@@ -672,9 +1146,66 @@ test("an update check still running when the window closes starts no download", 
   assert.equal(readActive(root).stable, null);
 });
 
+test("starting automatic update checks twice keeps one schedule and closing clears it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let checks = 0;
+  const { controller } = controllerFor(t, { firstCheckMs: 10, intervalMs: 100, check: async () => {
+    checks++;
+    return { available: false, latest: null };
+  } });
+  controller.start();
+  t.mock.timers.tick(5);
+  controller.start();
+  t.mock.timers.tick(5);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 1);
+  t.mock.timers.tick(5);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 1);
+  t.mock.timers.tick(85);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 2);
+  controller.dispose();
+  t.mock.timers.tick(200);
+  assert.equal(checks, 2);
+});
+
+test("closing during the update check aborts it and suppresses its late error", async t => {
+  const pending = Promise.withResolvers();
+  const phases = [];
+  let signal;
+  const { controller } = controllerFor(t, { onChange: view => phases.push(view.phase),
+    check: (_root, _channel, options) => { signal = options.signal; return pending.promise; } });
+  const checking = controller.checkNow();
+  controller.dispose();
+  pending.reject(new Error("the window closed"));
+  await checking;
+  assert.equal(signal?.aborted, true);
+  assert.deepEqual(phases, ["checking"]);
+});
+
+test("a late stage completion after the window closes cannot switch releases or publish progress", async t => {
+  const pending = Promise.withResolvers();
+  const phases = [];
+  let signal;
+  const { root, controller } = controllerFor(t, { onChange: view => phases.push(view.phase),
+    stage: (_manifest, options) => { signal = options.signal; return pending.promise; } });
+  await controller.checkNow();
+  assert.equal(phases.at(-1), "downloading");
+  const beforeClose = [...phases];
+  controller.dispose();
+  assert.ok(signal.aborted);
+  pending.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readActive(root).stable, null);
+  await controller.setChannel("beta");
+  assert.equal(readActive(root).channel, "stable");
+  assert.deepEqual(phases, beforeClose);
+  assert.equal(existsSync(join(root, "versions", ".staging.lock")), false);
+});
+
 test("a version bump alone does not count as changed dependencies", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-lock-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-lock-", t);
   const lock = (version, dependency = "1.0.0") => JSON.stringify({ name: "EDITH", version, lockfileVersion: 3,
     packages: { "": { name: "EDITH", version }, "node_modules/x": { version: dependency } } });
   const write = (name, text) => { writeFileSync(join(root, name), text); return join(root, name); };
@@ -745,7 +1276,7 @@ test("an update that needs an administrator waits for Install update and runs up
   assert.equal(elevations.length, 1);
   assert.deepEqual(elevations[0].args, [join(root, "src", "main.js"), "update", "--channel", "stable", "--runtime-dir", "C:\\Program Files\\Wingman\\electron"]);
   // Under both names: the elevated launcher may start a release before 27.1.
-  assert.deepEqual(elevations[0].env, { ELECTRON_RUN_AS_NODE: "1", WINGMAN_UPDATE_URL: "https://example.test/content/", EDITH_UPDATE_URL: "https://example.test/content/" });
+  assert.deepEqual(elevations[0].env, { ELECTRON_RUN_AS_NODE: "1", GIZMO_UPDATE_URL: "https://example.test/content/", ORION_UPDATE_URL: "https://example.test/content/", WINGMAN_UPDATE_URL: "https://example.test/content/", EDITH_UPDATE_URL: "https://example.test/content/" });
   assert.equal(controller.view().phase, "idle");
   assert.equal(controller.view().available, false);
   assert.throws(() => controller.install(), /No update is waiting/);
@@ -832,7 +1363,7 @@ test("an http:// EDITH_UPDATE_URL is refused for the elevated update", async (t)
   controller.dispose();
 });
 
-// The Wingman Update task (#729, #739) as the desktop drives it: a stand-in
+// The Gizmo Update task (#729, #739) as the desktop drives it: a stand-in
 // for Task Scheduler and the inbox. start() makes the next status reads say
 // what runs(started) returns for each read.
 function taskStandIn({ query = { exists: true, enabled: true }, runs = null, startError = null } = {}) {
@@ -873,7 +1404,7 @@ const withArchives = (latest) => ({ ...latest, source: { url: "https://github.co
 test("where the update task is on, a newer release goes into its inbox and the task installs it, with no administrator prompt", async (t) => {
   const elevations = [], views = [];
   const stand = taskStandIn();
-  const { root, latest, staged, controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+  const { root, latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
     progressIntervalMs: 0, onChange: (view) => views.push(view),
     downloads: { download: async () => Buffer.from("signed envelope") },
     // The check reads the channel's release envelope through downloads.download.
@@ -904,14 +1435,41 @@ test("where the update task is on, a newer release goes into its inbox and the t
   controller.dispose();
 });
 
+test("closing while filling the update inbox never starts the task and cleans up just this attempt's files", async t => {
+  for (const lateSuccess of [false, true]) {
+    const stand = taskStandIn();
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const views = [];
+    stand.task.putBlob = async (_inbox, file) => {
+      if (file.url.endsWith("/source.zip")) return "source";
+      started.resolve();
+      return pending.promise;
+    };
+    const { controller, latest } = controllerFor(t, { ...ADMIN, updateTask: stand.task, platformKey: "win32-x64",
+      onChange: view => views.push(view.phase),
+      check: async () => ({ latest: withArchives(latest), available: true }) });
+    await controller.checkNow();
+    await started.promise;
+    const beforeClose = [...views];
+    controller.dispose();
+    if (lateSuccess) pending.resolve("modules");
+    else pending.reject(new Error("closed"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(stand.calls.start, 0);
+    assert.deepEqual(stand.calls.removed, [null, lateSuccess ? ["source", "modules"] : ["source"]]);
+    assert.deepEqual(views, beforeClose);
+  }
+});
+
 test("when Windows does not start the task, or its run fails, Install update is offered", async (t) => {
   const stand = taskStandIn({ startError: "ERROR: Access is denied." });
-  const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
   await controller.checkNow();
   await taskSettled(controller);
   let view = controller.view();
   assert.deepEqual([view.phase, view.available, view.needsAdmin], ["error", true, "install-folder"]);
-  assert.equal(view.error, "Windows did not start the Wingman Update task: ERROR: Access is denied.");
+  assert.equal(view.error, "Windows did not start the Gizmo Update task: ERROR: Access is denied.");
   controller.dispose();
 
   const failing = taskStandIn({ runs: ({ startedAt }) => [{ state: "failed", startedAt, message: "The release is not signed" }] });
@@ -920,7 +1478,7 @@ test("when Windows does not start the task, or its run fails, Install update is 
   await taskSettled(second.controller);
   view = second.controller.view();
   assert.deepEqual([view.phase, view.needsAdmin], ["error", "install-folder"]);
-  assert.equal(view.error, "The Wingman Update task did not install it: The release is not signed");
+  assert.equal(view.error, "The Gizmo Update task did not install it: The release is not signed");
   second.controller.dispose();
 });
 
@@ -929,7 +1487,7 @@ test("a run of the task already going is followed, then the task is started once
   const stand = taskStandIn({ runs: ({ startedAt, attempt }) => (attempt === 1
     ? [{ state: "running", startedAt: earlier, step: "Unpacking" }, { state: "done", result: "up-to-date", startedAt: earlier, finishedAt: new Date().toISOString() }]
     : [{ state: "running", startedAt }, { state: "done", result: "updated", startedAt }]) });
-  const { controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
   await controller.checkNow();
   await taskSettled(controller);
   assert.equal(stand.calls.start, 2);
@@ -937,11 +1495,33 @@ test("a run of the task already going is followed, then the task is started once
   controller.dispose();
 });
 
+test("a damaged selection after checking blocks manual and automatic installation", async t => {
+  const stand = taskStandIn({ query: { exists: false } });
+  const elevations = [];
+  const { root, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
+    elevate: async ({ args }) => { elevations.push(args[1]); return { approved: true, exitCode: 0 }; } });
+  t.after(() => controller.dispose());
+  await controller.checkNow();
+  await taskSettled(controller);
+  mkdirSync(join(root, "versions"), { recursive: true });
+  writeFileSync(join(root, "versions", "active.json"), "{");
+  const manual = await controller.install();
+  assert.equal(manual.phase, "error");
+  assert.match(manual.error, /active\.json/);
+  assert.deepEqual(elevations, []);
+  stand.query = { exists: true, enabled: true };
+  await controller.turnOnAutomatic();
+  await taskSettled(controller);
+  assert.deepEqual(elevations, ["update-task"], "the requested task was enabled");
+  assert.equal(stand.calls.start, 0, "the task did not start an update");
+  assert.match(controller.view().error, /active\.json/);
+});
+
 test("until the task is on, Install update; Turn on automatic updates runs update-task on as an administrator, once", async (t) => {
   const elevations = [];
   let answer = { approved: false, exitCode: null };
   const stand = taskStandIn({ query: { exists: false } });
-  const { root, controller, settle } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
+  const { root, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1,
     elevate: async (options) => { elevations.push(options); return answer; } });
   await controller.checkNow();
   await taskSettled(controller);
@@ -967,7 +1547,7 @@ test("until the task is on, Install update; Turn on automatic updates runs updat
   await taskSettled(second.controller);
   assert.deepEqual([second.controller.view().automatic, second.controller.view().needsAdmin, off.calls.start], ["off", "install-folder", 0]);
   second.controller.dispose();
-  // Where Wingman updates itself there is nothing to turn on.
+  // Where Gizmo updates itself there is nothing to turn on.
   const own = controllerFor(t, { updateTask: off.task });
   assert.equal(own.controller.view().automatic, null);
   await assert.rejects(own.controller.turnOnAutomatic(), /automatic updates are for a copy under Program Files/);
@@ -1001,8 +1581,7 @@ const writeActive64 = (root, active) => writeFileSync(join(root, "versions", "ac
   `${JSON.stringify({ channel: active.channel, stable: active.stable, beta: active.beta }, null, 2)}\n`);
 
 test("each channel remembers the release it ran before, which pruning keeps and 6.4 can read past", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-previous-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-previous-", t);
   const staged = (commit) => {
     mkdirSync(join(versionPath(root, commit), "src"), { recursive: true });
     writeFileSync(join(versionPath(root, commit), "src", "main.js"), "");
@@ -1060,7 +1639,7 @@ test("a manifest whose signature does not match is read once more before it is r
   assert.deepEqual(once.reads, ["stable.json", "stable.json.sig", "stable.json", "stable.json.sig"]);
   const twice = serving([[good.bytes, stale.signature]]);
   await assert.rejects(channelManifest("stable", { ...options, download: twice.download }),
-    /^Error: The release on the update server is not signed by the Wingman release key, so it was not used\./);
+    /^Error: The release on the update server is not signed by the Gizmo release key, so it was not used\./);
   assert.equal(twice.reads.length, 4, "one retry, not a new retry budget");
   // A cancelled check does not wait for the retry.
   const stop = new AbortController();
@@ -1073,8 +1652,7 @@ test("a manifest whose signature does not match is read once more before it is r
 // release that did not start is still the channel's release, and no updater
 // (this one or 6.4's) stages it again; a newer release is.
 test("a release the boot guard fell back from is not staged again until a newer one is published", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "edith-update-fellback-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = temporaryFolder("orion-update-fellback-", t);
   installedCopy(root);
   const bad = channelRelease({ "src/main.js": "// 27.2" }, { commit: "bbbbbbbbbbbb", releasedAt: "2026-12-10T00:00:00Z" });
   const staged = versionPath(root, "bbbbbbbbbbbb");

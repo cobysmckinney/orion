@@ -14,13 +14,12 @@ import { terminalText, formatToolApproval, createColorizer } from "../ui-helpers
 import { createMarkdownRenderer } from "../terminal-markdown.js";
 import { commandSuggestions, compactLine, describeTool } from "../repl-style.js";
 import { toolStepSummary } from "../tool-presentation.js";
-import { isToolFailure } from "../tool-results.js";
 import { outcomeTone } from "../outcomes.js";
 import { isReplyRole } from "../ui-roles.js";
 import { appendTail } from "../desktop/step-progress.js";
 import {
   APPROVAL_ARM_DELAY_MS, TOO_SOON_TEXT, isWarningActivity, busyCommand, runViewCommand, runDetails, statusText,
-  toolFinishedOutput, approvalText, optionAnswer, learnedText, continuationText, credentialPrompt, editGuidanceExternally, problemText,
+  toolFinishedOutput, showToolOutput, approvalText, optionAnswer, learnedText, continuationText, terminalLines, terminalPrompts, problemText,
 } from "../terminal-ui-shared.js";
 import * as editor from "./editor.js";
 
@@ -44,9 +43,7 @@ export function createTuiController({ now = Date.now } = {}) {
   const listeners = new Set();
   let snapshot = null;
   let closed = false;
-  // Set by src/tui/index.js: releases the terminal while a callback runs
-  // (an external editor), and ends the Ink app.
-  let suspendTerminal = async (callback) => callback();
+  // Set by src/tui/index.js to end the Ink app.
   let onClose = () => {};
 
   // ---- transcript -------------------------------------------------------
@@ -148,15 +145,14 @@ export function createTuiController({ now = Date.now } = {}) {
   let collapsed = true;
   let activityVisible = false;
   let viewMode = "splash";
-  const meta = { guidanceEnabled: true, toolMode: "bridge", skillCount: 0 };
+  const meta = { toolMode: "bridge", skillCount: 0 };
   let hint = "";
 
   // ---- input ------------------------------------------------------------
   let draft = editor.emptyDraft();
   const history = editor.createHistory(100);
-  const lineBuffer = [];
-  const waiters = [];
   const cards = [];
+  let approvalTimer;
   let picker = { query: null, selected: 0, dismissed: false };
 
   function changed() {
@@ -167,25 +163,28 @@ export function createTuiController({ now = Date.now } = {}) {
   function setHint(text) { hint = text; changed(); }
 
   // ---- reading lines ----------------------------------------------------
-  // A line answers the front waiter, or waits in lineBuffer for the next
-  // readLine (typed ahead while Wingman works). label: the question shown in
-  // the composer (setup questions, credentials); none for the main prompt.
-  function deliver(waiter, line) {
-    const index = waiters.indexOf(waiter);
-    if (index !== -1) waiters.splice(index, 1);
-    waiter.signal?.removeEventListener("abort", waiter.abort);
-    if (waiter.stash) {
-      draft = waiter.stash;
-      waiter.stash = null;
-    } else if (index === 0 && (waiter.label || waiter.secret)) {
-      // What was typed into a cancelled question is its answer, never the
-      // next message: a secret would be drawn in clear and sent on Enter.
-      draft = editor.emptyDraft();
-    }
-    if (line !== null) echo(line, waiter);
-    changed();
-    waiter.resolve(line);
-  }
+  const lineInput = terminalLines({
+    closed: () => closed,
+    replay(line) { echo(line); changed(); },
+    show(waiter) {
+      sealStream();
+      const label = plain(waiter.prompt ?? "").replace(/\s*[›:]\s*$/, "");
+      waiter.label = compactLine(label, 120, { preserveSpacing: true }).trim() || (waiter.secret ? "Hidden answer" : "");
+      if (waiter.label) hideApproval();
+      if (waiter.fresh && draft.text) {
+        waiter.stash = draft;
+        draft = editor.emptyDraft();
+      }
+      changed();
+    },
+    finish(waiter, line) {
+      if (waiter.label || waiter.stash) draft = waiter.stash || editor.emptyDraft();
+      if (waiter.label) showFrontCard();
+      if (line !== null) echo(line, waiter);
+      changed();
+    },
+  });
+  const { readLine, lines: lineBuffer } = lineInput;
 
   function echo(line, { label, secret } = {}) {
     if (label) {
@@ -197,49 +196,27 @@ export function createTuiController({ now = Date.now } = {}) {
     }
   }
 
-  function readLine(promptText, { signal, secret = false, commands = promptText === undefined, fresh = false } = {}) {
-    // fresh: only a line typed after the question appears may answer it.
-    // Lines typed earlier stay queued for the next task.
-    if (!fresh && lineBuffer.length) {
-      const line = lineBuffer.shift();
-      echo(line);
-      changed();
-      return Promise.resolve(line);
-    }
-    if (closed || signal?.aborted) return Promise.resolve(null);
-    sealStream();
-    return new Promise((resolve) => {
-      const label = promptText === undefined ? "" : compactLine(plain(promptText).replace(/\s*[›:]\s*$/, ""), 120, { preserveSpacing: true }).trim();
-      const waiter = { label, secret, commands: commands && !secret, resolve, signal, stash: null };
-      waiter.abort = () => deliver(waiter, null);
-      signal?.addEventListener("abort", waiter.abort, { once: true });
-      // A draft typed before a fresh question is kept aside, not taken as its answer.
-      if (fresh && draft.text) { waiter.stash = draft; draft = editor.emptyDraft(); }
-      waiters.push(waiter);
-      changed();
-    });
+  // History also saves the line being edited when Up is pressed. Never
+  // keep a prompt's answer there, even if the prompt is later cancelled.
+  function historyAllowed(card) {
+    const front = lineInput.current;
+    return !front?.secret && !front?.label && (!card || card.finishingDraft);
   }
 
-  // Enter in the composer.
+  // Enter keeps a line that was in progress when a question appeared as
+  // an ordinary submission. Only a fresh line can answer the question.
   function submitDraft() {
-    const front = waiters[0];
+    const front = lineInput.current;
     const line = draft.text;
-    const question = cards[0]?.kind === "question" ? cards[0] : null;
-    if (question) {
-      draft = editor.emptyDraft();
-      answerQuestion(question, line);
-      return;
-    }
-    if (!front?.secret) history.add(line);
+    const card = activeCard();
+    const answering = card?.kind === "question" && !card.finishingDraft;
+    if (historyAllowed(card)) history.add(line);
+    if (card?.finishingDraft) card.finishingDraft = false;
     draft = editor.emptyDraft();
     picker = { query: null, selected: 0, dismissed: false };
-    handleLine(line);
-  }
 
-  // Commands that act at once while a task runs, as in the readline REPL.
-  function handleLine(line) {
-    const answering = waiters[0]?.label;
-    const command = busy && !answering ? busyCommand(line) : null;
+    // As in readline, busy commands still act while ask_user waits.
+    const command = busy && !front?.label ? busyCommand(line) : null;
     if (command === "stop") { ui.onCancel(false, "/stop"); changed(); return; }
     if (command === "steer") {
       echo(line);
@@ -248,15 +225,41 @@ export function createTuiController({ now = Date.now } = {}) {
       return;
     }
     if (command) { runViewCommand(ui, command); return; }
-    const waiter = waiters[0];
-    if (waiter) deliver(waiter, line);
+    if (answering) answerQuestion(card, line);
+    else if (front) lineInput.answer(line);
     else if (line.trim()) { lineBuffer.push(line); changed(); }
+    else changed();
   }
 
   // ---- prompt cards -----------------------------------------------------
   // Approvals, questions and pickers. One is shown at a time; the rest wait.
+  const activeCard = () => lineInput.current?.label ? null : cards[0];
+  function hideApproval() {
+    clearTimeout(approvalTimer);
+    if (hint === TOO_SOON_TEXT) hint = "";
+  }
+
+  function showFrontCard() {
+    hideApproval();
+    const card = activeCard();
+    if (!card || closed) return;
+    if (card.kind === "approval") {
+      card.shownAt = now();
+      // The view reads a cached snapshot. Invalidate it when the buttons
+      // become available, even if the user hasn't pressed another key.
+      function refresh() {
+        const remaining = card.shownAt + APPROVAL_ARM_DELAY_MS - now();
+        if (remaining <= 0) { changed(); return; }
+        approvalTimer = setTimeout(refresh, remaining);
+        approvalTimer.unref?.();
+      }
+      refresh();
+    }
+    if (card.kind === "question") card.finishingDraft ??= Boolean(draft.text);
+  }
+
   function openCard(card, signal) {
-    if (signal?.aborted) return Promise.resolve(card.cancelValue);
+    if (closed || signal?.aborted) return Promise.resolve(card.cancelValue);
     sealStream();
     return new Promise((resolve) => {
       card.resolve = (value) => {
@@ -264,15 +267,23 @@ export function createTuiController({ now = Date.now } = {}) {
         if (index === -1) return;
         cards.splice(index, 1);
         signal?.removeEventListener("abort", card.abort);
-        if (index === 0 && cards[0]) cards[0].shownAt = now();
+        if (index === 0) {
+          // A cancelled answer belongs to this question alone, even when a
+          // password prompt has temporarily stashed the answer.
+          if (card.kind === "question" && card.finishingDraft === false) {
+            if (lineInput.current?.label) lineInput.current.stash = undefined;
+            else draft = editor.emptyDraft();
+          }
+          showFrontCard();
+        }
         card.onResolve?.(value);
         changed();
         resolve(value);
       };
       card.abort = () => card.resolve(card.cancelValue);
       signal?.addEventListener("abort", card.abort, { once: true });
-      if (!cards.length) card.shownAt = now();
       cards.push(card);
+      if (cards.length === 1) showFrontCard();
       changed();
     });
   }
@@ -303,6 +314,9 @@ export function createTuiController({ now = Date.now } = {}) {
   function cardKey(card, input, key) {
     if (key.escape) { cancelCard(card); return; }
     if (card.kind === "approval") {
+      // Ink passes the letter for editing shortcuts too. Ctrl+A (Home)
+      // and Ctrl+Y (Yank) must never mean Always or Yes.
+      if (key.ctrl || key.meta || key.super || key.hyper || key.eventType === "repeat" || (key.return && key.shift)) return;
       const choices = approvalChoices(card);
       const letter = input?.toLowerCase();
       if (letter === "y") chooseApproval(card, "yes");
@@ -319,15 +333,17 @@ export function createTuiController({ now = Date.now } = {}) {
       if (key.return) { card.resolve(matches[card.selected]?.value ?? null); return; }
       if (key.upArrow || key.downArrow) {
         if (matches.length) card.selected = (card.selected + (key.upArrow ? -1 : 1) + matches.length) % matches.length;
-      } else if (key.backspace || key.delete) { card.filter = card.filter.slice(0, -1); card.selected = 0; }
-      else if (input && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(input)) { card.filter += input; card.selected = 0; }
+      } else if (key.backspace || key.delete) {
+        card.filter = editor.deleteBackward({ text: card.filter, cursor: card.filter.length }).text;
+        card.selected = 0;
+      } else if (input && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(input)) { card.filter += input; card.selected = 0; }
       changed();
     }
   }
 
   // ---- command picker ---------------------------------------------------
   function commandsAllowed() {
-    const front = waiters[0];
+    const front = lineInput.current;
     return !cards.length && (!front || front.commands);
   }
 
@@ -361,6 +377,8 @@ export function createTuiController({ now = Date.now } = {}) {
   function setDraft(next) {
     if (next === draft) return;
     draft = next;
+    const card = activeCard();
+    if (card?.finishingDraft && !draft.text) card.finishingDraft = false;
     changed();
   }
 
@@ -368,28 +386,28 @@ export function createTuiController({ now = Date.now } = {}) {
   // A second Ctrl+C while a stop is still in progress quits: cancellation
   // can hang in a tool or request that ignores it.
   function interrupt() {
-    if (!busy && !cards.length && !waiters.some((waiter) => waiter.label) && draft.text) {
+    if (!busy && !cards.length && !lineInput.current?.label && draft.text) {
       draft = editor.emptyDraft();
       setHint("Draft cleared · Ctrl+C again quits");
       return;
     }
     if (busy && phase === "Stopping") {
-      out(color.yellow("  Still stopping; quitting Wingman."));
+      out(color.yellow("  Still stopping; quitting Gizmo."));
       try { ui.onExit(); } catch {}
       return;
     }
-    if (cards[0]) cancelCard(cards[0]);
-    const waiter = waiters[0];
-    if (waiter) deliver(waiter, null);
+    const card = activeCard();
+    if (card) cancelCard(card);
+    lineInput.answer(null);
     try { ui.onCancel(true, "Ctrl+C"); } catch {}
     changed();
   }
 
   function handleKey(input, key = {}) {
-    if (closed) return;
+    if (closed || key.eventType === "release") return;
     if (hint) hint = "";
     if (key.ctrl && input === "c") { interrupt(); return; }
-    const card = cards[0];
+    const card = activeCard();
     if (card && card.kind !== "question") { cardKey(card, input, key); return; }
     if (card && !draft.text && (key.upArrow || key.downArrow)) {
       const count = card.options.length;
@@ -401,7 +419,7 @@ export function createTuiController({ now = Date.now } = {}) {
     if (key.escape) {
       if (matches.length) picker.dismissed = true;
       else if (card) cancelCard(card);
-      else if (waiters[0]?.label) deliver(waiters[0], null);
+      else if (lineInput.current?.label) lineInput.answer(null);
       else if (busy) ui.onCancel(false, "Esc");
       changed();
       return;
@@ -415,7 +433,7 @@ export function createTuiController({ now = Date.now } = {}) {
     if (key.ctrl && input === "t") { ui.toggleCollapsed(); return; }
     if (key.return) {
       if (key.meta || key.shift) setDraft(editor.insertText(draft, "\n"));
-      else if (draft.text.endsWith("\\") && draft.cursor === draft.text.length) {
+      else if (!lineInput.current?.secret && draft.text.endsWith("\\") && draft.cursor === draft.text.length) {
         setDraft({ text: `${draft.text.slice(0, -1)}\n`, cursor: draft.text.length });
       } else if (!(matches.length && completeCommand(true))) submitDraft();
       return;
@@ -428,7 +446,7 @@ export function createTuiController({ now = Date.now } = {}) {
         changed();
       } else if (up ? !editor.onFirstLine(draft) : !editor.onLastLine(draft)) {
         setDraft(editor.moveVertical(draft, up ? -1 : 1));
-      } else if (!waiters[0]?.secret) {
+      } else if (historyAllowed(card)) {
         const next = up ? history.previous(draft) : history.next();
         if (next) setDraft(next);
       }
@@ -450,7 +468,7 @@ export function createTuiController({ now = Date.now } = {}) {
   // A paste arrives whole: it is inserted, never submitted line by line.
   function handlePaste(text) {
     if (closed) return;
-    const card = cards[0];
+    const card = activeCard();
     if (card?.kind === "pick") { card.filter += plain(text).replace(/\s+/g, " "); card.selected = 0; changed(); return; }
     if (card && card.kind !== "question") return;
     setDraft(editor.insertText(draft, text));
@@ -490,8 +508,8 @@ export function createTuiController({ now = Date.now } = {}) {
   }
 
   function buildSnapshot() {
-    const front = waiters[0];
-    const card = cards[0];
+    const front = lineInput.current;
+    const card = activeCard();
     const visibleSteps = steps.slice(-5);
     return {
       committed: { key: batch.key, items: batch.items.slice() },
@@ -506,19 +524,19 @@ export function createTuiController({ now = Date.now } = {}) {
       queued: lineBuffer.slice(-3),
       queuedCount: lineBuffer.length,
       card: cardView(card),
-      waitingCards: Math.max(0, cards.length - 1),
+      waitingCards: cards.length - (card ? 1 : 0),
       composer: {
-        text: draft.text, cursor: draft.cursor,
-        label: front?.label || (card?.kind === "question" ? "Answer" : ""),
+        text: front?.secret ? "•".repeat(draft.text.length) : draft.text, cursor: draft.cursor,
+        label: front?.label || (card?.finishingDraft ? "Draft" : card?.kind === "question" ? "Answer" : ""),
         secret: Boolean(front?.secret),
         active: !card || card.kind === "question",
         placeholder: card?.kind === "question"
           ? (card.options.length ? "a number, ↑↓ to choose, or your own words · Enter with nothing skips" : "your answer · Enter with nothing skips")
-          : front?.label ? "" : busy ? "Type to queue a message · /update steers the task · Esc stops" : "Ask Wingman to do something · / for commands",
+          : front?.label ? "" : busy ? "Type to queue a message · /update steers the task · Esc stops" : "Ask Gizmo to do something · / for commands",
       },
       picker: pickerView(),
-      hint,
-      meta: { model: process.env.MODEL || "", toolMode: meta.toolMode, guidanceEnabled: meta.guidanceEnabled, skillCount: meta.skillCount,
+      hint: card?.finishingDraft ? "Finish your draft with Enter, then answer the question." : hint,
+      meta: { model: process.env.MODEL || "", toolMode: meta.toolMode, skillCount: meta.skillCount,
         collapsed, activityVisible, workspace: process.cwd() },
       viewMode,
     };
@@ -532,13 +550,12 @@ export function createTuiController({ now = Date.now } = {}) {
 
     get closed() { return closed; },
     get viewMode() { return viewMode; },
-    get prompting() { return cards.length > 0 || waiters.some((waiter) => waiter.label); },
+    get prompting() { return cards.length > 0 || Boolean(lineInput.current?.label); },
 
     readLine,
     pendingInput() { return lineBuffer.length; },
 
     setMeta(value = {}) {
-      if (typeof value.guidanceEnabled === "boolean") meta.guidanceEnabled = value.guidanceEnabled;
       if (value.toolMode) meta.toolMode = value.toolMode;
       if (Number.isInteger(value.skillCount)) meta.skillCount = value.skillCount;
       changed();
@@ -590,33 +607,27 @@ export function createTuiController({ now = Date.now } = {}) {
 
     // Live output of a running step (run_shell and the like): its last lines.
     toolProgress(tool, text) {
-      const step = [...steps].reverse().find((item) => item.tool === tool && item.status === "running");
+      const step = steps.findLast((item) => item.tool === tool && item.status === "running");
       if (!step) return;
       step.progress = appendTail(step.progress, text, { maxChars: 600, maxLines: 3 });
       changed();
     },
 
     toolFinished(tool, result, nested) {
-      if (run) run.steps++;
-      const failed = isToolFailure(result);
-      const step = [...steps].reverse().find((item) => item.tool === tool && item.status === "running")
-        ?? [...steps].reverse().find((item) => item.tool?.name === tool?.name && item.status === "running");
+      const output = toolFinishedOutput(tool, result, nested, { activityVisible });
+      const step = steps.findLast((item) => item.tool === tool && item.status === "running")
+        ?? steps.findLast((item) => item.tool?.name === tool?.name && item.status === "running");
       if (step) {
-        step.status = failed ? "failed" : "done";
+        step.status = output.failed ? "failed" : "done";
         step.progress = "";
-        step.summary = compactLine(toolStepSummary(tool, result, failed), 100);
+        step.summary = compactLine(toolStepSummary(tool, result, output.failed), 100);
       }
-      const { error, lines } = toolFinishedOutput(tool, result, nested, { activityVisible });
-      if (error) {
-        if (run) run.errors++;
-        ui.message("ERROR", error);
-      }
-      for (const line of lines) out(color[line.tone](line.text));
+      showToolOutput(output, { run, ui, out, color });
       changed();
     },
 
     showStatus() {
-      out(statusText({ phase, run, elapsedMs: run ? now() - run.started : 0, toolMode: meta.toolMode, guidanceEnabled: meta.guidanceEnabled }));
+      out(statusText({ phase, run, elapsedMs: run ? now() - run.started : 0, toolMode: meta.toolMode }));
     },
 
     enterConversation() { viewMode = "conversation"; changed(); },
@@ -648,9 +659,9 @@ export function createTuiController({ now = Date.now } = {}) {
         return entry;
       }
       if (thinking) thinking = null;
-      if (isReplyRole(name)) { // The protocol's role id for Wingman's replies (src/ui-roles.js).
+      if (isReplyRole(name)) { // The protocol's role id for Gizmo's replies (src/ui-roles.js).
         sealStream();
-        commit({ kind: "role", role: "WINGMAN" });
+        commit({ kind: "role", role: "ORION" });
         startStream(entry, createMarkdownRenderer(color, emitLine, (text) => { partial = text; }));
         if (entry.text) entry.streamer.renderer.write(entry.text);
         changed();
@@ -711,7 +722,7 @@ export function createTuiController({ now = Date.now } = {}) {
     focusInput() {},
 
     cancelModal() {
-      for (const waiter of [...waiters]) deliver(waiter, null);
+      lineInput.cancelAll();
       for (const card of [...cards]) cancelCard(card);
     },
 
@@ -751,9 +762,10 @@ export function createTuiController({ now = Date.now } = {}) {
 
     // Resolves true (once), "always" (and remember a rule) or false.
     // alwaysScope says what "a" saves; alwaysUnavailable why it is not offered.
-    async confirmTool(tool, { signal, allowAlways = false, alwaysScope, alwaysUnavailable } = {}) {
-      if (signal?.aborted) return false;
-      const { risky, elevated, heading, privileges, always, alwaysText, unavailableText, effect } = approvalText(tool, { allowAlways, alwaysScope, alwaysUnavailable });
+    async confirmTool(tool, options = {}) {
+      const { signal } = options;
+      if (closed || signal?.aborted) return false;
+      const { risky, elevated, heading, privileges, always, alwaysText, unavailableText, effect } = approvalText(tool, options);
       const note = always ? `Always ${alwaysText}` : unavailableText;
       const label = describeTool(tool);
       // The live area must fit the screen: long details (a diff, a script)
@@ -776,12 +788,7 @@ export function createTuiController({ now = Date.now } = {}) {
       return openCard(card, signal);
     },
 
-    async ask(label, secret = false, options = {}) {
-      const initial = !secret && typeof options.initial === "string" && options.initial ? ` [default: ${options.initial}]` : "";
-      const answer = await readLine(`${plain(label)}${plain(initial)}`, { secret, fresh: secret });
-      if (answer === null) throw new Error(options.cancelMessage || "Cancelled.");
-      return answer || (secret ? options.initial || "" : "");
-    },
+    ...terminalPrompts({ read: readLine, clean: plain, announce: ({ title, note }) => ui.notice(title, note) }),
 
     // ask_user (src/agent/ask-user.js): a number or ↑↓ picks a choice, other
     // text is the answer, and an empty answer leaves it unanswered.
@@ -790,7 +797,7 @@ export function createTuiController({ now = Date.now } = {}) {
       const card = {
         kind: "question", question: plain(question), options: options.map((option) => String(option)), selected: -1, cancelValue: null,
         onResolve: (value) => {
-          commit({ kind: "role", role: "WINGMAN ASKS", text: plain(question) });
+          commit({ kind: "role", role: "GIZMO ASKS", text: plain(question) });
           out(color.dim(`  → ${value === null ? "(skipped)" : plain(value)}`));
         },
       };
@@ -800,19 +807,6 @@ export function createTuiController({ now = Date.now } = {}) {
     setContinuation(value) {
       const text = continuationText(value, plain);
       if (text) out(color.dim(`  ${text}`));
-    },
-
-    // A remote host's credential: the password is read hidden and never kept
-    // in history. Resolves { username, password } or null (cancelled).
-    async requestCredential({ host, address, signal } = {}) {
-      if (signal?.aborted) return null;
-      const prompt = credentialPrompt({ host, address }, plain);
-      ui.notice(prompt.title, prompt.note);
-      const username = await readLine("User name (DOMAIN\\user)", { signal, fresh: true, commands: false });
-      if (username === null || !username.trim()) return null;
-      const password = await readLine("Password", { signal, secret: true, fresh: true });
-      if (password === null || !password) return null;
-      return { username: username.trim(), password };
     },
 
     async pickModel(models, total) {
@@ -829,16 +823,11 @@ export function createTuiController({ now = Date.now } = {}) {
       return openCard(card);
     },
 
-    // AGENTS.md is edited in $EDITOR while the terminal is released.
-    editGuidance(text, save) {
-      return editGuidanceExternally(text, save, { out, info: (line) => out(color.dim(`  ${line}`)), suspend: suspendTerminal });
-    },
-
     close() {
       if (closed) return;
       sealStream();
       closed = true;
-      for (const waiter of [...waiters]) deliver(waiter, null);
+      lineInput.cancelAll();
       for (const card of [...cards]) cancelCard(card);
       changed();
       onClose();
@@ -851,8 +840,7 @@ export function createTuiController({ now = Date.now } = {}) {
     handlePaste,
     getSnapshot() { return snapshot ??= buildSnapshot(); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    attach({ suspend, close } = {}) {
-      if (suspend) suspendTerminal = suspend;
+    attach({ close } = {}) {
       if (close) onClose = close;
     },
   };

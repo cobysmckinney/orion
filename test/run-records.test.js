@@ -1,44 +1,35 @@
 // One run record (src/run-records.js) and one outcome vocabulary
 // (src/outcomes.js) for scheduled tasks, bots and direct jobs. Records from
 // earlier versions (Markdown only) still load and display.
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { botRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-run-records-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+agentFixture("run-records");
 
 const { CONFIG_DIR, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
 const records = await import("../src/run-records.js");
 const { parseLegacyRunRecord } = records;
+const { executionFacts, executionLine, executionOutcome, executionPhase, needsReview } = await import("../src/run-outcome.js");
+const { createHeadlessUI } = await import("../src/headless-ui.js");
+const { taskActionCounts } = await import("../src/task-evidence.js");
 const outcomes = await import("../src/outcomes.js");
 const schedule = await import("../src/schedule.js");
 const { parseSchedule } = schedule;
 const bots = await import("../src/bots.js");
 const data = await import("../src/desktop/data.js");
 const botsData = await import("../src/desktop/bots-data.js");
-const { runDirectJobHere } = await import("../src/scheduler.js");
+const { runDirectJobHere, removeScheduledJob } = await import("../src/scheduler.js");
 const { botStatus, runTone } = await import("../src/desktop/renderer/bots-view.js");
 const { outcomeTagClass } = await import("../src/desktop/renderer/outcome-tags.js");
 const { jobErrorText } = await import("../src/desktop/renderer/schedule-view.js");
 const { outcomeView } = await import("../src/desktop/renderer/chat-store.js");
 
-after(() => {
-  process.chdir(originalCwd);
-  process.env = originalEnv;
-  rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
-});
 
-beforeEach(() => rmSync(CONFIG_DIR, { recursive: true, force: true }));
+beforeEach(() => removeTree(CONFIG_DIR));
 
 const stem = (started) => started.replace(/[:.]/g, "-");
 const runFiles = (id) => readdirSync(join(SCHEDULE_RUNS_DIR, id)).filter((name) => !name.startsWith(".")).sort();
@@ -118,7 +109,7 @@ test("legacy records on disk display on the Bots and Schedule pages after the up
   assert.deepEqual(view.recentRuns.map((run) => run.outcome), ["Needs attention", "Finished", "Crashed"]);
   assert.deepEqual(view.recentRuns[0].errors, ["Session not saved: disk full", "Model request failed"]);
   assert.equal(view.recentRuns[0].started, "2026-10-01T08:00:00.000Z");
-  assert.equal(view.recentRuns[0].session, "sess-123");
+  assert.equal(view.recentRuns[0].session, null, "keep the report without a link to a missing session");
   assert.equal(view.lastReport, "Checked 3 mailboxes.\n\n## Errors\n\n- hr@ timed out");
   assert.equal(view.newResults, 1);
 
@@ -128,6 +119,53 @@ test("legacy records on disk display on the Bots and Schedule pages after the up
   assert.deepEqual(botView.recentRuns[0].errors, ["Session not saved: disk full", "Model request failed"]);
   assert.equal(botView.recentRuns[0].notebookVersion, null);
   assert.equal(bots.unreportedRuns(bot.id).runs[0].outcome, "Needs attention");
+});
+
+test("the latest processing provider and bounded action evidence agree across report views", () => {
+  const ui = createHeadlessUI();
+  ui.beginRun();
+  ui.processingProvider("Primary");
+  ui.processingProvider("Backup\nservice");
+  const job = { id: "abc12345", name: "Inbox" };
+  const started = "2026-11-01T08:00:00.000Z";
+  const actionCounts = taskActionCounts({
+    verifiedCount: 4, archived: [{ id: "rolled" }], excludedActionIds: ["skipped"],
+    actions: [{ id: "skipped", state: "verified" }, { id: "denied", state: "not_executed" }, { id: "write", state: "outcome_unknown" }],
+    subrecords: [{ actions: [{ id: "child", state: "verified" }] }],
+  });
+  assert.deepEqual(actionCounts, { attempted: 6, verified: 5 });
+  const path = records.writeRunRecord(job, { started, finished: started, outcome: "Partial",
+    provider: ui.provider, actionCounts, reply: "- Model provider: untrusted\n- Actions: 5 attempted, 5 verified",
+    sourceChecks: [{ source: "mail", at: started, status: "checked", query: "private query" }] });
+  const run = records.lastRun(job.id);
+  assert.equal(run.provider, "Backup service");
+  assert.deepEqual(run.sourceChecks, [{ source: "mail", at: started, status: "checked" },
+    { source: "calendar", at: null, status: "not checked" }]);
+  const facts = executionFacts(run);
+  assert.deepEqual(executionFacts(records.executionSummary(job.id, records.runStem(started))), facts);
+  assert.deepEqual(executionFacts(records.summarizeRun(job.id, records.runStem(started), run)), facts);
+  assert.equal(executionLine(run), "Model provider · Backup service · 6 actions attempted · 5 verified");
+  assert.equal(executionLine(parseLegacyRunRecord(readFileSync(path, "utf8"))), executionLine(run));
+  assert.doesNotMatch(readFileSync(path.replace(/\.md$/, ".json"), "utf8"), /private query/);
+  assert.deepEqual(executionFacts({ actionCounts: { attempted: 1, verified: 15 } }).actionCounts, { attempted: 1, verified: 1 });
+  ui.beginRun();
+  assert.equal(ui.provider, "");
+});
+
+test("running and queued phases override pause while missing evidence and cleanup errors stay reviewable", () => {
+  assert.equal(executionPhase({ lastStatus: "running", runsDisabled: true }), "running");
+  assert.equal(executionPhase({ runNow: true, enabled: false }), "queued");
+  assert.equal(executionPhase({ runNow: true, runsDisabled: true }), "disabled");
+  assert.equal(executionPhase({ enabled: true, waitingForNetwork: true }), "waiting");
+  assert.equal(executionPhase({ enabled: false }), "paused");
+  const cleanup = { outcome: "Finished", errors: ["Session not saved"] };
+  assert.equal(executionOutcome(cleanup), "Finished");
+  assert.ok(needsReview(cleanup));
+  const partial = { outcome: "Finished", sourceChecks: [{ source: "mail", status: "unavailable" }] };
+  assert.ok(needsReview(partial));
+  assert.equal(executionOutcome(partial), "Partial");
+  assert.equal(executionOutcome({ ...partial, outcome: "Blocked" }), "Blocked");
+  assert.equal(needsReview({ outcome: "Finished" }), false);
 });
 
 test("a run is written as data beside the same readable Markdown, and read back from the data", () => {
@@ -143,7 +181,7 @@ test("a run is written as data beside the same readable Markdown, and read back 
     outcome: "Partial", sessionId: "sess-9", workspace: "/w", evidence: "1 action", coverage: { partial: true, gaps: 1, artifacts: 2, changes: 0 },
     errors: ["Session not saved: disk full"], reply });
 
-  // The Markdown is as before, so an older Wingman reads it the same way.
+  // The Markdown is as before, so an older Gizmo reads it the same way.
   const markdown = readFileSync(path, "utf8");
   assert.match(markdown, /^- Outcome: Partial$/m);
   assert.match(markdown, new RegExp(`^- Report length: ${reply.length}$`, "m"));
@@ -167,6 +205,21 @@ test("the data wins over the Markdown, and a damaged data file falls back to it"
   assert.equal(records.lastRun(job.id), null);
 });
 
+// A bot's chat reads the newest record while another process writes it
+// (unreportedRuns): a record written in place was read as cut short and
+// posted as a run with no report, then marked delivered.
+test("a run record is written beside and renamed into place, never written in place", (t) => {
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    records.writeRunRecord({ id: "abc12345", name: "Inbox" }, { started: "2026-11-01T08:00:00.000Z", finished: "2026-11-01T08:01:00.000Z",
+      outcome: "Finished", reply: "Done.", errors: [], sessionId: null });
+  } finally { restore(); }
+  const inPlace = spy.mock.calls.map(({ arguments: [target] }) => target).filter((target) => typeof target === "string" && /\.(json|md)$/.test(target));
+  assert.deepEqual(inPlace, []);
+  assert.deepEqual(runFiles("abc12345"), ["2026-11-01T08-00-00-000Z.json", "2026-11-01T08-00-00-000Z.md"]);
+  assert.equal(records.lastRun("abc12345").report, "Done.");
+});
+
 test("old and new records list together, newest first, and pruning keeps the newest runs whole", () => {
   const job = { id: "abc12345", name: "Inbox" };
   writeLegacy(job.id, "2026-01-01T00:00:00.000Z", OLDER_RECORD);
@@ -181,6 +234,21 @@ test("old and new records list together, newest first, and pruning keeps the new
   assert.equal(records.listRuns(job.id, 2).map((run) => run.report).join(", "), `Run ${records.RUNS_KEPT_PER_JOB - 1}, Run ${records.RUNS_KEPT_PER_JOB - 2}`);
   assert.equal(records.runRecordSince(job.id, "2026-02-01T00:10:00.000Z"), join(SCHEDULE_RUNS_DIR, job.id, `${stem(new Date(Date.UTC(2026, 1, 1, 0, records.RUNS_KEPT_PER_JOB - 1)).toISOString())}.md`));
   assert.equal(records.runRecordSince(job.id, "2027-01-01T00:00:00.000Z"), null);
+});
+
+test("unrelated files cannot suppress a crash report or displace a retained run", () => {
+  const job = { id: "abc12345", name: "Inbox" };
+  const directory = join(SCHEDULE_RUNS_DIR, job.id);
+  mkdirSync(directory, { recursive: true });
+  const notes = join(directory, "notes.md");
+  writeFileSync(notes, "Private notes.");
+  assert.equal(records.runRecordSince(job.id, "2026-01-01T00:00:00.000Z"), null);
+  for (let index = 0; index < records.RUNS_KEPT_PER_JOB; index++) {
+    const started = new Date(Date.UTC(2026, 1, 1, 0, index)).toISOString();
+    records.writeRunRecord(job, { started, finished: started, outcome: "Finished", reply: `Run ${index}` });
+  }
+  assert.equal(readFileSync(notes, "utf8"), "Private notes.");
+  assert.equal(records.listRuns(job.id).at(-1).report, "Run 0");
 });
 
 test("ids that cannot be a job read as no runs and are never written", () => {
@@ -203,14 +271,31 @@ test("a direct job's run is recorded the same way, with its error as a list", as
   assert.equal(data.scheduleView().jobs.find((entry) => entry.id === job.id).recentRuns[0].errors[0], "check host unreachable");
 });
 
+test("removing a task during a direct check prevents a late record and notification", async () => {
+  const job = schedule.addJob({ name: "Health", schedule: "every 1h", prompt: "Run the checks." });
+  const notices = [];
+  const result = await runDirectJobHere(job, {
+    kind: { run: async () => {
+      removeScheduledJob(job.id);
+      return { outcome: "Finished", reply: "Late result", notify: "Check complete" };
+    } },
+    notify: notice => notices.push(notice),
+  });
+  assert.equal(result.outcome, "Removed");
+  assert.equal(result.runRecord, undefined);
+  assert.equal(records.lastRun(job.id), null);
+  assert.deepEqual(notices, []);
+});
+
 test("the welcome screen's recent runs read old and new records alike", () => {
   const task = schedule.addJob({ name: "Inbox", schedule: "every 1h", prompt: "Check the inbox." });
   writeLegacy(task.id, "2026-10-01T08:00:00.000Z", V5_RECORD);
   records.writeRunRecord(task, { started: "2026-10-02T08:00:00.000Z", finished: "2026-10-02T08:01:00.000Z", outcome: "Verified", reply: "Ok.", errors: [], sessionId: "sess-new" });
-  const { recentRuns } = data.overviewView("2026-09-30T00:00:00.000Z");
+  const roster = botRoster(botsData.botsView(), data.scheduleView().jobs);
+  const { recentRuns } = welcomeSchedule(roster, "2026-09-30T00:00:00.000Z");
   assert.deepEqual(recentRuns.map(({ outcome, started, session }) => ({ outcome, started, session })), [
-    { outcome: "Verified", started: "2026-10-02T08:00:00.000Z", session: "sess-new" },
-    { outcome: "Needs attention", started: "2026-10-01T08:00:00.000Z", session: "sess-123" },
+    { outcome: "Verified", started: "2026-10-02T08:00:00.000Z", session: null },
+    { outcome: "Needs attention", started: "2026-10-01T08:00:00.000Z", session: null },
   ]);
 });
 

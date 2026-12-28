@@ -1,10 +1,10 @@
-// The right-click menu of a page in Wingman's browser, built from Electron's
+// The right-click menu of a page in Gizmo's browser, built from Electron's
 // context-menu params: open a link or image in a new tab, copy its address,
 // edit a field, copy or search for selected text, or go back, forward and
-// reload. Everything stays in Wingman's browser: nothing opens in another
+// reload. Everything stays in Gizmo's browser: nothing opens in another
 // app, and a link that is not a web page gets no "open" item.
 // Pure: returns Electron menu template items; src/desktop/browser-view.js
-// pops it up for the user's own right-clicks, never for Wingman's.
+// pops it up for the user's own right-clicks, never for Gizmo's.
 import { isWebUrl } from "./operations.js";
 
 const MAX_SUGGESTIONS = 5;

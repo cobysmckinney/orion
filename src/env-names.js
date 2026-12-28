@@ -1,54 +1,57 @@
-// Wingman's environment variables (#762). Each one has a WINGMAN_ name and
-// the EDITH_ name it had before Wingman was renamed. Both are read, forever:
-// WINGMAN_X when it is set (to anything but ""), else EDITH_X.
-//
-// A copy of 6.x reads only the EDITH_ names, never WINGMAN_HOME (src/data-dir.js):
-// 6.4 always uses ~/.edith.
-// So a variable Wingman sets for a process that may run another release (the
-// desktop relaunching itself, a scheduled run, an installer handing over to
-// an older release's setup script) is set under both names, with one value:
-// the new name so a WINGMAN_ one the user set cannot win over it, the old
-// one for an older release.
-//
-// Pure, with no imports: installers' Node scripts and the launcher may use it.
-export const ENV_PREFIX = "WINGMAN_";
+// Settings prefer GIZMO_ and still read all earlier spellings. Processes
+// that may start a different release pass the same value for every name,
+// including the EDITH_ name 6.4 reads. Home overrides have their own
+// rules in data-dir.js. No imports, so installers can use these helpers.
+export const ENV_PREFIX = "GIZMO_";
 export const LEGACY_ENV_PREFIX = "EDITH_";
 
+const PREFIXES = [ENV_PREFIX, "ORION_", "WINGMAN_", LEGACY_ENV_PREFIX];
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 
-// ["WINGMAN_<name>", "EDITH_<name>"], the order they are read in.
+// A copy of a Windows environment can contain any casing of a setting.
+export function isProductEnvName(name) {
+  const upper = name.toUpperCase();
+  return PREFIXES.some(prefix => upper.startsWith(prefix));
+}
+
+// Remove inherited settings before a fixture chooses its own.
+export function clearProductEnv(env) {
+  for (const key of Object.keys(env)) if (isProductEnvName(key)) delete env[key];
+  return env;
+}
+
+// Try the current name first, then the previous names in order.
 export function envNames(name) {
-  // A name already prefixed would read WINGMAN_WINGMAN_X: a mistake.
-  if (!NAME.test(String(name)) || /^(?:WINGMAN|EDITH)_/.test(name)) throw new Error(`Not a variable name without its prefix: ${name}`);
-  return [`${ENV_PREFIX}${name}`, `${LEGACY_ENV_PREFIX}${name}`];
+  // A name already prefixed would read GIZMO_GIZMO_X by mistake.
+  if (!NAME.test(String(name)) || isProductEnvName(String(name))) throw new Error(`Not a variable name without its prefix: ${name}`);
+  return PREFIXES.map(prefix => prefix + name);
 }
 
 const isSet = (value) => value !== undefined && value !== null && value !== "";
 
-// The full name of the variable that is set (WINGMAN_ first), or null.
+// The full name of the variable that is set (GIZMO_ first), or null.
 export function envSource(env, name) {
   return envNames(name).find((full) => isSet(env?.[full])) ?? null;
 }
 
-// The value of WINGMAN_<name>, else EDITH_<name>, else undefined.
+// The value of the first name set, or undefined.
 export function readEnv(env, name) {
   const source = envSource(env, name);
   return source ? env[source] : undefined;
 }
 
-// Both names set to value, to spread into a child's environment.
-export function envPair(name, value) {
-  const [current, legacy] = envNames(name);
-  return { [current]: value, [legacy]: value };
+// For a process that could launch a different release.
+export function childEnv(name, value) {
+  return Object.fromEntries(envNames(name).map(key => [key, value]));
 }
 
-// Sets both names to value in env (see above), and returns env.
 export function setEnv(env, name, value) {
-  return Object.assign(env, envPair(name, value));
+  return Object.assign(env, childEnv(name, value));
 }
 
-// Removes both names from env, and returns env.
+// Removes all aliases from env, and returns env.
 export function deleteEnv(env, name) {
-  for (const full of envNames(name)) delete env[full];
+  const aliases = envNames(name);
+  for (const key of Object.keys(env)) if (aliases.includes(key.toUpperCase())) delete env[key];
   return env;
 }

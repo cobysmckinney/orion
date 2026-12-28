@@ -5,12 +5,14 @@
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
+import { isRecord } from "../is-record.js";
 import { atomicWrite } from "./skill-store.js";
 
 export const INDEX_DIR = join(CONFIG_DIR, "index");
 export const INDEX_PATH = join(INDEX_DIR, "sessions.json");
-// 2: documents record unresolved task actions.
-export const INDEX_VERSION = 2;
+// 4: both titles and their term counts are redacted. Older caches can
+// contain unredacted copies even when the session file did not change.
+export const INDEX_VERSION = 4;
 
 // The parsed index, kept while the file's identity, size and modification
 // time are unchanged: it can hold tens of megabytes, and every search and
@@ -33,12 +35,23 @@ function loadIndex() {
   cached = { key: null, index: null };
   try {
     const data = JSON.parse(readFileSync(INDEX_PATH, "utf8"));
-    if (data?.version === INDEX_VERSION && data.docs && typeof data.docs === "object") {
+    if (data?.version === INDEX_VERSION && isRecord(data.docs)) {
+      // A matching session key cannot validate a damaged term table.
+      // Keep the id so a deletion can still erase its on-disk entry.
+      // The missing key triggers a rebuild on the next refresh.
+      for (const [id, doc] of Object.entries(data.docs)) {
+        if (!isRecord(doc?.tf) || !Number.isSafeInteger(doc.length) || doc.length < 0) {
+          data.docs[id] = { invalid: true, length: 0, tf: {} };
+        }
+      }
       // Keyed by what was stat'ed before the read: a write in between only
       // makes the next call read the file again.
       cached = { key, index: data };
       return data;
     }
+    // A search by a bot with no sessions may never write a replacement.
+    // Drop the old unredacted cache even in that case.
+    if (data?.version < INDEX_VERSION && fileKey() === key) rmSync(INDEX_PATH, { force: true });
   } catch {}
   return null;
 }

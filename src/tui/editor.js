@@ -5,7 +5,22 @@
 
 export const emptyDraft = () => ({ text: "", cursor: 0 });
 
-const clampCursor = (draft, cursor) => ({ ...draft, cursor: Math.max(0, Math.min(draft.text.length, cursor)) });
+// Keep string offsets for slicing, but edit and draw whole characters, even
+// when a file name includes a surrogate pair, combining mark or joined emoji.
+const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function characterStart(text, index) {
+  if (index <= 0) return 0;
+  if (index >= text.length) return text.length;
+  return characters.segment(text).containing(index).index;
+}
+
+export function characterEnd(text, index) {
+  if (index >= text.length - 1) return text.length;
+  const part = characters.segment(text).containing(index);
+  return part.index + part.segment.length;
+}
+
+const clampCursor = (draft, cursor) => ({ ...draft, cursor: characterStart(draft.text, cursor) });
 
 // Typed or pasted text. Carriage returns become newlines and other control
 // characters (escape sequences that slipped through) are dropped.
@@ -13,17 +28,18 @@ export function insertText(draft, value) {
   const clean = String(value).replace(/\r\n?/g, "\n").replace(/\t/g, "  ").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
   if (!clean) return draft;
   const text = draft.text.slice(0, draft.cursor) + clean + draft.text.slice(draft.cursor);
-  return { text, cursor: draft.cursor + clean.length };
+  return { text, cursor: characterEnd(text, draft.cursor + clean.length - 1) };
 }
 
 export function deleteBackward(draft) {
   if (!draft.cursor) return draft;
-  return { text: draft.text.slice(0, draft.cursor - 1) + draft.text.slice(draft.cursor), cursor: draft.cursor - 1 };
+  const cursor = characterStart(draft.text, draft.cursor - 1);
+  return { text: draft.text.slice(0, cursor) + draft.text.slice(draft.cursor), cursor };
 }
 
 export function deleteForward(draft) {
   if (draft.cursor >= draft.text.length) return draft;
-  return { ...draft, text: draft.text.slice(0, draft.cursor) + draft.text.slice(draft.cursor + 1) };
+  return { ...draft, text: draft.text.slice(0, draft.cursor) + draft.text.slice(characterEnd(draft.text, draft.cursor)) };
 }
 
 // Start of the word before the cursor (Ctrl+W, Ctrl+Left).
@@ -46,7 +62,7 @@ export function deleteWordBackward(draft) {
   return { text: draft.text.slice(0, start) + draft.text.slice(draft.cursor), cursor: start };
 }
 
-const lineStart = (text, cursor) => text.lastIndexOf("\n", cursor - 1) + 1;
+const lineStart = (text, cursor) => cursor ? text.lastIndexOf("\n", cursor - 1) + 1 : 0;
 const lineEnd = (text, cursor) => { const end = text.indexOf("\n", cursor); return end === -1 ? text.length : end; };
 
 // Ctrl+U: the current line up to the cursor. Ctrl+K: from the cursor on.
@@ -60,7 +76,7 @@ export function deleteToLineEnd(draft) {
 }
 
 export const moveLeft = (draft) => clampCursor(draft, draft.cursor - 1);
-export const moveRight = (draft) => clampCursor(draft, draft.cursor + 1);
+export const moveRight = (draft) => ({ ...draft, cursor: characterEnd(draft.text, draft.cursor) });
 export const moveWordLeft = (draft) => clampCursor(draft, wordStart(draft.text, draft.cursor));
 export const moveWordRight = (draft) => clampCursor(draft, wordEnd(draft.text, draft.cursor));
 export const moveLineStart = (draft) => clampCursor(draft, lineStart(draft.text, draft.cursor));
@@ -77,12 +93,12 @@ export function moveVertical(draft, direction) {
   if (direction < 0) {
     if (!start) return draft;
     const previousStart = lineStart(text, start - 1);
-    return { ...draft, cursor: Math.min(previousStart + column, start - 1) };
+    return clampCursor(draft, Math.min(previousStart + column, start - 1));
   }
   const end = lineEnd(text, cursor);
   if (end >= text.length) return draft;
   const nextEnd = lineEnd(text, end + 1);
-  return { ...draft, cursor: Math.min(end + 1 + column, nextEnd) };
+  return clampCursor(draft, Math.min(end + 1 + column, nextEnd));
 }
 
 // Submitted lines, newest last, browsed with Up and Down. The draft being

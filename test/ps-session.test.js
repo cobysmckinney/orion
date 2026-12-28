@@ -2,27 +2,27 @@
 // shell-session feature) and full command output saved to files. Real
 // powershell.exe cases run on Windows only; the protocol and spool cases run
 // everywhere.
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { fixtureHome } from "./helpers/fixture-home.js";
 
 const windows = process.platform === "win32";
 // Long path form, as PowerShell reports locations.
-// HOME and the workspace are set before src/ is imported; after the tests
-// the harness runs the teardowns below, restores the environment and
-// removes the folder with retries (a child can still hold it on Windows).
-const harness = fixtureHome("ps-session", { workspace: true });
-const { root: fixture, home, workspace } = harness;
+// Set HOME and the workspace before importing src/. After the tests the
+// harness restores the environment and removes the folder with retries.
+const { root: fixture, home, workspace } = fixtureHome("ps-session", { workspace: true });
 
 const { CONFIG_DIR, MAX_TOOL_RESULT_CHARS } = await import("../src/constants.js");
 const { PowerShellSession, createMarkerReader, buildSessionScript, launchLocalHost, livePowerShellHosts, SESSION_HOST_SCRIPT } = await import("../src/ps-session.js");
 const { powerShellPath } = await import("../src/windows-system.js");
 const { POWERSHELL_HOST } = await import("../src/constants.js");
 const { createOutputSpool, OUTPUT_DIR } = await import("../src/output-files.js");
+const { createShellCapture, createOutputBuffer } = await import("../src/shell.js");
 const { boundToolResult } = await import("../src/tool-results.js");
 const features = await import("../src/features/index.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
@@ -30,7 +30,8 @@ const { validateToolArguments } = await import("../src/protocol.js");
 
 const sessions = [];
 function newSession(options = {}) {
-  const session = new PowerShellSession({ cwd: workspace, stopGraceMs: 2_000, ...options });
+  // Exercise the actual stop grace period, including the native child cleanup.
+  const session = new PowerShellSession({ cwd: workspace, ...options });
   sessions.push(session);
   return session;
 }
@@ -45,8 +46,10 @@ async function waitUntilGone(pid, ms = 10_000) {
   return !isAlive(pid);
 }
 
-harness.teardown(async () => {
-  await Promise.allSettled(sessions.map((session) => session.dispose()));
+// Each test owns its own hosts. Keeping them until file teardown leaves
+// more than a dozen PowerShell runtimes competing with the cleanup tests.
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map(session => session.dispose()));
 });
 
 // ---- portable cases ------------------------------------------------------
@@ -66,6 +69,53 @@ test("marker reader routes text per request and finds markers split across chunk
   stream.write("fake \n\u0001EDITH-END:abc:NOPE\nreal");
   reader.release();
   assert.equal(second, "fake \n\u0001EDITH-END:abc:NOPE\nreal");
+});
+
+test("the marker suffix preserves whole UTF-8 characters in memory, across the spill and on disk", () => {
+  const symbol = "🚀";
+  for (const length of [100, 24_000, 25_000]) {
+    const stream = new PassThrough();
+    const reader = createMarkerReader(stream);
+    const capture = createShellCapture();
+    const chunks = [];
+    reader.expect({ id: "a".repeat(24), onText(text) { chunks.push(text); capture.append("stdout", text); }, onMarker() {} });
+    const prefix = "x".repeat(length);
+    stream.write(Buffer.from(prefix));
+    const held = prefix.length - chunks.join("").length;
+    const bytes = Buffer.from(symbol + ".".repeat(held - 1));
+    stream.write(bytes.subarray(0, 2));
+    stream.write(bytes.subarray(2));
+    const suffix = "-".repeat(held + 10);
+    stream.write(Buffer.from(suffix));
+    reader.release();
+    stream.end();
+    const expected = prefix + bytes.toString() + suffix;
+    assert.ok(chunks.every(text => text.isWellFormed()));
+    assert.equal(chunks.join(""), expected);
+    const result = capture.applyTo({});
+    assert.ok(result.stdout.includes(symbol));
+    if (length === 100) assert.equal(result.stdout, expected);
+    else {
+      const saved = readFileSync(result.full_output_path);
+      assert.ok(saved.includes(Buffer.from(expected)));
+      assert.ok(!saved.includes(Buffer.from("\ufffd")));
+      assert.match(result.note, /complete stdout and stderr/);
+      assert.equal(result.full_output_truncated, undefined);
+    }
+  }
+  const shown = createOutputBuffer(3, 3);
+  shown.append(`ab${symbol}middle${symbol}cd`);
+  assert.equal(shown.text(), "ab\n… [10 characters omitted] …\ncd");
+});
+
+test("a capped shell output file is described as incomplete", () => {
+  const capture = createShellCapture({ spool: options => createOutputSpool({ ...options, maxBytes: 25_000 }) });
+  capture.append("stdout", "x".repeat(26_000) + "END-MARKER");
+  const result = capture.applyTo({});
+  assert.equal(result.full_output_truncated, true);
+  assert.doesNotMatch(readFileSync(result.full_output_path, "utf8"), /END-MARKER/);
+  assert.match(result.note, /full_output_path.*incomplete.*narrow.*redirect/);
+  assert.doesNotMatch(result.note, /complete stdout and stderr/);
 });
 
 test("session script keeps the one-off exit-code rules and quotes cwd literally", () => {
@@ -179,7 +229,7 @@ test("state persists: variables, functions, location and imported modules", { sk
   assert.match(status.ps_version, POWERSHELL_HOST.edition === "core" ? /^7\./ : /^5\.1\./);
 });
 
-test("the session host starts without Wingman's API key in its environment", { skip: !windows }, async () => {
+test("the session host starts without Gizmo's API key in its environment", { skip: !windows }, async () => {
   const saved = process.env.API_KEY;
   process.env.API_KEY = "sk-fixture-not-a-secret";
   try {
@@ -271,10 +321,18 @@ test("timeout stops the command and its native children while keeping session st
   // taskkill /F returns before Windows has finished ending the processes, so
   // a stopped child may still be listed for a moment. The ping it ran would
   // last 30 seconds: one still there after a few seconds really survived.
-  const children = "(@(Get-CimInstance Win32_Process -Filter \"ParentProcessId = $PID\" | Where-Object Name -ne 'conhost.exe') | ForEach-Object { $_.Name + ':' + $_.ProcessId }) -join ','";
+  // Windows can reuse the PID of a parent that exited long ago. Its surviving
+  // children (even winlogon) predate this session and cannot be ours.
+  const children = `
+    $started = [System.Diagnostics.Process]::GetCurrentProcess().StartTime
+    @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $PID" -ErrorAction Stop |
+      Where-Object { $_.Name -ne 'conhost.exe' -and $_.CreationDate -ge $started } |
+      ForEach-Object { $_.Name + ':' + $_.ProcessId }) -join ','
+  `;
   let left;
   for (let attempt = 0; attempt < 20; attempt++) {
     result = await session.run({ command: children });
+    assert.equal(result.exit_code, 0, JSON.stringify(result));
     left = result.stdout.trim();
     if (!left) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -318,7 +376,7 @@ test("a session left idle past its limit ends, and the next command says so", { 
   const next = await session.run({ command: "if ($keep) { 'still' } else { 'fresh' }" });
   assert.equal(next.stdout.trim(), "fresh");
   assert.equal(next.session_reset, true);
-  assert.match(next.note, /had not been used for less than a minute, so Wingman ended it/);
+  assert.match(next.note, /had not been used for less than a minute, so Gizmo ended it/);
   const after = await session.run({ command: "'again'" });
   assert.equal(after.session_reset, undefined, "said once");
 });
@@ -335,6 +393,60 @@ test("cancellation through AbortSignal stops the command promptly", { skip: !win
   const before = await session.run({ command: "$keep" }, { signal: AbortSignal.abort() });
   assert.match(before.error, /Cancelled before execution/);
   assert.equal((await session.run({ command: "$keep" })).stdout.trim(), "kept");
+});
+
+// A session process that starts but never reports ready.
+function silentHost() {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.unref = () => {};
+  child.kill = () => { setImmediate(() => child.emit("exit", null)); return true; };
+  return child;
+}
+
+test("Stop answers at once while a session is starting, and nothing runs", { skip: !windows }, async () => {
+  const starts = [];
+  const session = newSession({ startupTimeoutMs: 1_000, spawn: (...args) => { starts.push(args); return silentHost(); } });
+  const controller = new AbortController();
+  const started = Date.now();
+  const running = session.run({ command: "'ran'" }, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 50);
+  const result = await running;
+  assert.ok(Date.now() - started < 800, `took ${Date.now() - started}ms`);
+  assert.deepEqual(result, { command: "'ran'", error: "Cancelled before execution; the command was not run." });
+  await session.reset(); // after the start was given up on
+  assert.equal(starts.length, 1);
+});
+
+test("Stop answers at once for a command waiting behind another, which keeps running", { skip: !windows }, async () => {
+  const session = newSession();
+  await session.run({ command: "$count = 0" });
+  const first = session.run({ command: "Start-Sleep -Seconds 3; $count++; 'first'" });
+  let firstDone = false;
+  first.then(() => { firstDone = true; });
+  const controller = new AbortController();
+  const waiting = session.run({ command: "$count = 100" }, { signal: controller.signal });
+  controller.abort();
+  assert.match((await waiting).error, /Cancelled before execution/);
+  assert.equal(firstDone, false);
+  assert.equal((await first).stdout.trim(), "first");
+  assert.equal((await session.run({ command: "$count" })).stdout.trim(), "1");
+});
+
+test("closing a session while it fails to start never runs the command on its own", { skip: !windows }, async () => {
+  let fail;
+  const start = new Promise((_, reject) => { fail = reject; });
+  let fallbacks = 0;
+  const session = newSession({ launcher: () => start, onStartFailure: () => { fallbacks++; return { ran: true }; } });
+  const running = session.run({ command: "'ran'" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await session.dispose();
+  fail(new Error("no host"));
+  const result = await running;
+  assert.match(result.error, /session was closed; the command was not run/);
+  assert.equal(result.not_executed, true);
+  assert.equal(fallbacks, 0);
 });
 
 test("interactive prompts fail fast instead of hanging", { skip: !windows }, async () => {

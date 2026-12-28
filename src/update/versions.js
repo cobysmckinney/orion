@@ -28,15 +28,20 @@
 // versions/<commit>/src/main.js. An installed copy keeps the launcher it was
 // first installed with, so this file uses Node built-ins only and its format
 // must stay readable by older launchers.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { win32 } from "node:path";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 
 export const CHANNELS = Object.freeze(["stable", "beta"]);
 const COMMIT = /^[0-9a-f]{7,40}$/;
 export const COMPLETE_MARKER = ".complete";
+
+// A signed release ships with release.json. Never register a checkout for
+// sign-in or treat it as an installed copy on removal.
+export function isInstalledCopy(root) {
+  return existsSync(join(root, "release.json")) && !existsSync(join(root, ".git"));
+}
 
 export const versionsDir = (root) => join(root, "versions");
 export const versionPath = (root, commit) => join(versionsDir(root), commit);
@@ -44,6 +49,7 @@ export const activePath = (root) => join(versionsDir(root), "active.json");
 export const runningDir = (root) => join(versionsDir(root), "running");
 // A record in runningDir: <pid>.json, holding { pid, commit }.
 const RUNNING_RECORD = /^(\d{1,10})\.json$/;
+const MAX_RUNNING_RECORD_BYTES = 64 * 1024;
 // The running pointer: versions/running as a file, { format, folder, id }.
 export const RUNNING_POINTER_FORMAT = 1;
 const MAX_POINTER_BYTES = 4096;
@@ -66,12 +72,29 @@ export function releaseCommitOf(packageRoot) {
   return basename(dirname(directory)) === "versions" ? validCommit(basename(directory)) : null;
 }
 
-const readSaved = (root) => {
+function validSelection(saved) {
+  if (!CHANNELS.includes(saved?.channel)) return false;
+  const previous = saved.previous;
+  if (previous != null && (typeof previous !== "object" || Array.isArray(previous))) return false;
+  const valid = value => value == null || validCommit(value) !== null;
+  return CHANNELS.every(channel => valid(saved[channel]) && valid(previous?.[channel]));
+}
+
+// A launcher can fall back to the original copy. An update must not take
+// the same fallback as permission to overwrite a selection or prune files.
+function readSaved(root, forUpdate) {
   try {
     const saved = JSON.parse(readFileSync(activePath(root), "utf8"));
+    if (forUpdate && !validSelection(saved)) throw new SyntaxError("Invalid release selection");
     return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : null;
-  } catch { return null; }
-};
+  } catch (error) {
+    if (!forUpdate || error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    const recovery = error instanceof SyntaxError
+      ? "Close Gizmo, rename this file to keep a backup, then run the installer again for the same channel."
+      : "Check read access to the file and try again, or ask your administrator.";
+    throw new Error(`Gizmo could not read the release selection in versions/active.json. The selection was left unchanged. ${recovery}`, { cause: error });
+  }
+}
 
 // Each channel's release before its current one, for the boot guard
 // (src/update/boot-guard.js) to fall back to. Releases up to 6.4 drop it when
@@ -81,8 +104,8 @@ const readPrevious = (value) => ({ stable: validCommit(value?.stable), beta: val
 // { channel, stable, beta, previous: { stable, beta } }: the chosen channel,
 // each channel's release (null: the install folder's own copy) and the one
 // each channel ran before it.
-export function readActive(root) {
-  const saved = readSaved(root);
+export function readActive(root, { forUpdate = false } = {}) {
+  const saved = readSaved(root, forUpdate);
   return {
     channel: CHANNELS.includes(saved?.channel) ? saved.channel : "stable",
     stable: validCommit(saved?.stable), beta: validCommit(saved?.beta),
@@ -93,16 +116,36 @@ export function readActive(root) {
 // Fields active.json holds that this release does not know are kept as they
 // are, so a newer release's record survives this one's writes. previous
 // comes from `active` when it has one, else from the file.
-export function writeActive(root, active) {
-  const saved = readSaved(root) ?? {};
-  const value = { ...saved, channel: CHANNELS.includes(active.channel) ? active.channel : "stable",
+export function writeActive(root, active, rename = renameSync) {
+  const saved = readSaved(root, true) ?? {};
+  const value = { channel: CHANNELS.includes(active.channel) ? active.channel : "stable",
     stable: validCommit(active.stable), beta: validCommit(active.beta),
     previous: readPrevious(active.previous ?? saved.previous) };
-  mkdirSync(versionsDir(root), { recursive: true });
-  const temporary = `${activePath(root)}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(temporary, activePath(root));
-  return { channel: value.channel, stable: value.stable, beta: value.beta, previous: value.previous };
+  // The file's timestamp starts the restart reminder. A routine check
+  // that selects the same release must not make it look newly staged.
+  const previous = readPrevious(saved.previous);
+  if (saved.channel !== value.channel || saved.stable !== value.stable || saved.beta !== value.beta ||
+      previous.stable !== value.previous.stable || previous.beta !== value.previous.beta) {
+    mkdirSync(versionsDir(root), { recursive: true });
+    const extra = saved.previous && typeof saved.previous === "object" && !Array.isArray(saved.previous) ? saved.previous : {};
+    replaceActive(activePath(root), { ...saved, ...value, previous: { ...extra, ...value.previous } }, rename);
+  }
+  return value;
+}
+
+function replaceActive(path, value, rename) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const fd = openSync(temporary, "wx");
+  try {
+    try {
+      writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    rename(temporary, path);
+  } catch (error) {
+    try { unlinkSync(temporary); } catch { /* the original failure matters */ }
+    throw error;
+  }
 }
 
 export function isCompleteVersion(directory) {
@@ -201,19 +244,41 @@ export function homeTag(home = homedir(), platform = process.platform) {
   return createHash("sha256").update(platform === "win32" ? folder.toLowerCase() : folder).digest("hex").slice(0, 16);
 }
 
+// A launcher and the release it hands over to can each register the
+// process more than once. Keep one cleanup per path, and never remove a
+// replacement file or a record in a folder that has since been replaced.
+const runningFiles = new Map();
+
+function sameFile(current, file) {
+  return current.isFile() && current.dev === file.dev && current.ino === file.ino && current.birthtimeNs === file.birthtimeNs;
+}
+
+function removeRunningFiles() {
+  for (const [path, { directory, file }] of runningFiles) {
+    try {
+      if (folderId(dirname(path)) !== directory) continue;
+      const current = lstatSync(path, { bigint: true });
+      if (sameFile(current, file)) unlinkSync(path);
+    } catch { /* already gone or no longer ours */ }
+  }
+}
+
 // Marks a release as in use by this process until it exits. A folder of
 // records is made when missing; the shared one never is (an administrator
 // makes it).
 export function registerRunningVersion(root, commit, pid = process.pid) {
-  if (!validCommit(commit)) return;
+  if (!validCommit(commit) || !Number.isSafeInteger(pid) || pid <= 0) return;
   try {
     const { folder, shared } = recordsFolder(root);
     if (!folder) return;
     if (!shared) mkdirSync(folder, { recursive: true });
-    if (!isPlainDirectory(folder)) return;
-    const path = join(folder, `${pid}.json`);
+    const directory = folderId(folder);
+    if (!directory) return;
+    const path = resolve(folder, `${pid}.json`);
     createFile(path, JSON.stringify(shared ? { pid, commit, install: resolve(root), home: homeTag() } : { pid, commit, home: homeTag() }));
-    process.once("exit", () => { try { unlinkSync(path); } catch { /* already gone */ } });
+    const file = lstatSync(path, { bigint: true });
+    if (!runningFiles.size) process.once("exit", removeRunningFiles);
+    runningFiles.set(path, { directory, file });
   } catch { /* GC then keeps only the active releases; this one stays active */ }
 }
 
@@ -225,112 +290,202 @@ export function registerThisRelease(packageRoot, pid = process.pid) {
   registerRunningVersion(installRoot(packageRoot), releaseCommitOf(packageRoot), pid);
 }
 
-// The record at path: a file (never a link) named <pid>.json that holds that
-// pid. null for anything else, which is left alone.
-function readRunningRecord(path, name) {
-  const pid = RUNNING_RECORD.exec(name)?.[1];
-  if (!pid) return null;
+// Read only plain records named for a process. If a live process owns
+// a file that is still being written or inaccessible to this account,
+// keep the pid for safety but never delete the file or infer a commit.
+function readRunningRecord(path, pid) {
   try {
-    if (!lstatSync(path).isFile()) return null;
+    const stats = lstatSync(path);
+    if (!stats.isFile()) return null;
+    if (stats.size > MAX_RUNNING_RECORD_BYTES) return { pid };
     const record = JSON.parse(readFileSync(path, "utf8"));
-    return record?.pid === Number(pid) ? record : null;
-  } catch { return null; /* partial write */ }
+    return record?.pid === pid ? record : null;
+  } catch (error) { return error.code === "ENOENT" ? null : { pid }; }
 }
 
-// Commits that live processes run, from the records in folder (only those
-// of the copy at root, where the folder is shared). Records of exited
-// processes are removed. Only records are read or removed, and only in the
-// folder itself: when it is a link to another folder, nothing is (#924).
-export function recordedCommits(folder, { root = null, isAlive = alive } = {}) {
-  const commits = new Set();
-  if (!folder || !isPlainDirectory(folder)) return commits;
-  let names = [];
-  try { names = readdirSync(folder); } catch { return commits; }
-  for (const name of names) {
-    const path = join(folder, name);
-    const record = readRunningRecord(path, name);
-    if (!record) continue;
-    if (isAlive(record.pid)) {
-      const ours = !root || typeof record.install !== "string" || samePath(record.install, root);
-      if (ours && validCommit(record.commit)) commits.add(record.commit);
-    } else {
-      try { unlinkSync(path); } catch { /* raced, or another user's */ }
-    }
-  }
-  return commits;
-}
-
-// The records of live processes of the copy at root, whatever they run:
-// [{ pid, home }] (home null in a record written before 27.1). Nothing is
-// removed. null when the copy's records cannot be read where they should be
-// (a running pointer naming no folder, or one that changed).
-export function liveRunningRecords(root, { isAlive = alive } = {}) {
-  const { folder, shared } = recordsFolder(root);
+// root is set when a shared folder may also contain other installations.
+// A missing local folder is normal for a new install. A shared folder must
+// exist. Never read or remove anything through a link or junction (#924).
+function scanRunningRecords(folder, { root, isAlive, clean }) {
   if (!folder) return null;
-  if (!isPlainDirectory(folder)) return [];
-  let names = [];
-  try { names = readdirSync(folder); } catch (error) { return error.code === "ENOENT" ? [] : null; }
+  let names;
+  try {
+    const stats = lstatSync(folder);
+    if (!stats.isDirectory() || stats.isSymbolicLink()) return null;
+    names = readdirSync(folder);
+  } catch (error) { return !root && error.code === "ENOENT" ? [] : null; }
   const live = [];
   for (const name of names) {
-    const record = readRunningRecord(join(folder, name), name);
-    if (!record || !isAlive(record.pid)) continue;
-    if (shared && typeof record.install === "string" && !samePath(record.install, root)) continue;
-    live.push({ pid: record.pid, home: typeof record.home === "string" ? record.home : null });
+    const pid = Number(RUNNING_RECORD.exec(name)?.[1]);
+    if (!pid) continue;
+    const path = join(folder, name);
+    const record = readRunningRecord(path, pid);
+    if (!record) continue;
+    if (!isAlive(pid)) {
+      if (clean && validCommit(record.commit)) {
+        try { unlinkSync(path); } catch { /* raced, or another user's */ }
+      }
+      continue;
+    }
+    if (root && typeof record.install === "string" && !samePath(record.install, root)) continue;
+    live.push(record);
   }
   return live;
 }
 
-// Whether the copy at root has running records to rely on: false when its
-// running pointer names no folder (a copy under Program Files outside
-// Program Files\Wingman, or the shared folder could not be made) or a folder
-// that is no longer the one recorded. Then nobody knows which releases are
-// in use, and pruneVersions removes none (owner decision on #965).
-export function runningRecordsKnown(root) {
-  return recordsFolder(root).folder !== null;
+// The records of live processes of this copy, whatever they run. home is
+// null before 27.1. A read-only check returns null for an unknown folder.
+export function liveRunningRecords(root, { isAlive = alive } = {}) {
+  const { folder, shared } = recordsFolder(root);
+  const records = scanRunningRecords(folder, { root: shared ? root : null, isAlive, clean: false });
+  return records && records.map(({ pid, home }) => ({ pid, home: typeof home === "string" ? home : null }));
 }
 
-// Commits that live processes run from the copy at root: the records in
-// versions/running, or in the folder its running pointer names.
-export function runningCommits(root, { isAlive = alive } = {}) {
+// Remove stale records and collect the commits in use. Pruning needs a
+// complete answer (#965). Check that on the very same read, so a missing
+// folder or an unreadable live record cannot look like an idle install.
+export function recordedCommits(folder, { root = null, isAlive = alive, requireKnown = false } = {}) {
+  const records = scanRunningRecords(folder, { root, isAlive, clean: true });
+  if (requireKnown && (!records || records.some(record => !validCommit(record.commit)))) return null;
+  return new Set((records ?? []).map(record => validCommit(record.commit)).filter(Boolean));
+}
+
+// Commits running from this copy, in versions/running or the shared folder.
+export function runningCommits(root, { isAlive = alive, requireKnown = false } = {}) {
   const { folder, shared } = recordsFolder(root);
-  return recordedCommits(folder, { root: shared ? root : null, isAlive });
+  return recordedCommits(folder, { root: shared ? root : null, isAlive, requireKnown });
 }
 
 // A lock that one process holds while it stages into versions/. Returns a
 // release function, or null when another live process holds it.
 export function lockStaging(root, { isAlive = alive } = {}) {
-  const path = join(versionsDir(root), ".staging.lock");
   mkdirSync(versionsDir(root), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const handle = openSync(path, "wx");
-      writeSync(handle, String(process.pid));
-      closeSync(handle);
-      return () => { try { unlinkSync(path); } catch { /* gone */ } };
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      const seen = readLock(path);
-      if (seen === null) continue; // released meanwhile
-      if (!staleLock(path, seen, isAlive)) return null;
-      // Remove it only if it still names the same stale owner: another
-      // process may have reclaimed it since it was read.
-      if (readLock(path) !== seen) return null;
-      rmSync(path, { force: true });
+  return takeStagingLock(resolve(versionsDir(root), ".staging.lock"), isAlive);
+}
+
+// Windows can briefly refuse even exclusive creation while the previous
+// file is closing. Keep the synchronous part short on the desktop. This
+// file also runs in older launchers with only Node's built-ins available.
+const BUSY = new Set(["EACCES", "EBUSY", "EPERM"]);
+function retryBusy(action) {
+  for (let delay = 2; ; delay *= 2) {
+    try { return action(); }
+    catch (error) {
+      if (delay > 8 || !BUSY.has(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
+  }
+}
+
+function takeStagingLock(path, isAlive) {
+  const refused = pendingUnlocks.get(path)?.();
+  if (refused) throw refused;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd;
+    try { fd = retryBusy(() => openSync(path, "wx")); }
+    catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const seen = retryBusy(() => readLock(path));
+      if (seen === null) continue; // released meanwhile
+      if (!staleLock(seen, isAlive)) return null;
+      // Serialize the check and removal so two updaters recovering from a
+      // crash cannot both delete the old lock and each other's new one.
+      const release = takeStagingLock(`${path}.lock`, isAlive);
+      if (!release) return null;
+      try {
+        if (!removeLock(path, seen)) return null;
+      } finally { release(); }
+      continue;
+    }
+    return claimCreatedLock(path, fd);
   }
   return null;
 }
 
-const readLock = (path) => {
-  try { return readFileSync(path, "utf8"); } catch { return null; }
-};
+// Confirm the path still names the file we opened. If checking by name
+// fails, the handle still identifies which file cleanup may remove.
+function claimCreatedLock(path, fd) {
+  const text = String(process.pid);
+  let file, written = false;
+  try {
+    try {
+      file = fstatSync(fd, { bigint: true });
+      writeFileSync(fd, text);
+      written = true;
+    } finally { closeSync(fd); }
+    const current = retryBusy(() => readLock(path));
+    if (current?.text !== text || !sameFile(current.file, file)) return null;
+    return stagingRelease(path, current);
+  } catch (error) {
+    if (file) stagingRelease(path, { text, file, partial: !written })();
+    throw error;
+  }
+}
 
-// The pid is written just after the file is created, so an empty or
-// unreadable lock is a holder still writing it, unless it is old enough
-// that the holder must have died in between.
+// A scanner can deny deletion past the short retries. Try again in the
+// background and before the next update, without masking the stage result.
+const pendingUnlocks = new Map();
+const CLEANUP_DELAYS = [50, 250, 1000, 4000];
+function stagingRelease(path, ours) {
+  let released = false, timer, attempt = 0;
+  function release() {
+    if (released) return;
+    clearTimeout(timer);
+    try { removeLock(path, ours); }
+    catch (error) {
+      pendingUnlocks.set(path, release);
+      if (BUSY.has(error.code) && attempt < CLEANUP_DELAYS.length) {
+        timer = setTimeout(release, CLEANUP_DELAYS[attempt++]);
+        timer.unref();
+      }
+      return error;
+    }
+    released = true;
+    pendingUnlocks.delete(path);
+  }
+  return release;
+}
+
+function readLock(path) {
+  try {
+    const file = lstatSync(path, { bigint: true });
+    if (!file.isFile() || file.size > 64n) return null;
+    const text = readFileSync(path, "utf8");
+    const current = lstatSync(path, { bigint: true });
+    if (!sameFile(current, file) || file.mtimeNs !== current.mtimeNs) return null;
+    return { text, file, modified: file.mtimeNs };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function removeLock(path, lock) {
+  return retryBusy(() => {
+    const current = readLock(path);
+    if (!current || !sameFile(current.file, lock.file)) return false;
+    // A failed write may have left only the first digits of our PID.
+    if (lock.partial ? !lock.text.startsWith(current.text) : current.text !== lock.text) return false;
+    // A stale empty lock may now have a writer. Only compare times from
+    // closed files, since Windows can update the timestamp on close.
+    if (lock.modified != null && current.modified !== lock.modified) return false;
+    try { unlinkSync(path); return true; }
+    catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+
+// The pid is written just after the file is created. A fresh empty lock
+// belongs to a writer. Allow for coarse timestamps when comparing our PID.
 const UNWRITTEN_LOCK_MS = 30_000;
-function staleLock(path, text, isAlive) {
+const BEFORE_THIS_PROCESS = Date.now() - process.uptime() * 1000 - 1000;
+function staleLock({ text, file }, isAlive) {
   const owner = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
-  if (Number.isSafeInteger(owner) && owner > 0) return owner === process.pid || !isAlive(owner);
-  try { return Date.now() - statSync(path).mtimeMs > UNWRITTEN_LOCK_MS; } catch { return false; }
+  // A second call in this process may overlap an unfinished download.
+  // Our PID only proves an earlier owner if the lock predates this process.
+  if (owner === process.pid) return Number(file.mtimeMs) < BEFORE_THIS_PROCESS;
+  if (Number.isSafeInteger(owner) && owner > 0) return !isAlive(owner);
+  return Date.now() - Number(file.mtimeMs) > UNWRITTEN_LOCK_MS;
 }

@@ -1,31 +1,26 @@
+import { isEnvisionAddress, apiDialect, checkEnvisionToken, envisionModel } from "./envision.js";
 import { runtimeKind } from "./model-runtimes/common.js";
-import {
-  readFileSync, existsSync, mkdirSync, statSync, lstatSync, realpathSync,
-} from "node:fs";
-import { join, dirname, relative } from "node:path";
+import { mkdirSync, lstatSync, realpathSync } from "node:fs";
 import {
   CONFIG_DIR, CONFIG_PATH, SESSION_DIR,
-  SKILLS_DIR, TOOLS_DIR, SUBAGENTS_DIR, MAX_GUIDANCE_CHARS,
-  MAX_AGENTS_FILES, MAX_AGENTS_TOTAL_CHARS,
+  TOOLS_DIR, SUBAGENTS_DIR,
 } from "./constants.js";
-import { readSettings, readSetting, isOpenAiEndpoint, SETTINGS } from "./settings-registry.js";
+import { readSettings, isOpenAiEndpoint, SETTINGS } from "./settings-registry.js";
 import { keyStore, keySavedNote } from "./key-store.js";
-import { sameAddress } from "./provider-presets.js";
-import { agentsPathChain, workspaceAgentsPath } from "./paths.js";
-import { fitGuidance } from "./guidance-budget.js";
-import { retryWhileBusy } from "./store-file.js";
+import { palantirDialect, sameAddress, ENVISION_MODELS } from "./provider-presets.js";
+import { botKnowledge, knowledgeDirectory } from "./bot-knowledge.js";
 import { defineStore } from "./core/store.js";
-import { atomicWriteFile } from "./file-writes.js";
-import { replaceableFile } from "./file-destination.js";
-import { workspaceDirectory } from "./workspace.js";
 
 export function ensureExtensionDirs() {
   try {
     mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-    mkdirSync(SKILLS_DIR, { recursive: true, mode: 0o700 });
     mkdirSync(TOOLS_DIR, { recursive: true, mode: 0o700 });
     mkdirSync(SUBAGENTS_DIR, { recursive: true, mode: 0o700 });
     mkdirSync(SESSION_DIR, { recursive: true, mode: 0o700 });
+    // A bot creates its folder on first use. A late refresh must not
+    // recreate it after the user removed the bot.
+    const { id, skills } = botKnowledge();
+    if (id === null) mkdirSync(knowledgeDirectory(skills), { recursive: true, mode: 0o700 });
   } catch {}
 }
 
@@ -66,11 +61,11 @@ export function normalizeConfigValue(key, value) {
 
   if (key === "MODEL_RUNTIME") return runtimeKind(value);
 
-  if (key === "MODEL" && /\s|[\x00-\x1f\x7f]/.test(value)) {
+  if (key === "MODEL" && !ENVISION_MODELS.includes(value) && /\s|[\x00-\x1f\x7f]/.test(value)) {
     throw new Error("MODEL must be a model ID without spaces or control characters.");
   }
 
-  if (key !== "API_URL") {
+  if (key !== "API_URL" || isEnvisionAddress(value)) {
     return value;
   }
 
@@ -96,6 +91,14 @@ export function normalizeConfigValue(key, value) {
   return value.replace(/\/+$/, "");
 }
 
+// A model ID for a provider of this dialect: an Envision name may have
+// spaces (envisionModel), any other ID may not.
+export function normalizeModelId(value, dialect = "openai") {
+  if (dialect !== "envision") return normalizeConfigValue("MODEL", value);
+  if (typeof value !== "string" || !value.trim()) throw new Error("MODEL cannot be empty.");
+  return envisionModel(value.trim());
+}
+
 // The config file through the store layer (src/core/store.js). Its value is
 // the file's text, which must parse: a file that does not (cut short, garbage,
 // a line that is not KEY=value) is set aside as config.unreadable-<time> and
@@ -116,7 +119,7 @@ const configStore = defineStore({
 });
 
 // What was done about the last config file that could not be read, until
-// Wingman saves the config again: readTunables warns about it, so a typo in a
+// Gizmo saves the config again: readTunables warns about it, so a typo in a
 // hand edit is still pointed out although the request goes ahead.
 let configDamage = null;
 
@@ -134,6 +137,7 @@ const secretName = (key) => `config:${key}`;
 // API_KEY belongs to the address it was saved for; the search key's owner is
 // recorded separately (SEARCH_KEY_PROVIDER, src/search-key.js).
 const secretBinding = (key, config) => (key === "API_KEY" ? String(config.API_URL ?? "") : null);
+const ADDRESS_CHANGED = "The configured address changed. Enter the API key for the selected service.";
 
 // The saved configuration with its keys: a key found in the file is moved to
 // the protected store on this first read, and a key held only there is read
@@ -171,7 +175,7 @@ function configDamageWarning() {
   const { incident, problem } = configDamage;
   const using = incident.outcome === "set_aside" ? "the defaults" : "its last good copy";
   const kept = incident.kept ? ` Your file is kept as ${incident.kept} beside it: correct it there and copy it back.` : "";
-  return `${CONFIG_PATH} could not be read (${problem ?? "damaged"}), so Wingman uses ${using}.${kept}`;
+  return `${CONFIG_PATH} could not be read (${problem ?? "damaged"}), so Gizmo uses ${using}.${kept}`;
 }
 
 function configLines(text) {
@@ -188,44 +192,42 @@ function configLineKey(line) {
 
 // Updates keys where they already appear (every occurrence, since the last
 // one wins on read), appends new keys, and keeps comments and ordering.
-// The file is read and replaced under its lock, so two Wingman processes
+// The file is read and replaced under its lock, so two Gizmo processes
 // saving settings at once both keep their change; it is replaced atomically
 // (a same-directory temporary file, flushed, then renamed) and always ends up
-// owner-only (0600).
-export function saveConfig(config) {
-  configStore.update(configChange(config));
+// owner-only (0600). Pass forApiUrl when entering a key for an existing
+// address, or setupFrom when replacing the connection shown at setup.
+// Returns false without saving when the condition no longer holds.
+export function saveConfig(config, options) {
+  return configStore.update(configChange(config, options)) !== undefined;
 }
 
 // saveConfig for the desktop's main process (Settings): waiting for another
-// process's lock on the file never holds up the window (updateAsync). The
-// request is checked, and secrets go to the protected store, at once.
-export async function saveConfigAsync(config) {
-  await configStore.updateAsync(configChange(config));
+// process's lock on the file never holds up the window (updateAsync).
+export async function saveConfigAsync(config, options) {
+  return (await configStore.updateAsync(configChange(config, options))) !== undefined;
 }
 
-// Whether the config file is there at all (an empty one counts: its owner
-// emptied it, and it is not a new install).
-function configFileExists() {
-  try { lstatSync(CONFIG_PATH); return true; } catch { return false; }
-}
-
-// The file change that saves `config`, after checking it.
-function configChange(config) {
+// Snapshot the request before waiting for the file lock.
+function configChange(input, { forApiUrl, setupFrom } = {}) {
+  const config = { ...input };
+  const { API_URL: previousUrl, API_KEY: previousKey } = setupFrom ?? {};
   for (const [key, value] of Object.entries(config)) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\r\n\0]/.test(String(value))) {
       throw new Error(`Configuration ${key} must be a single-line KEY=value entry.`);
     }
   }
-  const inFile = keptInFile(config, readConfigFile());
-  configDamage = null;
-  const fresh = !configFileExists();
-
   // A key the protected store took leaves the file (every line of it).
   return (text) => {
-    // A configuration Wingman creates starts new chats in Asks first (#751).
-    // One that exists keeps its mode: without the key it stays Works on its
-    // own, the default every earlier release used (6.4 reads both the same).
-    if (fresh && !text.trim() && !Object.hasOwn(config, "CONFIRM_TOOLS")) config = { CONFIRM_TOOLS: "1", ...config };
+    // Check both directions under the lock, before touching either copy of
+    // the key. The file may have changed while a prompt or a lock was open.
+    const current = parseConfig(text, CONFIG_PATH);
+    if (setupFrom && (current.API_URL !== previousUrl || (current.API_KEY && current.API_KEY !== previousKey))) return undefined;
+    if (forApiUrl !== undefined && !sameAddress(current.API_URL, forApiUrl)) return undefined;
+    if (Object.hasOwn(config, "API_URL") && !Object.hasOwn(config, "API_KEY") &&
+        current.API_KEY && !sameAddress(current.API_URL, config.API_URL)) throw new Error(ADDRESS_CHANGED);
+    const inFile = keptInFile(config, current);
+    configDamage = null;
     const written = new Set();
     const lines = configLines(text).flatMap((line) => {
       const key = configLineKey(line);
@@ -255,50 +257,6 @@ function keptInFile(changes, saved) {
   return (key) => !secrets.includes(key) || plain.has(secretName(key));
 }
 
-export function normalizeGuidance(text) {
-  if (typeof text !== "string") throw new Error("AGENTS.md must be text.");
-  const normalized = text.replace(/\r\n?/g, "\n");
-  if (normalized.length > MAX_GUIDANCE_CHARS) {
-    throw new Error(`AGENTS.md is limited to ${MAX_GUIDANCE_CHARS.toLocaleString()} characters.`);
-  }
-  if (/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)) {
-    throw new Error("AGENTS.md must be plain text without terminal control codes.");
-  }
-  return normalized;
-}
-
-// The workspace AGENTS.md on its own, which is what the editor loads and
-// saves: the file of the folder the chat works in. Parent-scope files are
-// read-only from within Wingman. An edit names its file once (path), so loading
-// and saving cannot end up in different folders.
-export function readWorkspaceGuidance(path = workspaceAgentsPath()) {
-  try {
-    if (statSync(path).size > MAX_GUIDANCE_CHARS * 4) {
-      throw new Error(`AGENTS.md is too large; the limit is ${MAX_GUIDANCE_CHARS.toLocaleString()} characters.`);
-    }
-    return normalizeGuidance(readFileSync(path, "utf8"));
-  } catch (err) {
-    if (err.code === "ENOENT") return "";
-    throw err;
-  }
-}
-
-export function saveGuidance(text, expectedText, path = workspaceAgentsPath()) {
-  const normalized = normalizeGuidance(text);
-  if (expectedText !== undefined && readWorkspaceGuidance(path) !== expectedText) {
-    throw new Error("AGENTS.md changed on disk. Reopen Settings before saving.");
-  }
-
-  writeAgentsFile(path, normalized);
-  return normalized;
-}
-
-// AGENTS_ENABLED (or its old name NOTES_ENABLED); an invalid value is
-// reported by readTunables and counts as the default, on.
-export function guidanceSharingEnabled(config = readSavedConfig()) {
-  return readSetting("AGENTS_ENABLED", config);
-}
-
 // ---------------------------------------------------------------------------
 // Tunable configuration. Every key is defined once in src/settings-registry.js
 // (type, default, range); every tunable is optional and every failure falls
@@ -311,7 +269,7 @@ export { isOpenAiEndpoint };
 // Reads and validates every key in one place so the agent loop has a single,
 // already-clamped settings object to use for a request. warnings lists every
 // problem in the file (invalid values, unknown keys with the nearest known
-// key), whichever part of Wingman reads that key.
+// key), whichever part of Gizmo reads that key.
 export function readTunables(config = readSavedConfig()) {
   const { values, warnings } = readSettings(config, process.env);
   const damage = configDamageWarning();
@@ -329,9 +287,6 @@ export function readTunables(config = readSavedConfig()) {
     topP: values.TOP_P,
     maxTokens: values.MAX_TOKENS,
     reasoningEffort: values.REASONING_EFFORT,
-    confirmTools: values.CONFIRM_TOOLS,
-    confirmToolsSkip: values.CONFIRM_TOOLS_SKIP,
-    recoveryEnabled: values.RECOVERY_ENABLED,
     // Off by default: marking the static preamble as cacheable only helps
     // against a provider/gateway that understands Anthropic-style
     // cache_control blocks, and could confuse one that does not, so it is
@@ -353,13 +308,8 @@ export function readTunables(config = readSavedConfig()) {
       output: values.PRICE_OUTPUT_PER_MTOK,
     },
     schedulerEnabled: values.SCHEDULER_ENABLED,
-    // Keeps the PC from idle sleep while the desktop app has a chat working or
-    // a scheduled task running. The WINGMAN_KEEP_AWAKE (or EDITH_KEEP_AWAKE)
-    // environment variable
-    // overrides the saved KEEP_AWAKE value. The display may still turn off/lock.
-    keepAwake: values.KEEP_AWAKE,
     // The desktop flashes the taskbar and notifies when a chat finishes or
-    // needs an answer while Wingman is not in front (src/desktop/attention.js).
+    // needs an answer while Gizmo is not in front (src/desktop/attention.js).
     notifyChats: values.NOTIFY_CHATS,
   };
   // A saved MAX_CONTEXT_CHARS that parsed is the user's own budget and wins
@@ -380,110 +330,6 @@ export function freshConfigWarnings(shown, warnings) {
   const previous = shown.warnings ?? new Set();
   shown.warnings = new Set(warnings);
   return warnings.filter((warning) => !previous.has(warning));
-}
-
-// ---------------------------------------------------------------------------
-// Hierarchical project guidance. Wingman reads AGENTS.md from the workspace root
-// down to the current directory so a nested package with its own AGENTS.md is
-// honored, with the closest file applied last.
-// ---------------------------------------------------------------------------
-
-export function findAgentsFiles(startDirectory = workspaceDirectory()) {
-  return agentsPathChain(startDirectory)
-    .filter((candidate) => existsSync(candidate))
-    .slice(-MAX_AGENTS_FILES)
-    .map((candidate) => {
-      const stats = statSync(candidate);
-      return { path: candidate, size: stats.size, mtimeMs: stats.mtimeMs };
-    });
-}
-
-// refreshGuidance() re-reads every AGENTS.md on every tool round of every
-// turn (up to MAX_AGENTS_FILES=8 files), though the content almost never
-// changes mid-turn. findAgentsFiles() already stats each candidate, so its
-// mtime and size are reused here (no extra syscall) to skip
-// re-reading/normalizing a file that hasn't changed since the last check.
-// The size is compared too: a file saved twice within one tick of the
-// file system's clock keeps its modified time.
-const agentsFileCache = new Map();
-
-function readAgentsFileCached({ path, mtimeMs, size }) {
-  const cached = agentsFileCache.get(path);
-  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) return cached.content;
-  const content = normalizeGuidance(readFileSync(path, "utf8"));
-  agentsFileCache.set(path, { mtimeMs, size, content });
-  return content;
-}
-
-// One AGENTS.md for a request: its text ("" when it says nothing), or the
-// warning for a file that cannot be included.
-function readAgentsSection(file) {
-  if (file.size > MAX_GUIDANCE_CHARS * 4) {
-    return { file, content: "", warning: `${file.path} is too large to include; the limit is ${MAX_GUIDANCE_CHARS.toLocaleString()} characters.` };
-  }
-  try {
-    const content = readAgentsFileCached(file);
-    return { file, content: content.trim() ? content : "" };
-  } catch (err) {
-    return { file, content: "", warning: `${file.path} could not be read: ${err.message}` };
-  }
-}
-
-// Returns the guidance text for a request: every AGENTS.md from the repository
-// root down to the workspace, labeled so the model can tell them apart, and
-// fitted to the total limit (src/guidance-budget.js): the closest file whole
-// where it fits, parents beyond the limit by their headings. A file not sent
-// whole is named in a warning.
-export function readAgentsContext(startDirectory = workspaceDirectory()) {
-  const read = findAgentsFiles(startDirectory).map(readAgentsSection);
-  const warnings = read.filter((entry) => entry.warning).map((entry) => entry.warning);
-  const sections = read.filter((entry) => entry.content).map(({ file, content }) => {
-    const depth = relative(startDirectory, dirname(file.path));
-    return { path: file.path, scope: depth === "" ? "workspace" : `parent scope ${depth}`, content };
-  });
-  const { text, shortened } = fitGuidance(sections);
-  for (const path of shortened) {
-    warnings.push(`${path} is not sent whole: with the AGENTS.md files closer to the workspace it passes the limit of ${MAX_AGENTS_TOTAL_CHARS.toLocaleString("en-US")} characters, so the rest is listed by heading.`);
-  }
-  return { text, warnings };
-}
-
-// AGENTS.md is the project's file, usually checked in and readable by
-// others, and often a link to a shared file; it is not one of Wingman's
-// private files in ~/.edith. An existing one is checked like any file a tool
-// replaces (src/file-destination.js): nothing protects it from its own editor.
-const AGENTS_DESTINATION = {
-  protectionOf: () => "", isKind: () => true, extension: ".md",
-  refuse: (reason) => { throw new Error(`AGENTS.md was not saved. ${reason}`); },
-};
-
-// The file a save replaces (the one a link leads to) with what the writer
-// needs to keep its mode and owner, or null when there is no file yet.
-function existingAgentsFile(filePath) {
-  try { return replaceableFile(filePath, AGENTS_DESTINATION); }
-  catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    if (lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(`${filePath} is a link to a file that does not exist. Create that file or remove the link, then save again.`);
-    }
-    return null;
-  }
-}
-
-// Saved with the writer for the user's files (src/file-writes.js): through a
-// link, keeping the file's mode and owner; a new file gets an ordinary mode
-// and is never written over one that appeared meanwhile.
-export function writeAgentsFile(filePath, text) {
-  const normalized = normalizeGuidance(text);
-  const existing = existingAgentsFile(filePath);
-  if (!existing) mkdirSync(dirname(filePath), { recursive: true });
-  try {
-    retryWhileBusy(() => atomicWriteFile(existing?.writePath ?? filePath, normalized, existing?.previous ?? null));
-  } catch (error) {
-    if (error.code === "EEXIST") throw new Error("AGENTS.md changed on disk. Reopen Settings before saving.");
-    throw error;
-  }
-  return normalized;
 }
 
 export function normalizeToolMode(value) {
@@ -515,6 +361,25 @@ export async function promptConfigValue(ui, key, label, { secret = false, askOpt
   }
 }
 
+// An explicit key belongs to this process. A key from the settings file
+// stays with its saved address even when the environment overrides API_URL.
+export function configuredApiKey(saved, env = process.env) {
+  const supplied = env.API_KEY?.trim();
+  if (supplied) return supplied;
+  const address = env.API_URL?.trim();
+  if (!saved.API_URL || (address && !sameAddress(saved.API_URL, address))) return "";
+  return saved.API_KEY ?? "";
+}
+
+// Only an address and key entered together replace a provider. Other
+// answers belong to the active address. An environment key can also start
+// a first connection, provided nobody saved an address or key meanwhile.
+export function saveApiSetup(entered, saved, apiUrl) {
+  const replacing = Boolean(entered.API_URL && entered.API_KEY);
+  const firstSetup = !saved.API_URL && !saved.API_KEY && !entered.API_KEY;
+  return saveConfig(entered, replacing || firstSetup ? { setupFrom: saved } : { forApiUrl: apiUrl });
+}
+
 export async function loadConfig(ui) {
   const saved = readSavedConfig();
   const config = {};
@@ -522,6 +387,9 @@ export async function loadConfig(ui) {
 
   const kind = runtimeKind(process.env.MODEL_RUNTIME || saved.MODEL_RUNTIME || 'api');
   config.MODEL_RUNTIME = kind;
+  if (kind === "api" && saved.API_KEY && !configuredApiKey(saved)) {
+    throw new Error(ADDRESS_CHANGED);
+  }
   const prompts = kind !== 'api' ? { MODEL: 'Model' } : {
     API_KEY: `API key (masked here; ${keySavedNote()})`,
     API_URL: "API base URL (without /chat/completions)",
@@ -532,7 +400,9 @@ export async function loadConfig(ui) {
     const existing = process.env[key]?.trim() || saved[key] || "";
 
     if (existing) {
-      config[key] = normalizeConfigValue(key, existing);
+      // API_URL comes before MODEL, so an Envision model's name is known as one.
+      config[key] = key === "MODEL" && kind === "api" && isEnvisionAddress(config.API_URL)
+        ? normalizeModelId(existing, "envision") : normalizeConfigValue(key, existing);
       continue;
     }
 
@@ -541,13 +411,20 @@ export async function loadConfig(ui) {
     entered[key] = value;
   }
 
-  config.TOOL_MODE = kind !== 'api' ? 'bridge' : normalizeToolMode(
+  config.API_DIALECT = kind === "api" ? apiDialect(config.API_URL, process.env.API_DIALECT || saved.API_DIALECT) : "openai";
+  if (palantirDialect(config.API_URL)) checkEnvisionToken(config.API_KEY);
+  if (config.API_DIALECT === "envision") {
+    checkEnvisionToken(config.API_KEY);
+    envisionModel(config.MODEL);
+  }
+  config.TOOL_MODE = kind !== 'api' || config.API_DIALECT === "envision" ? 'bridge' : normalizeToolMode(
     process.env.TOOL_MODE?.trim() || saved.TOOL_MODE || "bridge"
   );
 
   if (Object.keys(entered).length) {
-    saveConfig(entered);
-    ui.activity(`Configuration saved to ${CONFIG_PATH}`);
+    const written = kind === "api" ? saveApiSetup(entered, saved, config.API_URL) : saveConfig(entered);
+    ui.activity(written ? `Configuration saved to ${CONFIG_PATH}`
+      : "Using this connection for this session. Saved settings are unchanged.");
   }
 
   Object.assign(process.env, config);

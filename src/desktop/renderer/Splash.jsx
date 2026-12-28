@@ -5,22 +5,19 @@ import { readStoredText, writeStoredText } from './stored-flag.js';
 import { lineOrVersion } from '../../update/version-scheme.js';
 
 // Per window (sessionStorage): the intro has been shown in this window.
-const SHOWN_KEY = 'wingman.splashShown';
+const SHOWN_KEY = 'orion.splashShown';
 // The release whose intro this computer has played in full: its line
 // ("27.2") for a calendar version, so a nightly or a fix does not play it
 // again; the whole version before 27 (lineOrVersion).
 // A copy that played it before 27.1 saved it as edith.introVersion, which
 // readStoredText falls back to.
-const INTRO_KEY = 'wingman.introVersion';
-// The first launch of a release (after an install or an update) plays the
-// intro for at least MIN_MS. Later launches leave as soon as the app is
-// ready, after BRIEF_MS at the earliest so the splash does not flicker. Either
-// way it waits for the app and never holds the window longer than MAX_MS.
-// EXIT_MS matches the CSS fade.
-const MIN_MS = 1900;
-const BRIEF_MS = 400;
+const INTRO_KEY = 'orion.introVersion';
+// A new release line gets a short introduction. Regular launches and
+// reduced motion uncover the chat as soon as it is ready. EXIT_MS
+// matches the first launch's CSS fade.
+const MIN_MS = 450;
 const MAX_MS = 4500;
-const EXIT_MS = 450;
+const EXIT_MS = 120;
 
 const introPlayed = version => Boolean(version) && readStoredText(INTRO_KEY) === lineOrVersion(version);
 // Storage unavailable: it plays in full again.
@@ -50,20 +47,22 @@ function useElapsed(ms) {
 // intro counts as not played yet).
 function useSplashPhase(ready, skipped, version) {
   const [show] = useState(firstLaunch);
+  const [reduced] = useState(() => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const minPassed = useElapsed(MIN_MS);
-  const briefPassed = useElapsed(BRIEF_MS);
   const capPassed = useElapsed(MAX_MS);
   // Read once per version: recording the intro below must not shorten it.
   const repeat = useMemo(() => introPlayed(version), [version]);
-  const leaving = show && (skipped || capPassed || (ready && (minPassed || (repeat && briefPassed))));
+  const immediate = repeat || reduced || skipped;
+  const leaving = show && (skipped || capPassed || (ready && (immediate || minPassed)));
   useEffect(() => { if (leaving && version && !repeat) recordIntro(version); }, [leaving, version]);
   const [gone, setGone] = useState(!show);
   useEffect(() => {
-    if (!leaving) return undefined;
+    if (!leaving) return;
+    if (immediate) { setGone(true); return; }
     const timer = setTimeout(() => setGone(true), EXIT_MS);
     return () => clearTimeout(timer);
-  }, [leaving]);
-  if (gone) return 'gone';
+  }, [leaving, immediate]);
+  if (gone || (leaving && immediate)) return 'gone';
   return leaving ? 'leaving' : 'playing';
 }
 
@@ -85,7 +84,7 @@ export function Splash({ ready, version, onGone }) {
   if (phase === 'gone') return null;
   return <div className={`splash${phase === 'leaving' ? ' splash-leaving' : ''}`} aria-hidden="true" onPointerDown={() => setSkipped(true)}>
     <div className="splash-mark">
-      <div className="splash-logo"><LogoMark size={88} small={false} /></div>
+      <div className="splash-logo"><LogoMark size={88} /></div>
       <h1 className="splash-word">{BRAND}</h1>
     </div>
   </div>;

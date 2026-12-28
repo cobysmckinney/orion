@@ -4,20 +4,16 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fixtureHome } from "./helpers/fixture-home.js";
 // Modules that read ~/.edith load after HOME points at a fixture.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-const home = mkdtempSync(join(tmpdir(), "edith-chat-store-"));
-process.env.HOME = home; process.env.USERPROFILE = home;
+fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
-test.after(() => rmSync(home, { recursive: true, force: true }));
 const {
-  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot,
-  applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
+  createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, unsentInput, pendingRestore,
+  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
-const { childSteps, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
+const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { RISK_CATEGORIES: CLASSIFIER_RISK_CATEGORIES, classifyCommand } = await import("../src/command-safety.js");
 const { formatToolApproval, declareApprovalFormats } = await import("../src/ui-helpers.js");
@@ -47,6 +43,19 @@ test("events are routed by chatId; one chat's stream never touches another chat"
   assert.equal(store.chats[A].seq, 3);
 });
 
+test("the serving provider follows the active reply through fallback, completion and replay", () => {
+  const events = [ev(A, "run-start"), ev(A, "processing-provider", { provider: "First" })];
+  let store = receiveEvents(twoChats(), events);
+  const id = store.chats[A].currentTurn;
+  assert.equal(store.chats[A].turns[id].provider, "First");
+  events.push(ev(A, "processing-provider", { provider: "Second" }), ev(A, "finished"), ev(A, "processing-provider", { provider: "late" }));
+  store = receiveEvents(store, events.slice(2));
+  assert.equal(store.chats[A].turns[id].provider, "Second");
+  assert.deepEqual(store.chats[B].turns, {});
+  const replay = hydrate(twoChats(), A, { chatId: A, seq: events.at(-1).seq, events, truncated: false });
+  assert.equal(replay.chats[A].turns[id].provider, "Second");
+});
+
 test("events at or below a chat's seq are dropped; seq is per chat", () => {
   let store = twoChats();
   store = receiveEvent(store, { type: "message", chatId: A, seq: 5, entry: { id: 1, role: "SYSTEM", text: "one" } });
@@ -71,6 +80,83 @@ test("events before a snapshot are queued, then only the newer ones apply after 
   assert.deepEqual(store.chats[A].entries.map((entry) => entry.text), ["first", "in snapshot too", "newer"]);
   assert.equal(store.chats[A].seq, 3);
   assert.deepEqual(chatsNeedingSnapshot(store), []);
+});
+
+test("staged files and returned text reach a hidden chat in either order, including before its snapshot", () => {
+  const file = { id: "a1", name: "agenda.txt" };
+  const stage = store => unsentInput(store, B, "", 40, [file]);
+  const events = [
+    [{ type: "restore-input", text: "Read the agenda" }],
+    [{ type: "follow-up", status: "queued", text: "Read the agenda" }, { type: "follow-up", status: "cancelled" }],
+  ];
+  for (const sequence of events) {
+    const restore = store => receiveEvents(store, sequence.map((event, index) => ({ ...event, chatId: B, seq: index + 1 })));
+    const beforeSnapshot = receiveEvent(createStore(), status([summary(A), summary(B)]));
+    for (const store of [stage(restore(twoChats())), restore(stage(twoChats())), hydrate(restore(stage(beforeSnapshot)), B, { events: [], seq: 0 })]) {
+      const draft = pendingRestore(store.chats[B]);
+      assert.equal(draft.text, "Read the agenda");
+      assert.deepEqual(draft.attachments, [file]);
+      assert.equal(pendingRestore(store.chats[A]), null);
+    }
+  }
+});
+
+test("rejections stay intact and separate from the current draft, a late file and each other", () => {
+  const original = { text: "Read @Scout", attachments: [{ id: "a1", name: "agenda.txt" }], invitees: ["scout"] };
+  const onlyFile = { text: "", attachments: [{ id: "a2", name: "report.txt" }] };
+  const newer = { id: "a3", name: "other.txt" };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)], B));
+  const untouched = store.chats[B];
+  store = failedSend(store, A, original);
+  store = unsentInput(store, A, "Newer draft", 5);
+  store = failedSend(store, A, onlyFile);
+  store = unsentInput(store, A, "", 6, [newer]);
+  store = hydrate(store, A, { seq: 1, events: [{ type: "reset", seq: 1 }] });
+  assert.equal(store.chats[B], untouched);
+  assert.deepEqual(pendingRestore(store.chats[A]), { text: "Newer draft", nonce: 6, ifEmpty: true, attachments: [newer] });
+  store = inputRestored(store, A, 6);
+  const [first, second] = store.chats[A].failedSends;
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(first, { ...original, id: first.id });
+  assert.deepEqual(second, { ...onlyFile, id: second.id });
+  assert.equal(pendingRestore(store.chats[A]), null);
+  store = resolveFailedSend(store, A, first.id, "retry");
+  assert.equal(store.chats[A].failedSends[0].pending, "retry");
+  store = resolveFailedSend(store, A, first.id, null);
+  assert.deepEqual(store.chats[A].failedSends[0], { ...first, pending: null }, "a failed retry keeps just one copy");
+  store = resolveFailedSend(store, A, second.id, "done");
+  assert.deepEqual(store.chats[A].failedSends.map(item => item.id), [first.id]);
+  assert.equal(resolveFailedSend(store, A, second.id, "done"), store);
+  assert.equal(resolveFailedSend(store, B, first.id, "done"), store);
+  store = receiveEvent(store, status([summary(B)]));
+  assert.equal(failedSend(store, A, onlyFile), store);
+  assert.equal(resolveFailedSend(store, A, first.id, "done"), store);
+});
+
+test("handing back a complete message never exposes just its files to a newer draft", () => {
+  const store = unsentInput(twoChats(), A, "Unrelated draft", 7);
+  const file = { id: "bill", name: "bill.txt" };
+  const chat = unsentInput(store, A, "Read the bill", 8, [file]).chats[A];
+  assert.deepEqual(pendingRestore(chat), { text: "Unrelated draft", nonce: 7, ifEmpty: true });
+  assert.equal(chat.failedSends[0].text, "Read the bill");
+  assert.deepEqual(chat.failedSends[0].attachments, [file]);
+});
+
+test("replay and queued messages publish one history, stable as the next reply streams", () => {
+  let store = receiveEvent(createStore(), status([summary(A)]));
+  const message = (id, text) => ev(A, "message", { entry: { id, role: "ORION", text } });
+  const events = [ev(A, "reset"), ev(A, "run-start"), message(1, "past")];
+  store = receiveEvents(store, [ev(A, "finished"), ev(A, "run-start"), message(2, "now")]);
+  store = hydrate(store, A, { events, seq: 3 });
+  const old = store.chats[A];
+  assert.deepEqual(old.groups.map(group => group.entries[0].text), ["past", "now"]);
+  assert.deepEqual(Object.values(old.turns).map(turn => turn.replayed), [true, false]);
+  Object.freeze(old.turns);
+  const next = receiveEvents(store, [ev(A, "usage", { text: "5 tokens" }), ev(A, "append", { id: 2, text: "!" }), ev(A, "finished")]).chats[A];
+  assert.equal(next.groups[0], old.groups[0]);
+  assert.equal(old.groups[1].entries[0].text, "now");
+  assert.equal(next.groups[1].entries[0].text, "now!");
+  assert.equal(next.turns[old.currentTurn].usage, "5 tokens");
 });
 
 test("a truncated snapshot says so, and replayed turns use step durations", () => {
@@ -173,6 +259,38 @@ test("streaming into the active turn keeps finished turns' groups identical (mem
   assert.equal(store.chats[A].groups.at(-1).entries[0].text, "ab");
 });
 
+test("replay and live updates agree on the rows of parallel steps, earlier messages and notices", () => {
+  const message = (id, role, text) => ev(A, "message", { entry: { id, role, text } });
+  const events = [
+    message(1, "HISTORY", "Question"), message(2, "ORION", "Old answer"),
+    ev(A, "run-start"), message(3, "ORION", "Working"),
+    ev(A, "step-start", { id: 1, label: "First" }), ev(A, "step-start", { id: 2, label: "Second" }),
+    ev(A, "step-progress", { id: 1, text: "progress" }), message(4, "SYSTEM", "Held"),
+    ev(A, "step-finish", { id: 2, ok: true }), ev(A, "step-finish", { id: 1, ok: true }),
+    ev(A, "append", { id: 4, text: " notice" }), ev(A, "append", { id: 2, text: "!" }),
+    message(5, "ORION", "Complete"), ev(A, "append", { id: 5, text: "." }),
+  ];
+  let live = twoChats();
+  for (const event of events) {
+    const previous = live.chats[A];
+    Object.freeze(previous.entries);
+    Object.freeze(previous.groups);
+    for (const group of previous.groups) if (group.entries) Object.freeze(group.entries);
+    live = receiveEvent(live, event, 100);
+    const chat = live.chats[A];
+    assert.deepEqual(chat.groups, groupByTurn(chat.entries), event.type);
+    const grouped = chat.groups.flatMap(group => group.entries ?? [group.entry]);
+    chat.entries.forEach((entry, index) => assert.equal(grouped[index], entry, event.type));
+  }
+  const empty = receiveEvent(createStore(), status([summary(A)]));
+  const rebuilt = hydrate(empty, A, { events, seq: events.at(-1).seq }, 100).chats[A];
+  assert.deepEqual(rebuilt.entries, live.chats[A].entries);
+  assert.deepEqual(rebuilt.groups, live.chats[A].groups);
+  assert.equal(rebuilt.groups[1].entry.text, "Old answer!");
+  assert.equal(rebuilt.groups[3].entry.text, "Held notice");
+  assert.equal(rebuilt.groups[4].entries[0].text, "Complete.");
+});
+
 test("step labels split into action and target; long output previews collapse", () => {
   assert.deepEqual(stepParts("Reading · notes.md"), { action: "Reading", target: "notes.md" });
   assert.deepEqual(stepParts("Thinking"), { action: "Thinking", target: "" });
@@ -223,6 +341,23 @@ test("risky approvals list each finding, hide the duplicated warning lines and d
   assert.deepEqual([plain.risky, plain.defaultAction, plain.details], [false, "approve", "read_file: a.md"]);
   // The renderer names each of the classifier's categories in its own short words.
   assert.deepEqual(Object.keys(RISK_CATEGORIES).sort(), Object.keys(CLASSIFIER_RISK_CATEGORIES).sort());
+});
+
+test('approval warnings avoid repeating a complete recursive delete summary without weakening the decision', () => {
+  const recursive = { category: 'destructive', label: 'Deletes files recursively', reason: 'a recursive delete can remove whole folder trees' };
+  const target = { category: 'destructive', label: 'Deletes outside the workspace', reason: 'a separate risk' };
+  const effect = { kind: 'delete', what: 'Delete every item matching "2024-*" and everything in them (3 found)', undoable: 'no', includesContents: true };
+  const prompt = { effect, label: '$ example', risk: { findings: [recursive, target, target] } };
+  const view = approvalView(prompt);
+  assert.deepEqual(view.findings.map(row => row.reason), [target.reason]);
+  const single = approvalView({ ...prompt, risk: { findings: [recursive] } });
+  assert.equal(single.findings.length, 0);
+  assert.equal(single.defaultAction, 'deny');
+  assert.equal(single.risky, true);
+  assert.equal(single.details, '$ example');
+  assert.equal(approvalView({ ...prompt, effect: { ...effect, includesContents: false } }).findings.length, 2);
+  assert.equal(approvalView({ ...prompt, effect: { ...effect, what: 'Delete '.repeat(100) } }).findings.length, 2);
+  assert.equal(approvalView({ ...prompt, risk: { findings: [{ ...recursive, reason: 'from a pipeline' }] } }).findings.length, 1);
 });
 
 // The model writes the command, so it also writes its second and later
@@ -284,7 +419,8 @@ test("sidebar status, titles and relative times", () => {
   assert.equal(chatStatusView({ status: "error" }).tone, "error");
   assert.equal(chatStatusView({ status: "done" }).label, "Finished", "not Done: that is what the user marks a chat (#748)");
   assert.equal(chatStatusView({ status: "bogus" }).status, "idle");
-  assert.equal(chatTitle({ title: "  " }), "New chat");
+  assert.equal(chatTitle({ title: "  " }), "Gizmo");
+  assert.equal(chatTitle({ title: "Orion" }), "Orion", "keep an explicit title");
   assert.equal(chatTitle({ title: "x".repeat(200) }).length, 80);
   const now = new Date(2026, 10, 23, 15, 0).getTime();
   assert.equal(relativeTime(now - 10_000, now), "now");
@@ -294,12 +430,15 @@ test("sidebar status, titles and relative times", () => {
   assert.equal(relativeTime(undefined, now), "");
 });
 
-test("renderer errors land in the shown chat, global activity is capped", () => {
+test("renderer errors stay with their bot, app errors stay in bounded Activity", () => {
   let store = twoChats();
   store = localError(store, A, "That did not work", 5);
   assert.equal(store.chats[A].entries.at(-1).role, "ERROR");
-  store = localError(store, null, "No chat yet", 5);
-  assert.equal(store.globalActivity.at(-1).text, "No chat yet");
+  const before = store.chats;
+  store = localError(store, undefined, "Update failed", 5);
+  store = localError(store, "closed", "Reply after closing", 6);
+  assert.equal(store.chats, before);
+  assert.deepEqual(store.globalActivity.map(entry => entry.text), ["Update failed", "Reply after closing"]);
   for (let index = 0; index < 250; index++) store = receiveEvent(store, { type: "activity", text: `x${index}` });
   assert.equal(store.globalActivity.length, 200);
 });
@@ -343,9 +482,18 @@ function drawnSteps(chat) {
 }
 const parts = (chat) => chat.groups.map((group) => (group.turnId ? "reply" : group.entry.role));
 
+test("a learning notice supplies the app name only when its original text is missing", () => {
+  const store = receiveEvents(twoChats(), [
+    ev(A, "learned", { notice: { id: 1 } }),
+    ev(A, "learned", { notice: { id: 2, text: "Orion learned a new skill: price-check" } }),
+  ]);
+  assert.deepEqual(store.chats[A].entries.map(entry => entry.text),
+    ["Gizmo learned something from this task.", "Orion learned a new skill: price-check"]);
+});
+
 test("a notice that arrives while a step is running follows it: the reply stays whole and a subagent's later steps are shown (#662)", () => {
   const rule = { entry: { id: 10, role: "SYSTEM", text: "Saved an approval rule: this prompt is skipped from now on for curl." } };
-  const learned = { notice: { id: 4, kind: "skill", name: "price-check", text: "Wingman learned a new skill: price-check" } };
+  const learned = { notice: { id: 4, kind: "skill", name: "price-check", text: "Orion learned a new skill: price-check" } };
   let store = twoChats();
   store = receiveEvents(store, [
     ev(A, "run-start"),

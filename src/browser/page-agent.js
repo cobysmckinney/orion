@@ -1,4 +1,4 @@
-// The script Wingman's browser runs inside a page, in an isolated world (the
+// The script Gizmo's browser runs inside a page, in an isolated world (the
 // page's own scripts cannot see or change it). It turns the page into a
 // compact outline whose controls carry refs ("e12"), and resolves a ref back
 // to its element for an action. Refs live as long as the document: after a
@@ -16,6 +16,7 @@ export function pageAgent(request) {
   const NAME_CHARS = 120;
   const TEXT_CHARS = 300;
   const MAX_VISITED = 40_000;
+  const PRUNE_REFS = 20_000;
   const POINTER_CHECK_LIMIT = 8_000;
   const OWN_TEXT_NODES = 3_000;
   const OWN_POINT_TRIES = 12;
@@ -29,7 +30,7 @@ export function pageAgent(request) {
   // or class changes, which an animation makes many times a second.
   const WATCHED_ATTRIBUTES = ["aria-expanded", "aria-hidden", "aria-busy", "aria-selected", "aria-checked", "hidden", "open", "disabled"];
   const firstRef = Number.isSafeInteger(request?.firstRef) && request.firstRef > 0 ? request.firstRef : 1;
-  const state = globalThis.__pageAgentState ??= { next: firstRef, byRef: new Map(), byElement: new WeakMap(),
+  const state = globalThis.__pageAgentState ??= { next: firstRef, byRef: new Map(), byElement: new WeakMap(), pruneAt: PRUNE_REFS,
     // Fields seen holding a secret: one a "show password" button turned into
     // a text field is still one.
     secrets: new WeakSet(),
@@ -83,8 +84,16 @@ export function pageAgent(request) {
     if (!ref) {
       ref = `e${state.next++}`;
       state.byElement.set(element, ref);
+    }
+    // A page can put back a control that was detached at the last sweep.
+    if (!state.byRef.has(ref)) {
       state.byRef.set(ref, new WeakRef(element));
-      if (state.byRef.size > 20_000) for (const [key, weak] of state.byRef) if (!weak.deref()?.isConnected) state.byRef.delete(key);
+      if (state.byRef.size > state.pruneAt) {
+        for (const [key, weak] of state.byRef) if (!weak.deref()?.isConnected) state.byRef.delete(key);
+        // Only scan again after enough new entries to pay for the scan,
+        // even when a single page has many thousands of live controls.
+        state.pruneAt = Math.max(PRUNE_REFS, state.byRef.size * 2);
+      }
     }
     return ref;
   }

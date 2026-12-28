@@ -1,0 +1,218 @@
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, usePoll } from './ui.jsx';
+import { LoadError } from './LoadError.jsx';
+import { Icon } from './Icons.jsx';
+import { AppMark } from './AppMarks.jsx';
+import { OptionalSkillRow } from './OptionalSkillRow.jsx';
+import { useSubmission } from './EditorForm.jsx';
+import { matchingApps, sortedApps } from './app-directory.js';
+
+const api = window.orion;
+
+function GooglePermissions({ scopes, selected, onChange }) {
+  return <fieldset className="app-permissions">
+    <legend>What may Gizmo read?</legend>
+    {scopes.map(scope => <label key={scope.id}>
+      <input type="checkbox" checked={selected.includes(scope.id)} onChange={event =>
+        onChange(event.target.checked ? [...selected, scope.id] : selected.filter(id => id !== scope.id))} />
+      <span>{scope.name}<small>{scope.description}</small></span>
+    </label>)}
+  </fieldset>;
+}
+
+// The token only lives in the password input until submission. Never put
+// it in React state, preferences, error text, a task or the chat draft.
+function ConnectApp({ app, directory, run, busy, onError }) {
+  const token = useRef(null);
+  const host = useRef(null);
+  const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
+  const [scheduled, setScheduled] = useState(false);
+  const [selected, setSelected] = useState([]);
+  const google = app.id === 'google';
+  const tanium = app.id === 'tanium';
+  function connect(event) {
+    event.preventDefault();
+    if (busy) return;
+    if (google) return run(() => api.connections.apps.google(selected, remember, scheduled));
+    const value = token.current.value.trim();
+    token.current.value = '';
+    if (tanium) {
+      const address = host.current.value.trim();
+      host.current.value = '';
+      return run(() => api.connections.apps.tanium(address, value, remember, scheduled));
+    }
+    run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
+  }
+  return <form className="app-setup" onSubmit={connect} autoComplete="off">
+    <div>
+      <p>{app.setup}</p>
+      <Button small variant="text" icon="external" onClick={() => api.openExternal(app.help).catch(onError)}>
+        {google ? 'Set up a Google desktop client' : tanium ? 'Tanium Gateway setup' : 'Get a token for ' + app.name}
+      </Button>
+    </div>
+    {tanium && <label className="app-secret">Tanium API host
+      <input ref={host} type="text" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={4} maxLength={320}
+        placeholder="gateway.example.org" required />
+      <small>Verify the host before connecting. Gizmo sends the key there over HTTPS.</small>
+    </label>}
+    {google
+      ? <GooglePermissions scopes={directory.googleScopes} selected={selected} onChange={setSelected} />
+      : <label className="app-secret">{tanium ? 'API key' : 'Access token'}
+        <input ref={token} type="password" autoComplete="off" spellCheck={false} minLength={6} maxLength={8192} required />
+      </label>}
+    {directory.storage
+      ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
+          checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
+      : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
+    {remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+      checked={scheduled} onChange={setScheduled} />}
+    <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
+    <div>
+      <Button type="submit" variant="primary" disabled={busy || (google && !selected.length)}>
+        {google ? 'Choose client file and sign in' : 'Check and connect'}
+      </Button>
+    </div>
+  </form>;
+}
+
+function ManageApp({ app, directory, run, busy }) {
+  const { connection } = app;
+  const granted = directory.googleScopes.filter(scope => connection.granted.includes(scope.id)).map(scope => scope.name);
+  return <div className="app-setup">
+    {!connection.removing && <>
+      <p>{connection.session ? 'Connected until Gizmo closes.' : 'Saved on this computer.'}
+        {' '}Last checked {new Date(connection.checkedAt).toLocaleString()}.</p>
+      {granted.length > 0 && <p>Allowed apps · {granted.join(', ')}</p>}
+      {!connection.session && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+        disabled={busy} checked={connection.scheduled} onChange={value => run(() => api.connections.apps.scheduled(app.id, value))} />}
+    </>}
+    <div className="wrap-row">
+      {!connection.removing && <Button small disabled={busy} onClick={() => run(() => api.connections.apps.refresh(app.id))}>Check now</Button>}
+      <ConfirmButton className="text-button small-button" confirmLabel="Confirm disconnect" disabled={busy}
+        onConfirm={() => run(() => api.connections.apps.disconnect(app.id))}>{connection.removing ? 'Retry disconnect' : 'Disconnect'}</ConfirmButton>
+    </div>
+    <p className="subtext">Disconnecting removes Gizmo’s local sign-in. You can also revoke access in {app.name}.</p>
+  </div>;
+}
+
+function AppAccess({ app }) {
+  return <ul>{app.actions.map(action => <li key={action}>{action}</li>)}</ul>;
+}
+
+// The public demo never mounts a credential input, file chooser or sign-in form.
+function AppPreview({ app }) {
+  if (app.id === 'microsoft') return <p>Sign in with Microsoft. Your organization controls which permissions are available.</p>;
+  if (app.id === 'github') return <p>Gizmo uses GitHub CLI on your computer. You can switch accounts and review their permissions.</p>;
+  return <div className="connection-options">
+    <p>{app.id === 'tanium' ? 'Use your approved Tanium Gateway host and a read-only API key in the desktop app.'
+      : app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
+      : 'Read-only access with a token'}</p>
+    <AppAccess app={app} />
+  </div>;
+}
+
+function AppContents({ app, directory, run, busy, onError }) {
+  if (directory?.demo) return <AppPreview app={app} />;
+  if (app.panel) return app.panel;
+  const pending = directory.pending?.app === app.id && directory.pending.phase;
+  return <>
+    {app.problem && <FormError>{app.problem}</FormError>}
+    {pending ? <div className="spread" role="status">
+      <span className="inline-row"><span className="spinner" />
+        {pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
+      </span>
+      {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
+    </div> : app.connection
+      ? <ManageApp app={app} directory={directory} run={run} busy={busy} />
+      : <ConnectApp app={app} directory={directory} run={run} busy={busy} onError={onError} />}
+    {!app.connection?.removing && (app.id !== 'google' || app.connection) && <details className="connection-options">
+      <summary>What Gizmo can read</summary>
+      <AppAccess app={app} />
+    </details>}
+  </>;
+}
+
+function AppRow({ app, expanded, onSelect, demo, children }) {
+  const { id, name, connected, account, problem, waiting } = app;
+  const status = waiting ? 'Connecting…' : problem ? 'Check access' : connected ? 'Connected' : demo ? '' : 'Set up';
+  return <li id={'settings-connection-' + id}>
+    <button type="button" className="app-row" aria-expanded={expanded} onClick={onSelect}>
+      <AppMark id={id} />
+      <span className="app-identity"><strong>{name}</strong><small>{account || app.description}</small></span>
+      {status && <span className={'app-state' + (problem ? ' app-issue' : connected ? ' app-connected' : '')}>{status}</span>}
+      <Icon name="chevron" size={15} />
+    </button>
+    {expanded && <div className="app-details">{children}</div>}
+  </li>;
+}
+
+export function AppDirectory({ nativeApps, onError, library }) {
+  const request = useLoader(() => api.connections.apps.status());
+  const { data, reload, setData } = request;
+  const { saving, run, error } = useSubmission(async action => setData(await action()));
+  usePoll(Boolean(data?.pending) && !saving, reload, 600);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('');
+  const [open, setOpen] = useState(null);
+  const [section, setSection] = useState('');
+  const focusApp = useRef(null);
+  useLayoutEffect(() => {
+    if (open && focusApp.current === open) {
+      document.getElementById('settings-connection-' + open)?.querySelector('.app-row')?.focus();
+      focusApp.current = null;
+    }
+  }, [open]);
+  const showApp = app => {
+    focusApp.current = app.id;
+    setSearch(app.name);
+    setFilter('');
+    setSection('apps');
+    setOpen(app.id);
+  };
+  const thirdParty = (data?.apps ?? []).map(app => ({
+    ...app, account: app.connection?.account, connected: Boolean(app.connection && !app.connection.removing),
+    waiting: app.id === data.pending?.app, problem: app.problem || (app.connection?.removing && 'Unlock secure storage to finish disconnecting.'),
+  }));
+  const apps = sortedApps([...nativeApps, ...thirdParty]);
+  const skills = (library?.options ?? []).map(skill => ({
+    ...skill, connected: skill.enabled && !skill.conflict,
+  }));
+  const catalog = section === 'apps' ? apps : section === 'skills' ? skills : [...apps, ...skills];
+  const categories = [...new Set(catalog.map(app => app.category))].sort();
+  const visible = section === 'skills' ? [] : matchingApps(apps, filter, search);
+  const matching = section === 'apps' ? [] : matchingApps(skills, filter, search);
+  const placeholder = library ? 'Find an app or skill' : 'Find an app';
+  const choose = id => { setSection(id); setSearch(''); setFilter(''); setOpen(null); };
+  return <div id="settings-apps" className="app-directory">
+    {library && <div role="group" aria-label="Browse" className="directory-tabs segmented">
+      {[['', 'All'], ['skills', 'Skills'], ['apps', 'Apps']].map(([id, label]) =>
+        <button key={id} type="button" aria-pressed={section === id} onClick={() => choose(id)}>{label}
+          {id && <span>{id === 'skills' ? skills.length : apps.length}</span>}</button>)}
+    </div>}
+    <div className="app-search wrap-row">
+      <SearchField value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />
+      <select aria-label={library ? 'Filter directory' : 'Filter apps'} value={filter} onChange={event => { setFilter(event.target.value); setOpen(null); }}>
+        <option value="">{library ? 'All categories' : 'All apps (' + apps.length + ')'}</option>
+        <option value="connected">{library ? 'In use' : 'Connected'} ({catalog.filter(app => app.connected).length})</option>
+        {categories.map(category => <option key={category}>{category}</option>)}
+      </select>
+    </div>
+    <LoadError request={request} label="apps" />
+    <FormError>{error}</FormError>
+    {data?.demo && <p className="settings-empty">{library ? 'Skill choices reset on reload. Connect accounts in the desktop app.' : 'Browse permissions here. Connect accounts in the desktop app.'}</p>}
+    {data && !visible.length && !matching.length && <p role="status" className="settings-empty">{library ? 'No matches.' : 'No matching apps.'}
+      <Button small variant="text" onClick={() => choose('')}>Show all</Button></p>}
+    {library && section !== 'apps' && (matching.length > 0 || filter === 'connected') && library.heading}
+    {library && matching.length > 0 &&
+      <ul className="app-list skill-options">{matching.map(skill =>
+        <OptionalSkillRow key={skill.name} skill={skill} apps={apps} library={library}
+          expanded={open === skill.name} onExpand={() => setOpen(open === skill.name ? null : skill.name)} onOpenApp={showApp} />)}
+      </ul>
+    }
+    {library && visible.length > 0 && <h2 className="shared-apps">Apps <span>Shared across bots</span></h2>}
+    <ul className="app-list">{visible.map(app =>
+      <AppRow key={app.id} app={app} demo={data?.demo} expanded={open === app.id} onSelect={() => setOpen(open === app.id ? null : app.id)}>
+        <AppContents app={app} directory={data} run={run} onError={onError} busy={saving || Boolean(data?.pending)} />
+      </AppRow>)}</ul>
+  </div>;
+}

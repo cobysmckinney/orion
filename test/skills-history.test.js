@@ -1,30 +1,24 @@
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import fs, { linkSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { removeTreeSync } from "../src/core/remove-tree.js";
 import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Modules that read ~/.edith load after HOME points at a fixture.
-const fixture = mkdtempSync(join(tmpdir(), "edith-skills-history-"));
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home;
+fixtureHome("skills-history");
 
 const { CONFIG_DIR, SKILLS_DIR } = await import("../src/constants.js");
 const { saveLearnedSkill, readSkillFile, undoSkillChange, restoreSkillVersion, skillHistory, historyVersions, archiveSkill,
   listArchivedSkills, restoreArchivedSkill, recordSkillUse, HISTORY_DIR, ARCHIVE_DIR } = await import("../src/learning/skill-store.js");
 const { parseLearnedSkill, formatLearnedSkill } = await import("../src/learning/skill-file.js");
+const { editSkill } = await import("../src/learning/skill-edit.js");
 const { learningView, unarchiveFromDesktop } = await import("../src/desktop/learning-data.js");
 
 beforeEach(() => {
-  rmSync(CONFIG_DIR, { recursive: true, force: true });
+  removeTreeSync(CONFIG_DIR);
   mkdirSync(SKILLS_DIR, { recursive: true });
-});
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
 });
 
 const skill = (steps, name = "demo") => ({ name, description: "A demonstration procedure.", steps });
@@ -37,6 +31,71 @@ function keptTexts(name) {
   const active = readSkillFile(name);
   return [...texts, active?.raw ?? ""].join("\n=====\n");
 }
+
+// Another writer completes just before this process acquires the file lock.
+function beforeNextSave(t, change) {
+  const lock = join(SKILLS_DIR, "demo.md.lock");
+  const write = fs.writeFileSync;
+  let pending = true;
+  const mock = t.mock.method(fs, "writeFileSync", (path, ...args) => {
+    if (pending && path === lock) { pending = false; change(); }
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+}
+
+test("two overlapping skill saves keep both texts and allocate distinct versions", (t) => {
+  create("1. original");
+  beforeNextSave(t, () => update("1. from the other window"));
+  assert.equal(update("1. from here").version, 3);
+  assert.match(readSkillFile("demo").body, /from here/);
+  assert.match(historyText("demo", 2), /other window/);
+  assert.match(historyText("demo", 1), /original/);
+});
+
+test("an undo overtaken by an edit checks the notice's version again under the lock", (t) => {
+  create("1. original");
+  update("1. second");
+  beforeNextSave(t, () => update("1. newer edit"));
+  assert.throws(() => undoSkillChange("demo", 2), /changed since/);
+  assert.match(readSkillFile("demo").body, /newer edit/);
+  assert.match(historyText("demo", 2), /second/);
+});
+
+test("an edit checks its expected version again when the skill becomes writable", (t) => {
+  create("1. original");
+  beforeNextSave(t, () => update("1. saved in a second window"));
+  const text = readSkillFile("demo").body.replace("1. original", "1. Read the latest report.");
+  assert.throws(() => editSkill({ name: "demo", text, version: 1 }), (error) => error.reasons?.includes("stale"));
+  assert.equal(readSkillFile("demo").meta.version, 2);
+  assert.match(readSkillFile("demo").body, /second window/);
+});
+
+test("/learn cannot overwrite a correction saved while the file was busy", async (t) => {
+  const { saveSourceSkill } = await import("../src/learning/from-source.js");
+  create("1. original");
+  beforeNextSave(t, () => update("1. newer correction"));
+  const result = saveSourceSkill({ name: "demo", content: "# Demo\n\nRead the checklist.\n" }, { source: "checklist.md" });
+  assert.match(result.error, /changed since it was read/);
+  assert.match(readSkillFile("demo").body, /newer correction/);
+  assert.deepEqual(historyVersions("demo"), [1]);
+});
+
+test("a failed conversion to Markdown leaves the original text file active", (t) => {
+  const original = join(SKILLS_DIR, "demo.txt");
+  writeFileSync(original, "Keep my procedure.");
+  const rename = fs.renameSync;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === join(SKILLS_DIR, "demo.md")) throw new Error("cannot write the replacement");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => update("1. revised"), /cannot write the replacement/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(readFileSync(original, "utf8"), "Keep my procedure.");
+  assert.equal(readSkillFile("demo").path, original);
+});
 
 // --- #41: version numbers after an undo ------------------------------------------------------
 
@@ -55,6 +114,59 @@ test("updates after an undo take new version numbers, so the undone version stay
   assert.match(historyText("demo", 3), /1\. third/, "the undone version is still there");
   for (const text of ["first", "second", "third", "fourth", "fifth"]) assert.match(keptTexts("demo"), new RegExp(`1\\. ${text}`));
   assert.deepEqual(skillHistory("demo").map((entry) => entry.version), [5, 4, 3, 2, 1]);
+});
+
+test("undo leaves a hand-written skill alone until Gizmo actually changes it", () => {
+  for (const extension of ["md", "txt"]) {
+    const name = "written-" + extension;
+    const path = join(SKILLS_DIR, name + "." + extension);
+    const original = "# My steps\n\nKeep the originals.\n";
+    writeFileSync(path, original);
+    assert.throws(() => undoSkillChange(name), /nothing to undo/i);
+    assert.equal(readFileSync(path, "utf8"), original);
+    assert.equal(existsSync(join(HISTORY_DIR, name)), false);
+    update("1. another way", name);
+    assert.equal(undoSkillChange(name, 2).version, 1);
+    assert.equal(readSkillFile(name).raw, original);
+    assert.throws(() => undoSkillChange(name), /nothing to undo/i);
+    assert.equal(readSkillFile(name).raw, original);
+  }
+});
+
+test("a missing predecessor does not turn undo into removing the current skill", () => {
+  create("1. original");
+  update("1. keep this");
+  const current = readSkillFile("demo");
+  rmSync(join(HISTORY_DIR, "demo", "1.md"));
+  assert.throws(() => undoSkillChange("demo", 2), /version 1.*not in history/i);
+  assert.equal(readSkillFile("demo").raw, current.raw);
+  assert.deepEqual(historyVersions("demo"), []);
+});
+
+test("an empty history copy cannot replace the active procedure or its backup", () => {
+  create("1. first");
+  update("1. keep this");
+  const current = readSkillFile("demo");
+  writeFileSync(join(HISTORY_DIR, "demo", "1.md"), "");
+  assert.throws(() => undoSkillChange("demo", 2), /empty|damaged/i);
+  assert.throws(() => restoreSkillVersion("demo", 1), /empty|damaged/i);
+  assert.equal(readFileSync(current.path, "utf8"), current.raw);
+  assert.equal(readFileSync(current.path + ".bak", "utf8"), current.raw);
+  assert.deepEqual(historyVersions("demo"), [1], "a refused undo did not add a history entry");
+});
+
+test("a failed history listing cannot make a writer reuse a version number", t => {
+  create("1. first");
+  const list = fs.readdirSync;
+  const mock = t.mock.method(fs, "readdirSync", (path, ...args) => {
+    if (path === join(HISTORY_DIR, "demo")) throw Object.assign(new Error("Listing failed"), { code: "EIO" });
+    return list(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => update("1. second"), /Listing failed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(readSkillFile("demo").body, /1\. first/);
+  assert.equal(update("1. second").version, 2);
 });
 
 test("undo goes back to the version a change replaced, not to the number below it", () => {
@@ -115,6 +227,33 @@ test("a history file is never written over, even when the active file was edited
   assert.match(historyText("demo", 4), /second, edited by hand/);
   assert.equal(undoSkillChange("demo", 5).version, 4);
   assert.match(readSkillFile("demo").body, /second, edited by hand/);
+  assert.equal(readSkillFile("demo").meta.version, 4);
+  assert.match(skillHistory("demo").find(item => item.version === 2).text, /1\. second\n/);
+  assert.throws(() => undoSkillChange("demo", 2), /changed since then/);
+  assert.equal(undoSkillChange("demo", 4).version, 1);
+});
+
+test("undo preserves a source and display fields added by hand after an earlier undo", () => {
+  create("1. first");
+  update("1. second");
+  undoSkillChange("demo", 2);
+  const { path, raw } = readSkillFile("demo");
+  writeFileSync(path, raw.replace("origin: learned", "origin: learned\nsource: Checklist.md\ntitle: Checklist\nsummary: My steps"));
+  const revision = update("1. revised");
+  undoSkillChange("demo", revision.version);
+  const { meta } = readSkillFile("demo");
+  assert.deepEqual([meta.source, meta.title, meta.summary], ["Checklist.md", "Checklist", "My steps"]);
+});
+
+test("undo also keeps hand edits to fields written by a newer release", () => {
+  create("1. first");
+  update("1. second");
+  undoSkillChange("demo", 2);
+  const { path, raw } = readSkillFile("demo");
+  writeFileSync(path, raw.replace("origin: learned", "origin: learned\nfuture_field: newer value"));
+  const revision = update("1. revised");
+  undoSkillChange("demo", revision.version);
+  assert.match(readSkillFile("demo").raw, /future_field: newer value/);
 });
 
 test("skills written before versions recorded what they replaced still undo to the version below", () => {
@@ -134,6 +273,39 @@ test("skills written before versions recorded what they replaced still undo to t
   assert.equal(readSkillFile("demo").meta.uses, 4);
 });
 
+test("usage, edits, undo and restore carry newer header fields without changing the original procedure", () => {
+  const path = join(SKILLS_DIR, "demo.md");
+  const body = "    Keep the indentation.\r\n\r\nAnd this last line.";
+  const extra = "future_field: retained";
+  writeFileSync(path, "---\r\norigin: learned\r\nversion: 1\r\n" + extra + "\r\n---\r\n" + body);
+  recordSkillUse("demo", true);
+  assert.equal(readSkillFile("demo").body, body);
+  assert.match(readSkillFile("demo").raw, /future_field: retained/);
+  update("1. revised");
+  assert.match(readSkillFile("demo").raw, /future_field: retained/);
+  undoSkillChange("demo", 2);
+  assert.equal(readSkillFile("demo").body, body);
+  assert.match(readSkillFile("demo").raw, /future_field: retained/);
+  restoreSkillVersion("demo", 2);
+  assert.match(readSkillFile("demo").raw, /future_field: retained/);
+  assert.doesNotMatch(readSkillFile("demo").body, /future_field/);
+});
+
+test("a closing header line with trailing spaces still separates metadata from the procedure", () => {
+  const raw = "---\r\norigin: learned\r\nversion: 3\r\n---  \r\n# Example\r\n";
+  assert.equal(parseLearnedSkill(raw).meta?.version, 3);
+  assert.equal(parseLearnedSkill(raw).body, "# Example\r\n");
+});
+
+test("restoring a hand-written procedure keeps the indentation of its first code block", () => {
+  const original = "    Keep this as code.\n    And this.";
+  writeFileSync(join(SKILLS_DIR, "demo.md"), original);
+  update("1. changed");
+  restoreSkillVersion("demo", 1);
+  assert.equal(readSkillFile("demo").body, original);
+  assert.equal(readSkillFile("demo").meta.origin, "personal");
+});
+
 test("restoring a version records what it replaced and never writes over history", () => {
   create("1. first");
   update("1. second");
@@ -147,6 +319,21 @@ test("restoring a version records what it replaced and never writes over history
 });
 
 // --- #42: more than one archived skill with the same name -----------------------------------
+
+test("Undo from an archived skill cannot remove a new skill of the same name", () => {
+  for (const name of ["original", "revised"]) {
+    const first = create("1. First procedure", name);
+    const archived = name === "revised" ? update("1. Revised procedure", name) : first;
+    archiveSkill(name);
+    const replacement = create("1. Different procedure", name);
+    assert.throws(() => undoSkillChange(name, archived.version), /changed since then/);
+    assert.ok(replacement.version > archived.version);
+    assert.match(readSkillFile(name).body, /Different procedure/);
+    assert.equal(undoSkillChange(name, replacement.version).action, "removed");
+    restoreArchivedSkill(name);
+    assert.equal(readSkillFile(name).meta.version, archived.version);
+  }
+});
 
 test("a second archived skill with the same name is listed and can be restored", () => {
   create("1. the first demo");
@@ -173,6 +360,7 @@ test("a second archived skill with the same name is listed and can be restored",
   assert.equal(archiveSkill("demo").archivedAs, "demo.3");
   assert.equal(restoreArchivedSkill("demo").name, "demo");
   assert.match(readSkillFile("demo").body, /the first demo/);
+  assert.equal(update("1. the first demo, revised").version, 4, "the other archived copies still own versions 2 and 3");
 });
 
 test("copies archived under the old timestamp names are listed and restorable", () => {
@@ -192,4 +380,18 @@ test("archive names that are not a skill name with an optional copy number are r
     assert.throws(() => unarchiveFromDesktop(id), /Invalid skill name/);
   }
   assert.throws(() => restoreArchivedSkill("demo.2"), /is not archived/);
+});
+
+test("one linked archive or history file cannot hide other valid copies", () => {
+  create("1. saved");
+  update("1. later");
+  archiveSkill("demo");
+  const other = join(CONFIG_DIR, "other.md");
+  writeFileSync(other, "Unrelated text.");
+  linkSync(other, join(ARCHIVE_DIR, "other.md"));
+  linkSync(other, join(HISTORY_DIR, "demo", "3.md"));
+  assert.deepEqual(listArchivedSkills().map(item => item.id), ["demo"]);
+  assert.deepEqual(skillHistory("demo").map(item => item.version), [2, 1]);
+  assert.throws(() => restoreArchivedSkill("other"), /regular library file/);
+  assert.throws(() => restoreSkillVersion("demo", 3), /regular library file/);
 });

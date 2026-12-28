@@ -1,22 +1,18 @@
 // The schedule store and cron parsing (src/schedule.js).
 
 process.env.TZ = 'America/New_York';
-import test, { after, mock } from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const fixture = fs.mkdtempSync(join(tmpdir(), 'edith-schedule-'));
-const home = join(fixture, 'home');
-fs.mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home; process.env.EDITH_LOG = '1';
+import { fixtureHome } from './helpers/fixture-home.js';
+const { root: fixture } = fixtureHome('schedule', { env: { EDITH_LOG: '1' } });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const schedule = await import('../src/schedule.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
-after(() => fs.rmSync(fixture, { recursive: true, force: true }));
 const local = (...parts) => new Date(...parts).getTime();
 const job = (id, overrides = {}) => ({ id, name: `Job ${id}`, schedule: 'every 1h', prompt: 'read only', enabled: true,
   next_run_at: new Date(Date.now() - 60_000).toISOString(), last_run_at: null, last_status: null, runs: 0, ...overrides });
@@ -116,6 +112,53 @@ test('a cron slot inside a DST spring-forward gap fires at the first valid minut
   assert.equal(schedule.nextRunAfter('0 3 * * *', local(2026, 2, 8, 0, 0)), local(2026, 2, 8, 3, 0));
   // Fall-back day still fires once at its slot.
   assert.equal(schedule.nextRunAfter('30 2 * * *', local(2026, 10, 1, 0, 0)), local(2026, 10, 1, 2, 30));
+});
+
+test('a leap-day cron crosses the eight-year gap around a non-leap century', () => {
+  const after = local(2096, 1, 29, 12);
+  assert.equal(schedule.nextRunAfter('0 12 29 feb *', after), local(2104, 1, 29, 12));
+  assert.equal(schedule.nextRunAfter('0 12 30 feb *', after), null);
+});
+
+test('a gap ending at midnight uses the skipped day for weekly and monthly runs', t => {
+  const zone = process.env.TZ;
+  t.after(() => { process.env.TZ = zone; });
+  process.env.TZ = 'America/Nuuk';
+  // Saturday ends at 22:59. Starting late on Friday must not skip its
+  // valid hours either, even though Saturday has no 23:15.
+  const after = local(2024, 2, 29, 23, 15);
+  assert.equal(schedule.nextRunAfter('0 12 * * sat', after), local(2024, 2, 30, 12));
+  const midnight = local(2024, 2, 31, 0);
+  assert.equal(schedule.nextRunAfter('30 23 * * sat', after), midnight);
+  assert.equal(schedule.nextRunAfter('30 23 30 mar *', after), midnight);
+  assert.equal(schedule.nextRunAfter('30 23 * * sun', after), local(2024, 2, 31, 23, 30));
+  assert.equal(schedule.nextRunAfter('30 23 * * sat', midnight), local(2024, 3, 6, 23, 30));
+});
+
+test('a gap crossing an hour boundary keeps the valid minutes after the jump', t => {
+  const zone = process.env.TZ;
+  t.after(() => { process.env.TZ = zone; });
+  process.env.TZ = 'Pacific/Chatham';
+  // 02:44 is followed by 03:45, skipping 03:00 but leaving 03:50.
+  const after = local(2024, 8, 29, 0);
+  assert.equal(schedule.nextRunAfter('0 3 * * *', after), local(2024, 8, 29, 3, 45));
+  assert.equal(schedule.nextRunAfter('50 3 * * *', after), local(2024, 8, 29, 3, 50));
+  assert.equal(schedule.nextRunAfter('0 * * * *', local(2024, 8, 29, 2, 30)), local(2024, 8, 29, 4));
+});
+
+test('one-off times must exist on the local clock and keep the written year', () => {
+  for (const spec of ['at 2026-03-08 02:30', 'at 0099-12-01 09:00', 'at 2026-02-29 08:00']) {
+    assert.throws(() => schedule.parseSchedule(spec), /Invalid date/, spec);
+  }
+  assert.equal(schedule.parseSchedule('at 2026-03-08 03:30').at, local(2026, 2, 8, 3, 30));
+  assert.equal(schedule.parseSchedule('once 2026-11-01T01:30').at, Date.UTC(2026, 10, 1, 5, 30));
+});
+
+test('cron fields refuse extra range ends, repeated steps and non-decimal numbers', () => {
+  for (const spec of ['0 8-10-12 * * *', '*/15/2 * * * *', '0 1e1 * * *', '0 0x10 * * *', '0 8 * * mon-wed-fri', '*/5.0 * * * *']) {
+    assert.throws(() => schedule.parseSchedule(spec), Error, spec);
+  }
+  assert.equal(schedule.parseSchedule('00 08-16/2 * jan-mar mon-fri').kind, 'cron');
 });
 
 test('a wildcard-hour cron runs in both passes of the hour repeated when clocks fall back (#413)', () => {

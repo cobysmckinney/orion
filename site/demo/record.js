@@ -1,5 +1,5 @@
 // Records the website demo from the real desktop app:
-//   node src/desktop/launch.js site/demo/record.js      (npm run site:record)
+//   npm run site:record
 // Like test/desktop-smoke.js it starts the actual desktop entrypoint against
 // an isolated home folder, a local scripted model and a local search
 // backend; tools run for real inside that folder. It saves what the UI
@@ -10,12 +10,18 @@
 import { app, BrowserWindow } from 'electron';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { removeTreeSync } from '../../src/core/remove-tree.js';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { desktopFixtureFolder, useDesktopFixture } from '../../scripts/desktop-fixture.js';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { SCENARIOS } from './scenarios.js';
+import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from './recording-checks.js';
+
+if (process.platform !== 'win32') {
+  console.error('Record the demo on Windows. The file and cleanup scenarios run PowerShell commands.');
+  app.exit(1);
+}
 
 const OUTPUT = fileURLToPath(new URL('./recorded.json', import.meta.url));
 const MODEL = 'qwen3-235b-a22b';
@@ -23,16 +29,15 @@ const SHOWN_HOME = 'C:\\Users\\alex';
 const realHome = os.homedir();
 const realUser = os.userInfo().username;
 
-const fixture = mkdtempSync(join(os.tmpdir(), 'wingman-site-'));
+const realTemp = os.tmpdir();
+const { fixture, release: releaseFixture } = desktopFixtureFolder('orion-site-');
 const home = join(fixture, 'alex');
 mkdirSync(home);
 os.homedir = () => home;
 // The workspace is the working folder: the fixture home, not this checkout.
 process.chdir(home);
 syncBuiltinESMExports();
-// A data folder chosen for this computer would replace the fixture's.
-delete process.env.WINGMAN_HOME;
-app.setPath('userData', join(fixture, 'electron'));
+useDesktopFixture(app, fixture, { home });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // --- Files the scenarios work on --------------------------------------------
@@ -44,7 +49,7 @@ const INVOICES = { 'scan_0412.pdf': 'Northwind Traders|2026-10-03|1840.00', 'sca
 for (const [name, fields] of Object.entries(INVOICES)) writeFileSync(join(invoices, name), `%PDF-1.4\n% ${fields}\n`);
 mkdirSync(join(home, 'Downloads'), { recursive: true });
 writeFileSync(join(home, 'Downloads', 'crm-quotes.csv'), 'vendor,seat_price_usd,min_seats,term_months,notes\n' +
-  'Northwind CRM,42,10,12,EU hosting is a paid add-on\nFabrikam Cloud,38,25,36,US data centers only\nContoso Relate,45,5,1,Monthly billing; Frankfurt region\n');
+  'Northwind CRM,42,10,12,EU hosting adds $6 per seat\nFabrikam Cloud,38,25,36,US data centers only\nContoso Relate,45,5,1,Monthly billing with Frankfurt hosting included\n');
 // The build folders the cleanup scenario deletes, made again before each
 // of its branches so the approval counts them every time.
 const makeBuilds = () => { for (const name of ['2024-01-nightly', '2024-06-release', '2024-11-hotfix']) mkdirSync(join(home, 'builds', name, 'bin'), { recursive: true }); };
@@ -104,9 +109,14 @@ function fakeSearch(request, response) {
   const query = new URL(request.url, 'http://x').searchParams.get('q') ?? '';
   const vendor = query.split(' ').slice(0, 2).join(' ');
   const slug = vendor.toLowerCase().replace(/[^a-z]+/g, '');
+  const regions = {
+    northwindcrm: 'An EU region is available for $6 extra per seat.',
+    fabrikamcloud: 'Customer data is hosted only in the United States.',
+    contosorelate: 'The standard plan includes hosting in Frankfurt, Germany.',
+  };
   response.writeHead(200, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify({ results: [
-    { title: `${vendor}: Data residency and hosting regions`, url: `https://www.${slug}.example/trust/data-residency`, content: `Where ${vendor} stores customer data, by region.` },
+    { title: `${vendor}: Data residency and hosting regions`, url: `https://www.${slug}.example/trust/data-residency`, content: regions[slug] },
     { title: `${vendor} Data Processing Addendum`, url: `https://www.${slug}.example/legal/dpa`, content: 'Sub-processors, transfer mechanisms and hosting locations.' },
     { title: `${vendor} pricing`, url: `https://www.${slug}.example/pricing`, content: 'Plans, seat prices and contract terms.' },
   ] }));
@@ -122,12 +132,14 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 // --- Configuration, memories, schedule and bots --------------------------------
 // Imported once home is the fixture: the resolver reads it when loaded.
-// The data folder as a first start of 27.1 makes it (#765): ~/.wingman with
+// The data folder as a first start of 27.1 makes it (#765): ~/.orion with
 // its marker, and ~/.edith a link to it.
-const { dataDir } = await import('../../src/data-dir.js');
+const { settleDataDir } = await import('../../src/data-dir.js');
 const { createFresh, dataFolders } = await import('../../src/data-folder-move.js');
 createFresh(dataFolders(home));
-const dataFolder = dataDir({ home });
+// Refresh the exported directory and label before the desktop imports
+// constants. The resolver loaded before the fresh marker existed.
+const dataFolder = settleDataDir();
 mkdirSync(join(dataFolder, 'memory'), { recursive: true });
 writeFileSync(join(dataFolder, 'config'), `API_URL=${base}/v1\nAPI_KEY=demo\nMODEL=${MODEL}\nTOOL_MODE=native\nRECOVERY_ENABLED=0\nLEARNING=off\n` +
   `SEARCH_PROVIDER=searxng\nSEARCH_URL=${base}/\nPRICE_INPUT_PER_MTOK=0.2\nPRICE_OUTPUT_PER_MTOK=0.6\n`);
@@ -171,13 +183,6 @@ function sanitize(value, forms) {
   return value;
 }
 
-function assertPrivate(text) {
-  const leaks = [realHome, realHome.replaceAll('\\', '/'), realUser, os.tmpdir(), fixture, 'site-fixture']
-    .filter(value => value && value.length > 2 && text.toLowerCase().includes(value.toLowerCase()));
-  const shortName = /[A-Z]:\\Users\\(?!alex\\|alex"|Public)[^\\"]+/i.exec(text.replaceAll('\\\\', '\\'));
-  if (leaks.length || shortName) throw new Error(`The recording still contains local details (${[...leaks, shortName?.[0]].filter(Boolean).length} found); not saved.`);
-}
-
 // --- Recording ---------------------------------------------------------------------
 // Runs after this module loads: Electron emits ready only then.
 async function record() {
@@ -185,6 +190,7 @@ const timeout = setTimeout(() => { console.error('Recording timed out'); app.exi
 let status = 1;
 try {
   await import('../../src/desktop/main.js');
+  const { toolLocation } = await import('../../src/agent/tool-dispatch.js');
   await app.whenReady();
   for (let i = 0; !BrowserWindow.getAllWindows().length && i < 200; i++) await pause(25);
   const window = BrowserWindow.getAllWindows()[0];
@@ -194,21 +200,21 @@ try {
     for (let i = 0; i < tries; i++) { if (await js(code)) return; await pause(25); }
     throw new Error(`Timed out: ${code}`);
   }
-  await until("window.wingman.chats.list().then(view => view.chats.some(chat => chat.ready))");
+  await until("window.orion.chats.list().then(view => view.chats.some(chat => chat.ready))");
   await js(`window.__events = [];
-    window.wingman.chats.onEvent(event => window.__events.push({ at: performance.now(), event }));
+    window.orion.chats.onEvent(event => window.__events.push({ at: performance.now(), event }));
     true`);
 
   // What each page loads. Taken before the scenarios run, so the demo starts
   // from the fixture; usage is taken after, so it has numbers.
   const pageData = keys => js(`(async () => {
-    const api = window.wingman, out = {};
+    const api = window.orion, out = {};
     const chatId = (await api.chats.list()).chats[0].id;
     const calls = {
       overview: () => api.overview(), providers: () => api.providers(), providerModels: () => api.providerModels('default'),
       routing: () => api.chats.routing(chatId), context: () => api.chats.context(chatId), chatUsage: () => api.chats.usage(chatId),
-      bots: () => api.bots.view(), memories: () => api.memories(), schedule: () => api.schedule(), skills: () => api.skills(),
-      learning: () => api.learning.view(), tour: () => api.tour.status(), updates: () => api.updates.status(),
+      bots: () => api.bots.view(), memories: () => api.memories(null), schedule: () => api.schedule(), skills: () => api.skills(null),
+      learning: () => api.learning.view(null), tour: () => api.tour.status(), updates: () => api.updates.status(),
       settings: () => api.getSettings(), permissions: () => api.permissions(), subagents: () => api.subagents.view(),
       'usage-24h': () => api.usageReport('24h'), 'usage-7d': () => api.usageReport('7d'),
       'usage-30d': () => api.usageReport('30d'), 'usage-90d': () => api.usageReport('90d'),
@@ -236,19 +242,21 @@ try {
       console.log(`Recording ${label}...`);
       makeBuilds();
       const before = await pageData(['memories', 'schedule']);
-      const chatId = await js("window.wingman.chats.create({ activate: true }).then(chat => chat.id)");
-      await until(`window.wingman.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(chatId)})?.ready)`);
-      const startup = (await js(`window.wingman.chats.snapshot(${JSON.stringify(chatId)}).then(snapshot => snapshot.events)`))
+      const chatId = await js("window.orion.chats.create({ activate: true }).then(chat => chat.id)");
+      await until(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(chatId)})?.ready)`);
+      const startup = (await js(`window.orion.chats.snapshot(${JSON.stringify(chatId)}).then(snapshot => snapshot.events)`))
         .map(({ chatId: _chat, seq: _seq, ...event }) => event);
       await js("window.__events.length = 0; window.__started = performance.now(); true");
-      await js(`window.wingman.chats.submit(${JSON.stringify(chatId)}, ${JSON.stringify(scenario.request)})`);
+      await js(`window.orion.chats.submit(${JSON.stringify(chatId)}, ${JSON.stringify(scenario.request)})`);
       for (let answered = false; ;) {
         const done = await js(`window.__events.some(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'finished')`);
         if (done) break;
-        const prompt = await js(`window.__events.find(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'prompt')?.event.id ?? null`);
+        const prompt = await js(`window.__events.find(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'prompt')?.event ?? null`);
         if (prompt !== null && !answered) {
+          if (scenario.id !== 'cleanup') throw new Error(`Unexpected approval recording ${label}.`);
+          assertCleanupPrompt(prompt, join(home, 'builds'));
           await pause(400);
-          await js(`window.wingman.chats.answer(${JSON.stringify(chatId)}, ${prompt}, ${branch === 'approve' ? "'approve'" : 'null'})`);
+          await js(`window.orion.chats.answer(${JSON.stringify(chatId)}, ${prompt.id}, ${branch === 'approve' ? "'approve'" : 'null'})`);
           answered = true;
         }
         await pause(50);
@@ -256,30 +264,40 @@ try {
       await pause(300);
       const recorded = await js(`window.__events.filter(item => item.event.chatId === ${JSON.stringify(chatId)})
         .map(item => ({ at: Math.round(item.at - window.__started), event: item.event }))`);
-      const view = await js("window.wingman.chats.list()");
+      const view = await js("window.orion.chats.list()");
       const summary = view.chats.find(chat => chat.id === chatId);
       const after = await pageData(['memories', 'schedule']);
+      // Record only the same display rows that Action history shows. No
+      // restoration data or confirmation scope belongs in a public replay.
+      const actions = await js(`window.orion.chats.changes(${JSON.stringify(chatId)}).then(view => view.actions)`);
       scenarios.push({ id: scenario.id, branch, request: scenario.request, title: summary?.title ?? null, startup,
+        actions,
         effects: { memories: added(before.memories, after.memories, 'name'), jobs: added(before.schedule.jobs, after.schedule.jobs, 'id') },
-        events: recorded.map(({ at, event }) => { const { chatId: _chat, seq: _seq, ...rest } = event; return { at, event: rest }; }) });
+        events: recorded.map(({ at, event }) => {
+          const { chatId: _chat, seq: _seq, ...rest } = event;
+          return { at, event: displayActivity(rest, scenario.rounds, home, SHOWN_HOME, toolLocation) };
+        }) });
     }
   }
   Object.assign(data, await pageData(['usage-24h', 'usage-7d', 'usage-30d', 'usage-90d', 'chatUsage']));
 
   const recording = sanitize({ format: 1, model: MODEL, recordedAt: new Date().toISOString(), data, scenarios }, homeForms());
   const text = `${JSON.stringify(recording)}\n`;
-  if (process.env.WINGMAN_TEST_RECORD_REJECTED) writeFileSync(process.env.WINGMAN_TEST_RECORD_REJECTED, text);
-  assertPrivate(text);
-  writeFileSync(OUTPUT, text);
-  console.log(`Saved ${scenarios.length} scenarios and ${Object.keys(data).length} data views to ${OUTPUT} (${(text.length / 1024).toFixed(0)} KB).`);
+  assertRecordingPrivate(text, { home: realHome, user: realUser, temp: realTemp, fixture });
+  assertRecordingOutcomes(recording.scenarios);
+  if (process.argv.includes('--check')) {
+    console.log(`Checked ${scenarios.length} scenarios. The existing demo was left in place.`);
+  } else {
+    writeFileSync(OUTPUT, text);
+    console.log(`Saved ${scenarios.length} scenarios and ${Object.keys(data).length} data views to ${OUTPUT} (${(text.length / 1024).toFixed(0)} KB).`);
+  }
   status = 0;
 } catch (error) {
   console.error(error);
 } finally {
   clearTimeout(timeout);
   server.close();
-  // Not a recursive rmSync: the fixture holds the ~/.edith junction (#967).
-  try { removeTreeSync(fixture, { maxRetries: 5, retryDelay: 200 }); } catch { /* Windows may still hold a file; it is a temp folder */ }
+  releaseFixture();
   app.exit(status);
 }
 }

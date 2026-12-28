@@ -1,10 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createTuiController, APPROVAL_ARM_DELAY_MS } from "../src/tui/controller.js";
 import { createTuiUI, tuiSupported } from "../src/tui/index.js";
 import * as editor from "../src/tui/editor.js";
@@ -37,6 +35,27 @@ test("the line editor moves, deletes and keeps multi-line drafts", () => {
   assert.equal(draft.cursor, 5);
   draft = editor.deleteToLineStart(draft);
   assert.equal(draft.text, "\nnext  line");
+});
+
+test("editing a file name never splits a character or its combining marks", () => {
+  for (const character of ["𠮷", "e\u0301", "👩‍💻"]) {
+    const prefix = "/attach folder/";
+    const start = { text: prefix + character + ".txt", cursor: prefix.length };
+    const end = { ...start, cursor: start.cursor + character.length };
+    assert.deepEqual(editor.moveLeft(end), start);
+    assert.deepEqual(editor.moveRight(start), end);
+    assert.deepEqual(editor.deleteBackward(end), { text: prefix + ".txt", cursor: start.cursor });
+    assert.deepEqual(editor.deleteForward(start), editor.deleteBackward(end));
+    const next = editor.moveVertical({ text: "x\n" + character, cursor: 1 }, 1);
+    assert.equal(next.cursor, 2);
+  }
+});
+
+test("Home and Ctrl+U on a leading empty line stay at the start of the draft", () => {
+  const start = { text: "\nmessage", cursor: 0 };
+  assert.deepEqual(editor.moveLineStart(start), start);
+  assert.deepEqual(editor.deleteToLineStart(start), start);
+  assert.deepEqual(editor.moveVertical({ ...start, cursor: 3 }, -1), start);
 });
 
 test("history keeps the draft being typed while browsing", () => {
@@ -100,6 +119,54 @@ test("approvals ignore keys that come too soon and leave the draft alone", async
   assert(t.texts().some((text) => /Always allowed/.test(text)));
 });
 
+test("editing shortcuts, held keys and key releases never approve a request", async () => {
+  const t = harness();
+  t.type("half a thought");
+  const answer = t.ui.confirmTool({ name: "example", args: {} }, { allowAlways: true, alwaysScope: "example" });
+  t.advance(APPROVAL_ARM_DELAY_MS);
+  for (const [input, modifiers] of [
+    ["a", { ctrl: true }], ["y", { ctrl: true }], ["a", { meta: true }],
+    ["y", { eventType: "repeat" }], ["a", { eventType: "release" }],
+  ]) {
+    t.controller.handleKey(input, modifiers);
+    assert.equal(t.snapshot().card?.kind, "approval");
+  }
+  t.press("leftArrow");
+  t.controller.handleKey("", { return: true, shift: true });
+  assert.equal(t.snapshot().card?.kind, "approval");
+  t.controller.handleKey("Y", { shift: true });
+  assert.equal(await answer, true);
+  assert.equal(t.snapshot().composer.text, "half a thought");
+});
+
+test("approval buttons light up without a keypress, only after time on screen", async ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const t = harness();
+  const tick = (ms) => { t.advance(ms); mock.timers.tick(ms); };
+  const answer = t.ui.confirmTool({ name: "example", args: {} });
+  assert.equal(t.snapshot().card.armed, false);
+  tick(APPROVAL_ARM_DELAY_MS - 1);
+  const hidden = t.ui.readLine("Password", { secret: true });
+  tick(APPROVAL_ARM_DELAY_MS);
+  t.press("escape");
+  assert.equal(await hidden, null);
+  assert.equal(t.snapshot().card.armed, false);
+  tick(APPROVAL_ARM_DELAY_MS - 1);
+  mock.timers.tick(1); // The timer can wake just before the clock reaches the deadline.
+  assert.equal(t.snapshot().card.armed, false);
+  tick(1);
+  assert.equal(t.snapshot().card.armed, true);
+  t.press("escape");
+  assert.equal(await answer, false);
+
+  const next = t.ui.confirmTool({ name: "example", args: {} });
+  t.ui.close();
+  assert.equal(await next, false);
+  const closed = t.snapshot();
+  tick(APPROVAL_ARM_DELAY_MS);
+  assert.equal(t.snapshot(), closed, "no redraw after closing");
+});
+
 test("Enter on the default button and Esc both decline", async () => {
   const t = harness();
   const first = t.ui.confirmTool({ name: "run_shell", args: { command: "dir" } });
@@ -122,8 +189,11 @@ test("approvals wait their turn and an aborted one resolves as declined", async 
   const first = t.ui.confirmTool({ name: "a", args: {} }, { signal: controller.signal });
   const second = t.ui.confirmTool({ name: "b", args: {} });
   assert.equal(t.snapshot().waitingCards, 1);
+  t.type("y");
+  assert.match(t.snapshot().hint, /too soon/);
   controller.abort();
   assert.equal(await first, false);
+  assert.equal(t.snapshot().hint, "");
   t.advance(APPROVAL_ARM_DELAY_MS);
   t.type("y");
   assert.equal(await second, true);
@@ -162,6 +232,80 @@ test("ask_user takes a number, an arrow choice, free text or nothing", async () 
   assert.equal(await answer, null);
 });
 
+test("a question arriving in the middle of a draft never takes it as the answer", async () => {
+  const t = harness();
+  t.ui.setState("Working", true);
+  t.type("1");
+  const answer = t.ui.askUser({ question: "Which?", options: ["red", "blue"] });
+  t.press("return");
+  assert.deepEqual(t.snapshot().queued, ["1"]);
+  assert.equal(t.snapshot().composer.label, "Answer");
+  t.type("2");
+  t.press("return");
+  assert.equal(await answer, "blue");
+  assert.equal(await t.ui.readLine(), "1");
+});
+
+test("steering, status and stop stay commands while a question waits", async () => {
+  const t = harness();
+  const submitted = [], cancelled = [];
+  t.ui.onSubmit = line => submitted.push(line);
+  t.ui.onCancel = (...args) => cancelled.push(args);
+  t.ui.setState("Working", true);
+  t.type("/update check");
+  const answer = t.ui.askUser({ question: "Which folder?" });
+  t.type(" receipts");
+  t.press("return");
+  assert.deepEqual(submitted, ["/update check receipts"]);
+  t.type("/status");
+  t.press("return");
+  assert.equal(t.snapshot().card.kind, "question");
+  t.type("/stop");
+  t.press("return");
+  assert.deepEqual(cancelled, [[false, "/stop"]]);
+  t.ui.cancelModal();
+  assert.equal(await answer, null);
+  assert.equal(t.ui.pendingInput(), 0);
+});
+
+test("cancelling a question keeps a prior draft and clears an unfinished answer", async () => {
+  const t = harness();
+  t.ui.setState("Working", true);
+  t.type("unfinished draft");
+  const approval = t.ui.confirmTool({ name: "example", args: {} });
+  const next = t.ui.askUser({ question: "Which file?" });
+  t.press("escape");
+  assert.equal(await approval, false);
+  t.press("escape");
+  assert.equal(await next, null);
+  assert.equal(t.snapshot().composer.text, "unfinished draft");
+  t.press("return");
+  const first = t.ui.askUser({ question: "First?" });
+  const second = t.ui.askUser({ question: "Second?" });
+  t.type("partial answer");
+  t.press("escape");
+  assert.equal(await first, null);
+  assert.equal(t.snapshot().composer.text, "");
+  t.type("right answer");
+  t.press("return");
+  assert.equal(await second, "right answer");
+});
+
+test("an aborted question cannot leave an answer behind a hidden prompt", async () => {
+  const t = harness();
+  const controller = new AbortController();
+  const answer = t.ui.askUser({ question: "Folder?", signal: controller.signal });
+  t.type("part of an answer");
+  const hidden = t.ui.ask("Secret", true);
+  t.type("hidden-input");
+  controller.abort();
+  assert.equal(await answer, null);
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /hidden-input/);
+  t.press("return");
+  assert.equal(await hidden, "hidden-input");
+  assert.equal(t.snapshot().composer.text, "");
+});
+
 test("secret questions are masked, kept out of history and restore the draft", async () => {
   const t = harness();
   t.type("my draft");
@@ -177,12 +321,23 @@ test("secret questions are masked, kept out of history and restore the draft", a
   assert.equal(t.snapshot().composer.text, "my draft");
 });
 
+test("a final backslash in a password is literal on Enter", async () => {
+  const t = harness();
+  const hidden = t.ui.ask("Password", true);
+  t.type("trailing-slash-fixture\\");
+  t.press("return");
+  assert.equal(t.ui.prompting, false);
+  assert.equal(await hidden, "trailing-slash-fixture\\");
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /trailing-slash-fixture/);
+});
+
 // #637: what was typed into a prompt is not left in the composer when the
 // prompt is cancelled, where it would be drawn in clear and sent on Enter.
 for (const [how, cancel] of [
   ["Esc", (t) => t.press("escape")],
   ["Ctrl+C", (t) => t.controller.handleKey("c", { ctrl: true })],
   ["the turn's signal", (t, abort) => abort.abort()],
+  ["closing the prompt", (t) => t.ui.cancelModal()],
 ]) {
   test(`a secret prompt cancelled by ${how} leaves nothing typed behind`, async () => {
     const t = harness();
@@ -201,6 +356,58 @@ for (const [how, cancel] of [
   });
 }
 
+test("an unnamed hidden answer is never a queued task or a steering command", async () => {
+  const t = harness();
+  t.ui.setState("Working", true);
+  t.type("queued task");
+  t.press("return");
+  const secret = t.ui.readLine(undefined, { secret: true });
+  assert.equal(t.snapshot().composer.secret, true);
+  t.type("/update secret-fixture");
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /secret-fixture/);
+  t.press("return");
+  assert.equal(await secret, "/update secret-fixture");
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /secret-fixture/);
+  assert.equal(await t.ui.readLine(), "queued task");
+});
+
+test("a question and an approval cannot receive keys from a hidden answer", async () => {
+  const t = harness();
+  const answer = t.ui.ask("Password", true);
+  const question = t.ui.askUser({ question: "Name?" });
+  const approval = t.ui.confirmTool({ name: "example", args: {} });
+  t.advance(APPROVAL_ARM_DELAY_MS);
+  t.controller.handlePaste("hidden-fixture");
+  assert.equal(t.snapshot().card, null);
+  t.press("return");
+  assert.equal(await answer, "hidden-fixture");
+  assert.equal(t.snapshot().card.kind, "question");
+  t.type("Ada");
+  t.press("return");
+  assert.equal(await question, "Ada");
+  t.type("y");
+  assert.match(t.snapshot().hint, /too soon/);
+  t.press("escape");
+  assert.equal(await approval, false);
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /hidden-fixture/);
+});
+
+test("queued questions never take the active answer or the saved draft", async () => {
+  const t = harness();
+  t.type("draft");
+  const first = t.ui.ask("API key", true);
+  t.type("first-fixture");
+  const second = t.ui.ask("Password", true);
+  t.press("return");
+  assert.equal(await first, "first-fixture");
+  assert.equal(t.snapshot().composer.text, "");
+  t.type("second-fixture");
+  t.press("return");
+  assert.equal(await second, "second-fixture");
+  assert.equal(t.snapshot().composer.text, "draft");
+  assert.doesNotMatch(JSON.stringify(t.snapshot()), /fixture/);
+});
+
 test("a cancelled secret prompt gives back the draft typed before it", async () => {
   const t = harness();
   t.type("my draft");
@@ -209,6 +416,36 @@ test("a cancelled secret prompt gives back the draft typed before it", async () 
   t.press("escape");
   await assert.rejects(secret, /Cancelled/);
   assert.equal(t.snapshot().composer.text, "my draft");
+});
+
+test("setup prompts keep queued messages and drafts separate from their answers", async () => {
+  const t = harness();
+  t.type("a queued task");
+  t.press("return");
+  t.type("work in progress");
+  const answer = t.ui.ask("Model ID", false, { initial: "current" });
+  assert.equal(t.snapshot().composer.text, "");
+  t.press("return");
+  assert.equal(await answer, "current");
+  assert.equal(t.snapshot().composer.text, "work in progress");
+  assert.equal(await t.ui.readLine(), "a queued task");
+});
+
+test("browsing history cannot bring back a cancelled answer as a new message", async () => {
+  const t = harness();
+  const main = t.ui.readLine();
+  t.type("earlier task");
+  t.press("return");
+  await main;
+  const answer = t.ui.askUser({ question: "Which file?" });
+  t.type("partial answer");
+  t.press("upArrow");
+  t.press("escape");
+  assert.equal(await answer, null);
+  t.press("downArrow");
+  assert.equal(t.snapshot().composer.text, "");
+  t.press("upArrow");
+  assert.equal(t.snapshot().composer.text, "earlier task");
 });
 
 test("a cancelled labelled prompt clears its answer; one waiting behind the main prompt keeps the draft", async () => {
@@ -387,20 +624,62 @@ test("close resolves everything waiting", async () => {
   assert.equal(t.ui.closed, true);
 });
 
+test("a prompt arriving after close resolves as cancelled without reopening the terminal", async () => {
+  const t = harness();
+  t.ui.close();
+  const prompts = [
+    t.ui.confirmTool({ name: "example", args: {} }),
+    t.ui.askUser({ question: "Which?" }),
+    t.ui.pickSetting([{ key: "x", label: "X" }]),
+    t.ui.pickModel(["a"]),
+  ];
+  assert.equal(t.ui.prompting, false);
+  assert.deepEqual(await Promise.all(prompts), [false, null, null, null]);
+});
+
 test("the full-screen interface is only for real terminals", () => {
   const tty = { isTTY: true, columns: 100, rows: 30 };
   assert.equal(tuiSupported({ stdin: tty, stdout: tty, env: {} }), true);
   assert.equal(tuiSupported({ stdin: { isTTY: false }, stdout: tty, env: {} }), false);
   assert.equal(tuiSupported({ stdin: tty, stdout: tty, env: { TERM: "dumb" } }), false);
-  assert.equal(tuiSupported({ stdin: tty, stdout: tty, env: { WINGMAN_CLASSIC_CLI: "1" } }), false);
+  assert.equal(tuiSupported({ stdin: tty, stdout: tty, env: { ORION_CLASSIC_CLI: "1" } }), false);
   assert.equal(tuiSupported({ stdin: tty, stdout: { ...tty, rows: 8 }, env: {} }), false);
 });
 
-test("the Ink view draws the transcript, a prompt and the status bar", async () => {
+function inkStreams() {
   const stdin = new PassThrough();
   Object.assign(stdin, { isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin });
   const stdout = new PassThrough();
   Object.assign(stdout, { isTTY: true, columns: 90, rows: 40 });
+  return { stdin, stdout };
+}
+
+test("losing terminal input cancels outstanding prompts and releases Ink's input listeners", async () => {
+  for (const event of ["end", "close"]) {
+    const { stdin, stdout } = inkStreams();
+    stdout.resume();
+    const ui = createTuiUI({ stdin, stdout });
+    let exits = 0;
+    ui.onExit = () => { exits++; };
+    try {
+      const line = ui.readLine();
+      const answer = ui.confirmTool({ name: "example", args: {} });
+      await flush();
+      const ended = once(stdin, event);
+      if (event === "end") stdin.end();
+      else stdin.destroy();
+      await ended;
+      assert.equal(ui.closed, true);
+      assert.equal(await line, null);
+      assert.equal(await answer, false);
+      assert.equal(exits, 1);
+    } finally { ui.close(); await flush(); }
+    for (const name of ["readable", "end", "close"]) assert.equal(stdin.listenerCount(name), 0, name);
+  }
+});
+
+test("the Ink view draws the transcript, a prompt and the status bar", async () => {
+  const { stdin, stdout } = inkStreams();
   let output = "";
   stdout.on("data", (chunk) => { output += chunk.toString(); });
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -421,31 +700,11 @@ test("the Ink view draws the transcript, a prompt and the status bar", async () 
     ui.setState("Ready", false);
     await wait(60);
     const text = stripVTControlCharacters(output);
-    for (const expected of ["W I N G M A N", "◆ Wingman", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
+    for (const expected of ["O R I O N", "◆ Gizmo", "Done", "• one item", "Which file?", "2. b.txt", "✓ Finished", "Ready"]) {
       assert(text.includes(expected), `missing ${expected}`);
     }
   } finally {
     ui.close();
     await wait(30);
-  }
-});
-
-test("/guidance in the full-screen terminal starts an editor that is a .cmd file (#508)", { skip: process.platform !== "win32" && "cmd.exe is Windows only" }, async () => {
-  const bin = mkdtempSync(join(tmpdir(), "wingman editor "));
-  const before = { EDITOR: process.env.EDITOR, VISUAL: process.env.VISUAL, PATH: process.env.PATH };
-  try {
-    // Like VS Code's code.cmd: the path arrives quoted as its second word.
-    writeFileSync(join(bin, "fakeedit.cmd"), "@echo edited> %2\r\n");
-    process.env.EDITOR = "fakeedit --wait";
-    delete process.env.VISUAL;
-    process.env.PATH = `${bin};${before.PATH}`;
-    const t = harness();
-    let saved = null;
-    const result = await t.ui.editGuidance("original", (text) => { saved = text; return "saved"; });
-    assert.equal(result, "saved", t.texts().join("\n"));
-    assert.equal(saved.trim(), "edited");
-  } finally {
-    for (const [name, value] of Object.entries(before)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
-    rmSync(bin, { recursive: true, force: true });
   }
 });

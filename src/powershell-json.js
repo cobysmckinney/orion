@@ -8,13 +8,14 @@
 //   Write-EdithResult x  stores x (ConvertTo-Json -Depth 8) as the result
 // An exception escaping the body becomes { __error, __error_id, __denied }.
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { removeTreeSync } from "./core/remove-tree.js";
+import { removeTree } from "./core/remove-tree.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPowerShellScript } from "./powershell-run.js";
+import { refuseLiveRemoteUnderTests } from "./test-remote-guard.js";
 import { psQuote, psEmbeddedText } from "./powershell-quote.js";
 
-// ConvertFrom-EdithJson: reads JSON that Wingman wrote, keeping every string
+// ConvertFrom-EdithJson: reads JSON that Gizmo wrote, keeping every string
 // a string on every PowerShell edition. ConvertFrom-Json in PowerShell 7
 // turns strings that look like ISO-8601 dates ("2024-05-01T10:00:00Z", a
 // registry value, a script parameter) into [datetime], which then prints as
@@ -73,15 +74,15 @@ function ConvertFrom-EdithJson([string]$Json) {
 // Windows PowerShell 5.1.
 export const PS_PLAIN_TEXT = "if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }";
 
-
-export function powerShellJsonScript(body, { params = {}, directory }) {
+// The local and remote collectors use the same JSON conversion, private
+// result file and error format. Only the inputs and cleanup differ.
+function resultProgram(setup, body) {
   return [
     "$ErrorActionPreference = 'Stop'",
     "$ProgressPreference = 'SilentlyContinue'",
     PS_PLAIN_TEXT,
     PS_JSON_READER,
-    `$EdithDir = ${psEmbeddedText(directory)}`,
-    `$params = ConvertFrom-EdithJson (${psEmbeddedText(JSON.stringify(params))})`,
+    ...setup,
     "$__resultPath = Join-Path $EdithDir 'result.json'",
     "function Write-EdithResult($value) {",
     "  $json = ConvertTo-Json -InputObject $value -Depth 8 -Compress",
@@ -93,12 +94,19 @@ export function powerShellJsonScript(body, { params = {}, directory }) {
     "  $denied = ($_.Exception -is [System.UnauthorizedAccessException]) -or ($_.Exception.Message -match 'unauthorized|access is denied|0x80070005')",
     "  Write-EdithResult @{ __error = $_.Exception.Message; __error_id = [string]$_.FullyQualifiedErrorId; __denied = [bool]$denied }",
     "}",
-    "Write-Output 'edith-done'",
-  ].join("\n");
+  ];
+}
+
+export function powerShellJsonScript(body, { params = {}, directory }) {
+  const program = resultProgram([
+    `$EdithDir = ${psEmbeddedText(directory)}`,
+    `$params = ConvertFrom-EdithJson (${psEmbeddedText(JSON.stringify(params))})`,
+  ], body);
+  return [...program, "Write-Output 'edith-done'"].join("\n");
 }
 
 function readOptional(path) {
-  try { return readFileSync(path, "utf8").replace(/^﻿/, ""); } catch { return null; }
+  try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); } catch { return null; }
 }
 
 // The same body run on a remote computer with Invoke-Command. The remote side
@@ -110,30 +118,16 @@ function readOptional(path) {
 // it never prints anything. A session it opened ($__connectSession) is
 // closed here.
 export function remotePowerShellBody(body, { params = {}, files = [], connect }) {
+  // Dot-source in the collector's scope, dropping stray output so the
+  // caller receives only $__out.
+  const program = resultProgram([
+    "$params = ConvertFrom-EdithJson $__edithParams",
+    "$EdithDir = Join-Path ([System.IO.Path]::GetTempPath()) ('orion-' + [guid]::NewGuid().ToString('N'))",
+    "New-Item -ItemType Directory -Path $EdithDir -Force | Out-Null",
+  ], `. {\n${body}\n} | Out-Null`);
   const remote = [
     "param($__edithParams, $__edithFiles)",
-    "$ErrorActionPreference = 'Stop'",
-    "$ProgressPreference = 'SilentlyContinue'",
-    PS_PLAIN_TEXT,
-    PS_JSON_READER,
-    "$params = ConvertFrom-EdithJson $__edithParams",
-    "$EdithDir = Join-Path ([System.IO.Path]::GetTempPath()) ('wingman-' + [guid]::NewGuid().ToString('N'))",
-    "New-Item -ItemType Directory -Path $EdithDir -Force | Out-Null",
-    "$__resultPath = Join-Path $EdithDir 'result.json'",
-    "function Write-EdithResult($value) {",
-    "  $json = ConvertTo-Json -InputObject $value -Depth 8 -Compress",
-    "  [System.IO.File]::WriteAllText($__resultPath, $json, (New-Object System.Text.UTF8Encoding $false))",
-    "}",
-    // Dot-sourced so the body keeps this scope; its stray output is dropped
-    // so the only object returned is $__out.
-    "try {",
-    ". {",
-    body,
-    "} | Out-Null",
-    "} catch {",
-    "  $denied = ($_.Exception -is [System.UnauthorizedAccessException]) -or ($_.Exception.Message -match 'unauthorized|access is denied|0x80070005')",
-    "  Write-EdithResult @{ __error = $_.Exception.Message; __error_id = [string]$_.FullyQualifiedErrorId; __denied = [bool]$denied }",
-    "}",
+    ...program,
     "$__out = @{ result = $null; files = @{} }",
     "try {",
     "  if (Test-Path -LiteralPath $__resultPath) { $__out.result = [System.IO.File]::ReadAllText($__resultPath) }",
@@ -165,7 +159,13 @@ export function remotePowerShellBody(body, { params = {}, files = [], connect })
 // `files` lists extra file names the script writes into $EdithDir.
 // `remote: { connect }` runs the body on another computer (see remotePowerShellBody).
 export async function runPowerShellJson(body, { params = {}, timeoutMs = 60_000, signal, files = [], run = runPowerShellScript, remote } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "wingman-ps-"));
+  // An empty connection map runs the collection wrapper in this PowerShell
+  // process. All other test destinations need an injected transport.
+  if (remote && remote.connect !== "$__connect = @{}" && run === runPowerShellScript) {
+    try { refuseLiveRemoteUnderTests("remote PowerShell"); }
+    catch (error) { return { error: error.message, not_executed: true }; }
+  }
+  const directory = mkdtempSync(join(tmpdir(), "orion-ps-"));
   try {
     // The script goes in a file (an -EncodedCommand line is limited to 32K
     // characters); the command line only loads and runs it.
@@ -183,6 +183,8 @@ export async function runPowerShellJson(body, { params = {}, timeoutMs = 60_000,
     for (const name of files) extra[name] = readOptional(join(directory, name));
     return { value, files: extra };
   } finally {
-    removeTreeSync(directory);
+    // A stopped script can hold its files open a moment longer. A folder that
+    // cannot be removed must not replace the result, or the reason there is none.
+    try { await removeTree(directory, { maxRetries: 3 }); } catch { /* left in the temp folder */ }
   }
 }

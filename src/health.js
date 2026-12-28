@@ -15,8 +15,7 @@ import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { CONFIG_DIR } from "./constants.js";
-import { defineStore, readJsonOr } from "./core/store.js";
-import { isRecord } from "./is-record.js";
+import { defineStore, jsonObjectParser, readJsonOr } from "./core/store.js";
 import { HOST_NAME_PATTERN } from "./hosts.js";
 import { mapLimit } from "./map-limit.js";
 import { runPowerShellJson } from "./powershell-json.js";
@@ -77,6 +76,8 @@ const GIB = 1024 ** 3;
 const DAY_MS = 86_400_000;
 const worst = (statuses) => (statuses.includes("fail") ? "fail" : statuses.includes("warn") ? "warn" : "ok");
 const daysSince = (iso, now) => (iso && !Number.isNaN(Date.parse(iso)) ? (now - Date.parse(iso)) / DAY_MS : null);
+const missing = (message) => ({ status: "error", message, metrics: {} });
+const measured = (value) => Number.isFinite(value) || (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)));
 
 function wildcardMatch(pattern, value) {
   const regex = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "i");
@@ -110,7 +111,9 @@ function volumeStatus(volume, t) {
 }
 
 export function evaluateDiskSpace(data, t) {
-  const volumes = asArray(data?.volumes).filter((volume) => Number(volume.size) > 0).map((volume) => volumeStatus(volume, t));
+  const fixed = asArray(data?.volumes).filter((volume) => Number(volume.size) > 0);
+  if (fixed.some(volume => !measured(volume.free))) return missing("A fixed volume did not report its free space.");
+  const volumes = fixed.map((volume) => volumeStatus(volume, t));
   if (!volumes.length) return { status: "error", message: "No fixed volumes were reported.", metrics: {} };
   const status = worst(volumes.map((volume) => volume.status));
   const flagged = volumes.filter((volume) => volume.status !== "ok");
@@ -120,9 +123,10 @@ export function evaluateDiskSpace(data, t) {
 
 export function evaluateMemory(data, t) {
   const total = Number(data?.total_kb);
-  if (!(total > 0)) return { status: "error", message: "Memory totals were not reported.", metrics: {} };
+  if (!Number.isFinite(total) || total <= 0 || !measured(data?.free_kb)) return missing("Memory totals were not reported.");
   const usedPct = round(((total - Number(data.free_kb)) / total) * 100);
   const commitTotal = Number(data.commit_total_kb);
+  if (commitTotal > 0 && !measured(data.commit_free_kb)) return missing("Available commit was not reported.");
   const commitPct = commitTotal > 0 ? round(((commitTotal - Number(data.commit_free_kb)) / commitTotal) * 100) : null;
   const pagefiles = asArray(data.pagefiles).map((file) => ({ name: file.name, used_pct: file.allocated_mb > 0 ? round((file.used_mb / file.allocated_mb) * 100) : 0, allocated_mb: file.allocated_mb }));
   const pagefilePct = pagefiles.length ? Math.max(...pagefiles.map((file) => file.used_pct)) : null;
@@ -136,7 +140,7 @@ export function evaluateMemory(data, t) {
 }
 
 export function evaluateCpu(data, t) {
-  const samples = asArray(data?.samples).map(Number).filter(Number.isFinite);
+  const samples = asArray(data?.samples).filter(measured).map(Number);
   if (!samples.length) return { status: "error", message: "No CPU load samples were reported.", metrics: {} };
   const average = round(samples.reduce((sum, value) => sum + value, 0) / samples.length);
   const status = average >= t.cpu_fail_pct ? "fail" : average >= t.cpu_warn_pct ? "warn" : "ok";
@@ -153,14 +157,18 @@ export function evaluateUptime(data, t, now = Date.now()) {
 }
 
 export function evaluateWindowsUpdate(data, t, now = Date.now()) {
-  const last = data?.last_quality ?? data?.last_any ?? null;
+  // last_any includes definition updates, even when the hotfix fallback
+  // could not find a qualifying installation.
+  const last = data?.last_quality;
   const days = daysSince(last, now);
-  if (days === null) return { status: "warn", message: "No successful Windows Update installation was found.", metrics: { source: data?.source ?? null } };
+  if (days === null) return { status: "warn", message: "No successful Windows Update installation other than definition updates was found.",
+    metrics: { source: data?.source ?? null, last_any: data?.last_any ?? null } };
   const status = days > t.update_fail_days ? "fail" : days > t.update_warn_days ? "warn" : "ok";
   return { status, message: `last update installed ${round(days, 0)} days ago (${last.slice(0, 10)})`, metrics: { last_install: last, days_since: round(days), source: data.source ?? null, last_any: data.last_any ?? null } };
 }
 
 export function evaluateServices(data, t, now, { noise = SERVICE_NOISE } = {}) {
+  if (data?.services == null) return missing("The list of stopped services was not reported.");
   const all = asArray(data?.services);
   const stopped = all.filter((service) => !service.delayed && !service.trigger && !noise.some((pattern) => wildcardMatch(pattern, String(service.name))));
   const status = stopped.length ? "warn" : "ok";
@@ -170,7 +178,11 @@ export function evaluateServices(data, t, now, { noise = SERVICE_NOISE } = {}) {
 }
 
 export function evaluateCertificates(data, t, now = Date.now()) {
-  const certs = asArray(data?.certs).map((cert) => ({ ...cert, days_left: round((Date.parse(cert.not_after) - now) / DAY_MS) })).filter((cert) => Number.isFinite(cert.days_left));
+  if (data?.certs == null) return missing("The certificate list was not reported.");
+  const reported = asArray(data.certs);
+  const certs = reported.map((cert) => ({ ...cert, days_left: (Date.parse(cert?.not_after) - now) / DAY_MS })).filter((cert) => Number.isFinite(cert.days_left));
+  const unreadable = reported.length - certs.length;
+  const truncated = data.total > reported.length;
   const expiring = certs.filter((cert) => cert.days_left >= 0 && cert.days_left <= t.cert_warn_days).sort((a, b) => a.days_left - b.days_left);
   const expired = certs.filter((cert) => cert.days_left < 0);
   // A certificate does not recover by expiring: for cert_warn_days after its
@@ -178,16 +190,20 @@ export function evaluateCertificates(data, t, now = Date.now()) {
   // (stores keep them for years) are only counted (#653).
   const lapsed = expired.filter((cert) => cert.days_left >= -t.cert_warn_days).sort((a, b) => b.days_left - a.days_left);
   const older = expired.length - lapsed.length;
-  const status = lapsed.length || expiring.some((cert) => cert.days_left <= t.cert_fail_days) ? "fail" : expiring.length ? "warn" : "ok";
+  const status = lapsed.length || expiring.some((cert) => cert.days_left <= t.cert_fail_days) ? "fail" : expiring.length || unreadable || truncated ? "warn" : "ok";
   const label = (cert) => `${String(cert.subject || "(no subject)").slice(0, 120)} [${String(cert.thumbprint).slice(0, 8)}] ${cert.store} expires ${String(cert.not_after).slice(0, 10)}`;
   const parts = [];
   if (lapsed.length) parts.push(`${lapsed.length} certificate(s) expired in the last ${t.cert_warn_days} days: ${lapsed.slice(0, 5).map((cert) => `${cert.subject} ${Math.floor(-cert.days_left)}d ago`).join("; ")}`);
   if (expiring.length) parts.push(`${expiring.length} certificate(s) expire within ${t.cert_warn_days} days: ${expiring.slice(0, 5).map((cert) => `${cert.subject} in ${Math.floor(cert.days_left)}d`).join("; ")}`);
+  if (truncated) parts.push(`checked ${reported.length} of ${data.total} certificates, prioritizing dates nearest today`);
+  if (unreadable) parts.push(`${unreadable} expiry date(s) could not be read`);
   if (!parts.length) parts.push(`no certificates expire within ${t.cert_warn_days} days`);
   if (older) parts.push(`${older} expired more than ${t.cert_warn_days} days ago`);
   return { status, message: parts.join("; "),
-    metrics: { checked: certs.length, expiring: expiring.length, expired: expired.length, recently_expired: lapsed.length, expiring_certs: expiring.slice(0, 20).map(label) },
-    items: [...lapsed, ...expiring].map(label) };
+    metrics: { checked: certs.length, expiring: expiring.length, expired: expired.length, recently_expired: lapsed.length, expiring_certs: expiring.slice(0, 20).map(label),
+      ...(truncated ? { truncated, total: data.total } : {}), ...(unreadable ? { unreadable } : {}) },
+    // A partial inventory cannot establish that a certificate disappeared.
+    ...(truncated || unreadable ? {} : { items: [...lapsed, ...expiring].map(label) }) };
 }
 
 function evaluateEventErrors(data, t) {
@@ -202,6 +218,7 @@ function evaluateEventErrors(data, t) {
 
 export function evaluateTimeSync(data, t, now = Date.now()) {
   const text = String(data?.text ?? "");
+  if (!measured(data?.exit) || !text.trim()) return missing("Windows Time did not report a status.");
   if (Number(data?.exit) !== 0) {
     if (/access is denied|0x80070005/i.test(text)) return { status: "skipped", needs_admin: true, message: "needs admin to query time sync status", metrics: {} };
     // Workstations often run W32Time trigger-start, so "not running" is a warning.
@@ -215,7 +232,8 @@ export function evaluateTimeSync(data, t, now = Date.now()) {
   }
   const source = /Source:\s*(.+)/i.exec(text)?.[1]?.trim() ?? "unknown";
   const stratum = Number(/Stratum:\s*(\d+)/i.exec(text)?.[1] ?? NaN);
-  const hours = data.last_sync ? (now - Date.parse(data.last_sync)) / 3_600_000 : null;
+  const days = daysSince(data.last_sync, now);
+  const hours = days === null ? null : days * 24;
   const freeRunning = /Local CMOS Clock|Free-running System Clock/i.test(source);
   const status = freeRunning || hours === null || hours > t.time_sync_warn_hours ? "warn" : "ok";
   const synced = hours === null ? "never synced (or unreadable)" : `last sync ${round(hours)}h ago`;
@@ -223,6 +241,7 @@ export function evaluateTimeSync(data, t, now = Date.now()) {
 }
 
 function evaluateLocalAdmins(data) {
+  if (data?.members == null) return missing("Local Administrators membership was not reported.");
   const members = asArray(data?.members).map(String).sort((a, b) => a.localeCompare(b));
   return { status: "ok", message: `${members.length} member(s) in local Administrators: ${members.slice(0, 10).join(", ")}`, metrics: { count: members.length }, items: members };
 }
@@ -252,6 +271,7 @@ export function evaluateDefender(data, t) {
 }
 
 export function evaluateBitLocker(data) {
+  if (data?.volumes == null) return missing("The BitLocker volume list was not reported.");
   const volumes = asArray(data?.volumes);
   if (!volumes.length) return { status: "ok", message: "no BitLocker volumes reported", metrics: { volumes: [] } };
   const osOff = volumes.filter((volume) => /operatingsystem/i.test(volume.type) && !/^on$/i.test(String(volume.protection)));
@@ -269,7 +289,10 @@ export function evaluateAdReplication(data) {
   }
   const failing = rows.filter((row) => row.fails > 0);
   const operational = /operational errors/i.test(text);
-  if (Number(data?.exit) !== 0 && !rows.length) return { status: "error", message: `repadmin failed: ${text.trim().slice(0, 200)}`, metrics: {} };
+  if (!failing.length && !operational) {
+    if (!rows.length) return missing("repadmin returned no readable replication rows.");
+    if (Number(data?.exit) !== 0 || data.truncated) return missing("repadmin returned an incomplete replication summary.");
+  }
   const status = failing.length || operational ? "fail" : "ok";
   return { status, message: failing.length ? `replication failures on ${[...new Set(failing.map((row) => row.dc))].join(", ")}` : operational ? "repadmin reported operational errors" : `replication healthy across ${rows.length} row(s)`,
     metrics: { rows: rows.slice(0, 50), failing: failing.length }, items: [...new Set(failing.map((row) => `${row.dc} failing`))] };
@@ -303,7 +326,11 @@ export const BUILTIN_CHECKS = [
 $pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | ForEach-Object { @{ name = [string]$_.Name; allocated_mb = [double]$_.AllocatedBaseSize; used_mb = [double]$_.CurrentUsage } })
 @{ total_kb = [double]$os.TotalVisibleMemorySize; free_kb = [double]$os.FreePhysicalMemory; commit_total_kb = [double]$os.TotalVirtualMemorySize; commit_free_kb = [double]$os.FreeVirtualMemory; pagefiles = $pf }` },
   { name: "cpu", description: "CPU load sampled over about two seconds.", evaluate: evaluateCpu,
-    script: `$samples = @(1..3 | ForEach-Object { if ($_ -gt 1) { Start-Sleep -Milliseconds 700 }; [double](Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average })
+    script: `$samples = @(1..3 | ForEach-Object {
+  if ($_ -gt 1) { Start-Sleep -Milliseconds 700 }
+  $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+  if ($null -ne $load) { [double]$load }
+})
 @{ samples = $samples; logical = [int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors }` },
   { name: "uptime_reboot", description: "Uptime and pending reboot (CBS, Windows Update, PendingFileRenameOperations).", evaluate: evaluateUptime,
     script: `$os = Get-CimInstance Win32_OperatingSystem
@@ -337,9 +364,17 @@ if (-not $quality) {
   @{ name = [string]$_.Name; display = [string]$_.DisplayName; state = [string]$_.State; delayed = $delayed; trigger = (Test-Path ($key + '\\TriggerInfo')); exit_code = [int]$_.ExitCode }
 }) }` },
   { name: "certificates", description: "Certificates in LocalMachine\\My and CurrentUser\\My that expire within the warning window, or expired less than that long ago.", evaluate: evaluateCertificates,
-    script: `@{ certs = @(foreach ($store in 'Cert:\\LocalMachine\\My', 'Cert:\\CurrentUser\\My') {
-  Get-ChildItem $store -ErrorAction SilentlyContinue | Select-Object -First 200 | ForEach-Object { @{ store = $store.Substring(5); subject = [string]$_.Subject; thumbprint = [string]$_.Thumbprint; not_after = $_.NotAfter.ToUniversalTime().ToString('o'); has_key = [bool]$_.HasPrivateKey } }
-}) }` },
+    script: `$total = 0
+$now = [datetime]::UtcNow
+$certs = @(foreach ($store in 'Cert:\\LocalMachine\\My', 'Cert:\\CurrentUser\\My') {
+  $found = @(Get-ChildItem -LiteralPath $store -ErrorAction Stop)
+  $total += $found.Count
+  if ($found.Count -gt 200) {
+    $found = $found | Sort-Object { [Math]::Abs(($_.NotAfter.ToUniversalTime() - $now).TotalSeconds) } | Select-Object -First 200
+  }
+  $found | ForEach-Object { @{ store = $store.Substring(5); subject = [string]$_.Subject; thumbprint = [string]$_.Thumbprint; not_after = $_.NotAfter.ToUniversalTime().ToString('o'); has_key = [bool]$_.HasPrivateKey } }
+})
+@{ certs = $certs; total = $total }` },
   { name: "event_errors", description: "Critical and error events in System and Application over the last event_hours, grouped by provider and id.", evaluate: evaluateEventErrors, run: runEventErrors },
   { name: "time_sync", description: "Windows Time sync status (w32tm /query /status).", evaluate: evaluateTimeSync,
     script: `$ErrorActionPreference = 'Continue'
@@ -368,7 +403,7 @@ else { @{ volumes = @(Get-BitLockerVolume | ForEach-Object { @{ mount = [string]
   { name: "ad_replication", description: "Active Directory replication (repadmin /replsummary), only on domain controllers.", evaluate: evaluateAdReplication,
     script: `if (${DOMAIN_ROLE} -lt 4) { @{ not_applicable = 'Not a domain controller.' } }
 elseif (-not (Get-Command repadmin.exe -ErrorAction SilentlyContinue)) { @{ not_applicable = 'repadmin is not installed.' } }
-else { $ErrorActionPreference = 'Continue'; $text = (& repadmin.exe /replsummary 2>&1 | Out-String); @{ exit = $LASTEXITCODE; text = $text.Substring(0, [Math]::Min($text.Length, 20000)) } }` },
+else { $ErrorActionPreference = 'Continue'; $text = (& repadmin.exe /replsummary 2>&1 | Out-String); @{ exit = $LASTEXITCODE; truncated = ($text.Length -gt 20000); text = $text.Substring(0, [Math]::Min($text.Length, 20000)) } }` },
   { name: "disk_health", description: "Physical disk health (Get-PhysicalDisk HealthStatus).", evaluate: evaluateDiskHealth,
     script: `if (-not (Get-Command Get-PhysicalDisk -ErrorAction SilentlyContinue)) { @{ not_applicable = 'Storage cmdlets are not available.' } } else {
   @{ disks = @(Get-PhysicalDisk | ForEach-Object { @{ name = [string]$_.FriendlyName; health = [string]$_.HealthStatus; operational = [string](@($_.OperationalStatus) -join ','); media = [string]$_.MediaType } }) }
@@ -499,11 +534,7 @@ export function evaluateExpectation(expect, { exit_code: exitCode, output = "" }
 // their lock, and a damaged one set aside. Custom checks and baselines are
 // the user's own choices and keep a last good copy to restore; a day's
 // history is a record, read as empty once set aside.
-function parseObject(text) {
-  const value = JSON.parse(text);
-  if (!isRecord(value)) throw new Error("Not a health record.");
-  return value;
-}
+const parseObject = jsonObjectParser("Not a health record.");
 
 const checksStore = (path) => defineStore({ name: "health-checks", path, parse: parseObject, empty: () => ({ checks: [] }) });
 const baselineStore = (path) => defineStore({ name: "health-baseline", path, parse: parseObject, empty: () => null });
@@ -920,6 +951,25 @@ function hostsReportMarkdown({ job, at, summary, sections }) {
   return `${lines.join("\n")}\n`;
 }
 
+// Local jobs and each inventory host compare against their own history.
+function compareRun(run, previous, pathForRun) {
+  let baseline;
+  try { baseline = readBaseline(pathForRun()); } catch { /* missing or unreadable */ }
+  return {
+    changes: diffResults(previous?.results ?? baseline?.checks ?? {}, run.results),
+    baselineChanges: baseline && previous ? diffResults(baseline.checks, run.results) : null,
+    reference: previous ? `previous run (${previous.at})` : baseline ? `baseline (${baseline.created_at})` : "nothing (first run)",
+  };
+}
+
+function healthReport({ at, summary }, changes, markdown, writeOutput) {
+  let reportPath = null;
+  if (writeOutput) {
+    try { reportPath = writeOutput({ kind: "health-report", text: markdown, extension: "md" }).path; } catch { /* keep the inline report */ }
+  }
+  return { at, summary, changes: changes.length, change_lines: changes.slice(0, 5).map(change => change.message.slice(0, 200)), report_path: reportPath };
+}
+
 // Runs one scheduled health job: checks, comparison with the job's previous
 // run (else the baseline), report file, history entry and notify decision.
 // A job with hosts runs per host instead (runScheduledHealthOnHosts); its
@@ -929,18 +979,9 @@ export async function runScheduledHealth(job, { runChecks = runHealthChecks, wri
   if (Array.isArray(options.hosts)) return runScheduledHealthOnHosts(job, { runChecks, writeOutput, historyDir, localBaselinePath: baselinePath, now, ...hostOptions });
   const run = await runChecks({ checks: options.checks ?? undefined, thresholds: options.thresholds });
   const previous = lastHistoryRun(job.id, { directory: historyDir });
-  let baseline = null;
-  try { baseline = readBaseline(baselinePath); } catch { baseline = null; }
-  const reference = previous?.results ?? baseline?.checks ?? {};
-  const referenceLabel = previous ? `previous run (${previous.at})` : baseline ? `baseline (${baseline.created_at})` : "nothing (first run)";
-  const changes = diffResults(reference, run.results);
-  const baselineChanges = baseline && previous ? diffResults(baseline.checks, run.results) : null;
-  const markdown = reportMarkdown({ job, run, changes, baselineChanges, reference: referenceLabel });
-  let reportPath = null;
-  if (writeOutput) {
-    try { reportPath = writeOutput({ kind: "health-report", text: markdown, extension: "md" }).path; } catch { reportPath = null; }
-  }
-  const health = { at: run.at, summary: run.summary, changes: changes.length, change_lines: changes.slice(0, 5).map((change) => change.message.slice(0, 200)), report_path: reportPath };
+  const { changes, baselineChanges, reference } = compareRun(run, previous, () => baselinePath);
+  const markdown = reportMarkdown({ job, run, changes, baselineChanges, reference });
+  const health = healthReport(run, changes, markdown, writeOutput);
   appendHistory({ at: run.at, job_id: job.id, job_name: job.name, summary: run.summary, changes: changes.map(({ check, type, message }) => ({ check, type, message })), results: compactResults(run.results) },
     { directory: historyDir, now: now() });
   const policy = options.notify ?? "changes";
@@ -988,17 +1029,10 @@ function compareHost(checked, { job, historyDir, baselineDir, localBaselinePath 
     return { ...checked, changes };
   }
   const previous = last?.results ? last : lastHistoryRun(job.id, { directory, host, withResults: true });
-  let baseline = null;
-  try { baseline = readBaseline(baselinePathFor(host, { directory: baselineDir, localPath: localBaselinePath })); } catch { baseline = null; }
-  const reference = previous?.results ?? baseline?.checks ?? {};
-  const changes = [
-    ...(last?.error ? [{ check: "host", type: "host_reachable", message: "could be checked again" }] : []),
-    ...diffResults(reference, checked.run.results),
-  ];
-  return {
-    ...checked, changes, baselineChanges: baseline && previous ? diffResults(baseline.checks, checked.run.results) : null,
-    reference: previous ? `previous run (${previous.at})` : baseline ? `baseline (${baseline.created_at})` : "nothing (first run)",
-  };
+  const path = () => baselinePathFor(host, { directory: baselineDir, localPath: localBaselinePath });
+  const comparison = compareRun(checked.run, previous, path);
+  if (last?.error) comparison.changes.unshift({ check: "host", type: "host_reachable", message: "could be checked again" });
+  return { ...checked, ...comparison };
 }
 
 // Runs a scheduled health job with hosts: each host is checked (a few at a
@@ -1026,10 +1060,7 @@ async function runScheduledHealthOnHosts(job, {
   }
   const changes = sections.flatMap((section) => section.changes.map((change) => ({ ...change, host: section.host, message: `${section.host}: ${change.message}` })));
   const markdown = hostsReportMarkdown({ job, at, summary, sections });
-  let reportPath = null;
-  if (writeOutput) {
-    try { reportPath = writeOutput({ kind: "health-report", text: markdown, extension: "md" }).path; } catch { reportPath = null; }
-  }
+  const health = healthReport({ at, summary }, changes, markdown, writeOutput);
   for (const section of sections) {
     const entry = { at: section.run?.at ?? at, job_id: job.id, job_name: job.name, host: section.host,
       changes: section.changes.map(({ check, type, message }) => ({ check, type, message })) };
@@ -1037,8 +1068,7 @@ async function runScheduledHealthOnHosts(job, {
       : { ...entry, summary: section.run.summary, results: compactResults(section.run.results) }, { directory: hostHistoryDir(section.host, historyDir), now: now() });
   }
   const unreachable = sections.filter((section) => section.error).length;
-  const health = { at, summary, changes: changes.length, change_lines: changes.slice(0, 5).map((change) => change.message.slice(0, 200)), report_path: reportPath,
-    hosts: { total: sections.length, unreachable } };
+  health.hosts = { total: sections.length, unreachable };
   const policy = options.notify ?? "changes";
   const ranAny = sections.some((section) => section.run?.results.some((result) => result.status !== "error"));
   // A host that could not be checked counts as a failure for notify: failures.

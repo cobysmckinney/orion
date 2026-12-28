@@ -7,6 +7,8 @@ import { dirname } from "node:path";
 import { USAGE_PATH } from "./constants.js";
 import { defineStore } from "./core/store.js";
 import { isRecord as isBucketMap } from "./is-record.js";
+import { cachedPercent, formatCost, formatTokens } from "./usage-format.js";
+export { formatTokens };
 
 const LEDGER_DAYS = 400;
 const LEDGER_HOURS = 96;
@@ -20,7 +22,10 @@ export const USAGE_PERIODS = Object.freeze({
   "30d": { label: "Last 30 days", unit: "day", count: 30 },
   "90d": { label: "Last 90 days", unit: "day", count: 90 },
 });
-const EMPTY = { requests: 0, input: 0, cached: 0, output: 0, reasoning: 0, cost: 0, priced: true };
+// estimated: the requests whose tokens Gizmo estimated because the
+// provider reports none (Envision). Releases up to 6.4 do not keep it in a
+// bucket they add to, so a total may count fewer estimated requests.
+const EMPTY = { requests: 0, input: 0, cached: 0, output: 0, reasoning: 0, cost: 0, priced: true, estimated: 0 };
 
 // Providers report the same numbers under different names.
 export function normalizeUsage(usage) {
@@ -32,6 +37,7 @@ export function normalizeUsage(usage) {
   return {
     input,
     output,
+    ...(usage.estimated === true ? { estimated: true } : {}),
     cached: number(usage.prompt_tokens_details?.cached_tokens, usage.cache_read_input_tokens, usage.input_tokens_details?.cached_tokens),
     reasoning: number(usage.completion_tokens_details?.reasoning_tokens, usage.output_tokens_details?.reasoning_tokens),
   };
@@ -61,20 +67,18 @@ function add(total, usage, cost) {
     reasoning: total.reasoning + usage.reasoning,
     cost: total.cost + (cost ?? 0),
     priced: total.priced && cost !== null,
+    estimated: count(total.estimated) + (usage.estimated ? 1 : 0),
   };
-}
-
-export function formatTokens(count) {
-  if (count < 1000) return String(count);
-  if (count < 1_000_000) return `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k`;
-  return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
 export function formatUsage(total) {
   if (!total?.requests) return "";
-  const parts = [`${formatTokens(total.input + total.output)} tokens`];
-  if (total.cached) parts.push(`${Math.round((total.cached / Math.max(1, total.input)) * 100)}% cached`);
-  if (total.priced && total.cost > 0) parts.push(`$${total.cost < 0.01 ? total.cost.toFixed(4) : total.cost.toFixed(2)}`);
+  // Estimated counts are marked: "~" when some are, "(estimated)" when all are.
+  const estimated = count(total.estimated);
+  const all = estimated >= total.requests;
+  const parts = [`${estimated ? "~" : ""}${formatTokens(total.input + total.output)} tokens${all && estimated ? " (estimated)" : ""}`];
+  if (total.cached && total.input) parts.push(`${cachedPercent(total)}% cached`);
+  if (total.priced && total.cost > 0) parts.push(formatCost(total));
   return parts.join(" · ");
 }
 
@@ -114,7 +118,7 @@ function keepNewest(buckets, limit) {
   for (const old of keys.slice(0, Math.max(0, keys.length - limit))) delete buckets[old];
 }
 
-// How long a write waits for another Wingman process to finish its own, which
+// How long a write waits for another Gizmo process to finish its own, which
 // takes that process a few milliseconds.
 const LEDGER_LOCK_WAIT_MS = 1_000;
 // At exit nothing can try again later, so a write waits longer.
@@ -124,7 +128,7 @@ const LEDGER_EXIT_WAIT_MS = 5_000;
 // together shortly after the first one (LEDGER_FLUSH_MS), before the ledger
 // is read, and when the process exits, instead of reading and rewriting the
 // file for every reply. Each write still starts from the file as it is then,
-// so replies other Wingman processes recorded meanwhile are kept.
+// so replies other Gizmo processes recorded meanwhile are kept.
 const LEDGER_FLUSH_MS = 2_000;
 const pendingReplies = new Map();
 let ledgerTimer = null;
@@ -142,48 +146,25 @@ function addReplies(stored, replies) {
   return ledger;
 }
 
-// Replies that could not be written yet go back to the front of the queue,
-// for the next flush.
-function requeue(path, replies) {
-  pendingReplies.set(path, [...replies, ...(pendingReplies.get(path) ?? [])]);
-  scheduleLedgerFlush();
-}
-
-// Adds replies to the ledger file. The desktop, the scheduler and a terminal
-// session record usage at the same time, so the file is read and replaced
-// under its lock (the store layer's update): no process writes over what
-// another just added. When the lock stays taken the replies wait for the
-// next flush rather than being dropped or written without the lock.
-function writeLedger(path, replies, waitMs = LEDGER_LOCK_WAIT_MS) {
-  try { ledgerStore(path).update((ledger) => addReplies(ledger, replies), { waitMs }); }
-  catch (error) {
-    if (error.code !== "ELOCKED") throw error;
-    requeue(path, replies);
+// Leave replies on the queue until the store holds the lock. A report or
+// the exit handler can flush them while the timer is still waiting. Only
+// the writer that takes this batch adds it, even if a new one has arrived.
+function pendingWrite(path) {
+  const replies = pendingReplies.get(path);
+  if (!replies) return null;
+  function take() {
+    if (pendingReplies.get(path) !== replies) return false;
+    pendingReplies.delete(path);
+    if (!pendingReplies.size) { clearTimeout(ledgerTimer); ledgerTimer = null; }
+    return true;
   }
-}
-
-// The same from the timer: waiting for another process's lock never holds
-// up this process's event loop (the desktop's main process records usage).
-async function writeLedgerAsync(path, replies) {
-  try { await ledgerStore(path).updateAsync((ledger) => addReplies(ledger, replies), { waitMs: LEDGER_LOCK_WAIT_MS }); }
-  catch (error) {
-    if (error.code !== "ELOCKED") throw error;
-    requeue(path, replies);
-  }
-}
-
-// The waiting replies of one ledger file, or of all of them, taken off the queue.
-function takePending(path) {
-  const paths = path === undefined ? [...pendingReplies.keys()] : [path];
-  const taken = [];
-  for (const target of paths) {
-    const replies = pendingReplies.get(target);
-    if (!replies) continue;
-    pendingReplies.delete(target);
-    taken.push([target, replies]);
-  }
-  if (!pendingReplies.size) { clearTimeout(ledgerTimer); ledgerTimer = null; }
-  return taken;
+  return {
+    change: (ledger) => take() ? addReplies(ledger, replies) : undefined,
+    failed(error) {
+      if (error.code !== "ELOCKED") take();
+      else if (pendingReplies.get(path) === replies) scheduleLedgerFlush();
+    },
+  };
 }
 
 // Writes the waiting replies of one ledger file, or of all of them. Failures
@@ -191,14 +172,21 @@ function takePending(path) {
 // wait for another process's lock (longer when the process is exiting, as
 // nothing can retry later).
 export function flushLedger(path, { waitMs = LEDGER_LOCK_WAIT_MS } = {}) {
-  for (const [target, replies] of takePending(path)) {
-    try { writeLedger(target, replies, waitMs); } catch {}
+  for (const target of path === undefined ? [...pendingReplies.keys()] : [path]) {
+    const write = pendingWrite(target);
+    if (!write) continue;
+    try { ledgerStore(target).update(write.change, { waitMs }); }
+    catch (error) { write.failed(error); }
   }
 }
 
+// The timer waits for another process's lock without blocking the desktop.
 async function flushLedgerAsync() {
-  for (const [target, replies] of takePending()) {
-    try { await writeLedgerAsync(target, replies); } catch {}
+  for (const target of [...pendingReplies.keys()]) {
+    const write = pendingWrite(target);
+    if (!write) continue;
+    try { await ledgerStore(target).updateAsync(write.change, { waitMs: LEDGER_LOCK_WAIT_MS }); }
+    catch (error) { write.failed(error); }
   }
 }
 
@@ -236,7 +224,7 @@ function sumBuckets(entries) {
     requests: total.requests + count(entry.requests), input: total.input + count(entry.input),
     cached: total.cached + count(entry.cached), output: total.output + count(entry.output),
     reasoning: total.reasoning + count(entry.reasoning), cost: total.cost + count(entry.cost),
-    priced: total.priced && entry.priced !== false,
+    priced: total.priced && entry.priced !== false, estimated: total.estimated + count(entry.estimated),
   }), { ...EMPTY });
 }
 
@@ -281,22 +269,33 @@ export function createUsageTracker({ ledger = true } = {}) {
   // Characters of serialized request per prompt token, from recent replies.
   let charsPerToken = null;
 
-  return {
-    startTurn() { turn = { ...EMPTY }; },
-    reset() { session = { ...EMPTY }; turn = { ...EMPTY }; },
-    record(rawUsage, { prices, requestChars, model } = {}) {
+  // Capture the model and the two totals before asking the provider. A
+  // reply can outlive a turn or even a conversation. It always belongs in
+  // the ledger, but must not appear in a new turn's or a new chat's totals.
+  function forRequest({ prices, model } = {}) {
+    const originalSession = session, originalTurn = turn;
+    return (rawUsage, requestChars) => {
       const usage = normalizeUsage(rawUsage);
       if (!usage) return null;
       const cost = estimateCost(usage, prices);
-      session = add(session, usage, cost);
-      turn = add(turn, usage, cost);
-      if (requestChars && usage.input > 100) {
+      if (ledger) recordLedger(usage, cost, { model });
+      if (session !== originalSession) return null;
+      Object.assign(session, add(session, usage, cost));
+      if (turn === originalTurn) Object.assign(turn, add(turn, usage, cost));
+      // Estimated tokens come from the characters themselves: never a measure of them.
+      if (requestChars && usage.input > 100 && !usage.estimated) {
         const ratio = Math.min(8, Math.max(2, requestChars / usage.input));
         charsPerToken = charsPerToken ? charsPerToken * 0.7 + ratio * 0.3 : ratio;
       }
-      if (ledger) recordLedger(usage, cost, { model });
       return usage;
-    },
+    };
+  }
+
+  return {
+    startTurn() { turn = { ...EMPTY }; },
+    reset() { session = { ...EMPTY }; turn = { ...EMPTY }; },
+    forRequest,
+    record(rawUsage, options) { return forRequest(options)(rawUsage, options?.requestChars); },
     get charsPerToken() { return charsPerToken; },
     get turn() { return { ...turn }; },
     get session() { return { ...session }; },

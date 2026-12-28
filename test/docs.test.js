@@ -20,6 +20,28 @@ const docFiles = () => readdirSync(join(ROOT, "docs")).filter((name) => name.end
 // The user guide (#758): docs/guide/*.md, indexed by docs/guide/README.md.
 const guideFiles = () => readdirSync(join(ROOT, "docs", "guide")).filter((name) => name.endsWith(".md") && name !== "README.md");
 
+test("the manual introduces Gizmo and documents compatible commands, settings and data paths", () => {
+  assert.match(read("README.md"), /^# Gizmo$/m);
+  assert.match(read("docs/guide/getting-started.md"), /\*\*Gizmo\*\*, your main bot/);
+  const installing = read("docs/installing.md");
+  const settings = read("docs/configuration.md").split(BEGIN_MARK)[0];
+  for (const name of ["gizmo", "orion", "wingman", "edith"]) {
+    assert.ok(installing.includes(`\`${name}\``), name);
+    assert.ok(settings.includes(`\`${name.toUpperCase()}_\``), name);
+  }
+  assert.match(read("docs/files.md"), /`gizmo data-folder`.*`~\/\.orion`/);
+  assert.match(read("docs/tools.md"), /^gizmo: tool_name\(/m);
+});
+
+test("the research guide describes what the workflow can verify", () => {
+  const guide = read("docs/guide/research.md");
+  assert.match(guide, /## A report you can check and refresh/);
+  assert.match(guide, /Changes since last verified run/);
+  assert.match(guide, /saved copy is not treated as evidence/);
+  assert.match(guide, /does not verify|did not verify/);
+  assert.match(guide, /skips any step that needs your approval/);
+});
+
 test("the generated command and configuration references are up to date (npm run docs:build)", () => {
   assert.deepEqual(staleDocs().map((path) => relative(ROOT, path)), [], "run npm run docs:build and commit the result");
 });
@@ -33,10 +55,11 @@ test("a new command or config key makes the generated reference stale", () => {
   assert.notEqual(withZebra, read("docs/configuration.md"));
   assert.match(withZebra, /\| ZEBRA_MODE \| 0 \| 1 or 0 \|/);
   assert.match(withZebra, /### ZEBRA_MODE\n\nZebras\.\n\n\*Default: 0 · Values: 1 or 0\*/);
-  // The registry's facts: an older name, an environment override, the Settings tab.
+  // The reference follows the registry's defaults, overrides and Settings tabs.
   const reference = configurationReference();
-  assert.match(reference, /### AGENTS_ENABLED\n[\s\S]*?Old name, still read: NOTES_ENABLED[\s\S]*?Changed in: Settings, General/);
-  assert.match(reference, /### KEEP_AWAKE\n[\s\S]*?Overridden by the environment variable WINGMAN_KEEP_AWAKE/);
+  assert.match(reference, /### MAX_WORKING_CHATS\n[^\n]*\n[^\n]*\n\n\*Default: 8 · .*Changed in: Settings, Behavior \(Concurrent tasks\)\*/);
+  assert.match(reference, /### API_URL\n[\s\S]*?Overridden by the environment variable API_URL/);
+  assert.doesNotMatch(reference, /^### (?:AGENTS_ENABLED|KEEP_AWAKE|RECOVERY_ENABLED|CONFIRM_TOOLS|CONFIRM_TOOLS_SKIP)$/m);
   assert.throws(() => settingDocs([{ key: "ZEBRA_MODE", type: "boolean", default: () => true, group: "Learning", docs: "Zebras." }]), /needs docsDefault/);
   // The text around the markers is kept; losing a marker is an error.
   const page = `# Configuration\n\nIntro.\n\n${BEGIN_MARK}\nold\n${END_MARK}\n\nAfter.\n`;
@@ -45,8 +68,8 @@ test("a new command or config key makes the generated reference stale", () => {
 });
 
 test("catalog help becomes Markdown: examples as code, placeholders in backticks", () => {
-  assert.equal(helpMarkdown("Teach EDITH, then writes\n~/.edith/skills/<name>.md. Examples:\n  /learn the SOPs\n  /learn a page\nAfter."),
-    "Teach EDITH, then writes `~/.edith/skills/<name>.md`. Examples:\n\n```\n/learn the SOPs\n/learn a page\n```\n\nAfter.");
+  assert.equal(helpMarkdown("Gizmo writes\n~/.orion/skills/<name>.md. Examples:\n  /learn the SOPs\n  /learn a page\nAfter."),
+    "Gizmo writes `~/.orion/skills/<name>.md`. Examples:\n\n```\n/learn the SOPs\n/learn a page\n```\n\nAfter.");
   const commands = read("docs/commands.md");
   for (const entry of COMMANDS) assert(commands.includes(`## \`${entry.helpUsage ?? (entry.usage ? `${entry.name} ${entry.usage}` : entry.name)}\``), entry.name);
   assert.match(commands, /Terminal only/);
@@ -157,7 +180,7 @@ test("the manual and the guides name Settings' tabs and rows where they are", ()
     }
   }
   assert.deepEqual(wrong, []);
-  assert.deepEqual(rowTab.get("New chats start in"), "Asking and safety", "the registry names rows");
+  assert.deepEqual(rowTab.get("Concurrent tasks"), "Behavior", "the registry names rows");
 });
 
 test("no paragraph of the manual or the guide is over 1,200 characters", () => {

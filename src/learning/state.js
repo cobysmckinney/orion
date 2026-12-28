@@ -3,14 +3,14 @@
 // "suggest" mode.
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readSavedConfig } from "../config.js";
 import { LEARNING_MODES, readSetting } from "../settings-registry.js";
-import { LEARNING_DIR } from "./skill-store.js";
-import { defineStore } from "../core/store.js";
+import { botKnowledge, withBotKnowledge } from "../bot-knowledge.js";
+import { libraryStore } from "./library-store.js";
+import { jsonObjectParser } from "../core/store.js";
 
 export { LEARNING_MODES };
-const STATE_PATH = join(LEARNING_DIR, "state.json");
-const QUEUE_PATH = join(LEARNING_DIR, "suggestions.json");
 export const MAX_SUGGESTIONS = 50;
 
 // LEARNING=auto|suggest|off, LEARNING_DAILY_LIMIT (reflections per day),
@@ -38,19 +38,19 @@ export function readLearningConfig(config = readSavedConfig()) {
 //                     empty, so at worst a reflection or a curation runs again;
 //   suggestions.json  the review queue, config-class: its last good copy
 //                     (suggestions.json.bak) is put back.
-function parseObject(text) {
-  const data = JSON.parse(text);
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Not the learning state.");
-  return data;
-}
+const parseObject = jsonObjectParser("Not the learning state.");
 function parseQueue(text) {
   const queue = JSON.parse(text);
   if (!Array.isArray(queue)) throw new Error("Not a suggestion queue.");
   return queue;
 }
 const compact = (value) => JSON.stringify(value);
-const stateStore = () => defineStore({ name: "learning-state", path: STATE_PATH, kind: "record", parse: parseObject, format: compact, empty: () => ({}) });
-const queueStore = () => defineStore({ name: "learning-suggestions", path: QUEUE_PATH, parse: parseQueue, format: compact, empty: () => [] });
+function stateStore() {
+  return libraryStore({ name: "learning-state", path: join(botKnowledge().learning, "state.json"),
+    kind: "record", parse: parseObject, format: compact, empty: () => ({}) });
+}
+const queueStore = () => libraryStore({ name: "learning-suggestions", path: join(botKnowledge().learning, "suggestions.json"),
+  parse: parseQueue, format: compact, empty: () => [] });
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -58,12 +58,14 @@ const today = () => new Date().toISOString().slice(0, 10);
 // nothing) when the limit is reached.
 export function takeReflectionSlot(limit) {
   let taken = false;
-  stateStore().update((state) => {
+  // Curation and pending suggestions belong to the bot. Retain one daily
+  // model-call limit for the app, including its unattended work.
+  withBotKnowledge(null, () => stateStore().update((state) => {
     const count = state.day === today() ? Number(state.reflections) || 0 : 0;
     if (count >= limit) return undefined;
     taken = true;
     return { ...state, day: today(), reflections: count + 1 };
-  });
+  }));
   return taken;
 }
 
@@ -79,6 +81,16 @@ export function lastCurated() {
 
 export function markCurated() {
   stateStore().update((state) => ({ ...state, lastCurate: new Date().toISOString() }));
+}
+
+// The next group to compare belongs to this bot, just like lastCurate.
+export function curatorOffset() {
+  const offset = readState().curatorOffset;
+  return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+}
+
+export function setCuratorOffset(offset) {
+  stateStore().update(state => ({ ...state, curatorOffset: offset }));
 }
 
 // The review queue. A missing file is an empty queue. One that cannot be
@@ -105,10 +117,25 @@ function changeSuggestions(change) {
   return queue;
 }
 
-export function queueSuggestion(suggestion) {
+function sameReview(item, entry) {
+  if (item.kind !== entry.kind) return false;
+  if (entry.kind === "memory") return item.expectedMemoryRevision === entry.expectedMemoryRevision &&
+    isDeepStrictEqual(item.memory, entry.memory);
+  if (entry.kind === "archive") return item.name === entry.name && item.expected?.revision === entry.expected?.revision &&
+    item.lastUsed === entry.lastUsed;
+  return entry.kind === "merge" && item.into === entry.into && isDeepStrictEqual(item.from, entry.from) &&
+    isDeepStrictEqual(item.expected, entry.expected) && isDeepStrictEqual(item.skill, entry.skill);
+}
+
+export function queueSuggestion(suggestion, { ifRoom = false } = {}) {
   const entry = { id: `s-${randomUUID().slice(0, 12)}`, createdAt: new Date().toISOString(), ...suggestion };
-  changeSuggestions((queue) => [...queue, entry].slice(-MAX_SUGGESTIONS));
-  return entry;
+  const saved = changeSuggestions((queue) => {
+    // A library-wide review can find more unused skills than fit. Do not
+    // displace pending decisions or queue the same change on every pass.
+    if ((ifRoom && queue.length >= MAX_SUGGESTIONS) || queue.some(item => sameReview(item, entry))) return undefined;
+    return [...queue, entry].slice(-MAX_SUGGESTIONS);
+  });
+  return saved ? entry : null;
 }
 
 // A pending suggestion, left in the queue.

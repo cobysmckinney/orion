@@ -2,9 +2,9 @@
 // validator is built from, and its helpers.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { temporaryFolder } from "./helpers/fixture-home.js";
 import { createOperationCatalog, operation, checkLocalFiles, checkWaitCondition, checkWaitTimeout, isPlainRecord } from "../src/operation-catalog.js";
 import { validateBrowserCall, browserOperationGuide } from "../src/browser/operations.js";
 
@@ -60,8 +60,8 @@ test("a browser operation must be named by a string", () => {
   assert.throws(() => validateBrowserCall({ operation: ["status"] }), /Unsupported browser operation: \(none\)/);
 });
 
-test("local files are absolute, distinct, existing regular files, named by position only", () => {
-  const folder = mkdtempSync(join(tmpdir(), "edith-catalog-"));
+test("local files are absolute, distinct, existing regular files, named by position only", t => {
+  const folder = temporaryFolder("orion-catalog-", t);
   const file = join(folder, "a.txt");
   writeFileSync(file, "a");
   mkdirSync(join(folder, "sub"));

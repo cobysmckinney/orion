@@ -1,26 +1,26 @@
-// Where the API keys typed into Wingman are kept (#814): provider keys from
+// Where the API keys typed into Gizmo are kept (#814): provider keys from
 // providers.json and the secret settings of ~/.edith/config (API_KEY,
 // SEARCH_API_KEY). They go to the operating system's store
 // (src/key-backends.js: DPAPI on Windows, the Keychain on macOS, the Secret
-// Service on Linux) and are read back only in Wingman's own Node processes.
+// Service on Linux) and are read back only in Gizmo's own Node processes.
 // No key reaches the renderer, a tool result or diagnostics.
 //
 // The plain files stay the place keys are entered and edited: a key found in
 // one is moved here the first time it is read (migration on first read), and
-// a key saved through Wingman is put here as it is written. Where there is no
+// a key saved through Gizmo is put here as it is written. Where there is no
 // store, or it fails, keys stay in the file as before.
 //
-// An earlier Wingman (6.4, which an update can fall back to: #733, #826)
+// An earlier Gizmo (6.4, which an update can fall back to: #733, #826)
 // reads keys only from the plain files. While KEEP_PLAIN_COPIES is true the
 // files keep a copy of each key, so such a fallback still finds a working
 // key; set to false, the copy is removed once the key is here, and an
-// earlier Wingman asks for the key again. Which one ships is the owner's
+// earlier Gizmo asks for the key again. Which one ships is the owner's
 // decision recorded in #814.
 //
 // keys/index.json describes what is stored, without any key: for each name,
 // a salted fingerprint of the key (to notice a key changed in a file), the
 // address it belongs to (a saved key is only sent to its own address), and
-// whether the file kept a copy (so a copy removed by an earlier Wingman or
+// whether the file kept a copy (so a copy removed by an earlier Gizmo or
 // by hand means the key was deleted, not moved).
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
@@ -74,7 +74,7 @@ function parseIndex(text) {
   if (saved?.version !== 1 || typeof saved.salt !== "string" || !saved.salt || !saved.entries || typeof saved.entries !== "object") throw new Error("Not a key index.");
   const entries = {};
   for (const [name, entry] of Object.entries(saved.entries)) if (SECRET_NAME.test(name) && validEntry(entry)) entries[name] = entry;
-  return { version: 1, salt: saved.salt, entries };
+  return { ...saved, entries };
 }
 
 // The index through the store layer (src/core/store.js), as a record: a
@@ -84,10 +84,13 @@ const indexStore = (path) => defineStore({ name: "key-index", path, kind: "recor
 
 // The index as saved, cached while the file is unchanged.
 function readIndexFile(path) {
-  let stamp = "";
-  // Every write replaces the file (a new inode), so the stamp changes even
-  // where the clock is coarse.
-  try { const stats = statSync(path, { bigint: true }); stamp = `${stats.ino}.${stats.mtimeNs}.${stats.size}`; } catch { return emptyIndex(); }
+  let stamp;
+  // Track both Gizmo's file replacements and in-place address edits
+  // that preserve the size and modification time.
+  try {
+    const stats = statSync(path, { bigint: true });
+    stamp = `${stats.dev}.${stats.ino}.${stats.mtimeNs}.${stats.ctimeNs}.${stats.size}`;
+  } catch { return emptyIndex(); }
   const cached = indexCache.get(path);
   if (cached?.stamp === stamp) return structuredClone(cached.index);
   let index;
@@ -130,15 +133,23 @@ export function keyStore({ directory = KEYS_DIR, backend = defaultBackend(direct
     const missing = [];
     for (const name of names) {
       const cached = valueCache.get(`${directory}|${name}`);
-      if (cached?.stamp === index.entries[name].stamp) values.set(name, cached.value); else missing.push(name);
+      const entry = index.entries[name];
+      if (cached?.stamp === entry.stamp && fingerprintOf(index, name, cached.value) === entry.fingerprint) {
+        values.set(name, cached.value);
+      } else missing.push(name);
     }
     if (missing.length && usable()) {
       let found = new Map();
       try { found = backend.get(missing); } catch { failed(); }
       for (const name of missing) {
-        if (!found.has(name)) continue;
-        values.set(name, found.get(name));
-        valueCache.set(`${directory}|${name}`, { stamp: index.entries[name].stamp, value: found.get(name) });
+        // The backend and the index are written in separate steps. If a
+        // save stopped between them, the new value may belong to a
+        // different provider address. Leave this item unavailable.
+        const value = found.get(name);
+        const entry = index.entries[name];
+        if (!value || fingerprintOf(index, name, value) !== entry.fingerprint) continue;
+        values.set(name, value);
+        valueCache.set(`${directory}|${name}`, { stamp: entry.stamp, value });
       }
     }
     return values;
@@ -178,6 +189,17 @@ export function keyStore({ directory = KEYS_DIR, backend = defaultBackend(direct
     active: Boolean(backend),
     description: backend?.description ?? "",
     keepPlainCopies,
+
+    // An export only fills gaps in the files. It must not migrate, update
+    // or forget a key in the source store. Keep the result in item order so
+    // even repeated names get a value only for their own address.
+    readForExport(items, { sameBinding = (a, b) => a === b } = {}) {
+      const index = readIndexFile(indexPath);
+      const names = items.map((item) => plan(index, item, { keepPlainCopies, sameBinding }) === "read" ? item.name : null);
+      const stored = readStored(index, [...new Set(names.filter(Boolean))]);
+      const values = names.map((name) => name ? stored.get(name) ?? "" : "");
+      return { values, unavailable: names.some((name, i) => name && !values[i]) };
+    },
 
     // The keys to use for items read from a plain file: [{ name, fileValue,
     // binding }]. Moves keys found in the file into the store. Returns

@@ -1,14 +1,11 @@
 // The watchdog (src/watchdog.js) and the incident cap (src/incidents.js), #770.
-import test, { after, mock } from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fixtureHome } from './helpers/fixture-home.js';
 
-const fixture = fs.mkdtempSync(join(tmpdir(), 'edith-watchdog-'));
-const home = join(fixture, 'home');
-fs.mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home; process.env.EDITH_LOG = '1';
+fixtureHome('watchdog', { env: { EDITH_LOG: '1' } });
 const { CONFIG_DIR, DEBUG_DIR } = await import('../src/constants.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 const { diagnosticEvents } = await import('../src/diagnostics.js');
@@ -16,7 +13,6 @@ const { startWatchdog } = await import('../src/watchdog.js');
 const { toolStarted, stallSummary } = await import('../src/watchdog-state.js');
 const { reportIncident } = await import('../src/incidents.js');
 const { buildDebugPack, describeDebugPack, decodeDebugPack, PACK_BEGIN, PACK_END } = await import('../src/debug.js');
-after(() => fs.rmSync(fixture, { recursive: true, force: true }));
 
 const block = ms => { const until = Date.now() + ms; while (Date.now() < until) { /* the main thread is busy */ } };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -30,6 +26,17 @@ const packOf = name => {
 // A tool's arguments and output never reach a stall or health record: only
 // its name. These are what a real call would carry.
 const SECRET_ARGUMENT = 'Remove-Item C:\\Users\\someone\\secret-plans.docx';
+
+test('a repeated stop from an old watchdog leaves its replacement running', () => {
+  const first = startWatchdog({ phase: 'scheduler' });
+  first.stop();
+  const replacement = startWatchdog({ phase: 'scheduler' });
+  try {
+    first.stop();
+    assert.equal(stallSummary().watched, true);
+    assert.equal(startWatchdog({ phase: 'scheduler' }), replacement);
+  } finally { replacement.stop(); }
+});
 
 // A slow or busy machine can also run the timer late on its own, a real
 // stall of its own: the tests find the stalls they caused and count at least.

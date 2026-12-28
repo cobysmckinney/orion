@@ -1,20 +1,20 @@
 // The longer slash-command handlers: sessions, schedule, usage, debug packs,
-// AGENTS.md, Settings, /tools status and test, /models, /author-skill, /learn
+// Settings, /tools status and test, /models, /author-skill, /learn
 // and /attach. The command table in commands.js routes to them.
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sameFile, workspaceAgentsPath } from "../paths.js";
+import { parseResume } from "../message-input.js";
+import { sameFile } from "../paths.js";
 import { saveSession, listSessions, loadSession, deleteSession, makeSessionId, saveRecovery, assertRecoveryAvailable, unreadableSessions } from "../sessions.js";
 import { unreadableSessionsText } from "../unreadable-sessions.js";
-import { notifyConversationRestored } from "../features/index.js";
+import { notifyConversationRestored, runFeatureAction } from "../features/index.js";
 import {
-  CONFIG_PATH, LEGACY_NOTES_PATH, SKILLS_DIR, DEFAULT_MAX_TOOL_ROUNDS, HARD_MAX_TOOL_ROUNDS,
+  CONFIG_PATH, DEFAULT_MAX_TOOL_ROUNDS, HARD_MAX_TOOL_ROUNDS,
   SHELL_TOOL_NAME, SHELL_DESCRIPTION, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL_TIMEOUT_MS, LOG_DIR, DEBUG_DIR,
 } from "../constants.js";
-import { TOOL_DEFINITIONS } from "../tool-definitions.js";
+import { isReservedToolName } from "../tool-definitions.js";
 import { probeToolCalls, probeRequestOptions, probeDefinitions } from "../tool-probe.js";
 import { toolGroupOf, toolGroupStatusLines } from "../toolsets.js";
-import { saveConfig, saveGuidance, readTunables } from "../config.js";
+import { readTunables } from "../config.js";
 import { configCommandText } from "./config-command.js";
 import { fitRequestHistory, SUMMARY_PREFIX } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
@@ -23,9 +23,12 @@ import { collectDebugPack, saveDebugPack, listDebugPacks } from "../debug.js";
 import { formatUsage, usageReport, USAGE_PERIODS } from "../usage.js";
 import { SHELL_HEAD_CHARS, SHELL_TAIL_CHARS } from "../shell.js";
 import { readJobs, findJob, setJobEnabled, queueJobRun, isBotJob, describeJob, scheduleFileNotice } from "../schedule.js";
-import { deleteBot } from "../bots.js";
+import { updateBot } from "../bots.js";
+import { ownerOf } from "../bot-tasks.js";
+import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
-import { storeAttachmentFromPath, MAX_ATTACHMENTS } from "../attachments.js";
+import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
+import { discardStagedAttachments, stageAttachmentsFromPaths } from "../attachments.js";
 import { historyEntries, interruptedOperations, resumeSummary } from "./history-view.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 
@@ -41,10 +44,8 @@ export function installCommandHandlers(ctx) {
         if (argument) throw new Error("Usage: /save");
         // A save the user asks for pins the conversation (Pin; "kept" in stored data): History's
         // budget never removes it, and its later records are kept too.
-        ctx.conversationKept = true;
         const saved = saveSession({ ...ctx.sessionState(), kept: true });
-        // With recovery off, this save is the session a host reopens or
-        // deletes the conversation by (reopenSessionId).
+        ctx.conversationKept = true;
         ctx.noteConversationSaved(saved.id);
         ui.activity(`Conversation saved to ${saved.file}`);
         return display("Sessions", `Conversation saved as ${saved.id}.`);
@@ -67,23 +68,21 @@ export function installCommandHandlers(ctx) {
         const unreadable = unreadableSessionsText(unreadableSessions());
         return display("Sessions", unreadable ? `${unreadable}.\n\n${listing}` : listing);
       }
-      const parts = argument.split(/\s+/);
-      if (!parts[0] || parts.length > 2 || (parts.length === 2 && parts[1] !== "--here")) throw new Error("Usage: /resume <id> [--here]");
-      const saved = loadSession(parts[0]);
+      const { sessionId, here } = parseResume(argument);
+      const saved = loadSession(sessionId);
       const mismatch = !saved.workspace || !sameFile(saved.workspace, process.cwd());
-      if (mismatch && parts[1] !== "--here") {
+      if (mismatch && !here) {
         throw new Error(`Saved workspace: ${saved.workspace || "unknown"}\nCurrent workspace: ${process.cwd()}\nNothing changed. To explicitly continue in this workspace: /resume ${saved.id} --here`);
       }
       assertRecoveryAvailable(saved, recoveryOwner);
       const restored = saved.summary
         ? [{ role: "user", content: `${SUMMARY_PREFIX}\n${saved.summary}` }, ...saved.messages] : saved.messages;
       const nextRecoveryId = `recovery-${makeSessionId()}`;
-      if (readTunables().tunables.recoveryEnabled) {
-        (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored), nextRecoveryId, recoveryOwner);
-      }
+      (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored), nextRecoveryId, recoveryOwner);
       ctx.releaseCheckpoint();
       ctx.cancelSideQuestion();
       ctx.generation++;
+      discardStagedAttachments(ctx.stagedAttachments);
       ctx.conversation = restored;
       ctx.restoreTaskState(saved);
       // The conversation continues in the folder it worked in (the default
@@ -93,15 +92,15 @@ export function installCommandHandlers(ctx) {
       ctx.skillLearning = null;
       ctx.conversationId = saved.conversationId;
       ctx.recoveryId = nextRecoveryId;
-      // The conversation is, so far, what that session holds. A scheduled
-      // run's session does not count: those are pruned per job.
-      ctx.noteConversationSaved(saved.scheduled ? null : saved.id);
       ctx.requestNumber = 0;
       // The totals belong to the conversation that was just replaced.
       usage.reset();
       ctx.publishUsage();
       const previousToolMode = ctx.toolMode;
       ctx.toolMode = saved.toolMode;
+      // The conversation is, so far, what that session holds. A scheduled
+      // run's session does not count: those are pruned per job.
+      ctx.noteConversationSaved(saved.scheduled ? null : saved.id, { checkpointed: true });
       ctx.resumeNotice = "History was resumed, not executed. Saved host requests/results are historical; never replay them automatically. Unconfirmed/interrupted operations may already have had side effects. Inspect current state before retrying." +
         (mismatch ? ` Saved workspace was ${saved.workspace || "unknown"}; user explicitly chose current workspace ${process.cwd()}. Old paths/results may not apply.` : "");
       ui.reset();
@@ -125,53 +124,63 @@ export function installCommandHandlers(ctx) {
   }
 
   function schedulerRunnerText(status) {
+    if (machinePolicy().disableScheduledRuns) return SCHEDULE_BLOCKED;
     if (status.blocked) return `Scheduling is blocked: ${status.reason ?? `the scheduler lock at ${DATA_DIR_LABEL}/scheduler.lock could not be checked.`}`;
     return status.running ? `Scheduler running (pid ${status.pid}${status.self ? ", this window" : ""}).`
-      : "No scheduler is running; tasks run while Wingman is open or `npm start scheduler` runs.";
+      : "No scheduler is running; tasks run while Gizmo is open or `npm start scheduler` runs.";
   }
 
   // A damaged schedule.json that was set aside (#778): one line before the list.
   function scheduleFileText() {
     let notice = null;
     try { notice = scheduleFileNotice(); } catch { /* nothing to say */ }
-    return notice ? "The scheduled tasks file could not be read, so Wingman carried on from its last good copy. " +
+    return notice ? "The scheduled tasks file could not be read, so Gizmo carried on from its last good copy. " +
       `The damaged file is kept as ${notice.kept} in ${DATA_DIR_LABEL}.\n\n` : "";
   }
 
-  function scheduleListText() {
+  function scheduleListText(owner) {
     const runner = schedulerRunnerText(schedulerStatus());
     let jobs;
-    try { jobs = readJobs(); }
+    try { jobs = readJobs().filter(job => owner === undefined || (ownerOf(job) === owner && (!isBotJob(job) || job.schedule))); }
     catch (err) { return `Scheduled tasks could not be read: ${err.message}\n\n${runner}`; }
     const listing = jobs.length ? jobs.map(describeJob).join("\n\n")
-      : "No scheduled tasks. Ask Wingman to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
+      : "No scheduled tasks. Ask Gizmo to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
     return `${scheduleFileText()}${listing}\n\n${runner}\n/schedule pause|resume|run|remove <id>`;
   }
 
-  // A bot is a scheduled job with a notebook, a chat queue and run records
-  // of its own: removing one removes those with it. Either way a run in
-  // progress is stopped.
-  function removeScheduled(id) {
-    return isBotJob(findJob(id)) ? deleteBot(id) : removeScheduledJob(id);
+  // Older profiles can have timing on their own instructions. Removing
+  // that timing must never cascade to the profile, notebook or other tasks.
+  function removeScheduled(job) {
+    if (isBotJob(job)) {
+      if (!job.schedule) return `${job.name} already runs on demand. Manage the bot from its profile.`;
+      return `Removed the schedule for ${updateBot(job.id, { schedule: null }).name}. The bot can still run on demand.`;
+    }
+    const removed = removeScheduledJob(job.id, (_, target) => {
+      if (isBotJob(target)) throw new Error("This task became a bot. Review its schedule again.");
+    });
+    return `Removed ${removed.name}.`;
   }
 
-  // A bare /schedule in the desktop opens the Bots page's Upcoming view
-  // (ui.openSchedule); /schedule list prints the jobs with their ids.
+  // In the desktop the selected bot owns this list, including Gizmo
+  // (null). The standalone terminal can manage tasks across all bots.
   function scheduleCommand(argument) {
     const [action = "list", id] = argument.split(/\s+/).filter(Boolean);
     try {
       if (!argument.trim() && ui.openSchedule) return ui.openSchedule();
-      if (action === "list") return display("Schedule", scheduleListText());
+      const owner = runFeatureAction(ctx.featureStates, "currentBotId") ?? (ui.openSchedule ? null : undefined);
+      if (action === "list") return display("Schedule", scheduleListText(owner));
       if (!id) throw new Error("Usage: /schedule [list | pause <id> | resume <id> | run <id> | remove <id>]");
-      if (action === "remove") return display("Schedule", `Removed ${removeScheduled(id).name}.`);
+      const job = findJob(id);
+      if (!job || (owner !== undefined && ownerOf(job) !== owner)) throw new Error("No such task here. Use /schedule list to see task ids.");
+      if (action === "remove") return display("Schedule", removeScheduled(job));
       if (action === "pause") return display("Schedule", `Paused ${setJobEnabled(id, false).name}.`);
       if (action === "resume") return display("Schedule", `Resumed ${setJobEnabled(id, true).name}.`);
       if (action === "run") {
-        const job = queueJobRun(id);
+        const queued = queueJobRun(id);
         const status = schedulerStatus();
         const when = status.blocked ? ` once scheduling is unblocked (${status.reason ?? "scheduler lock could not be checked"})`
           : status.running ? "" : " once a scheduler is running";
-        return display("Schedule", `${job.name} is queued and starts within a minute${when}.${job.pause_after_run ? " It is paused, so it runs this once and stays paused." : ""}`);
+        return display("Schedule", `${queued.name} is queued and starts within a minute${when}.${queued.pause_after_run ? " It is paused, so it runs this once and stays paused." : ""}`);
       }
       throw new Error("Usage: /schedule [list | pause <id> | resume <id> | run <id> | remove <id>]");
     } catch (err) { return display("Schedule", err.message); }
@@ -197,10 +206,7 @@ export function installCommandHandlers(ctx) {
   // /config (src/agent/config-command.js). A saved change reaches this chat
   // and the others the way a Settings change does.
   function configCommand(argument) {
-    const text = configCommandText(argument, { busy: Boolean(ctx.operation), onSaved: (entry) => {
-      if (entry.key === "AGENTS_ENABLED") ctx.refreshGuidance();
-      ctx.settingsChanged();
-    } });
+    const text = configCommandText(argument, { busy: Boolean(ctx.operation), onSaved: ctx.settingsChanged });
     return display("Config", text);
   }
 
@@ -213,32 +219,8 @@ export function installCommandHandlers(ctx) {
     const packs = listDebugPacks().slice(0, 10);
     const listing = packs.length
       ? packs.map((pack) => `${pack.modified}  ${pack.trigger}${pack.kind ? ` (${pack.kind})` : ""}\n  ${pack.path}`).join("\n")
-      : "No debug packs yet. Wingman saves one automatically whenever something goes wrong.";
+      : "No debug packs yet. Gizmo saves one automatically whenever something goes wrong.";
     return display("Debug", `${listing}\n\nDebug packs: ${DEBUG_DIR}\nEvent log: ${LOG_DIR}\n/debug save takes a snapshot now.`);
-  }
-
-  async function agentsCommand(argument) {
-    const command = (argument || "status").toLowerCase();
-    if (!["status", "edit", "on", "off", "path"].includes(command)) {
-      return display("AGENTS", "Usage: /agents [status|edit|on|off|path]");
-    }
-    if (command === "edit") return ctx.editAgents();
-    if (command === "on" || command === "off") {
-      saveConfig({ AGENTS_ENABLED: command === "on" ? "1" : "0" });
-      ctx.refreshGuidance();
-      return display("AGENTS", `AGENTS.md sharing ${command.toUpperCase()}. This applies to subsequent requests.`);
-    }
-    // The file of the folder this chat works in, which is the one it reads.
-    const agentsPath = workspaceAgentsPath();
-    if (command === "path") return display("AGENTS", agentsPath);
-    ctx.refreshGuidance();
-    return display(
-      "AGENTS",
-      `Path: ${agentsPath}\n` +
-      `Exists: ${existsSync(agentsPath) ? "yes" : "no"}\n` +
-      `Included with requests: ${ctx.guidanceEnabled ? "yes" : "no"}\n` +
-      `Characters: ${ctx.guidanceText.length}`,
-    );
   }
 
   async function settingsCommand() {
@@ -247,23 +229,15 @@ export function installCommandHandlers(ctx) {
     }
 
     while (!ctx.closed) {
-      ctx.refreshGuidance();
-      const agentsPath = workspaceAgentsPath();
-      const legacyImportAvailable = existsSync(LEGACY_NOTES_PATH) && !existsSync(agentsPath);
+      const apiUrl = process.env.API_URL || "";
       const items = [
-        { key: "api_url", label: `API endpoint    ${process.env.API_URL}` },
+        { key: "api_url", label: `API endpoint    ${apiUrl}` },
         { key: "api_key", label: "API key         configured (hidden)" },
         { key: "model", label: `Model           ${process.env.MODEL}` },
-        { key: "model_pick", label: "Select Model    (Browse from /models endpoint)" },
+        { key: "model_pick", label: "Select Model    (Browse available models)" },
         { key: "tool_mode", label: `Tool mode       ${ctx.toolMode}` },
-        { key: "agents_edit", label: `Edit AGENTS.md   ${existsSync(agentsPath) ? "existing file" : "create file"}` },
-        { key: "agents_toggle", label: `Use AGENTS.md    ${ctx.guidanceEnabled ? "ON" : "OFF"}` },
-        { key: "agents_path", label: `AGENTS.md path  ${agentsPath}` },
+        { key: "close", label: "Close settings" },
       ];
-      if (legacyImportAvailable) {
-        items.push({ key: "legacy_import", label: `Import legacy ${DATA_DIR_LABEL}/notes.md into AGENTS.md` });
-      }
-      items.push({ key: "close", label: "Close settings" });
 
       const choice = await ui.pickSetting(items);
       if (!choice || choice === "close") return;
@@ -290,7 +264,7 @@ export function installCommandHandlers(ctx) {
           const value = (await ui.ask("API key (leave empty to keep the current key)", true, {
             title: "Settings: API key",
           })).trim();
-          if (value) ctx.updateConfigValue("API_KEY", value);
+          if (value) ctx.updateConfigValue("API_KEY", value, apiUrl);
           else ui.activity("API key unchanged");
         } else if (choice === "model") {
           const value = await ui.ask("Model ID", false, {
@@ -313,21 +287,6 @@ export function installCommandHandlers(ctx) {
           }
         } else if (choice === "tool_mode") {
           ctx.setToolMode(ctx.toolMode === "native" ? "bridge" : "native");
-        } else if (choice === "agents_edit") {
-          await ctx.editAgents();
-        } else if (choice === "agents_toggle") {
-          saveConfig({ AGENTS_ENABLED: ctx.guidanceEnabled ? "0" : "1" });
-          ctx.refreshGuidance();
-        } else if (choice === "agents_path") {
-          await ui.notice("AGENTS.md", `Current workspace guidance file:\n\n${agentsPath}\n\nWingman reads this file before every request when AGENTS is enabled.`);
-        } else if (choice === "legacy_import") {
-          const legacy = readFileSync(LEGACY_NOTES_PATH, "utf8");
-          if (existsSync(agentsPath)) {
-            throw new Error("AGENTS.md was created before the import completed. Nothing was overwritten.");
-          }
-          saveGuidance(legacy, "", agentsPath);
-          ctx.refreshGuidance();
-          await ui.notice("Legacy notes imported", `Copied ${LEGACY_NOTES_PATH}\ninto\n${agentsPath}\n\nThe legacy file was left unchanged.`);
         }
       } catch (err) {
         if (err?.message !== "Cancelled.") {
@@ -338,7 +297,8 @@ export function installCommandHandlers(ctx) {
   }
 
   function toolsStatusText() {
-    const builtInNames = TOOL_DEFINITIONS.filter((tool) => !toolGroupOf(tool.function.name)).map((tool) => tool.function.name).join(", ");
+    const builtInNames = ctx.combinedToolDefinitions.map(tool => tool.function.name)
+      .filter(name => isReservedToolName(name) && !toolGroupOf(name)).join(", ");
     const groups = toolGroupStatusLines(ctx.activeToolGroups).map((line) => `  ${line}`).join("\n");
     const customActive = ctx.userTools.filter((t) => !t.error).map((t) => t.name);
     const customErrors = ctx.userTools.filter((t) => t.error).map((t) => `${t.filename} (${t.error})`);
@@ -354,13 +314,13 @@ export function installCommandHandlers(ctx) {
       `Custom tools (${DATA_DIR_LABEL}/tools): ${customActive.length ? customActive.join(", ") : "none installed"}\n` +
       `Tool rounds per request: ${ctx.maxToolRounds} (MAX_TOOL_ROUNDS in ${CONFIG_PATH}; default ${DEFAULT_MAX_TOOL_ROUNDS}, cap ${HARD_MAX_TOOL_ROUNDS})\n` +
       (customErrors.length ? `Tool load errors: ${customErrors.join("; ")}\n` : "") +
-      `Skills (built in, plus ${DATA_DIR_LABEL}/skills): ${ctx.userSkills.length ? ctx.userSkills.map((s) => s.name).join(", ") : "none installed"}\n\n` +
-      "Wingman's instructions, the runtime environment, skills and AGENTS.md go in a system message " +
+      `Skills (built in, plus ${skillFolderLabel()}): ${ctx.userSkills.length ? ctx.userSkills.map((s) => s.name).join(", ") : "none installed"}\n\n` +
+      "Gizmo's instructions, the runtime environment and skills go in a system message " +
       "(a developer message for OpenAI's reasoning models; user text for a provider that refuses both), " +
       "and in the final message of a text-bridge request to an API address.\n\n" +
       "Bridge mode: the model emits machine-readable " +
-      "wingman: tool_name({JSON}) requests, and Wingman executes them locally.\n\n" +
-      "Native mode: Wingman sends OpenAI-style tools/tool_choice and expects tool_calls.\n\n" +
+      "gizmo: tool_name({JSON}) requests, and Gizmo executes them locally.\n\n" +
+      "Native mode: Gizmo sends OpenAI-style tools/tool_choice and expects tool_calls.\n\n" +
       "/tools bridge | /tools native | /tools test | /skills"
     );
   }
@@ -369,8 +329,9 @@ export function installCommandHandlers(ctx) {
     // A chat with its own provider lists that provider's models, not the
     // process-wide endpoint's.
     const provider = ctx.selectedProvider();
-    const models = provider
-      ? await getModels(current.controller.signal, provider.apiUrl, provider.apiKey, undefined, provider.kind ?? "api")
+    // An Envision provider's models are its catalog: the query lists none.
+    const models = provider?.dialect === "envision" ? [...provider.catalog] : provider
+      ? await getModels(current.controller.signal, provider.apiUrl, provider.apiKey, undefined, provider.kind ?? "api", provider.dialect)
       : await getModels(current.controller.signal);
     checkCurrent(current);
     const matching = models.filter((id) => id.toLowerCase().includes(filter.toLowerCase()));
@@ -394,10 +355,10 @@ export function installCommandHandlers(ctx) {
     const definitions = probeDefinitions();
     // Laid out as this chat's requests are, without cache markers.
     const profile = ctx.requestProfile(mode, { ...tunables, promptCaching: false });
-    // The probe's history, fitted to the budget, in Wingman's request format.
+    // The probe's history, fitted to the budget, in Gizmo's request format.
     const probeMessages = (history, tools) => {
-      const build = (items) => buildRequestMessages({ history: items, profile, guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: definitions,
-        categories: { "Tool approval": tunables.confirmTools ? "required" : "autonomous (no host confirmation)" } });
+      const build = (items) => buildRequestMessages({ history: items, profile, skills: [], toolDefinitions: definitions,
+        categories: { "Tool approval": ctx.approvalPolicy() } });
       const compaction = fitRequestHistory(history, build, tools, tunables.maxContextChars, tunables.keepRecentMessages);
       if (compaction) history.splice(0, history.length, ...compaction.history);
       return build(history);
@@ -409,7 +370,7 @@ export function installCommandHandlers(ctx) {
       return reply;
     };
     const execute = async (call) => {
-      const result = await ctx.dispatchTool(call, ctx.createRootTurn(current, { tunables: { ...tunables, confirmTools: false } }));
+      const result = await ctx.dispatchTool(call, ctx.createRootTurn(current, { tunables }));
       checkCurrent(current);
       if (!result.error) ui.activity("Tool check: list_files ran. Checking tool-result round trip.");
       return result;
@@ -425,10 +386,10 @@ export function installCommandHandlers(ctx) {
     if (!probe.ok) {
       throw new Error("The listing worked, but the tool-result round trip did not return final text.");
     }
-    return display("Tool check", `Passed (${mode}). The endpoint requested list_files, Wingman listed ${probe.result.files.length} entries, and the endpoint accepted the result.\n\nReply:\n${probe.answer.text.slice(0, 1200)}`);
+    return display("Tool check", `Passed (${mode}). The endpoint requested list_files, Gizmo listed ${probe.result.files.length} entries, and the endpoint accepted the result.\n\nReply:\n${probe.answer.text.slice(0, 1200)}`);
   }
 
-  async function authorSkillCommand(argument, current) {
+  async function authorSkillCommand(argument, current, files) {
     // Presence and the name pattern are validated synchronously by the /author-skill handler (commands.js)
     // before this ever runs.
     const trimmed = argument.trim();
@@ -438,10 +399,10 @@ export function installCommandHandlers(ctx) {
     const description = spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
 
     if (ui.viewMode === "splash") ui.enterConversation();
-    const skillPath = join(SKILLS_DIR, `${name}.md`);
+    const skillPath = join(botKnowledge().skills, `${name}.md`);
 
     const seedMessage =
-      `I want to teach Wingman a new reusable skill named "${name}", to be saved at ${skillPath}.` +
+      `I want to teach Gizmo a new reusable skill named "${name}", to be saved at ${skillPath}.` +
       (description ? ` Here is my first description of the task:\n\n${description}\n\n` : "\n\n") +
       "Interview me conversationally before writing anything: ask focused follow-up questions, " +
       "a couple at a time, about the exact goal, the concrete steps, which applications or " +
@@ -453,14 +414,14 @@ export function installCommandHandlers(ctx) {
       "without asking first. Do not write " +
       "the skill file until you are confident you understand the whole task and I've confirmed it. " +
       "When ready, write a generalized, step-by-step skill (not a one-time transcript) in the same " +
-      "structure as Wingman's built-in workflows: a title, a first paragraph saying what it does " +
-      "(Wingman shows it in the skill index), then When to use (with Don't use for), Before starting " +
+      "structure as Gizmo's built-in workflows: a title, a first paragraph saying what it does " +
+      "(Gizmo shows it in the skill index), then When to use (with Don't use for), Before starting " +
       "(inputs and what I authorize), a numbered Procedure where each step ends with how to tell " +
-      "it is done, Pitfalls, Report, and Verification. Name Wingman's real tools, keep it under " +
+      "it is done, Pitfalls, Report, and Verification. Name Gizmo's real tools, keep it under " +
       `about 5,000 characters, and save it with save_skill for the name ${name}, then show ` +
       "me the result and ask if it looks right.";
 
-    await ctx.runTurn(seedMessage, current);
+    await ctx.runTurn(seedMessage, current, files);
   }
 
   // What the running /learn task learns from, or "". The authority to save
@@ -473,12 +434,12 @@ export function installCommandHandlers(ctx) {
 
   // /learn <source>: an ordinary turn whose message is what the user typed.
   // The standards for reading the source and writing its skills travel in
-  // WINGMAN TURN CONTEXT while the task runs (src/learning/from-source.js).
-  async function learnCommand(source, current, attachments = []) {
+  // GIZMO TURN CONTEXT while the task runs (src/learning/from-source.js).
+  async function learnCommand(source, current, files) {
     ctx.skillAuthoringName = "";
     ctx.skillLearning = null;
     const previousTaskId = ctx.activeTaskEvidence?.taskId;
-    const turn = ctx.runTurn(`/learn ${source}`, current, attachments);
+    const turn = ctx.runTurn(`/learn ${source}`, current, files);
     // runTurn starts the new task before its first await. Only that task
     // learns: if none started, nothing is authorized.
     const taskId = ctx.activeTaskEvidence?.taskId;
@@ -488,21 +449,21 @@ export function installCommandHandlers(ctx) {
 
   function attachCommand(argument) {
     if (!argument) {
-      return display("Attach", ctx.stagedAttachments.length
-        ? `Attached to your next message:\n${ctx.stagedAttachments.map((attachment) => `- ${attachment.name} (${attachment.kind})`).join("\n")}\n/attach clear removes them.`
+      const files = [...ctx.stagedAttachments.values()];
+      return display("Attach", files.length
+        ? `Attached to your next message:\n${files.map((attachment) => `- ${attachment.name} (${attachment.kind})`).join("\n")}\n/attach clear removes them.`
         : "Usage: /attach <path>  Attach a file to your next message. /attach clear removes staged files.");
     }
     if (argument === "clear") {
-      ctx.stagedAttachments = [];
+      discardStagedAttachments(ctx.stagedAttachments);
       return display("Attach", "Staged attachments removed.");
     }
-    if (ctx.stagedAttachments.length >= MAX_ATTACHMENTS) return display("Attach", `At most ${MAX_ATTACHMENTS} attachments per message.`);
     try {
-      const attachment = storeAttachmentFromPath(argument.replace(/^(["'])(.*)\1$/, "$2"));
-      ctx.stagedAttachments.push(attachment);
+      const path = argument.replace(/^(["'])(.*)\1$/, "$2");
+      const [attachment] = stageAttachmentsFromPaths(ctx.stagedAttachments, [path]);
       return display("Attach", `${attachment.name} will be attached to your next message.`);
     } catch (err) { return display("Attach", err.message); }
   }
 
-  return { sessionCommand, scheduleCommand, usageCommand, configCommand, debugCommand, agentsCommand, settingsCommand, toolsStatusText, listModels, testTools, authorSkillCommand, learningSource, learnCommand, attachCommand };
+  return { sessionCommand, scheduleCommand, usageCommand, configCommand, debugCommand, settingsCommand, toolsStatusText, listModels, testTools, authorSkillCommand, learningSource, learnCommand, attachCommand };
 }

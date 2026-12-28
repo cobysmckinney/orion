@@ -39,7 +39,10 @@ export function forkNodeWorker({ env = process.env } = {}) {
   return {
     send: message => child.send(message),
     onMessage: handler => child.on("message", handler),
-    onExit: handler => child.on("exit", code => handler(code)),
+    onExit: handler => {
+      child.once("error", () => handler(null));
+      child.once("exit", code => handler(code));
+    },
     kill: () => child.kill(),
   };
 }
@@ -51,19 +54,36 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
   let worker = null, nextId = 1, idleTimer = null;
   const pending = new Map();
 
-  const stopIdleTimer = () => { if (idleTimer) clearTimer(idleTimer); idleTimer = null; };
+  const stopIdleTimer = () => { if (idleTimer !== null) clearTimer(idleTimer); idleTimer = null; };
   const settle = (id, outcome) => {
     const request = pending.get(id);
     if (!request) return;
     pending.delete(id);
-    clearTimer(request.timer);
+    if (request.timer !== null) clearTimer(request.timer);
     if (outcome.error) request.reject(new Error(outcome.error));
+    else if (typeof outcome.text !== "string") request.reject(new Error("The dictation process returned no transcription. Try again."));
     else request.resolve(outcome.text);
     if (!pending.size && worker) idleTimer = setTimer(stop, idleMs);
   };
+  // The worker decodes in order. Time only the recording at the front:
+  // a short recording waiting behind a long one must not kill them both.
+  function timeFirstRequest() {
+    const id = pending.keys().next().value;
+    const request = pending.get(id);
+    if (!request || request.timer !== null) return;
+    request.timer = setTimer(() => {
+      if (!pending.has(id)) return;
+      settle(id, { error: "Transcribing took too long, so it was stopped. Try a shorter recording." });
+      stop();
+    }, request.timeoutMs);
+  }
   function start() {
     const current = fork();
-    current.onMessage(message => { if (worker === current && Number.isSafeInteger(message?.id)) settle(message.id, message); });
+    current.onMessage(message => {
+      if (worker !== current || !pending.has(message?.id)) return;
+      settle(message.id, message);
+      timeFirstRequest();
+    });
     current.onExit(code => {
       if (worker !== current) return;
       worker = null;
@@ -77,7 +97,16 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
     const current = worker;
     worker = null;
     for (const id of [...pending.keys()]) settle(id, { error: "Dictation was stopped." });
-    current?.kill();
+    try { current?.kill(); } catch { /* the worker has already gone */ }
+  }
+  function send(message) {
+    try { worker.send(message); }
+    catch (error) {
+      // The channel can close before its exit event. Reject every pending
+      // decode and clear its timeout so it cannot kill a replacement worker.
+      stop();
+      throw error;
+    }
   }
 
   return {
@@ -86,7 +115,7 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
       if (pending.size) return;
       stopIdleTimer();
       worker ??= start();
-      worker.send({ type: "load", paths, sampleRate: SAMPLE_RATE, threads });
+      send({ type: "load", paths, sampleRate: SAMPLE_RATE, threads });
       idleTimer = setTimer(stop, idleMs + MAX_SECONDS * 1000);
     },
     async transcribe(samples) {
@@ -96,12 +125,9 @@ export function createTranscriber({ paths, fork = forkNodeWorker, idleMs = IDLE_
       const id = nextId++;
       const seconds = samples.length / SAMPLE_RATE;
       return new Promise((resolve, reject) => {
-        const timer = setTimer(() => {
-          settle(id, { error: "Transcribing took too long, so it was stopped. Try a shorter recording." });
-          stop();
-        }, LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS);
-        pending.set(id, { resolve, reject, timer });
-        worker.send({ id, type: "transcribe", samples, paths, sampleRate: SAMPLE_RATE, threads });
+        pending.set(id, { resolve, reject, timer: null, timeoutMs: LOAD_ALLOWANCE_MS + seconds * PER_AUDIO_SECOND_MS });
+        timeFirstRequest();
+        send({ id, type: "transcribe", samples, paths, sampleRate: SAMPLE_RATE, threads });
       });
     },
     get running() { return worker !== null; },

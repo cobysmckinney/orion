@@ -5,13 +5,17 @@
 // (a finished turn, the sidebar) skip re-rendering while one turn streams.
 import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, formatElapsed, replyFlow } from './turns.js';
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
+import { isBotId } from '../../bot-tasks.js';
+import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
+import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
 import { artifactOf } from './artifact-view.js';
 import { isFailure } from '../../outcomes.js';
-import { effectLines, effectView } from '../../approval-wording.js';
+import { effectLines, effectView, MAX_APPROVAL_LABEL } from '../../approval-wording.js';
 import { outcomeBadgeTone } from './outcome-tags.js';
 import { formatDate } from './date-format.js';
 import { boundedText } from './text-format.js';
+import { mergeAttachments } from './composer-input.js';
 
 const ACTIVITY_LIMIT = 200;
 // Live events that arrive for a chat before its snapshot do: kept, bounded.
@@ -30,7 +34,7 @@ export function createChat(id) {
     phase: 'Starting', phaseSince: 0, busy: false,
     prompt: null, plan: [], sessionUsage: '', commands: [], meta: null, model: '', unknownWindow: null,
     activity: [], reasoning: false,
-    // A follow-up sent while the task runs, until Wingman reads it: { text }.
+    // A follow-up sent while the task runs, until Gizmo reads it: { text }.
     followUp: null,
     // The unfinished task the next message continues: { objective, outcome }.
     continuation: null,
@@ -45,7 +49,10 @@ export function createChat(id) {
     conversation: 0,
     // One-off hints for the view: { nonce, ... } changes when they repeat.
     restoreInput: null, focusRequest: 0, followRequest: 0,
-    // Wingman asks to bring an artifact into view: { id, nonce }.
+    // Only the user can retry, restore or discard a rejected send. These
+    // payloads never become hints for a new draft.
+    failedSends: [],
+    // Gizmo asks to bring an artifact into view: { id, nonce }.
     artifactRequest: null,
   };
 }
@@ -54,28 +61,58 @@ export function createStore() {
   return {
     chats: {},            // chatId -> chat state
     list: [],             // ChatSummary[] from chats:status, in order
+    draftRevision: 0,     // unsent input can arrive after switching bots
     selectedChatId: null, // the chat this window shows
     serverActiveId: null, // the main process's activeChatId, last seen
-    sessions: [], setupRequired: false, scheduleVersion: 0, runsFinished: 0, updateStatus: null,
+    setupRequired: false, setupRequest: 0, scheduleVersion: 0, runsFinished: 0, updateStatus: null,
     globalActivity: [], drawerOpen: false, activitySerial: 0,
     showChatRequest: 0,   // counts 'show-chat' events: the window shows the chat page
-    doneByWingman: null,  // { chatId, title, serial }: Wingman marked that chat Done (offer Undo)
+    doneByOrion: null,  // { chatId, title, serial }: Gizmo marked that chat Done (offer Undo)
   };
 }
 
-const withGroups = (chat, entries) => ({ ...chat, entries, groups: groupByTurn(entries, chat.groups) });
+// A snapshot and queued events build a private chat in hydrateChat. Until
+// it is published, no view shares its entries or its turn index.
+const BUILDING = Symbol('building history');
+const withGroups = (chat, entries) => ({ ...chat, entries,
+  groups: chat.groups === BUILDING ? BUILDING : groupByTurn(entries, chat.groups) });
+
+function withTurn(chat, id, turn) {
+  const turns = chat.groups === BUILDING ? chat.turns : { ...chat.turns };
+  turns[id] = turn;
+  return turns;
+}
 
 // Index of the entry with this id, searching from the end (streams append to
 // the latest entries).
 function entryIndex(entries, id) {
-  for (let index = entries.length - 1; index >= 0; index--) if (entries[index].id === id) return index;
-  return -1;
+  return entries.findLastIndex(entry => entry.id === id);
+}
+
+function appendEntry(chat, entry) {
+  if (chat.groups !== BUILDING) return withGroups(chat, [...chat.entries, entry]);
+  // Replaying thousands of saved messages must not copy the growing list
+  // for every message. hydrateChat groups the private list once at the end.
+  chat.entries.push(entry);
+  return chat;
+}
+
+function replacing(items, index, value) {
+  const copy = items.slice();
+  copy[index] = value;
+  return copy;
 }
 
 function replaceEntry(chat, index, entry) {
-  const entries = chat.entries.slice();
-  entries[index] = entry;
-  return withGroups(chat, entries);
+  if (chat.groups === BUILDING) { chat.entries[index] = entry; return chat; }
+  const entries = replacing(chat.entries, index, entry);
+  // Streaming text and progress change a row, never which turn it belongs
+  // to. Reuse all earlier groups, including while parallel steps update.
+  const last = chat.groups.at(-1);
+  const start = entries.length - (last?.entries?.length ?? 1);
+  if (!last || index < start) return withGroups(chat, entries);
+  const updated = last.entries ? { ...last, entries: replacing(last.entries, index - start, entry) } : { entry };
+  return { ...chat, entries, groups: replacing(chat.groups, chat.groups.length - 1, updated) };
 }
 
 function addActivity(chat, entry) {
@@ -92,7 +129,7 @@ const stepRunning = (chat) => Boolean(chat.currentTurn) &&
 // leave the steps a subagent takes next without the row they nest under.
 function addOutsideRun(chat, entry) {
   if (stepRunning(chat)) return { ...chat, held: [...chat.held, entry] };
-  return withGroups(chat, [...chat.entries, entry]);
+  return appendEntry(chat, entry);
 }
 
 // The messages that waited for the running steps, once none is running.
@@ -127,18 +164,24 @@ function addMessage(chat, event, now) {
   const entry = { id: source.id, role: String(source.role ?? 'SYSTEM'), text: String(source.text ?? ''), at: now,
     // A problem "Try again" can repeat (a failed chat turn; src/agent/request.js).
     ...(source.retry === true && /ERROR/.test(String(source.role)) ? { retry: true } : {}) };
-  if (chat.currentTurn && TURN_ROLES.has(entry.role)) return withGroups(chat, [...chat.entries, { ...entry, turnId: chat.currentTurn }]);
+  // The first user message belongs to this run. Later corrections and
+  // messages from earlier turns must never become its scheduled request.
+  if (chat.currentTurn && entry.role === 'YOU' && !chat.turns[chat.currentTurn]?.request) {
+    chat = { ...chat, turns: withTurn(chat, chat.currentTurn, { ...chat.turns[chat.currentTurn], request: entry }) };
+  }
+  if (chat.currentTurn && TURN_ROLES.has(entry.role)) return appendEntry(chat, { ...entry, turnId: chat.currentTurn });
   if (/THINKING|TOOL/.test(entry.role)) return addActivity(chat, entry);
   return addOutsideRun(chat, entry);
 }
 
-// A notice from the learning loop ("Wingman learned a new skill: X"), shown as
+// A notice from the learning loop ("Gizmo learned a new skill: X"), shown as
 // its own row with View and Undo. Fields are copied as plain, bounded values.
 function learnedEntry(notice, now) {
   const source = notice && typeof notice === 'object' ? notice : {};
   return { id: `learned-${Number.isSafeInteger(source.id) ? source.id : now}`, role: 'LEARNED', at: now,
-    text: boundedText(source.text, 300) || 'Wingman learned something from this task.',
-    learned: { kind: boundedText(source.kind, 20), status: source.status === 'queued' ? 'queued' : 'applied',
+    text: boundedText(source.text, 300) || 'Gizmo learned something from this task.',
+    learned: { ...(Object.hasOwn(source, 'botId') ? { botId: source.botId } : {}),
+      kind: boundedText(source.kind, 20), status: source.status === 'queued' ? 'queued' : 'applied',
       name: boundedText(source.name, 64), version: Number.isSafeInteger(source.version) ? source.version : null,
       // A learned skill, a bot's notebook update (name: the bot's id) and a
       // memory the learning loop created (not one it rewrote) can be undone.
@@ -152,7 +195,7 @@ function addLearned(chat, event, now) {
   return addOutsideRun(chat, entry);
 }
 
-// A document Wingman created or showed. It joins the chat's artifacts (a new
+// A document Gizmo created or showed. It joins the chat's artifacts (a new
 // version replaces the one listed), gets a card in the reply being written,
 // and, when it just happened, asks the view to show it.
 function addArtifact(chat, event, now, replay) {
@@ -162,7 +205,7 @@ function addArtifact(chat, event, now, replay) {
   let next = { ...chat, artifacts: listed ? chat.artifacts.map((item) => (item.id === artifact.id ? artifact : item)) : [...chat.artifacts, artifact] };
   const entryId = `artifact-${artifact.id}-v${artifact.version}`;
   if (event.card !== false && chat.currentTurn && entryIndex(chat.entries, entryId) === -1) {
-    next = withGroups(next, [...next.entries, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact }]);
+    next = appendEntry(next, { id: entryId, role: 'ARTIFACT', text: '', at: now, turnId: chat.currentTurn, artifact });
   }
   if (event.show === true && !replay) next = { ...next, artifactRequest: { id: artifact.id, nonce: event.seq ?? now } };
   return next;
@@ -201,10 +244,11 @@ export function unknownWindows(chats) {
 function startStep(chat, event, now) {
   const step = { id: `step-${event.id}`, role: 'STEP', label: String(event.label ?? 'Tool'), status: 'running', at: now, turnId: chat.currentTurn,
     ...(Number.isSafeInteger(event.parent) ? { parent: `step-${event.parent}` } : {}),
+    ...(event.speaker === MAIN_BOT_IDENTITY.id || isBotId(event.speaker) ? { speaker: event.speaker } : {}),
     // The whole path or address, when the row shows only its file name (#742).
     ...(typeof event.target === 'string' && event.target ? { target: event.target.slice(0, 2000) } : {}),
     ...(typeof event.agent === 'string' ? { agent: event.agent.slice(0, 40) } : {}) };
-  return withGroups(chat, [...chat.entries, step]);
+  return appendEntry(chat, step);
 }
 
 // Output of a running step so far: a bounded plain-text tail, shown while it
@@ -225,19 +269,20 @@ function finishStep(chat, event, now) {
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : undefined };
   const index = entryIndex(chat.entries, id);
   if (index !== -1) return releaseHeld(replaceEntry(chat, index, { ...chat.entries[index], ...done }));
-  return withGroups(chat, [...chat.entries, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done }]);
+  return appendEntry(chat, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done });
 }
 
 function startTurn(chat, event, now, replay) {
   const id = `turn-${event.seq ?? chat.seq}`;
-  return { ...chat, currentTurn: id, turns: { ...chat.turns, [id]: { id, startedAt: now, replayed: Boolean(replay) } } };
+  return { ...chat, currentTurn: id, turns: withTurn(chat, id, { id, startedAt: now, replayed: Boolean(replay) }) };
 }
 
 function finishTurn(chat, event, now) {
   const id = chat.currentTurn;
   let next = { ...chat, currentTurn: null, busy: false };
   if (!id) return next;
-  next.turns = { ...chat.turns, [id]: { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished' } };
+  next.turns = withTurn(chat, id, { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
+    ...(event.hasActions === true && { hasActions: true }) });
   // Steps whose result never arrived (a stop) must not keep spinning.
   const settled = settleRunningSteps(chat.entries, id);
   return releaseHeld(settled === chat.entries ? next : withGroups(next, settled));
@@ -251,10 +296,10 @@ function finishTurn(chat, event, now) {
 function releaseFollowUp(chat, nonce, replay) {
   if (!chat.followUp || chat.followUp.next) return chat;
   const next = { ...chat, followUp: null };
-  return replay ? next : { ...next, restoreInput: { text: chat.followUp.text, nonce, ifEmpty: true } };
+  return replay ? next : { ...next, restoreInput: withStagedFiles(chat.restoreInput, { text: chat.followUp.text, nonce, ifEmpty: true }) };
 }
 
-// 'queued': waiting for Wingman to read it. 'applied': it was read and follows
+// 'queued': waiting for Gizmo to read it. 'applied': it was read and follows
 // as the user's own message. 'cancelled': the task stopped first.
 function applyFollowUp(chat, event, now, replay) {
   if (event.status === 'queued') return { ...chat, followUp: { text: String(event.text ?? ''), ...(event.next === true ? { next: true } : {}) } };
@@ -295,13 +340,13 @@ function setTurnFiles(chat, event) {
   if (!id) return chat;
   const view = turnFilesView(event);
   if (!view.files.length) return chat;
-  return { ...chat, turns: { ...chat.turns, [id]: { ...chat.turns[id], files: view } } };
+  return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], files: view }) };
 }
 
 function setTurnUsage(chat, text) {
   const id = chat.currentTurn;
   if (!id || !text) return chat;
-  return { ...chat, turns: { ...chat.turns, [id]: { ...chat.turns[id], usage: String(text) } } };
+  return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], usage: String(text) }) };
 }
 
 // A conversation was replaced (/new, /resume): keep what describes the
@@ -309,6 +354,8 @@ function setTurnUsage(chat, text) {
 // follow-up and a side answer with it).
 function resetChat(chat) {
   return { ...createChat(chat.id), seq: chat.seq, hydrated: chat.hydrated, queue: chat.queue,
+    failedSends: chat.failedSends,
+    groups: chat.groups === BUILDING ? BUILDING : [],
     commands: chat.commands, meta: chat.meta, model: chat.model, phase: chat.phase, phaseSince: chat.phaseSince,
     focusRequest: chat.focusRequest, followRequest: chat.followRequest + 1, conversation: chat.conversation + 1 };
 }
@@ -327,6 +374,11 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
       return { ...chat, phase, busy: Boolean(event.busy), phaseSince: phase === chat.phase ? chat.phaseSince : now };
     }
     case 'run-start': return startTurn(chat, event, now, replay);
+    case 'processing-provider': {
+      const id = chat.currentTurn;
+      if (!id || typeof event.provider !== 'string') return chat;
+      return { ...chat, turns: withTurn(chat, id, { ...chat.turns[id], provider: event.provider.slice(0, 80) }) };
+    }
     // A paused task (usage limit) continues by itself and still reads a queued follow-up.
     case 'finished': return event.outcome === 'Paused' ? finishTurn(chat, event, now) : releaseFollowUp(finishTurn(chat, event, now), event.seq ?? now, replay);
     case 'follow-up': return applyFollowUp(chat, event, now, replay);
@@ -338,7 +390,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'step-finish': return finishStep(chat, event, now);
     case 'plan': return { ...chat, plan: Array.isArray(event.plan) ? event.plan : [] };
     case 'continuation': return { ...chat, continuation: typeof event.continuation?.objective === 'string'
-      ? { objective: event.continuation.objective, outcome: String(event.continuation.outcome ?? '') } : null };
+      ? { objective: event.continuation.objective, outcome: String(event.continuation.outcome ?? ''), ...(event.continuation.manual === true && { manual: true }) } : null };
     case 'usage': return { ...setTurnUsage(chat, event.text), sessionUsage: String(event.sessionText ?? '') };
     case 'turn-files': return setTurnFiles(chat, event);
     case 'activity': return addActivity(chat, activityEntry(`activity-${chat.id}-${event.seq ?? now}`, event, now));
@@ -348,7 +400,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'reset': return resetChat(chat);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
-    case 'restore-input': return { ...chat, restoreInput: { text: String(event.text ?? ''), nonce: event.seq ?? now } };
+    case 'restore-input': return { ...chat, restoreInput: withStagedFiles(chat.restoreInput, { text: String(event.text ?? ''), nonce: event.seq ?? now }) };
     case 'focus': return { ...chat, focusRequest: chat.focusRequest + 1 };
     case 'follow': return { ...chat, followRequest: chat.followRequest + 1 };
     default: return chat;
@@ -381,10 +433,10 @@ function beginsInsideRun(events) {
 // Rebuilds a chat from its snapshot, then applies the live events that
 // arrived while the snapshot was on its way and are newer than it.
 export function hydrateChat(chat, snapshot, now = Date.now()) {
-  let next = { ...createChat(chat.id), reasoning: chat.reasoning, conversation: chat.conversation };
+  let next = { ...createChat(chat.id), groups: BUILDING, reasoning: chat.reasoning, conversation: chat.conversation };
   const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
   if (snapshot?.truncated) {
-    next = withGroups(next, [{ id: 'truncated', role: 'SYSTEM', text: 'Earlier messages of this chat are not shown.', at: now }]);
+    next = withGroups(next, [{ id: 'truncated', role: 'SYSTEM', text: 'Earlier messages are hidden.', at: now }]);
     // What is left of that run is still one turn: its steps belong to it
     // and its end settles them.
     if (beginsInsideRun(events)) next = startTurn(next, { seq: 'trimmed' }, now, true);
@@ -395,9 +447,11 @@ export function hydrateChat(chat, snapshot, now = Date.now()) {
   const seq = Number.isFinite(snapshot?.seq) ? snapshot.seq : 0;
   next = { ...next, seq, hydrated: true, queue: [] };
   for (const event of chat.queue) next = receiveChatEvent(next, event, now);
+  next.groups = groupByTurn(next.entries);
   // Text handed back to the message box before the snapshot came (the
   // draft a restart brings back, #736) is the window's, not the snapshot's.
-  if (chat.restoreInput && !next.restoreInput) next = { ...next, restoreInput: chat.restoreInput };
+  if (chat.restoreInput) next.restoreInput = next.restoreInput ? withStagedFiles(chat.restoreInput, next.restoreInput) : chat.restoreInput;
+  next.failedSends = chat.failedSends;
   return next;
 }
 
@@ -430,10 +484,12 @@ function addGlobalActivity(store, event, now) {
 function updateChat(store, chatId, update) {
   const chat = store.chats[chatId] ?? createChat(chatId);
   const next = update(chat);
-  return next === chat ? store : { ...store, chats: { ...store.chats, [chatId]: next } };
+  if (next === chat) return store;
+  const draftRevision = store.draftRevision + Number(chat.restoreInput !== next.restoreInput || chat.failedSends !== next.failedSends);
+  return { ...store, draftRevision, chats: { ...store.chats, [chatId]: next } };
 }
 
-// Routes one event from window.wingman.chats.onEvent.
+// Routes one event from window.orion.chats.onEvent.
 export function receiveEvent(store, event, now = Date.now()) {
   if (!event || typeof event !== 'object') return store;
   if (typeof event.chatId === 'string') {
@@ -451,16 +507,15 @@ export function receiveEvent(store, event, now = Date.now()) {
   }
   switch (event.type) {
     case 'chats:status': return applyStatus(store, event);
-    case 'sessions': return Array.isArray(event.sessions) ? { ...store, sessions: event.sessions } : store;
-    case 'setup-required': return { ...store, setupRequired: true };
+    case 'setup-required': return { ...store, setupRequired: true, setupRequest: store.setupRequest + 1 };
     case 'schedule-changed': return { ...store, scheduleVersion: store.scheduleVersion + 1 };
     case 'update-status': return event.view && typeof event.view === 'object' ? { ...store, updateStatus: event.view } : store;
     case 'activity': return addGlobalActivity(store, event, now);
     // A notification about this chat was clicked.
     case 'show-chat': return store.chats[event.id] ? { ...store, selectedChatId: event.id, showChatRequest: store.showChatRequest + 1 } : store;
-    // Wingman marked a chat Done once it had been seen and left (#748).
-    case 'done-by-wingman': return typeof event.id === 'string'
-      ? { ...store, doneByWingman: { chatId: event.id, title: String(event.title ?? ''), serial: (store.doneByWingman?.serial ?? 0) + 1 } } : store;
+    // Gizmo marked a chat Done once it had been seen and left (#748).
+    case 'done-by-orion': return typeof event.id === 'string'
+      ? { ...store, doneByOrion: { chatId: event.id, title: String(event.title ?? ''), serial: (store.doneByOrion?.serial ?? 0) + 1 } } : store;
     default: return store;
   }
 }
@@ -494,7 +549,7 @@ export function localError(store, chatId, text, now = Date.now()) {
   const id = `local-error-${serial}`;
   return updateChat({ ...store, activitySerial: serial }, chatId, (chat) => (runInProgress(chat)
     ? addActivity(chat, activityEntry(id, { text: String(text), level: 'error' }, now))
-    : withGroups(chat, [...chat.entries, { id, role: 'ERROR', text: String(text), at: now }])));
+    : appendEntry(chat, { id, role: 'ERROR', text: String(text), at: now })));
 }
 
 // Whether a problem reported for a chat is also raised as a toast: when its
@@ -502,7 +557,7 @@ export function localError(store, chatId, text, now = Date.now()) {
 // pane has the whole place: solo), or a run is writing its reply there
 // (localError keeps it out of the conversation then).
 export function errorNeedsToast(store, chatId, { page, solo = false }) {
-  return solo || page !== 'chat' || chatId !== store.selectedChatId || runInProgress(store.chats[chatId]);
+  return !chatId || solo || page !== 'chat' || chatId !== store.selectedChatId || runInProgress(store.chats[chatId]);
 }
 
 // The side panel was closed. id: only when it still shows that question.
@@ -519,12 +574,50 @@ export function pendingRestore(chat) {
   return chat?.restoreInput ? { ...chat.restoreInput, ifEmpty: true } : null;
 }
 
-// A message the window could not send, handed back to its chat's message
-// box after that box went away (the user switched chats). Like a released
-// follow-up it only fills an empty box: what was typed there since stays.
-export function unsentInput(store, chatId, text, nonce) {
-  if (!store.chats[chatId] || !text) return store;
-  return updateChat(store, chatId, (chat) => ({ ...chat, restoreInput: { text: String(text), nonce, ifEmpty: true } }));
+// While the box is unmounted, files may finish staging before or after a
+// cancelled follow-up returns to the same draft.
+function withStagedFiles(pending, draft, attachments = draft.attachments ?? []) {
+  if (!pending?.attachments?.length && !attachments.length) return draft;
+  const files = mergeAttachments(pending?.attachments ?? [], attachments);
+  return { ...draft, attachments: files };
+}
+
+// Text handed back after an update, or files that finished staging after
+// switching chats. A rejected send always goes through failedSend instead.
+export function unsentInput(store, chatId, text, nonce, attachments = []) {
+  if (!store.chats[chatId] || (!text && !attachments.length)) return store;
+  // A complete message from an older caller must never be split by the
+  // if-empty text check and a separate attachment merge.
+  if (text && attachments.length) return failedSend(store, chatId, {
+    kind: 'submit', text, attachments, conversation: store.chats[chatId].conversation,
+  });
+  return updateChat(store, chatId, chat => {
+    const pending = chat.restoreInput;
+    const draft = { text: String(text || pending?.text || ''), nonce, ifEmpty: true };
+    return { ...chat, restoreInput: withStagedFiles(pending, draft, attachments) };
+  });
+}
+
+// One record per refusal, even when several promises reject in the same
+// millisecond. A chat owns its staged files until acceptance, explicit
+// removal or close. A late failure must never recreate a closed chat.
+export function failedSend(store, chatId, payload) {
+  const attachments = payload.attachments ?? [];
+  if (!store.chats[chatId] || (!payload.text && !attachments.length)) return store;
+  return updateChat(store, chatId, chat => ({
+    ...chat, failedSends: [...chat.failedSends, { ...payload, attachments, id: store.draftRevision + 1 }],
+  }));
+}
+
+// Retry and Discard can outlive the composer. Keep their pending state in
+// the chat too, so coming back to it cannot submit the same message twice.
+export function resolveFailedSend(store, chatId, id, state) {
+  const failed = store.chats[chatId]?.failedSends;
+  const index = failed?.findIndex(item => item.id === id) ?? -1;
+  if (index < 0) return store;
+  const failedSends = state === 'done' ? failed.filter(item => item.id !== id)
+    : replacing(failed, index, { ...failed[index], pending: state });
+  return updateChat(store, chatId, chat => ({ ...chat, failedSends }));
 }
 
 // The message box was offered this hint: it is not offered again.
@@ -583,26 +676,6 @@ export function chatStatusView(summary) {
   return view;
 }
 
-// A sidebar row's second line: what it is doing (or Pinned), then its age;
-// 'Idle' when it has neither. view: chatStatusView.
-export function chatRowLine(summary, view, time = '') {
-  const doing = view.detail || view.label || (summary?.kept === true ? 'Pinned' : '');
-  return doing || time ? { doing, time } : { doing: 'Idle', time: '' };
-}
-
-// A sidebar row's accessible name (#759): its title and line in the order
-// they show ("Inbox digest, needs your answer, 5m"), then what only its icon
-// says (its status beside a step it is on, or that it is pinned), so the
-// status is not only a mark that a screen reader skips.
-export function chatRowName(summary, view, time = '') {
-  const lower = text => (text ? text.charAt(0).toLowerCase() + text.slice(1) : '');
-  const line = chatRowLine(summary, view, time);
-  const parts = [chatTitle(summary), view.detail ? line.doing : lower(line.doing), line.time];
-  if (view.detail) parts.push(lower(view.label));
-  if (summary?.kept === true && line.doing !== 'Pinned') parts.push('pinned');
-  return parts.filter(Boolean).join(', ');
-}
-
 // What a working chat says while the user has one of its browser tabs
 // (Take over, #848), in its status line and its sidebar row; the Browser
 // panel says the same in its own words under the page.
@@ -615,13 +688,13 @@ export function livePhase(phase, summary, busy) {
 }
 
 // Whether Undo on a "… is Done" notice shows the chat it brings back: after
-// the user's own Done, yes (they were in that chat); after Wingman marked it
+// the user's own Done, yes (they were in that chat); after Gizmo marked it
 // Done, no: the user has moved on and stays where they are (#825 round 5).
-export const undoShowsChat = notice => !notice?.byWingman;
+export const undoShowsChat = notice => !notice?.byOrion;
 
 export function chatTitle(summary) {
   const title = typeof summary?.title === 'string' ? summary.title.trim() : '';
-  return (title || 'New chat').slice(0, MAX_TITLE);
+  return (title || BRAND).slice(0, MAX_TITLE);
 }
 
 // "now", "5m", "3h", "Yesterday", or a short date.
@@ -655,7 +728,7 @@ export function outcomeView(outcome) {
 }
 
 // The one line a finished turn folds into: "6 steps · 41s · 1 failed".
-// showUsage: its tokens and cost too (Settings, General; off for new installs).
+// showUsage: its tokens and cost too (Settings, Behavior; off for new installs).
 export function foldSummary(entries, turn, { showUsage = true } = {}) {
   const { work } = splitTurn(replyFlow(entries));
   // A subagent's steps are counted in its own row, not the turn's.
@@ -676,7 +749,7 @@ export function foldSummary(entries, turn, { showUsage = true } = {}) {
   return { text: parts.join(' · '), steps: steps.length, failed, stopped, attention };
 }
 
-// The live status line of a running turn: what Wingman is doing right now.
+// The live status line of a running turn: what Gizmo is doing right now.
 export function liveLabel(entries, phase) {
   const value = String(phase ?? '').trim();
   if (value === 'Ready') return null;
@@ -721,7 +794,8 @@ const TARGET_LINE = /^(Targets \(\d+ hosts?\): |Always asks: )/;
 function targetsView(targets) {
   if (!targets || typeof targets !== 'object' || !Array.isArray(targets.hosts)) return null;
   const hosts = targets.hosts.slice(0, 100).filter((host) => host && typeof host.name === 'string')
-    .map((host) => ({ name: text(host.name, 80), production: host.production === true, readOnly: host.read_only === true }));
+    .map((host) => ({ name: text(host.name, 80), production: host.production === true, readOnly: host.read_only === true,
+      ...(host.destination ? { destination: text(host.destination, 350) } : {}) }));
   const count = Number.isSafeInteger(targets.count) && targets.count >= hosts.length ? targets.count : hosts.length;
   const reasons = (Array.isArray(targets.reasons) ? targets.reasons : []).slice(0, 5).map((reason) => text(reason, 300)).filter(Boolean);
   return { count, hosts, reasons, production: hosts.filter((host) => host.production).length };
@@ -742,6 +816,21 @@ function approvalDetails(label, { agent, risky, targets }) {
   return lines.slice(start).join('\n');
 }
 
+// Keep the classifier and the default decision independent of presentation.
+// Only a matching host-generated summary can take the place of a warning.
+// A pipeline, an uncertain target or another risk always keeps its own text.
+function approvalWarnings(findings, effect) {
+  const seen = new Set();
+  return findings.filter(({ category, label, reason }) => {
+    const key = JSON.stringify([category, label, reason]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return !(effect?.includesContents && effect.undoable === 'no' &&
+      category === 'destructive' && label === 'Deletes files recursively' &&
+      reason === 'a recursive delete can remove whole folder trees');
+  });
+}
+
 // What an approval card shows: the tool, a description, the details without
 // the leading warning lines (shown as findings instead), and the findings.
 export function approvalView(prompt) {
@@ -757,18 +846,21 @@ export function approvalView(prompt) {
   const targets = targetsView(prompt?.targets);
   // The card shows the requesting subagent as a badge.
   const agent = text(prompt?.agent, 40);
-  const details = approvalDetails(text(prompt?.label, 100_000), { agent, risky, targets });
-  const careful = risky || Boolean(targets?.reasons.length);
+  const details = approvalDetails(text(prompt?.label, MAX_APPROVAL_LABEL), { agent, risky, targets });
+  const required = prompt?.reviewRequired === true;
+  const careful = risky || required || Boolean(targets?.reasons.length);
+  const allowAlways = prompt?.allowAlways === true && !elevated && !required;
   // What, Where, Undo and Why (src/approval-wording.js): the same lines the
   // terminal shows; none when the call could not be described.
   const effect = effectView(prompt?.effect);
   return {
     effect, lines: effect ? effectLines(effect, prompt?.reason) : [],
-    tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky, findings, elevated, targets,
+    tool: text(prompt?.tool, 120), description: text(prompt?.description, 300), details, risky,
+    findings: approvalWarnings(findings, effect), elevated, targets,
     agent,
-    allowAlways: prompt?.allowAlways === true && !elevated, defaultAction: careful || elevated ? 'deny' : 'approve',
+    allowAlways, defaultAction: careful || elevated ? 'deny' : 'approve',
     // What "Always allow" saves, or why it is not offered.
-    alwaysScope: prompt?.allowAlways === true && !elevated ? text(prompt?.alwaysScope, 2_000) : '',
+    alwaysScope: allowAlways ? text(prompt?.alwaysScope, 2_000) : '',
     alwaysUnavailable: prompt?.allowAlways === true || elevated ? '' : text(prompt?.alwaysUnavailable, 500),
     title: effect ? effect.title
       : risky ? (elevated ? 'Risky action as Administrator: approve?' : 'Risky action: approve?')
@@ -776,18 +868,7 @@ export function approvalView(prompt) {
   };
 }
 
-// Chats that wait on the user, most urgent first: an approval or question,
-// then a problem, then a finished result not looked at yet.
-// What waits on the user: an approval or answer, then a problem. A result
-// not yet read (done) is not waiting: it shows its check in Chats.
-// A chat whose browser waits on the user (a hand-off, a page's dialog, a
-// certificate to choose: withBrowserWaits) waits like an approval.
-const ATTENTION_ORDER = { awaiting_approval: 0, error: 1 };
-const needsAttention = (summary) => Object.hasOwn(ATTENTION_ORDER, summary.status) || Boolean(summary.browserWait);
-const urgency = (summary) => (summary.browserWait ? 0 : ATTENTION_ORDER[summary.status]);
-// Newest first.
 const byNewest = (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0);
-const byUrgency = (a, b) => (urgency(a) - urgency(b)) || byNewest(a, b);
 
 // The chats' summaries with what each one's browser waits on the user for
 // (browserWait), from the browser's state (browser-panel-view.js:
@@ -804,21 +885,10 @@ export function withBrowserWaits(list, waiting, paused = []) {
   });
 }
 
-// How many open chats wait on the user (the sidebar's Needs you, and bots'
-// chats that wait), for the "Show sidebar" buttons.
-export const waitingOnUser = (list) => list.filter((summary) => !summary.settled && needsAttention(summary)).length;
-
-// The sidebar's chat bands (boards M1, M2): Needs you (waiting on the user,
-// most urgent first) and Chats (every other chat, pinned first, then newest;
-// a working chat shows its spinner and an unread result its check there).
-// A Done chat is in neither: it is in History (#748).
-const byPinnedThenNewest = (a, b) => (Number(b.kept === true) - Number(a.kept === true)) || byNewest(a, b);
-export function sidebarSections(list) {
-  const inChats = list.filter(summary => !summary.settled);
-  const attention = inChats.filter(needsAttention).sort(byUrgency);
-  const chats = inChats.filter(summary => !needsAttention(summary)).sort(byPinnedThenNewest);
-  return { attention, chats };
-}
+// All requests for the sidebar opener, including browser handoffs.
+// Unread results have their own indicator.
+export const waitingOnUser = list => list.filter(item => !item.settled &&
+  (item.status === 'awaiting_approval' || item.status === 'error' || item.browserWait)).length;
 
 // A chat that waits for the user's approval or answer, said in one line for
 // a place where the chats are out of sight (the browser has the whole pane):
@@ -829,9 +899,9 @@ export function awaitingUserNotice(list, selectedChatId, bots = null) {
   const summary = waiting.find(item => item.id === selectedChatId) ?? waiting[0];
   if (!summary) return null;
   const wants = summary.promptKind && summary.promptKind !== 'confirm' ? 'your answer' : 'your approval';
-  if (summary.id === selectedChatId) return { chatId: summary.id, text: `This chat is waiting for ${wants}.` };
+  if (summary.id === selectedChatId) return { chatId: summary.id, text: `Waiting for ${wants}.` };
   const bot = summary.botId && Array.isArray(bots) ? bots.find(item => item.id === summary.botId) : null;
-  return { chatId: summary.id, text: `Another chat is waiting for ${wants}: ${bot?.name || chatTitle(summary)}` };
+  return { chatId: summary.id, text: `${bot?.name || chatTitle(summary)} needs ${wants}.` };
 }
 
 // A chat can be marked Done once it has a conversation and is not working

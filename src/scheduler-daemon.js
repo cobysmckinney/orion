@@ -1,16 +1,14 @@
 // The background scheduler: `node src/main.js scheduler`, the headless
-// process that runs scheduled tasks and bots while no Wingman window is open.
-// The desktop's "Run when Wingman is closed" switch (src/desktop/autostart.js)
-// starts it at sign-in and when the window closes. This module holds what
-// that process and the switch share:
+// process that runs scheduled tasks and bots while no Gizmo window is open.
+// On Linux the desktop registers it at sign-in and starts it on close.
+// This module holds what the desktop and background process share:
 //
 // - one background scheduler at a time (~/.edith/scheduler-daemon.lock):
 //   a second one started meanwhile (a sign-in entry and the window closing,
 //   or a terminal) exits at once instead of waiting for the scheduler lock
 //   for ever;
-// - whether the user wants one (~/.edith/scheduler-sign-in.json): a
-//   background scheduler started by the switch (--sign-in) stops by itself,
-//   between runs, once the switch is turned off;
+// - the sign-in record shared with older copies. A scheduler started with
+//   --sign-in exits if an older release turns it off;
 // - staying up: an error nothing caught is recorded and the scheduler goes
 //   on (keepDaemonRunning), and the hidden process that --detach leaves
 //   behind starts it again when it exits all the same (superviseDaemon).
@@ -120,7 +118,8 @@ export async function holdDaemon(path = DAEMON_LOCK_PATH, beatMs = DAEMON_BEAT_M
   if (!await claimDaemon(path)) return null;
   const beat = setInterval(() => beatDaemon(path), beatMs);
   beat.unref();
-  return () => { clearInterval(beat); return releaseDaemon(path); };
+  let released;
+  return () => { clearInterval(beat); return released ??= releaseDaemon(path); };
 }
 
 // Whether the user wants a background scheduler, on the store layer: a
@@ -129,13 +128,13 @@ export async function holdDaemon(path = DAEMON_LOCK_PATH, beatMs = DAEMON_BEAT_M
 const signInStore = (path) => defineStore({ name: "scheduler-sign-in", path, kind: "record", empty: () => ({}),
   format: (value) => `${JSON.stringify(value)}\n` });
 
-// Whether the user turned "Run when Wingman is closed" on. Unset: false.
+// Whether the desktop has registered the sign-in entry. Unset: false.
 export function backgroundWanted(path = SIGN_IN_STATE_PATH) {
   try { return signInStore(path).read()?.enabled === true; } catch { return false; }
 }
 
-export function setBackgroundWanted(enabled, path = SIGN_IN_STATE_PATH) {
-  signInStore(path).replace({ enabled: enabled === true, changed: new Date().toISOString() });
+export async function enableBackground(path = SIGN_IN_STATE_PATH) {
+  await signInStore(path).updateAsync((value) => ({ ...value, enabled: true, changed: new Date().toISOString() }));
 }
 
 // An error nothing caught (a throw in a timer, a feature's background hook

@@ -22,16 +22,17 @@
 // SHA-256 so a daily build does not fetch them again; files the site no
 // longer needs are removed from it.
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
+import { copyFileSync, cpSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
   statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { argument, isMain } from "./cli.js";
 import { readEnvelope } from "../src/update/release-envelope.js";
 import { extractZip } from "../src/update/updater.js";
-import { CHANNELS } from "../src/update/versions.js";
+import { CHANNELS, isPlainDirectory } from "../src/update/versions.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { bridgeReleases, livePath, readLive, sourceUrl } from "./release-state.js";
 
@@ -66,27 +67,32 @@ export async function downloadTo(url, path, size, { fetchImpl = fetch } = {}) {
 // downloaded when it is not there whole. download(url, path, size) resolves
 // to the SHA-256 of what it wrote.
 export async function cachedFile({ url, size, sha256 }, cache, { download = downloadTo, used = new Set() } = {}) {
-  if (!SHA256.test(sha256) || !Number.isSafeInteger(size)) throw new Error(`Invalid size or SHA-256 for ${url}.`);
-  const path = join(cache, sha256);
-  used.add(sha256);
-  if (existsSync(path) && statSync(path).size === size && await sha256File(path) === sha256) return path;
-  const partial = `${path}.part`;
+  if (!SHA256.test(sha256) || !Number.isSafeInteger(size) || size < 0) throw new Error(`Invalid size or SHA-256 for ${url}.`);
   mkdirSync(cache, { recursive: true });
-  rmSync(partial, { force: true });
-  const got = await download(url, partial, size);
-  if (statSync(partial).size !== size || got !== sha256) {
-    rmSync(partial, { force: true });
-    throw new Error(`${url} does not match its signed size and SHA-256. Nothing was deployed.`);
-  }
-  renameSync(partial, path);
-  return path;
+  if (!isPlainDirectory(cache)) throw new Error("The Pages cache must be a directory without a link or junction.");
+  const path = join(cache, sha256);
+  const cached = lstatSync(path, { throwIfNoEntry: false });
+  if (cached && !cached.isFile()) throw new Error(`Expected a regular file at ${path}.`);
+  used.add(sha256);
+  if (cached?.size === size && await sha256File(path) === sha256) return path;
+  const work = mkdtempSync(join(cache, ".download-"));
+  try {
+    const partial = join(work, sha256);
+    const got = await download(url, partial, size);
+    if (statSync(partial).size !== size || got !== sha256) {
+      throw new Error(`${url} does not match its signed size and SHA-256. Nothing was deployed.`);
+    }
+    renameSync(partial, path);
+    return path;
+  } finally { removeTreeSync(work, { maxRetries: 3 }); }
 }
 
-// Removes cached downloads the site no longer uses.
+// Remove only completed downloads in the cache's own naming scheme.
 export function pruneCache(cache, used) {
-  let names = [];
-  try { names = readdirSync(cache); } catch { return; }
-  for (const name of names) if (!used.has(name)) rmSync(join(cache, name), { force: true });
+  if (!isPlainDirectory(cache)) return;
+  for (const entry of readdirSync(cache, { withFileTypes: true })) {
+    if (entry.isFile() && SHA256.test(entry.name) && !used.has(entry.name)) rmSync(join(cache, entry.name), { force: true });
+  }
 }
 
 const place = (from, out, path) => {
@@ -98,7 +104,7 @@ const place = (from, out, path) => {
 // Every file of a format-2 manifest, unpacked from its source archive and
 // checked, as content/objects/<sha256>.
 export async function writeObjects(raw, archive, content, { extract = extractZip } = {}) {
-  const work = mkdtempSync(join(tmpdir(), "wingman-pages-objects-"));
+  const work = mkdtempSync(join(tmpdir(), "orion-pages-objects-"));
   try {
     extract(archive, work);
     for (const [path, hash, size] of raw.files) {
@@ -165,11 +171,6 @@ export async function assembleSite({ state, site = join(root, "site", "public"),
   return { bytes, releases: releases.map(({ channel, raw }) => ({ channel, commit: raw.commit, version: raw.version })) };
 }
 
-function argument(argv, name) {
-  const index = argv.indexOf(name);
-  return index >= 0 ? argv[index + 1] ?? "" : null;
-}
-
 async function main(argv = process.argv.slice(2)) {
   const max = argument(argv, "--max-mb");
   if (max !== null && !/^\d{1,4}$/.test(max)) throw new Error("--max-mb takes a number of megabytes.");
@@ -177,7 +178,7 @@ async function main(argv = process.argv.slice(2)) {
     cache: argument(argv, "--cache"), ...(max === null ? {} : { maxBytes: Number(max) * 1_000_000 }) });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().catch((error) => { console.error(`Pages build failed: ${error.message}`); process.exitCode = 1; });
 }
 

@@ -2,10 +2,11 @@ import { readEnv } from '../env-names.js';
 import { codexCommand } from './executable.js';
 import { spawn } from 'node:child_process';
 import { MAX_RESPONSE_CHARS } from '../constants.js';
-import { runtimeEnvironment, orAborted } from './common.js';
+import { FENCE_LINE, isHostRequestStart, unwrapInlineCode } from '../host-requests.js';
+import { runtimeEnvironment, orAborted, contextOverflow } from './common.js';
 
 // JSON-RPC over the official local app-server protocol, never HTTP with copied
-// OAuth tokens. A fresh ephemeral thread keeps Wingman history authoritative.
+// OAuth tokens. A fresh ephemeral thread keeps Gizmo history authoritative.
 // resolveCommand is a test seam; production resolves the real executable.
 export function createCodexClient(signal, { spawnProcess = spawn, resolveCommand = codexCommand } = {}) {
   signal?.throwIfAborted();
@@ -22,16 +23,20 @@ export function createCodexClient(signal, { spawnProcess = spawn, resolveCommand
     for (const entry of pending.values()) entry.reject(error);
     pending.clear();
     for (const listener of listeners) listener(null, error);
+    // A broken protocol has already failed every turn. It cannot carry an
+    // interrupt, so release the server even if no further request is made.
+    if (!closed && child.exitCode === null) close();
   }
   function send(message) {
     if (failure) throw failure;
     child.stdin.write(JSON.stringify(message) + '\n');
   }
   function receive(message) {
+    if (failure) return;
     if (message.method && message.id != null) {
-      // Runtime-side approvals and tools must never bypass Wingman's dispatcher.
-      send({ id: message.id, error: { code: -32601, message: 'Use Wingman host operations.' } });
-      fail(new Error('Codex requested a runtime tool or approval. No Wingman operation was executed.'));
+      // Runtime-side approvals and tools must never bypass Gizmo's dispatcher.
+      send({ id: message.id, error: { code: -32601, message: 'Use Gizmo host operations.' } });
+      fail(new Error('Codex requested a runtime tool or approval. No Gizmo operation was executed.'));
     } else if (message.id != null) {
       const entry = pending.get(message.id);
       if (!entry) return;
@@ -58,7 +63,7 @@ export function createCodexClient(signal, { spawnProcess = spawn, resolveCommand
   // Drain, but never expose stderr: it may contain account or conversation data.
   child.stderr.resume();
   child.stdin.on('error', () => fail(new Error('Codex disconnected. The reply is incomplete.')));
-  child.on('error', () => fail(new Error('Cannot start Codex. Install the Codex CLI, or set WINGMAN_CODEX_PATH to its executable.')));
+  child.on('error', () => fail(new Error('Cannot start Codex. Install the Codex CLI, or set GIZMO_CODEX_PATH to its executable.')));
   child.on('exit', () => { if (!closed) fail(new Error('Codex exited before completing the request.')); });
   const abort = () => terminate(signal.reason);
   function terminate(reason) { fail(reason); close(); }
@@ -92,7 +97,7 @@ export function createCodexClient(signal, { spawnProcess = spawn, resolveCommand
 }
 
 async function initialize(client) {
-  await client.request('initialize', { clientInfo: { name: 'wingman', version: '1.0.0' } });
+  await client.request('initialize', { clientInfo: { name: 'gizmo', version: '1.0.0' } });
   client.notify('initialized');
   const result = await client.request('account/read', { refreshToken: false });
   if (result?.account?.type !== 'chatgpt') throw new Error('Codex needs a ChatGPT sign-in. Run codex login, then try again.');
@@ -115,7 +120,7 @@ export async function codexModels(signal, dependencies) {
 }
 
 // One app-server process per agent: starting Codex for each model request
-// costs seconds. Every request still uses a fresh ephemeral thread, so Wingman
+// costs seconds. Every request still uses a fresh ephemeral thread, so Gizmo
 // history stays authoritative. The process is shared by every request of the
 // agent that runs at once (parallel subagents, the learning call), so a
 // cancelled or timed-out request terminates it only when no other request is
@@ -184,10 +189,74 @@ function interruptTurn(client, threadId, turnStart) {
   }).catch(() => {});
 }
 
+// Only progress on this turn counts. Raw reasoning is activity, never text
+// for the transcript or the reasoning view (which shows summaries only).
+function isReplyActivity(method, params) {
+  switch (method) {
+    case 'turn/started': case 'turn/completed': return Boolean(params.turn);
+    case 'item/started': case 'item/completed': return ['agentMessage', 'reasoning'].includes(params.item?.type);
+    case 'item/reasoning/summaryPartAdded': return Number.isInteger(params.summaryIndex);
+    case 'item/reasoning/textDelta': case 'item/reasoning/summaryTextDelta': case 'item/agentMessage/delta':
+      return typeof params.delta === 'string';
+    case 'thread/tokenUsage/updated': return Number.isFinite(params.tokenUsage?.last?.outputTokens);
+    default: return false;
+  }
+}
+
+// A newline separates messages, but is legal inside a bridge request's JSON.
+// Don't let a second message finish a request the first one left open. The
+// bridge parser still checks the whole reply and validates every argument.
+function checkMessageEnd(message) {
+  if (message.trimEnd().endsWith(')')) return;
+  const lines = message.split(/\r?\n/);
+  if (!lines.some(isHostRequestStart)) return;
+  const last = lines.map(line => unwrapInlineCode(line.trim())).findLast(line => line && !FENCE_LINE.test(line));
+  if (!last?.endsWith(')')) throw new Error('Codex split a host request between messages. Nothing executed.');
+}
+
+// Keep each agentMessage intact. A change of item id starts a new line in
+// both the live view and the reply Gizmo will parse. Count that line break
+// against the same size limit as the text and reasoning summaries.
+function replyText(onText, onReasoning) {
+  const previous = [];
+  let current = '', messageId, size = 0, early = [];
+  // Deltas can arrive before turn/start answers. Check their size at once,
+  // but don't show them until the server has confirmed the turn id.
+  function confirm(signal) {
+    for (const [write, delta] of early) {
+      signal?.throwIfAborted();
+      write(delta);
+    }
+    early = null;
+  }
+  function append({ itemId, delta }, reasoning) {
+    if (typeof delta !== 'string') throw new Error('Invalid Codex text delta.');
+    if (!delta) return;
+    if (!reasoning && itemId != null) {
+      if (typeof itemId !== 'string' || !itemId) throw new Error('Invalid Codex message id.');
+      if (messageId && messageId !== itemId) {
+        checkMessageEnd(current);
+        if (!current.endsWith('\n') && !/^\r?\n/.test(delta)) delta = '\n' + delta;
+        previous.push(current);
+        current = '';
+      }
+      messageId = itemId;
+    }
+    size += delta.length;
+    if (size > MAX_RESPONSE_CHARS) throw new Error('Codex reply exceeds the size limit.');
+    if (!reasoning) current += delta;
+    const write = reasoning ? onReasoning : onText;
+    if (early) early.push([write, delta]);
+    else write(delta);
+  }
+  return { append, confirm, get text() { return previous.join('') + current; } };
+}
+
 // stopped: a signal that ends this reply alone on a process that stays up
 // (see createCodexSession). Without one, the caller terminates the process.
-async function threadReply(client, input, { model, onText, onReasoning, tuning }, stopped) {
-  let unsubscribe, threadId, turnStart = null;
+async function threadReply(client, input, { model, signal, onText, onReasoning, onActivity, tuning }, stopped) {
+  let unsubscribe, threadId, turnId, turnStart = null;
+  let terminal = false, rejected = false;
   const step = promise => orAborted(promise, stopped);
   try {
     const { config: inherited = {} } = await step(client.request('config/read', { includeLayers: false }));
@@ -206,19 +275,24 @@ async function threadReply(client, input, { model, onText, onReasoning, tuning }
       sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true }));
     threadId = result?.thread?.id;
     if (!threadId) throw new Error('Codex did not create a thread.');
-    let text = '', size = 0, usage = null;
+    const output = replyText(onText, onReasoning);
+    let usage = null;
     const completion = new Promise((resolve, reject) => {
       unsubscribe = client.subscribe((event, error) => {
         if (error) return reject(error);
         const p = event.params;
-        if (p?.threadId !== threadId) return;
+        if (p?.threadId !== threadId || terminal || signal?.aborted) return;
+        const eventTurn = p.turn?.id ?? p.turnId;
+        if (turnId && eventTurn && eventTurn !== turnId) return;
+        if (event.method === 'turn/completed') terminal = true;
+        if (rejected) return; // More deltas can arrive in the same read.
         try {
+          if (isReplyActivity(event.method, p)) {
+            turnId ??= eventTurn;
+            onActivity?.();
+          }
           if (event.method === 'item/agentMessage/delta' || event.method === 'item/reasoning/summaryTextDelta') {
-            if (typeof p.delta !== 'string') throw new Error('Invalid Codex text delta.');
-            size += p.delta.length;
-            if (size > MAX_RESPONSE_CHARS) throw new Error('Codex reply exceeds the size limit.');
-            if (event.method === 'item/agentMessage/delta') { text += p.delta; onText(p.delta); }
-            else onReasoning(p.delta);
+            output.append(p, event.method === 'item/reasoning/summaryTextDelta');
           }
           if (event.method === 'thread/tokenUsage/updated' && p.tokenUsage?.last) {
             const last = p.tokenUsage.last;
@@ -228,6 +302,7 @@ async function threadReply(client, input, { model, onText, onReasoning, tuning }
           }
           if (event.method === 'turn/completed') {
             if (p.turn?.status !== 'completed') {
+              if (p.turn?.error?.codexErrorInfo === 'contextWindowExceeded') throw contextOverflow('Codex');
               // Codex reports an exhausted plan as a usage-limit turn error.
               const detail = (() => { try { return JSON.stringify(p.turn?.error ?? ''); } catch { return ''; } })();
               if (/usage[_ ]?limit|limit[_ ]?exceeded|quota/i.test(detail)) {
@@ -235,20 +310,29 @@ async function threadReply(client, input, { model, onText, onReasoning, tuning }
               }
               throw new Error('Codex did not complete the reply. Check sign-in, quota, and model access.');
             }
-            resolve({ text, usage });
+            resolve({ text: output.text, usage });
           }
-        } catch (failure) { reject(failure); }
+        } catch (failure) { rejected = true; reject(failure); }
       });
     });
-    // Attach a rejection handler before awaiting turn/start (events can race it).
-    completion.catch(() => {});
     turnStart = client.request('turn/start', { threadId,
       input: [{ type: 'text', text: input.text }, ...input.images.map(url => ({ type: 'image', url }))],
       ...(tuning?.reasoningEffort ? { effort: tuning.reasoningEffort } : {}) });
-    await step(turnStart);
-    return await step(completion);
+    // Events can precede the start acknowledgement. A bad stream must fail
+    // promptly even when the id needed to interrupt it has not arrived yet.
+    const acknowledged = turnStart.then(result => {
+      const id = result?.turn?.id;
+      if (turnId && id && turnId !== id) {
+        terminal = false;
+        throw new Error('Codex returned a reply for a different turn. Nothing executed.');
+      }
+      turnId ??= id;
+      if (!rejected && !signal?.aborted) output.confirm(signal);
+    });
+    const [, reply] = await step(Promise.all([acknowledged, completion]));
+    return reply;
   } finally {
     unsubscribe?.();
-    if (stopped?.aborted && turnStart) interruptTurn(client, threadId, turnStart);
+    if (!terminal && turnStart && client.usable) interruptTurn(client, threadId, turnStart);
   }
 }

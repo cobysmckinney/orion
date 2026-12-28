@@ -17,7 +17,7 @@
 // only the tag and the asset's name, each one path segment of safe
 // characters, so even a validly signed manifest cannot send a copy to
 // another host. Every file is still checked against the manifest's size and
-// SHA-256, whatever host served it. WINGMAN_UPDATE_URL moves every address
+// SHA-256, whatever host served it. ORION_UPDATE_URL moves every address
 // (updateSources, below).
 //
 // The builder (releaseManifest, signedEnvelope) sits beside the parser so the
@@ -26,7 +26,7 @@ import { signRelease, verifyRelease, MAX_SIGNATURE_CHARS } from "./signing.js";
 import { checkedManifest, manifestJson, MAX_CHANNEL_MANIFEST_BYTES } from "./release.js";
 
 export const ENVELOPE_FORMAT = 3;
-export const RELEASE_REPOSITORY = "cobysmckinney/EDITH";
+export const RELEASE_REPOSITORY = "cobysmckinney/orion";
 // Where the files of every release are downloaded from: fixed here, never
 // taken from a manifest.
 export const RELEASE_ASSET_URL = `https://github.com/${RELEASE_REPOSITORY}/releases/download/`;
@@ -46,7 +46,7 @@ export const validTag = (tag) => segment(TAG, tag);
 export const validAssetName = (name) => segment(ASSET, name);
 
 // Where a copy reads releases, from the format-2 base it was given
-// (updateBaseUrl: WINGMAN_UPDATE_URL, or the default):
+// (updateBaseUrl: ORION_UPDATE_URL, or the default):
 //   releases  the folder of the envelopes
 //   assets    the prefix of release asset addresses (<tag>/<asset> follows)
 //   content   the format-2 tree, the fallback
@@ -63,9 +63,9 @@ export function updateSources(baseUrl = DEFAULT_CONTENT_URL) {
 // The address of one asset. Throws when the tag or the name is not a single
 // safe path segment, or the address would leave the prefix.
 export function assetUrl(tag, name, prefix = RELEASE_ASSET_URL) {
-  if (!validTag(tag) || !validAssetName(name)) throw new Error("The release manifest names a file outside Wingman's releases.");
+  if (!validTag(tag) || !validAssetName(name)) throw new Error("The release manifest names a file outside Gizmo's releases.");
   const url = new URL(`${tag}/${name}`, prefix);
-  if (!url.href.startsWith(prefix) || url.search || url.hash) throw new Error("The release manifest names a file outside Wingman's releases.");
+  if (!url.href.startsWith(prefix) || url.search || url.hash) throw new Error("The release manifest names a file outside Gizmo's releases.");
   return url.href;
 }
 
@@ -90,7 +90,7 @@ function checkedAssets(assets) {
 // The address of the file a format-2 path names, from assets.
 function addressOf(path, assets, prefix) {
   const reference = Object.hasOwn(assets.files, path) ? assetReference(assets.files[path], assets.tag) : null;
-  if (!reference) throw new Error("The release manifest names a file outside Wingman's releases.");
+  if (!reference) throw new Error("The release manifest names a file outside Gizmo's releases.");
   return assetUrl(reference.tag, reference.name, prefix);
 }
 
@@ -128,8 +128,8 @@ export function parseEnvelope(bytes) {
 export function readEnvelope(bytes, channel, { publicKeys, assetBase } = {}) {
   const { manifest, signature } = parseEnvelope(bytes);
   if (!verifyRelease(manifest, signature, publicKeys)) {
-    throw Object.assign(new Error("The release on the update server is not signed by the Wingman release key, so it was not used. " +
-      "Ask whoever publishes Wingman to republish it."), { unsigned: true });
+    throw Object.assign(new Error("The release on the update server is not signed by the Gizmo release key, so it was not used. " +
+      "Ask whoever publishes Gizmo to republish it."), { unsigned: true });
   }
   return parseReleaseManifest(manifest, channel, { assetBase });
 }

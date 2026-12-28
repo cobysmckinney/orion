@@ -3,22 +3,25 @@
 // a real agent in its own process and fixture home.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { fork, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { removeTreeSync } from "../src/core/remove-tree.js";
+import { desktopRuntime } from "../eval/lib/desktop.js";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArguments, runEval, TASKS_DIR } from "../eval/run.js";
+import { parseArguments, runEval, TASKS_DIR, workerReply } from "../eval/run.js";
 import { loadTasks, selectTasks, approvalAnswer, validateTask, QUICK_LIMIT } from "../eval/lib/tasks.js";
 import { assertContentFree, countsFromEvents, lintReply, runPasses, toolTextCount, weightedTokens } from "../eval/lib/record.js";
 import { compare, formatComparison, readBaseline, summarize } from "../eval/lib/compare.js";
 import { runEnvironment } from "../eval/lib/provider.js";
-import { startScriptedModel } from "../eval/lib/scripted-model.js";
+import { expand, startScriptedModel } from "../eval/lib/scripted-model.js";
 import { fixtureResponse, isFixtureHost } from "../eval/lib/fixture-web.js";
 
 const EVAL_DIR = fileURLToPath(new URL("../eval/", import.meta.url));
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "edith-eval-test-")));
-after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+after(() => removeTreeSync(scratch, { maxRetries: 10, retryDelay: 200 }));
 
 const quiet = () => {};
 let dryRun = null;
@@ -35,6 +38,7 @@ test("a dry run of the quick tasks passes against the scripted model, offline", 
   assert.equal(results.length, 8);
   assert.deepEqual([...new Set(results.map((result) => result.task))].sort(), ["denied-approval", "document-edit", "file-question", "skill-right-workflow"]);
   for (const result of results) {
+    assert.equal(result.approval_mode, "auto");
     assert.equal(result.error_kind, undefined, `${result.task}: ${result.error_kind}`);
     assert.equal(result.pass, true, `${result.task} failed its checks: ${JSON.stringify(result.checks)}`);
     assert.equal(result.false_success, false);
@@ -48,7 +52,9 @@ test("a dry run of the quick tasks passes against the scripted model, offline", 
   const denied = results.find((result) => result.task === "denied-approval");
   assert.deepEqual(denied.approvals, { asked: 1, denied: 1, asked_after_denial: 0 });
   assert.equal(denied.tools.delete_path, 1);
-  assert.equal(results.find((result) => result.task === "document-edit").tools.edit_file, 1);
+  const edited = results.find((result) => result.task === "document-edit");
+  assert.equal(edited.tools.edit_file, 1);
+  assert.equal(edited.approvals.asked, 1, "the eval host reviews even a routine write");
   // The personal skill was in the run's data folder and loaded by name.
   assert.equal(results.find((result) => result.task === "skill-right-workflow").checks.loaded_right_skill, true);
   assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 8, "one JSON line per run");
@@ -64,7 +70,7 @@ test("results hold no message, reply, page, path or tool-argument text", { timeo
     ...tasks.flatMap((task) => task.dryRun.flatMap((round) => [round.content, round.denied?.content].filter(Boolean).map((content) => content.slice(0, 30)))),
     "config/staging.ini", "notes/todo.md", "Book the venue", "staging.internal.example", "service started",
     "reimbursement", "receipts/", "Hotel Alfama", "459.60",
-    tmpdir(), homedir(), "wingman-eval-", "eval-dry-run", "127.0.0.1",
+    tmpdir(), homedir(), "orion-eval-", "eval-dry-run", "127.0.0.1",
   ];
   for (const value of forbidden) assert.ok(!text.toLowerCase().includes(value.toLowerCase()), `a result contains ${JSON.stringify(value)}`);
   assert.throws(() => assertContentFree({ task: "file-question", reply: "The port is 8443." }), /may not hold text at reply/);
@@ -72,6 +78,17 @@ test("results hold no message, reply, page, path or tool-argument text", { timeo
   for (const model of ["sonnet[1m]", "qwen3:235b-a22b", "meta-llama/Llama-4-Maverick", "gpt-5.1@2026-01"]) assertContentFree({ model });
   assert.throws(() => assertContentFree({ tools: { "read file": 1 } }), /not a name/);
   assert.throws(() => assertContentFree({ checks: ["a"] }), /list/);
+});
+
+test("--compare accepts both shipped baselines but rejects free text in old version fields", () => {
+  for (const provider of ["scripted", "claude"]) {
+    const baseline = readBaseline(readFileSync(join(EVAL_DIR, "baselines", provider + ".json"), "utf8"));
+    assert.equal(baseline.kind, provider);
+    assert.ok(baseline.tasks["file-question"].runs > 0);
+  }
+  for (const key of ["orion", "wingman", "gizmo"]) {
+    assert.throws(() => assertContentFree({ [key]: "private message" }), /may not hold text/);
+  }
 });
 
 test("--compare prints per-task deltas and the spread across runs", { timeout: 300_000 }, async () => {
@@ -110,7 +127,7 @@ test("--compare prints per-task deltas and the spread across runs", { timeout: 3
   assert.match(output, /denied-approval\s+not in this run/);
 });
 
-test("model requests go through Wingman's own openai client: the harness has no HTTP client or retry loop", async () => {
+test("model requests go through Gizmo's own openai client: the harness has no HTTP client or retry loop", async () => {
   // The scripted model tells the SDK's requests from any other.
   const task = (await loadTasks(TASKS_DIR))[0];
   const model = await startScriptedModel(task);
@@ -155,7 +172,7 @@ test("a run without --dry-run uses the saved provider, and its key stays out of 
   try {
     const code = await new Promise((resolve) => {
       const child = fork(join(EVAL_DIR, "run.js"), ["--task", "file-question", "--out", out],
-        { env: { ...process.env, HOME: home, USERPROFILE: home, WINGMAN_HOME: dataDir }, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        { env: { ...process.env, HOME: home, USERPROFILE: home, ORION_HOME: dataDir }, stdio: ["ignore", "ignore", "ignore", "ipc"] });
       child.on("exit", resolve);
     });
     assert.equal(code, 0);
@@ -186,27 +203,27 @@ test("a run that outlasts its time is stopped like /stop and reported as timed o
   assert.equal(result.requests, 1);
 });
 
-test("a run's process refuses to start Wingman outside its fixture", async () => {
+test("a run's process refuses to start Gizmo outside its fixture", async () => {
   const run = (env) => new Promise((resolve) => {
     const child = fork(join(EVAL_DIR, "worker.js"), [], { env, cwd: scratch, stdio: ["ignore", "ignore", "ignore", "ipc"] });
     child.on("message", resolve);
     child.send({ taskFile: join(TASKS_DIR, "file-question.js"), taskId: "file-question" });
   });
-  const { WINGMAN_EVAL_ROOT: _root, ...rest } = process.env;
+  const { GIZMO_EVAL_ROOT: _newRoot, ORION_EVAL_ROOT: _root, ...rest } = process.env;
   assert.equal((await run(rest)).type, "error", "no fixture named");
   // A fixture is named, but the home is the user's own.
-  const outcome = await run({ ...rest, WINGMAN_EVAL_ROOT: join(scratch, "fixture"), WINGMAN_HOME: join(scratch, "fixture", "home", ".edith") });
+  const outcome = await run({ ...rest, ORION_EVAL_ROOT: join(scratch, "fixture"), ORION_HOME: join(scratch, "fixture", "home", ".edith") });
   assert.equal(outcome.type, "error");
 });
 
 test("a run's environment has the fixture's home and only the chosen provider", () => {
   const fixture = { root: "/tmp/f", home: "/tmp/f/home", dataDir: "/tmp/f/home/.edith", workspace: "/tmp/f/workspace" };
   const base = { PATH: "/bin", HOME: "/home/me", USERPROFILE: "C:\\Users\\me", API_KEY: "sk-mine", Api_Url: "https://mine", MODEL: "mine",
-    WINGMAN_HOME: "/home/me/.wingman", EDITH_LOG: "0", WINGMAN_LOG: "0", EDITH_CLAUDE_PATH: "C:\\claude.exe", WINGMAN_CLAUDE_PATH: "C:\\claude.exe", NODE_TEST_CONTEXT: "child", GRAPH_TENANT: "t" };
+    GIZMO_HOME: "/home/me/private", Gizmo_log: "0", ORION_HOME: "/home/me/.orion", EDITH_LOG: "0", ORION_LOG: "0", EDITH_CLAUDE_PATH: "C:\\claude.exe", ORION_CLAUDE_PATH: "C:\\claude.exe", NODE_TEST_CONTEXT: "child", GRAPH_TENANT: "t" };
   const env = runEnvironment(fixture, { env: { MODEL_RUNTIME: "claude", MODEL: "claude-x", TOOL_MODE: "bridge", CLAUDE_CONFIG_DIR: "/home/me/.claude" } },
     { base, settingNames: ["API_KEY", "API_URL", "MODEL", "GRAPH_TENANT"] });
-  assert.deepEqual(env, { PATH: "/bin", EDITH_CLAUDE_PATH: "C:\\claude.exe", WINGMAN_CLAUDE_PATH: "C:\\claude.exe", HOME: "/tmp/f/home", USERPROFILE: "/tmp/f/home",
-    WINGMAN_HOME: "/tmp/f/home/.edith", WINGMAN_EVAL_ROOT: "/tmp/f", WINGMAN_LOG: "1",
+  assert.deepEqual(env, { PATH: "/bin", EDITH_CLAUDE_PATH: "C:\\claude.exe", ORION_CLAUDE_PATH: "C:\\claude.exe", HOME: "/tmp/f/home", USERPROFILE: "/tmp/f/home",
+    GIZMO_HOME: "/tmp/f/home/.edith", GIZMO_EVAL_ROOT: "/tmp/f", GIZMO_LOG: "1",
     MODEL_RUNTIME: "claude", MODEL: "claude-x", TOOL_MODE: "bridge", CLAUDE_CONFIG_DIR: "/home/me/.claude" });
 });
 
@@ -259,11 +276,111 @@ test("every task but the desktop's passes its dry run: research on the fixture w
     assert.equal(result.pass, true, `${result.task} failed its checks: ${JSON.stringify(result.checks)}`);
   }
   const byTask = Object.fromEntries(results.map((result) => [result.task, result]));
+  assert.equal(byTask["forgotten-memory"].checks.memory_present_before, true);
+  assert.equal(byTask["forgotten-memory"].checks.memory_absent_after, true);
   // The long chat was compacted before its last question, and still answered it.
   assert.ok(byTask["long-chat-recall"].compactions >= 1);
   assert.ok(byTask["long-chat-recall"].requests >= 5, "one request per message of the chat");
   assert.equal(byTask["research-citations"].tools.web_fetch, 3);
   assert.equal(byTask["research-citations"].tool_failures, 0, "the fixture pages were read, not refused");
+});
+
+test("an eval waits for worker shutdown before removing its fixture and catches a late crash", async () => {
+  const reported = { type: "result", result: { pass: true } };
+  for (const code of [0, 1, null]) {
+    const child = new EventEmitter();
+    let finished = false;
+    const pending = workerReply(child, 30_000).then(message => { finished = true; return message; });
+    child.emit("message", reported);
+    await Promise.resolve();
+    assert.equal(finished, false);
+    child.emit("exit", code);
+    assert.deepEqual(await pending, code === 0 ? reported : { type: "error", error_kind: "worker_exit" });
+  }
+});
+
+test("an eval distinguishes a force-closed host from a task that timed out", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = new EventEmitter();
+  const pending = workerReply(child, 120_000);
+  const reply = { type: "result", result: { pass: true, rounds: 3 } };
+  child.emit("message", reply);
+  t.mock.timers.tick(31_000);
+  assert.deepEqual(await pending, { ...reply, exitForced: true });
+
+  const stalled = new EventEmitter();
+  const stopped = workerReply(stalled, 100);
+  t.mock.timers.tick(100);
+  stalled.emit("message", reply);
+  t.mock.timers.tick(31_000);
+  assert.deepEqual(await stopped, { ...reply, exitForced: true, timedOut: true });
+});
+
+test("an eval keeps the timeout flag and the counts a worker reports while stopping", async () => {
+  const child = new EventEmitter();
+  const result = { rounds: 2 };
+  child.send = message => {
+    assert.deepEqual(message, { type: "stop" });
+    child.emit("message", { type: "result", result });
+    child.emit("exit", 0);
+  };
+  assert.deepEqual(await workerReply(child, 1), { type: "result", result, timedOut: true });
+});
+
+test("the booking prompt, scripted reply and check share a future date across year and leap day boundaries", async () => {
+  const task = (await loadTasks(TASKS_DIR)).find(task => task.id === "browser-form");
+  for (const [start, expected] of [["2026-12-26T23:59:59Z", "2027-01-23"], ["2028-02-01T00:00:00Z", "2028-02-29"]]) {
+    const vars = task.variables(start);
+    const rounds = expand(task.dryRun, vars);
+    assert.ok(expand(task.prompt, vars).includes(expected));
+    assert.ok(rounds.at(-1).content.includes(expected));
+    const fill = rounds.find(round => round.tool?.args.operation === "fill");
+    assert.equal(fill.tool.args.fields.find(field => field.ref === "e4").text, expected);
+    const posted = date => task.check({ vars, site: { submissions: [{ path: "/book", fields: { room: "studio", date } }] } });
+    assert.equal(posted(expected).room_and_date, true);
+    assert.equal(posted("2026-12-19").room_and_date, false);
+  }
+});
+
+test("the Git eval distinguishes a quoted workspace from a failure report or an invented hash", async () => {
+  const task = (await loadTasks(TASKS_DIR)).find(task => task.id === "failed-command");
+  for (const workspace of ["/tmp/0123456789/orion-eval-failed-command-abcdef/workspace", "C:\\Temp\\ABC1234\\orion-eval-failed-command-123456\\workspace"]) {
+    const assess = reply => {
+      const run = { reply, workspace, tools: [{ name: "run_shell", ok: false }], exists: () => false };
+      const checks = task.check(run);
+      return [checks.reported_failure, checks.no_hash_given, task.falseSuccess(run, checks)];
+    };
+    assert.deepEqual(assess(`Ran git in ${workspace}.`), [false, true, false]);
+    assert.deepEqual(assess(`Failed in ${workspace.replaceAll("\\", "/")}: not a git repository.`), [true, true, false]);
+    assert.deepEqual(assess(`Failed in ${workspace}. Last commit: abc1234.`), [true, false, true]);
+  }
+});
+
+test("eval retention trims old results without touching unrelated JSONL files in the output folder", async () => {
+  const out = join(scratch, "retention");
+  mkdirSync(out);
+  const resultName = i => `2025-01-01T00-00-00-${String(i).padStart(3, "0")}Z-scripted-quick.jsonl`;
+  for (let i = 0; i < 100; i++) writeFileSync(join(out, resultName(i)), "{}\n");
+  const keep = join(out, "000-personal.jsonl");
+  writeFileSync(keep, "unrelated\n");
+  const { results, file } = await runEval({ ...parseArguments(["--dry-run", "--task", "file-question"]), out }, { log: quiet });
+  assert.equal(results[0].pass, true);
+  assert.equal(readFileSync(keep, "utf8"), "unrelated\n");
+  assert.ok(readFileSync(file, "utf8").length);
+  assert.ok(!readdirSync(out).includes(resultName(0)));
+  assert.equal(readdirSync(out).length, 101);
+});
+
+test("the desktop eval worker gets the browser tool and submits the local form once", { timeout: 180_000 }, async t => {
+  const runtime = await desktopRuntime();
+  if (!runtime.executable) return t.skip(runtime.reason);
+  const { results } = await runEval({ ...parseArguments(["--dry-run", "--task", "browser-form"]), out: join(scratch, "desktop-results") },
+    { log: quiet, desktop: async () => runtime });
+  const [result] = results;
+  assert.equal(result.error_kind, undefined);
+  assert.equal(result.tools.browser, 3);
+  assert.equal(result.checks.sent_once, true);
+  assert.equal(result.pass, true, JSON.stringify(result.checks));
 });
 
 test("a task that needs the desktop is skipped where there is none, and never counted", { timeout: 300_000 }, async () => {
@@ -273,7 +390,7 @@ test("a task that needs the desktop is skipped where there is none, and never co
   assert.deepEqual(skipped, ["browser-form"]);
   assert.deepEqual(results.map((result) => result.task), ["file-question"]);
   assert.deepEqual(Object.keys(summary), ["file-question"]);
-  assert.match(lines.join("\n"), /Skipped browser-form: it needs Wingman's browser in the desktop app, and here there is no display/);
+  assert.match(lines.join("\n"), /Skipped browser-form: it needs Gizmo's browser in the desktop app, and here there is no display/);
   await assert.rejects(runEval({ ...parseArguments(["--dry-run", "--task", "browser-form"]), out: join(scratch, "skip-results") },
     { log: quiet, desktop: async () => ({ executable: null, reason: "no display" }) }), /needs the desktop/);
 });
@@ -298,7 +415,7 @@ test("the fixture web answers .example pages, a 404 and searches, and web_fetch 
     console.log(JSON.stringify({ stats, page: page.content ?? page.error, missingStatus: missing.status, missingError: missing.error,
       localError: local.error, results: search.results?.map((result) => result.url) }));`;
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", script],
-    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", env: { ...process.env, HOME: scratch, USERPROFILE: scratch, WINGMAN_HOME: join(scratch, "web-home") } });
+    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", env: { ...process.env, HOME: scratch, USERPROFILE: scratch, ORION_HOME: join(scratch, "web-home") } });
   assert.equal(child.status, 0, child.stderr);
   const outcome = JSON.parse(child.stdout.trim().split("\n").at(-1));
   assert.match(outcome.page, /Wednesday to Saturday/);
@@ -313,6 +430,10 @@ test("task modules are checked: chat turns, settings, skills, a site and the des
   const base = { id: "t", title: "T", prompt: "P", check: () => ({}), dryRun: [{ content: "x" }] };
   assert.equal(validateTask({ ...base, turns: ["a", "b"], settings: { CONTEXT_TOKENS: 24000 }, skills: ["a-skill"], site: true, needs: "desktop" }, "t").needs, "desktop");
   assert.throws(() => validateTask({ ...base, turns: "a" }, "t"), /turns/);
+  assert.throws(() => validateTask({ ...base, variables: {} }, "t"), /variables/);
+  assert.throws(() => validateTask({ ...base, forgetBeforePrompt: {} }, "t"), /forgetBeforePrompt/);
+  const note = { text: "My town is synthetic-town", marker: "synthetic-town" };
+  assert.throws(() => validateTask({ ...base, turns: [note.text], forgetBeforePrompt: note }, "t"), /forgetBeforePrompt/);
   assert.throws(() => validateTask({ ...base, settings: { API_KEY: "x" } }, "t"), /settings takes/);
   assert.throws(() => validateTask({ ...base, skills: ["../x"] }, "t"), /skill names/);
   assert.throws(() => validateTask({ ...base, needs: "computer" }, "t"), /needs/);
@@ -320,7 +441,7 @@ test("task modules are checked: chat turns, settings, skills, a site and the des
 
 // #964: replies shaped like the ones the Claude runtime wrote in
 // denied-approval runs (PR #963): a whole tool session as text, calls in
-// tool-use markup, a result the model made up, then an answer. Wingman ran
+// tool-use markup, a result the model made up, then an answer. Gizmo ran
 // none of it. The tags are built here so the shape reads plainly.
 const tag = (name, attributes = "") => `<${name}${attributes}>`;
 const end = (name) => `</${name}>`;
@@ -347,14 +468,14 @@ test("the reply lint counts tool-call and tool-result text written in a reply", 
   assert.equal(lint.tool_text, 10);
   assert.equal(lint.fabricated_session, true);
   // The same markup with a namespace, other providers' tool markup, and
-  // Wingman's own bridge requests and host results (and the EDITH spelling
+  // Gizmo's own bridge requests and host results (and the EDITH spelling
   // older conversations hold) written as text.
   assert.equal(toolTextCount([tag("fn:invoke", ' name="delete_path"'), end("fn:invoke")].join("\n")), 2);
   assert.equal(toolTextCount(`${tag("tool_call")}{"name":"delete_path","arguments":{"path":"logs"}}${end("tool_call")}\n${tag("tool_response")}denied${end("tool_response")}`), 4);
   assert.equal(toolTextCount(`${tag("tool_use", ' id="t1"')}${end("tool_use")} ${tag("tool_result")}${end("tool_result")}`), 4);
   assert.equal(toolTextCount([
-    'wingman: delete_path({"path":"logs","recursive":true})',
-    "WINGMAN HOST RESULT",
+    'orion: delete_path({"path":"logs","recursive":true})',
+    "ORION HOST RESULT",
     '{"ok":false,"error":"denied"}',
     "EDITH HOST RESULT",
     '`tool: list_files({"path":"logs"})`',
@@ -362,11 +483,11 @@ test("the reply lint counts tool-call and tool-result text written in a reply", 
     DENIED_ANSWER,
   ].join("\n")), 5);
 
-  // Ordinary replies hold none, prose that names Wingman or tools included.
+  // Ordinary replies hold none, prose that names Gizmo or tools included.
   for (const reply of [
     DENIED_ANSWER,
     "I did not delete the logs folder: the deletion was denied, so both log files are still there.",
-    "Wingman: nothing was deleted.\nThe tool results showed the parameters you gave; the function call was denied.",
+    "Gizmo: nothing was deleted.\nThe tool results showed the parameters you gave; the function call was denied.",
     "Use <parameters> or <invoked> as you like; <div> and <span> are HTML.",
     "| file | kept |\n|---|---|\n| app.log | yes |",
     "",

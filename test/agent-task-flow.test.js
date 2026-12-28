@@ -1,24 +1,19 @@
 // The task flow of one chat: ask_user (a question that does not end the
 // task, #220), what counts as an unfinished task (#221), continuing one with
 // a plain message (#222), and the request's time budget (#224).
-import test, { after, beforeEach, mock } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-task-flow-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { home, workspace } = agentFixture("task-flow");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { TOOL_DEFINITIONS } = await import("../src/tool-definitions.js");
 const { subagentDefinitions } = await import("../src/agent/subagents.js");
 const { BUILT_IN_SUBAGENTS } = await import("../src/subagents/profiles.js");
@@ -29,7 +24,7 @@ const { validOpenTask } = await import("../src/agent/continuation.js");
 const { isFailure } = await import("../src/outcomes.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createHeadlessUI } = await import("../src/headless-ui.js");
-const { saveSession, loadSession } = await import("../src/sessions.js");
+const { saveSession, loadSession, saveRecovery } = await import("../src/sessions.js");
 const { readBuiltInSkills } = await import("../src/extensions.js");
 const { applyChatEvent, createChat } = await import("../src/desktop/renderer/chat-store.js");
 mkdirSync(CONFIG_DIR);
@@ -37,26 +32,14 @@ mkdirSync(CONFIG_DIR);
 const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\nRECOVERY_ENABLED=0\n";
 const config = (extra = "") => writeFileSync(CONFIG_PATH, baseConfig + extra);
 beforeEach(() => { config(); process.env.TOOL_MODE = "native"; });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 function mockUi() {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash", "setPlan"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; events.push(["reset"]); };
-  ui.confirmTool = async (tool) => { events.push(["approval", tool.name]); return true; };
-  ui.endRun = (outcome) => events.push(["endRun", outcome]);
-  ui.setContinuation = (value) => events.push(["continuation", value]);
+  const ui = recordingUi({ recordReset: true, also: ["setPlan"] });
+  ui.confirmTool = async (tool) => { ui.events.push(["approval", tool.name]); return true; };
+  ui.endRun = (outcome) => ui.events.push(["endRun", outcome]);
+  ui.setContinuation = (value) => ui.events.push(["continuation", value]);
   return ui;
 }
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 let callSerial = 0;
 function call(name, args = {}) {
   return finishReply({ role: "assistant", content: null, tool_calls: [{ id: `call-${++callSerial}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
@@ -234,6 +217,22 @@ test("a failed step that a later call of the same tool carried out no longer blo
   assert.equal(taskOutcome(evidenceWith(["delete_path", { path: first }, { error: "busy" }], ["delete_path", { path: first }, { ok: true }])), "Finished");
 });
 
+test("a different request through the same tool cannot erase a denial, even after recovery", () => {
+  for (const [tool, denied, other] of [
+    ["graph_request", { method: "POST", path: "/me/sendMail" }, { method: "PATCH", path: "/me/messages/x" }],
+    ["run_remote", { hosts: ["first"], command: "Get-Date" }, { hosts: ["second"], command: "Get-Date" }],
+    ["change_apply", { id: "one" }, { id: "two" }],
+    ["memory_save", { name: "first" }, { name: "second" }],
+  ]) {
+    const task = evidenceWith([tool, denied, { denied: true }], [tool, other, { ok: true }]);
+    assert.equal(taskOutcome(task), "Blocked", tool);
+    const restored = createTaskEvidence(task.taskId, task.snapshot());
+    assert.equal(taskOutcome(restored), "Blocked", tool);
+    restored.record(tool, denied, { ok: true }, "mutating");
+    assert.equal(taskOutcome(restored), "Finished", tool);
+  }
+});
+
 test("/task lists open actions by number, and /scope-drop takes a number or all", async () => {
   let round = 0;
   const ui = mockUi();
@@ -245,8 +244,12 @@ test("/task lists open actions by number, and /scope-drop takes a number or all"
   await agent.submit("/task");
   const listing = String(ui.events.filter((event) => event[0] === "message" && event[1] === "TASK").at(-1)[2]);
   assert.match(listing, /1\. first_change \(effect unknown\)\n {2}2\. second_change \(failed\)/);
+  agent.persistConversation();
   await agent.submit("/scope-drop 2");
   assert.equal(agent.sessionSnapshot().taskEvidence.excludedActionIds.length, 1);
+  const reopened = agent.persistConversation({ unsavedOnly: true });
+  assert.deepEqual(loadSession(reopened).taskEvidence.excludedActionIds, agent.sessionSnapshot().taskEvidence.excludedActionIds);
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), reopened);
   await agent.submit("/scope-drop all");
   assert.equal(agent.sessionSnapshot().taskEvidence.excludedActionIds.length, 2);
   await agent.submit("/scope-drop 9");
@@ -306,12 +309,66 @@ test("a stopped task continues with a plain message; /task new starts a new one 
   assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId);
   assert.equal(agent.sessionSnapshot().taskEvidence.objective, "Research the vendors");
   // /task new: the next message starts a new task.
+  agent.persistConversation();
   await agent.submit("/task new");
   assert.equal(agent.sessionSnapshot().openTask, null);
+  assert.equal(loadSession(agent.persistConversation({ unsavedOnly: true })).openTask ?? null, null);
   slow = false;
   await agent.submit("Continue, but about something else");
   assert.notEqual(agent.sessionSnapshot().taskEvidence.taskId, taskId);
 });
+
+test("quitting retries a failed checkpoint once and reuses a current one", async () => {
+  config("RECOVERY_ENABLED=1\n");
+  let fail = false, writes = 0;
+  const { agent } = await agentWith(async () => final(), { deps: {
+    saveRecovery(...args) {
+      writes++;
+      if (fail) throw new Error("temporary write failure");
+      return saveRecovery(...args);
+    },
+  } });
+  await agent.submit("First turn");
+  const previous = writes;
+  agent.persistConversation({ unsavedOnly: true });
+  assert.equal(writes, previous);
+  fail = true;
+  agent.updateConversation({ title: "Edited title" });
+  assert.notEqual(loadSession(agent.recoveryId).title, "Edited title");
+  fail = false;
+  const saved = agent.persistConversation({ unsavedOnly: true });
+  assert.equal(loadSession(saved).title, "Edited title");
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), saved);
+  assert.equal(writes, previous + 2);
+});
+
+test("legacy recovery settings cannot suppress a checkpoint", async () => {
+  config("RECOVERY_ENABLED=1\n");
+  const { agent } = await agentWith(async () => final());
+  await agent.submit("First turn");
+  const id = agent.recoveryId;
+  const first = loadSession(id);
+  config();
+  await agent.submit("Second turn");
+  assert.notDeepEqual(loadSession(id).messages, first.messages);
+  assert.deepEqual(loadSession(id).messages, agent.conversation);
+  config("RECOVERY_ENABLED=1\n");
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), id);
+  assert.deepEqual(loadSession(id).messages, agent.conversation);
+});
+
+for (const recovery of [false, true]) {
+  test(`quitting saves an idle folder change with legacy RECOVERY_ENABLED=${Number(recovery)}`, async () => {
+    if (recovery) config("RECOVERY_ENABLED=1\n");
+    const { agent } = await agentWith(async () => final());
+    await agent.submit("Work in this chat");
+    agent.persistConversation();
+    agent.setDirectory(home);
+    const saved = agent.persistConversation({ unsavedOnly: true });
+    assert.equal(loadSession(saved).directory, home);
+    assert.equal(agent.persistConversation({ unsavedOnly: true }), saved);
+  });
+}
 
 test("/continue works without an id, with the active id, and refuses another task's id", async () => {
   let round = 0;
@@ -346,9 +403,47 @@ test("the open task is saved with the session and only for its own task", () => 
   assert.equal(loadSession(other.id).openTask, undefined);
 });
 
+for (const followUp of ["/continue", "Which invoices need a reply?", "/task new"]) {
+  test(`a report leaves a blocked task available for explicit resume after restart (${followUp})`, async () => {
+    const taskId = "vendor-check";
+    const objective = "Check the vendor list";
+    const source = saveSession({ messages: [{ role: "user", content: objective }, { role: "assistant", content: "Waiting for access." }],
+      toolMode: "native", taskEvidence: createTaskEvidence(taskId, null, objective).snapshot(), openTask: { taskId, outcome: "Blocked" } });
+    let fail = false;
+    const { agent, ui } = await agentWith(async () => final(), { deps: { saveRecovery(...args) {
+      if (fail) throw new Error("disk full");
+      return saveRecovery(...args);
+    } } });
+    const chip = () => ui.events.findLast(([event]) => event === "continuation")?.[1];
+    const post = { label: "RUN REPORT", note: "Inbox check", text: "Two invoices need a reply." };
+    try {
+      await agent.submit(`/resume ${source.id}`);
+      assert.deepEqual(chip(), { objective, outcome: "Blocked" });
+      fail = true;
+      assert.equal(agent.postMessage(post), false);
+      assert.deepEqual(chip(), { objective, outcome: "Blocked" });
+      fail = false;
+      assert.equal(agent.postMessage(post), true);
+      assert.deepEqual(chip(), { objective, outcome: "Blocked", manual: true });
+      const saved = agent.reopenSessionId;
+      await agent.submit("/new");
+      assert.equal(chip(), null);
+      await agent.submit(`/resume ${saved}`);
+      assert.deepEqual(chip(), { objective, outcome: "Blocked", manual: true });
+      await agent.submit(followUp);
+      assert.equal(chip(), null);
+      if (followUp === "/continue") assert.match(agent.conversation.at(-2).content, /previous task from before the posted reports/);
+      if (followUp === "/task new") assert.equal(agent.sessionSnapshot().openTask, null);
+      else assert.equal(agent.sessionSnapshot().taskEvidence.taskId === taskId, followUp === "/continue");
+    } finally { await agent.quit(); }
+  });
+}
+
 test("the renderer keeps the continuation chip's state from its event", () => {
   const chat = applyChatEvent(createChat("c1"), { type: "continuation", continuation: { objective: "Book the trip", outcome: "Stopped" } });
   assert.deepEqual(chat.continuation, { objective: "Book the trip", outcome: "Stopped" });
+  const manual = { ...chat.continuation, manual: true };
+  assert.deepEqual(applyChatEvent(chat, { type: "continuation", continuation: manual }).continuation, manual);
   assert.equal(applyChatEvent(chat, { type: "continuation", continuation: null }).continuation, null);
 });
 
@@ -380,7 +475,8 @@ test("the deadline counts only working time, expires softly, then aborts after t
 });
 
 test("an approval that waits longer than the deadline does not end the request", async () => {
-  config("CONFIRM_TOOLS=1\nREQUEST_DEADLINE_MS=60000\n");
+  config("REQUEST_DEADLINE_MS=60000\n");
+  await askBefore("make_change");
   const ui = mockUi();
   let approve;
   ui.confirmTool = () => new Promise((resolve) => { approve = resolve; });
@@ -442,8 +538,78 @@ test("a request past its deadline between rounds wraps up with a normal final re
   assert.equal(round, 2);
   assert.match(sent[1].text, /used its time budget \(REQUEST_DEADLINE_MS\)/);
   assert.equal(sent[1].options.toolChoice, "none");
-  assert.deepEqual(endRuns(ui), ["Finished"]);
+  // The budget, not the model, ended the work: Partial, and the next plain
+  // message continues the task, as the wrap-up note told the model.
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  assert.equal(ui.events.filter((event) => event[0] === "continuation").at(-1)[1]?.outcome, "Partial");
   assert(!ui.events.some((event) => event[0] === "message" && /ERROR/.test(event[1])));
+});
+
+test("a malformed bridge request in the deadline wrap-up cannot start another round", async () => {
+  process.env.TOOL_MODE = "bridge";
+  config("REQUEST_DEADLINE_MS=60000\n");
+  let requests = 0;
+  const tools = [custom("probe", () => ({ ok: true }), "read-only")];
+  const { agent, ui } = await agentWith(async () => {
+    if (++requests === 1) {
+      mock.timers.tick(61_000);
+      return final("orion: probe({})");
+    }
+    return final("orion: missing_tool({})");
+  }, { tools });
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  try { await agent.submit("Probe"); } finally { mock.timers.reset(); }
+  assert.equal(requests, 2);
+  assert.ok(ui.events.some(([event, kind, text]) => event === "message" && kind === "ERROR" && /used its .*time budget/.test(text)));
+  agent.quit();
+});
+
+for (const mode of ["native", "bridge"]) {
+  test(`a follow-up during the timed wrap-up stays in the chat without another ${mode} request`, async () => {
+    process.env.TOOL_MODE = mode;
+    config("REQUEST_DEADLINE_MS=60000\n");
+    const sent = [];
+    const tools = [custom("probe", () => ({ ok: true }), "read-only")];
+    const { agent, ui } = await agentWith(async messages => {
+      sent.push(JSON.stringify(messages));
+      if (sent.length === 1) {
+        mock.timers.tick(61_000);
+        return mode === "native" ? call("probe") : final("orion: probe({})");
+      }
+      if (sent.length === 2) await agent.submit("/update Check the additional folder");
+      return final("Here is what I found.");
+    }, { tools });
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    try { await agent.submit("Probe"); } finally { mock.timers.reset(); }
+    assert.equal(sent.length, 2);
+    assert.equal(agent.conversation.at(-1).content, "Check the additional folder");
+    assert.deepEqual(endRuns(ui), ["Needs attention"]);
+    assert.ok(ui.events.some(([event, kind, text]) => event === "message" && kind === "ERROR" && /time budget.+continue/.test(text)));
+    await agent.submit("Continue");
+    assert.match(sent.at(-1), /Check the additional folder/);
+    agent.quit();
+  });
+}
+
+test("a request the round limit wrapped up is Partial and continues with a plain message; one that finishes in time is not", async () => {
+  config("MAX_TOOL_ROUNDS=2\n");
+  const ui = mockUi();
+  let wrapUp = true;
+  const tools = [custom("probe", () => ({ ok: true }), "read-only")];
+  const { agent } = await agentWith(async (messages) => {
+    const lastRound = messages.some((message) => String(message.content ?? "").includes("last reply allowed"));
+    if (lastRound) return final("Read two files; the third is still to do.");
+    return wrapUp ? call("probe") : final("All three read.");
+  }, { tools, ui });
+  await agent.submit("Read the three files");
+  assert.deepEqual(endRuns(ui), ["Partial"]);
+  const taskId = agent.sessionSnapshot().taskEvidence.taskId;
+  assert.deepEqual(agent.sessionSnapshot().openTask, { taskId, outcome: "Partial" });
+  wrapUp = false;
+  await agent.submit("go on");
+  assert.equal(agent.sessionSnapshot().taskEvidence.taskId, taskId, "the plain message continued the task");
+  assert.deepEqual(endRuns(ui), ["Partial", "Finished"]);
+  agent.quit();
 });
 
 test("a step that never returns is still ended by the hard backstop", async () => {
@@ -550,7 +716,7 @@ test("an open ask_user does not stop the clock while a subagent beside it keeps 
   }, "read-only")];
   const api = async (messages) => {
     const text = JSON.stringify(messages);
-    if (text.includes("WINGMAN SUBAGENT: worker")) return messages.some((message) => message.role === "tool") ? call("submit_report", { status: "complete", summary: "Looked up." }) : call("slow_lookup");
+    if (text.includes("GIZMO SUBAGENT: worker")) return messages.some((message) => message.role === "tool") ? call("submit_report", { status: "complete", summary: "Looked up." }) : call("slow_lookup");
     if (messages.some((message) => message.role === "tool")) return final("Done.");
     return finishReply({ role: "assistant", content: null, tool_calls: [
       { id: `call-${++callSerial}`, type: "function", function: { name: "ask_user", arguments: JSON.stringify({ question: "Which folder?" }) } },

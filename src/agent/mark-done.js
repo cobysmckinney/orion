@@ -7,38 +7,35 @@
 // Who gets it:
 //   a desktop chat        when the host offers it (dependencies.chatDone,
 //                         src/desktop/chats.js): not a bot's chat, and not
-//                         while Settings has "Wingman may mark finished chats
+//                         while Settings has "Gizmo may mark finished chats
 //                         Done" off
 //   a subagent            never (subagents: false)
 //   an unattended run     never (scheduled task, bot run, headless host)
 //   the terminal          never: it has no Done list, so it offers none
 //
-// The signal belongs to the request (current.doneSignal). A prompt that waits
-// on the user after it (an approval, ask_user, a browser hand-off) drops it,
-// and the request reports it only when it ends as a success (request.js).
+// The signal belongs to the request (current.doneSignal). A prompt waiting
+// on the user, a task update, another round of tools or a forced wrap-up
+// drops an earlier signal. Only a successful request reports it (request.js).
 //
 // A reply whose only calls are mark_done and that has text of its own ends
 // the turn in that round (the root frame's onCalls): the call is taken off
 // the stored reply, so the signal costs no extra model round and the history
 // reads as an ordinary final reply. In bridge mode that holds only when each
-// request is a whole "wingman: mark_done({})" line; otherwise the call runs
+// request is a whole "gizmo: mark_done({})" line; otherwise the call runs
 // as a tool and the model writes its reply after it.
-import { isHostRequestStart, unwrapInlineCode } from "../host-requests.js";
+import { hostLine, isHostRequestStart, unwrapInlineCode } from "../host-requests.js";
+import { toolDefinition } from "../features/tool-definition.js";
 
 export const MARK_DONE_NAME = "mark_done";
 
-export const MARK_DONE_DEFINITION = {
-  type: "function",
-  // Not task evidence: a signal about the chat, not an effect of the task.
-  evidence: false,
-  // A subagent's work is not the chat's (src/agent/subagents.js).
-  subagents: false,
-  function: {
-    name: MARK_DONE_NAME,
-    description: "With your final reply, when the user's request is complete and nothing is pending; never to end a conversation early.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-  },
-};
+export const MARK_DONE_DEFINITION = toolDefinition(MARK_DONE_NAME,
+  "With your final reply, when the user's request is complete and nothing is pending; never to end a conversation early.",
+  {}, null, {
+    // Not task evidence: a signal about the chat, not an effect of the task.
+    evidence: false,
+    // A subagent's work is not the chat's (src/agent/subagents.js).
+    subagents: false,
+  });
 
 // Whether this agent offers mark_done now: the host offers it and the run is
 // attended. dependencies.chatDone.offered() is read every turn.
@@ -48,7 +45,7 @@ export function markDoneOffered(dependencies = {}, headless = false) {
 }
 
 // A bridge line that is a whole mark_done request, with no arguments.
-const BRIDGE_DONE_LINE = /^(?:wingman|edith|tool):\s*mark_done\s*\(\s*(?:\{\s*\})?\s*\)$/i;
+const BRIDGE_DONE_LINE = hostLine(/\s*mark_done\s*\(\s*(?:\{\s*\})?\s*\)$/);
 const isDoneLine = (line) => BRIDGE_DONE_LINE.test(unwrapInlineCode(line.trim()));
 
 // A bridge reply's text without its mark_done lines (and a code fence left
@@ -89,7 +86,7 @@ export function installMarkDone(ctx) {
     return true;
   }
 
-  // Something now waits on the user: a signal given before it no longer holds.
+  // The request moved on since the model marked it finished.
   function dropDoneSignal() {
     if (ctx.operation) ctx.operation.doneSignal = false;
   }

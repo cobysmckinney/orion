@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { removeTreeSync } from "../src/core/remove-tree.js";
 import { restartRestoreOf, saveRestartRestore, takeRestartRestore, restartWaitsMessage, RESTORE_MAX_AGE_MS, MAX_RESTORE_TEXT, RESTART_RESTORE_PATH }
   from "../src/desktop/restart-restore-store.js";
@@ -16,7 +17,7 @@ import { methodForChannel } from "../src/desktop/ipc/index.js";
 import { checkArguments } from "../src/desktop/ipc/contract.js";
 import { saveRestartRestore as saveInWindow, restoreToApply, RESTART_RESTORE_KEY } from "../src/desktop/renderer/restart-restore.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-restart-restore-"));
+const fixture = mkdtempSync(join(tmpdir(), "orion-restart-restore-"));
 after(() => removeTreeSync(fixture));
 const NOW = Date.parse("2026-12-13T10:00:00Z");
 const CHAT = "chat-00000000000a";
@@ -74,9 +75,12 @@ test("the next process takes the restore once, and not when it is stale or damag
   }
 });
 
-test("Restart says why it waits while chats work", () => {
-  assert.equal(restartWaitsMessage(1), "A chat is still working. Restart once it finishes, or stop it first.");
-  assert.equal(restartWaitsMessage(3), "3 chats are still working. Restart once they finish, or stop them first.");
+test("Restart waits for working chats and scheduled runs, including bots", () => {
+  assert.equal(restartWaitsMessage(0, false), null);
+  assert.match(restartWaitsMessage(0, true), /scheduled task is running/);
+  assert.match(restartWaitsMessage(1, true), /scheduled task and other work/);
+  assert.equal(restartWaitsMessage(1), "One task is still in progress. Finish or stop all work before restarting.");
+  assert.equal(restartWaitsMessage(3), "3 tasks are still in progress. Finish or stop all work before restarting.");
 });
 
 test("the window hands main the restore, and the next window prefers main's and clears its own", () => {
@@ -98,13 +102,14 @@ const main = source("src/desktop/main.js");
 const between = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start)));
 
 test("Restart and Try again wait while a chat works, and hand main the restore", () => {
-  const gate = between("function restartFromWindow(restore, start) {", "\n}\n");
-  assert.match(gate, /const working = chats\.runningTasks\(\)\.length;\n\s+if \(working\) throw new Error\(restartWaitsMessage\(working\)\);/);
+  const gate = between("function restartFromWindow(scheduler, restore, start) {", "\n}\n");
+  assert.match(gate, /const wait = restartWaitsMessage\(chats\.runningTasks\(\)\.length, scheduler\.runInFlight\);\n\s+if \(wait\) throw new Error\(wait\);/);
   assert.ok(gate.indexOf("throw") < gate.indexOf("start()"), "refused before anything restarts");
-  assert.match(main, /handle\('update-restart', restore => restartFromWindow\(restore, \(\) => updates\.restart\(\)\)\);/);
-  assert.match(main, /handle\('update-retry', restore => restartFromWindow\(restore, \(\) => updates\.retryRelease\(\)\)\);/);
+  assert.match(main, /handle\('update-restart', restore => restartFromWindow\(scheduler, restore, \(\) => updates\.restart\(\)\)\);/);
+  assert.match(main, /handle\('update-retry', restore => restartFromWindow\(scheduler, restore, \(\) => updates\.retryRelease\(\)\)\);/);
   // The restore is written before the window closes.
-  const restart = between("function restartIntoUpdate() {", "\n}\n");
+  const restart = between("function restartIntoUpdate(scheduler) {", "\n}\n");
+  assert.match(restart, /scheduler\.stop\(\);[\s\S]+saveRestartRestore/);
   assert.match(restart, /saveRestartRestore\(restore\)\.catch\(.*\)\.finally\(close\);/);
 });
 
@@ -117,10 +122,9 @@ test("the next window gets the restore once, from ready(), for a chat that is op
   assert.match(app, /const \{ activeChatId, restore: handed \} = await api\.ready\(\);/);
   assert.match(app, /const restore = restoreToApply\(handed\);/);
   assert.match(app, /return saveRestartRestore\(\{ chatId, text \}\);/);
-  for (const [file, call] of [["UpdateLine.jsx", "api.updates.restart(restore)"], ["UpdatesSettings.jsx", "api.updates.restart(beforeRestart())"],
-    ["UpdatesSettings.jsx", "api.updates.retry(beforeRestart())"], ["UpdateBars.jsx", "api.updates.retry(restore)"]]) {
-    assert.ok(source(`src/desktop/renderer/${file}`).includes(call), `${file}: ${call}`);
-  }
+  assert.match(app, /beforeRestart: prepareRestart/);
+  // The sidebar, fallback and Settings use the same actions (update-line.test.js).
+  assert.equal(app.match(/(?:update=\{update\}|\{\.\.\.update\})/g)?.length, 3);
 });
 
 test("the window's storage is flushed before the new release starts", () => {
@@ -129,8 +133,25 @@ test("the window's storage is flushed before the new release starts", () => {
   assert.ok(flush > start.indexOf("if (!relaunchPending()) return;") && flush < start.indexOf("spawn("), "after the check, before the spawn");
 });
 
-test("a close that finishes chats in the background starts the new release only once they are done", () => {
-  const background = between("const continueInBackground = ", "let choosing = false;");
-  assert.match(background, /chats\.drain\(\{ onDone: \(\) => \{ if \(relaunching\) startNewWindow\(\); app\.quit\(\); \} \}\)/);
-  assert.equal(background.split("startNewWindow();").length - 1, 1, "not also at once, beside the draining process");
+test("a background restart waits for chats, the scheduler and the tray claim before launching once", async () => {
+  const background = between("const continueInBackground = ", "window.on('close', event => {");
+  for (const last of ["chats", "scheduler", "tray"]) {
+    const events = [], idle = Promise.withResolvers(), tray = Promise.withResolvers();
+    const done = { scheduler: idle.resolve, tray: tray.resolve };
+    const close = runInNewContext(background + "\ncontinueInBackground", {
+      inBackground: false, scheduler: { stop() {}, idle: () => idle.promise },
+      chats: { drain: ({ onDone }) => { done.chats = onDone; return 1; } },
+      app: { releaseSingleInstanceLock: () => assert.fail("released before startNewWindow"), quit: () => events.push("quit") },
+      browser: { continueWithoutWindow() {}, dispose: () => events.push("browser") },
+      artifacts: { dispose: () => events.push("artifacts") }, window: { destroy() {} }, recordDiagnostic() {},
+      startNewWindow: () => events.push("restart"), handOverScheduler: () => assert.fail("two schedulers"),
+    });
+    close({ relaunching: true, trayClosed: tray.promise });
+    for (const name of Object.keys(done)) if (name !== last) done[name]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, [], `still waiting for ${last}`);
+    done[last]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ["browser", "artifacts", "restart", "quit"]);
+  }
 });

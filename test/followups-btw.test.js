@@ -1,24 +1,16 @@
 // What the user sees for a resumed conversation, a follow-up sent while a
 // task runs (queued, applied, cancelled) and a /btw side question, in the
 // agent and in the desktop's UI contract, store and IPC boundary.
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
+import { approvingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-followups-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+agentFixture("followups");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const sessions = await import("../src/sessions.js");
 const { historyEntries, interruptedOperations, replyProse, resumeSummary } = await import("../src/agent/history-view.js");
 const { sideQuestionMessage, MAX_SIDE_QUESTION_CHARS } = await import("../src/agent/side-question.js");
@@ -29,33 +21,17 @@ const { createChat, applyChatEvent, createStore, receiveEvent, hydrate, dismissS
 const { busyInputAction, commandSuggestions, sideQuestion } = await import("../src/desktop/renderer/composer-input.js");
 const { COMMAND_DETAILS } = await import("../src/agent/command-catalog.js");
 mkdirSync(CONFIG_DIR);
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 function config(extra = "") { writeFileSync(CONFIG_PATH, baseConfig + extra); }
 beforeEach(() => { config(); process.env.TOOL_MODE = "native"; });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 function mockUi(extra = {}) {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash", "restoreInput"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; events.push(["reset"]); };
-  ui.confirmTool = async () => true;
-  return Object.assign(ui, extra);
+  return Object.assign(approvingUi({ recordReset: true, also: ["restoreInput"] }), extra);
 }
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 async function agentWith(api, ui = mockUi(), extraDeps = {}) {
   const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [], ...extraDeps });
   await agent.start();
   return { agent, ui };
 }
-function deferred() { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; }
 const isSide = (messages) => JSON.stringify(messages).includes("SIDE QUESTION");
 const messagesOf = (ui, role) => ui.events.filter((e) => e[0] === "message" && e[1] === role).map((e) => String(e[2]));
 async function until(condition, label = "condition") {
@@ -79,8 +55,8 @@ test("a resumed history shows what was said and answered, not the host's own mes
   assert.deepEqual(entries.filter((entry) => entry.role !== "TOOL HISTORY"), [
     { role: "SYSTEM", text: "Earlier messages in this conversation were summarized to save space." },
     { role: "HISTORY", text: "List the invoices" },
-    { role: "WINGMAN", text: "Let me look." },
-    { role: "WINGMAN", text: "There are three invoices." },
+    { role: "ORION", text: "Let me look." },
+    { role: "ORION", text: "There are three invoices." },
   ]);
   // Host results, client notes and the summary text stay diagnostic detail.
   assert.equal(entries.filter((entry) => entry.role === "TOOL HISTORY").length, 3);
@@ -91,7 +67,7 @@ test("a resumed history shows what was said and answered, not the host's own mes
     { role: "tool", tool_call_id: "a", content: '{"ok":true}' },
     { role: "assistant", content: "tool: the hammer is in the shed" },
   ]);
-  assert.deepEqual(native.map((entry) => entry.role), ["HISTORY", "TOOL HISTORY", "WINGMAN"]);
+  assert.deepEqual(native.map((entry) => entry.role), ["HISTORY", "TOOL HISTORY", "ORION"]);
   assert.equal(native.at(-1).text, "tool: the hammer is in the shed", "native replies are shown whole");
   assert.equal(replyProse("edith: list_files({})", true), "");
   assert.equal(replyProse(null, true), "");
@@ -103,13 +79,13 @@ test("the resume notice is one line unless the user needs to know more", () => {
   const changed = resumeSummary({ ...same, savedModel: "older-model", foreignWorkspace: true, savedWorkspace: "/elsewhere", toolMode: "bridge" });
   assert.deepEqual(changed.split("\n"), [
     "Conversation resumed. Nothing from it was run again.",
-    "It was saved with older-model; this chat keeps using fixture.",
+    "Saved with older-model. You’re still using fixture.",
     "It was saved in /elsewhere, so its file paths and results may not apply here.",
     "Tool mode for this conversation: bridge.",
   ]);
 });
 
-test("a resume names the operations still running when Wingman closed, by tool only (#774)", () => {
+test("a resume names the operations still running when Gizmo closed, by tool only (#774)", () => {
   const boundary = (extra = {}) => JSON.stringify({ error: "Recovery boundary: execution outcome unconfirmed. This operation may or may not have run.", outcome_unknown: true, ...extra });
   const conversation = [
     { role: "user", content: "earlier task" },
@@ -127,7 +103,7 @@ test("a resume names the operations still running when Wingman closed, by tool o
   ];
   assert.deepEqual(interruptedOperations(conversation), ["run_shell", "write_file"], "only the last turn's, only at the recovery boundary");
   const bridge = [{ role: "user", content: "task" },
-    { role: "user", content: `WINGMAN HOST RESULT
+    { role: "user", content: `ORION HOST RESULT
 Requested operation: run_shell
 Arguments: {}
 Result: ${boundary()}` }];
@@ -135,7 +111,7 @@ Result: ${boundary()}` }];
   assert.deepEqual(interruptedOperations([{ role: "user", content: "task" }, { role: "tool", tool_call_id: "x", content: boundary() }]), ["an operation"]);
   const same = { savedModel: "fixture", currentModel: "fixture", savedWorkspace: "/w", foreignWorkspace: false, toolMode: "native", previousToolMode: "native" };
   assert.deepEqual(resumeSummary({ ...same, interrupted: ["run_shell"] }).split("\n"), ["Conversation resumed. Nothing from it was run again.",
-    "Outcome unknown: run_shell was still running when Wingman closed. Check before trying again; Wingman does not repeat it."]);
+    "Outcome unknown: run_shell was still running when Gizmo closed. Check before trying again; Gizmo does not repeat it."]);
   assert.match(resumeSummary({ ...same, interrupted: ["run_shell", "write_file"] }), /run_shell and write_file were still running .* repeat them\.$/);
   assert.doesNotMatch(resumeSummary({ ...same, interrupted: interruptedOperations(conversation) }), /secret-argument/);
 });
@@ -152,7 +128,7 @@ test("/resume leaves one short notice and keeps the model's caution out of the c
   assert.equal(agent.conversation.length, 4);
   assert.deepEqual(messagesOf(ui, "SESSION"), ["Conversation resumed. Nothing from it was run again."]);
   assert.deepEqual(messagesOf(ui, "HISTORY"), ["fixture task"]);
-  assert.deepEqual(messagesOf(ui, "WINGMAN"), ["All done."]);
+  assert.deepEqual(messagesOf(ui, "ORION"), ["All done."]);
   assert(!ui.events.some((e) => e[0] === "message" && String(e[2]).includes("Historical native tool requests")));
   // The model is still told the history was resumed, not executed.
   await agent.submit("carry on");
@@ -163,7 +139,7 @@ test("/resume leaves one short notice and keeps the model's caution out of the c
 // --- Follow-ups while a task runs ---------------------------------------------
 
 test("a follow-up is reported as queued, then applied, through the UI's followUp", async () => {
-  const entered = deferred(), release = deferred(); let rounds = 0;
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(); let rounds = 0;
   const followUps = [];
   const ui = mockUi({ followUp: (event) => { followUps.push(event); ui.events.push(["followUp", event.status]); } });
   const { agent } = await agentWith(async () => { if (++rounds === 1) { entered.resolve(); await release.promise; return final("stale"); } return final("revised"); }, ui);
@@ -183,7 +159,7 @@ test("a follow-up is reported as queued, then applied, through the UI's followUp
 });
 
 test("stopping the task hands an unread follow-up back as cancelled", async () => {
-  const entered = deferred(), release = deferred();
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const followUps = [];
   const { agent } = await agentWith(async () => { entered.resolve(); await release.promise; return final("never used"); },
     mockUi({ followUp: (event) => followUps.push(event) }));
@@ -195,12 +171,91 @@ test("stopping the task hands an unread follow-up back as cancelled", async () =
   agent.quit();
 });
 
+for (const [paused, recovery] of [[false, true], [true, true], [true, false]]) {
+  const ending = paused ? "stopping a paused task" : "a failed request";
+  test(`${ending} returns an unread follow-up without replaying it (legacy recovery setting ${recovery ? "on" : "off"})`, async (t) => {
+    config(`RECOVERY_ENABLED=${recovery ? 1 : 0}\n`);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), followUps = [], outcomes = [];
+    const ui = mockUi({ followUp: (event) => followUps.push(event), endRun: (outcome) => outcomes.push(outcome) });
+    let calls = 0;
+    const { agent } = await agentWith(async () => {
+      if (++calls > 1) return final();
+      entered.resolve();
+      await release.promise;
+      const error = new Error("Provider unavailable");
+      if (paused) Object.assign(error, { usageLimit: true, resumeAt: new Date(Date.now() + 60_000) });
+      throw error;
+    }, ui);
+    t.after(() => agent.quit());
+    const run = agent.submit("Original");
+    await entered.promise;
+    await agent.submit(`/update ${agent.sessionSnapshot().taskEvidence.taskId} Never read`);
+    release.resolve();
+    await run;
+    assert.deepEqual(outcomes, [paused ? "Paused" : "Needs attention"]);
+    if (paused) {
+      const waiting = recovery ? agent.recoveryId : agent.persistConversation();
+      assert.equal(sessions.loadSession(waiting).taskUpdate.status, "received");
+      assert.deepEqual(followUps.map(({ status }) => status), ["queued"]);
+      await agent.submit("/stop");
+    }
+    const saved = recovery ? agent.recoveryId : agent.persistConversation({ unsavedOnly: true });
+    assert.equal(sessions.loadSession(saved).taskUpdate.status, "cancelled");
+    assert.deepEqual(followUps, [{ status: "queued", text: "Never read" }, { status: "cancelled", text: "Never read" }]);
+    await agent.submit("Different instructions");
+    assert.deepEqual(messagesOf(ui, "YOU"), ["Original", "Different instructions"]);
+    assert.ok(!agent.conversation.some((message) => message.content === "Never read"));
+  });
+}
+
+for (const command of ["/task new", "/learn how to file reports", "/author-skill file-reports", "/tools test", "/stop", "/continue", "Go on", "Failed continuation"]) {
+  test(`an unread follow-up to a paused task stays with that task after ${command}`, async (t) => {
+    config("RECOVERY_ENABLED=1\n");
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), followUps = [];
+    const ui = mockUi({ followUp: (event) => followUps.push(event) });
+    let calls = 0;
+    const { agent } = await agentWith(async () => {
+      if (calls++) return final();
+      entered.resolve();
+      await release.promise;
+      throw Object.assign(new Error("Paused"), { usageLimit: true, resumeAt: new Date(Date.now() + 60_000) });
+    }, ui);
+    t.after(() => agent.quit());
+    const run = agent.submit("Original task");
+    await entered.promise;
+    await agent.submit("/update Read the appendix");
+    release.resolve();
+    await run;
+    assert.equal(agent.sessionSnapshot().openTask.outcome, "Paused");
+    if (command === "/stop") await agent.submit("/task"); // cancels the timer, but the task is still paused
+    // Fail while preparing the linked turn, just before it takes ownership
+    // of the saved follow-up. The desktop still returns the text on finish.
+    if (command === "Failed continuation") {
+      const follow = ui.follow;
+      ui.follow = () => { ui.follow = follow; throw new Error("fixture: failed to prepare turn"); };
+    }
+    await agent.submit(command);
+    const linked = command === "/continue" || command === "Go on";
+    assert.deepEqual(followUps, [
+      { status: "queued", text: "Read the appendix" },
+      { status: linked ? "applied" : "cancelled", text: "Read the appendix" },
+    ]);
+    if (command === "Failed continuation") assert.equal(agent.sessionSnapshot().openTask.outcome, "Needs attention");
+    if (command === "/task new" || command === "/tools test" || command === "/stop" || command === "Failed continuation") {
+      assert.equal(sessions.loadSession(agent.recoveryId).taskUpdate.status, "cancelled");
+      await agent.submit("Completely separate work");
+    }
+    assert.equal(messagesOf(ui, "YOU").filter((line) => line === "Read the appendix").length, linked ? 1 : 0);
+    assert.equal(followUps.length, 2);
+  });
+}
+
 // --- /btw ----------------------------------------------------------------------
 
 for (const mode of ["native", "bridge"]) {
   test(`${mode} /btw answers beside a running task without touching the conversation or the task`, async () => {
     process.env.TOOL_MODE = mode; config(`TOOL_MODE=${mode}\n`);
-    const entered = deferred(), release = deferred();
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
     const side = [];
     let sideRequest = null;
     const ui = mockUi({ sideAnswer: (event) => side.push(event) });
@@ -258,6 +313,54 @@ test("/btw in a UI without a side panel shows one BTW message; bad input never c
   assert.equal(messagesOf(ui, "BTW").at(-1), "Which number?\n\nForty-two.");
   assert.equal(agent.conversation.length, 2);
   agent.quit();
+});
+
+test("a late side answer counts toward its conversation, never the next request", async (t) => {
+  const pending = Promise.withResolvers();
+  const side = [];
+  const { agent } = await agentWith(async messages => isSide(messages) ? pending.promise : final("ok"),
+    mockUi({ sideAnswer: event => side.push(event) }));
+  t.after(() => agent.quit());
+  await agent.submit("Hello");
+  await agent.submit("/btw first?");
+  await agent.submit("Next task");
+  pending.resolve({ ...final("side"), usage: { prompt_tokens: 123, completion_tokens: 7 } });
+  await until(() => side.some(event => event.type === "done"), "late side answer");
+  const { turn, session } = agent.usageSnapshot();
+  assert.equal(session.input, 123);
+  assert.equal(turn.input, 0);
+});
+
+test("a late main reply cannot change a fresh conversation's usage", async (t) => {
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const { agent } = await agentWith(async () => { entered.resolve(); return pending.promise; });
+  t.after(() => agent.quit());
+  const run = agent.submit("First question");
+  await entered.promise;
+  await agent.submit("/new");
+  pending.resolve({ ...final("late"), usage: { prompt_tokens: 456, completion_tokens: 7 } });
+  await run;
+  assert.equal(agent.usageSnapshot().session.requests, 0);
+});
+
+test("a background review's tokens stay with the original model after a switch and /new", async () => {
+  const { createUsageTracker, usageReport } = await import("../src/usage.js");
+  const { installLearningHook } = await import("../src/agent/learning-hook.js");
+  const pending = Promise.withResolvers();
+  const usage = createUsageTracker();
+  let model = "review-model-first", updates = 0;
+  const { learningEvent } = installLearningHook({ usage, publishUsage: () => { updates++; },
+    currentModel: () => model, isHeadless: () => false, callApi: () => pending.promise });
+  const running = learningEvent().callModel("review", new AbortController().signal);
+  model = "review-model-next";
+  usage.reset();
+  pending.resolve({ usage: { prompt_tokens: 321, completion_tokens: 10 } });
+  await running;
+  assert.equal(usageReport("7d").models.find(entry => entry.model === "review-model-first")?.tokens, 331);
+  assert.equal(usage.session.requests, 0);
+  assert.equal(usage.turn.requests, 0);
+  assert.equal(updates, 0);
 });
 
 test("closing the side answer stops its request; a failure is reported in the panel", async () => {
@@ -419,7 +522,7 @@ test("follow-ups sent before the task reads them are combined, within the limit"
 // --- A desktop chat ------------------------------------------------------------------
 
 test("a desktop chat answers a side question while it works, without changing its status", async () => {
-  const entered = deferred(), release = deferred();
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const events = [];
   const manager = createChatManager({
     createAgent, send: (event) => events.push(event),

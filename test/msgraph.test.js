@@ -4,28 +4,21 @@
 // renewal, the encrypted token store (real DPAPI on Windows), request
 // building and result shaping against a stand-in Graph, and approval through
 // the real dispatcher. Nothing here contacts Microsoft.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsSystemTool } from "../src/windows-system.js";
+import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 
 const windows = process.platform === "win32";
-const root = mkdtempSync(join(tmpdir(), "edith-msgraph-"));
-const home = join(root, "home");
-const workspace = join(root, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { root, workspace } = agentFixture("msgraph");
 for (const key of ["GRAPH_CLIENT_ID", "GRAPH_CLOUD", "GRAPH_TENANT"]) delete process.env[key];
 
 const { CONFIG_DIR, CONFIG_PATH, ATTACHMENTS_DIR } = await import("../src/constants.js");
@@ -35,8 +28,8 @@ const oauth = await import("../src/graph/oauth.js");
 const { createTokenStore, accountSummary, GRAPH_DIR } = await import("../src/graph/token-store.js");
 const { createGraphSession, SignInRequired } = await import("../src/graph/session.js");
 const { openInBrowser } = await import("../src/graph/open-browser.js");
-const { buildGraphRequest, sendGraphRequest, localTimeZone, CONTENT_NOTE } = await import("../src/graph/request.js");
-const { graphApprovalDetail } = await import("../src/graph/approval.js");
+const { buildGraphRequest, sendGraphRequest, localTimeZone, mayHaveBeenApplied, CONTENT_NOTE } = await import("../src/graph/request.js");
+const { graphApprovalDetail, graphTargetsCurrent } = await import("../src/graph/approval.js");
 const { createGraphConnection } = await import("../src/graph/connection.js");
 const { createGraphFeature } = await import("../src/features/msgraph.js");
 const { createConnectionsController, signInOptions } = await import("../src/desktop/connections.js");
@@ -51,15 +44,9 @@ const { classifyCommand } = await import("../src/command-safety.js");
 const { createAgent } = await import("../src/agent.js");
 const { availableToSubagents, subagentDefinitions } = await import("../src/agent/subagents.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
-writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n");
-
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(root, { recursive: true, force: true });
-});
+writeFileSync(CONFIG_PATH, baseConfig);
 
 const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", ...headers } });
 const idToken = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
@@ -71,6 +58,7 @@ const USGOV = clouds.cloudNamed("USGov");
 test("each cloud signs in and calls Graph on its own hosts", () => {
   assert.deepEqual(clouds.CLOUD_NAMES, ["Global", "USGov", "USGovDoD"]);
   assert.equal(clouds.cloudNamed().name, "Global");
+  assert.deepEqual(clouds.cloudNamed("USGovDedicated"), clouds.cloudNamed("USGovDoD"));
   assert.equal(clouds.cloudNamed("usgovdod").graph, "https://dod-graph.microsoft.us");
   assert.equal(clouds.cloudNamed("USGovDoD").login, "https://login.microsoftonline.us");
   assert.equal(clouds.cloudNamed("USGov").graph, "https://graph.microsoft.us");
@@ -212,7 +200,7 @@ test("a $batch is judged on exactly the names Graph is sent: other spellings and
   const batchArgs = (body) => ({ method: "POST", path: "/$batch", body });
   const classify = (body) => policy.classifyGraphRequest(batchArgs(body));
   const read = { id: "1", method: "GET", url: "/me" };
-  const send = { id: "1", method: "POST", url: "/me/sendMail", body: { message: {} } };
+  const send = { id: "2", method: "POST", url: "/me/sendMail", body: { message: {} } };
   const refused = [
     // The examples of the issue: Graph reads "Method" and "Requests" as "method" and "requests".
     [{ requests: [{ id: "1", Method: "DELETE", url: "/me/messages/A" }] }, /cannot carry "Method"/],
@@ -306,7 +294,7 @@ test("a write that places data in other people's drives, groups, sites or shared
     assert.equal(verdict.effect, "outward", `${method} ${path} ${JSON.stringify(body)}`);
     assert.match(verdict.reasons[0], /other people/);
   }
-  // A destination Wingman cannot read asks too.
+  // A destination Gizmo cannot read asks too.
   for (const [method, path] of [["POST", "/me/onenote/notebooks/N1/copyNotebook"], ["PATCH", "/me/drive/items/01ABC"]]) {
     const verdict = policy.classifyGraphRequest({ method, path, body_text: '{"groupId":"G1","GroupId":null}' });
     assert.equal(verdict.effect, "outward", `${method} ${path}`);
@@ -526,7 +514,7 @@ test("below a routine area only known shapes are routine: an unrecognised action
   // An unattended run is refused the unrecognised action and told why.
   const feature = createGraphFeature({ connection: createGraphConnection({ session: { status: () => ({}) }, notify: async () => ({ ok: true }) }) });
   const args = { method: "POST", path: "/me/messages/A/someNewAction", body: {} };
-  assert.deepEqual(await feature.assess.graph_request(args), { policy: { reasons: ["uses an action or address that Wingman does not recognise as a routine change to your own data"] } });
+  assert.deepEqual(await feature.assess.graph_request(args), { policy: { reasons: ["uses an action or address that Gizmo does not recognise as a routine change to your own data"] } });
   assert.match((await feature.assess.graph_request(args, { headless: true })).blocked.error, /does not recognise as a routine change[\s\S]*no one to approve it/);
 });
 
@@ -636,7 +624,7 @@ function fakeStore() {
     clear: async () => { const had = Boolean(saved); saved = null; return had; },
     get saved() { return saved; },
     get saves() { return counter; },
-    // Another Wingman process saved or removed the sign-in.
+    // Another Gizmo process saved or removed the sign-in.
     replace(record) { saved = record ? structuredClone(record) : null; counter += 10; },
   };
 }
@@ -723,6 +711,19 @@ test("browser sign-in: PKCE code exchange, the record is saved, and tokens stay 
   assert.equal(identity.requests.length, 1, "a fresh token needs no renewal");
 });
 
+test("the sign-in used to review a write must still match after another process updates the account", async () => {
+  const { session, store } = sessionWith();
+  await session.signIn({ cloud: "USGovDoD" });
+  const expectedAccount = session.status().account;
+  const graph = fakeGraph(json({ ok: true }));
+  const args = { method: "POST", path: "/me/messages", body: { subject: "Report" } };
+  store.replace({ ...store.saved, account: { ...store.saved.account, username: "other@example.invalid" } });
+  const result = await sendGraphRequest(args, { session, expectedAccount, fetch: graph.fetch });
+  assert.equal(result.not_executed, true);
+  assert.match(result.error, /sign-in changed/);
+  assert.equal(graph.requests.length, 0);
+});
+
 test("renewal: one request serves concurrent callers, and the replaced refresh token is saved", async () => {
   const { session, identity, store, clock } = sessionWith();
   await session.signIn({ cloud: "USGovDoD" });
@@ -741,7 +742,61 @@ test("renewal: one request serves concurrent callers, and the replaced refresh t
   assert.equal((await session.accessToken({ force: true })).token, "access-3");
 });
 
-test("a DoD account signed in as USGov is moved to USGovDoD at sign-in", async () => {
+test("a renewed grant can lose permissions without replacing the refresh token", async () => {
+  const identity = fakeIdentity();
+  const { session, store } = sessionWith({ identity, fetch: (url, options) =>
+    new URLSearchParams(options.body).get("grant_type") === "refresh_token"
+      ? json({ access_token: "renewed", scope: "User.Read", expires_in: 3600 })
+      : identity.fetch(url, options) });
+  await session.signIn();
+  const graph = fakeGraph(json({}, 401), json({ id: "unexpected" }));
+  const result = await sendGraphRequest({ method: "PATCH", path: "/me/messages/A", body: { isRead: true } },
+    { session, fetch: graph.fetch });
+  assert.equal(result.missing_permission, "Mail.ReadWrite");
+  assert.equal(result.not_executed, true);
+  assert.equal(graph.requests.length, 1, "the reduced grant cannot be used to resend the change");
+  assert.deepEqual(session.status().account.permissions, ["User.Read"]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(store.readAccount().permissions, ["User.Read"]);
+  assert.equal(store.saved.refresh_token, "refresh-1");
+});
+
+test("a forced renewal after a new sign-in never waits for or reuses the earlier account's request", async () => {
+  const identity = fakeIdentity();
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), started = Promise.withResolvers();
+  const grants = [];
+  const fetch = async (url, init) => {
+    const response = await identity.fetch(url, init);
+    const form = new URLSearchParams(init?.body);
+    if (form.get("grant_type") === "refresh_token") {
+      grants.push(form.get("refresh_token"));
+      started.resolve();
+      await (grants.length === 1 ? first : second).promise;
+    }
+    return response;
+  };
+  const { session, clock } = sessionWith({ identity, fetch });
+  const original = await session.signIn({ cloud: "Global" });
+  const earlier = assert.rejects(session.accessToken({ force: true, expectedAccount: original.account }), /sign-in changed/);
+  await started.promise;
+  clock.now++;
+  const replacement = await session.signIn({ cloud: "Global" });
+  const next = () => session.accessToken({ force: true, expectedAccount: replacement.account });
+  const renewing = next();
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeEarlierFinished = grants.slice();
+  first.resolve();
+  await earlier;
+  const concurrent = next();
+  await new Promise(resolve => setImmediate(resolve));
+  second.resolve();
+  const answers = await Promise.all([renewing, concurrent]);
+  assert.deepEqual(beforeEarlierFinished, ["refresh-1", "refresh-3"]);
+  assert.deepEqual(grants, beforeEarlierFinished, "the old completion did not clear the new request");
+  assert.deepEqual(answers.map(answer => answer.token), ["access-4", "access-4"]);
+});
+
+test("a dedicated cloud account signed in as USGov is moved to USGovDoD at sign-in", async () => {
   const { session, identity, store } = sessionWith();
   identity.state.graphHost = "dod-graph.microsoft.us";
   const outcome = await session.signIn({ cloud: "USGov" });
@@ -760,11 +815,11 @@ test("a DoD account signed in as USGov is moved to USGovDoD at sign-in", async (
   assert.equal(grant.cloud.graph, "https://dod-graph.microsoft.us");
 });
 
-test("a saved USGov sign-in whose tenant is DoD moves before its next renewal, once", async () => {
+test("a saved USGov sign-in whose tenant uses the dedicated cloud moves before its next renewal, once", async () => {
   const { session: first, identity, store } = sessionWith();
   await first.signIn({ cloud: "USGov" });
   assert.equal(store.saved.cloud, "USGov", "discovery said nothing: the cloud asked for stays");
-  // A later process, after Microsoft's discovery names the DoD Graph host.
+  // A later process, after Microsoft's discovery names the dedicated Graph host.
   identity.state.graphHost = "dod-graph.microsoft.us";
   const { session } = sessionWith({ identity, store });
   const grant = await session.accessToken();
@@ -783,7 +838,7 @@ test("moving a saved sign-in to its tenant's cloud never brings back one another
   const { session: first, identity, store } = sessionWith();
   await first.signIn({ cloud: "USGov" });
   identity.state.graphHost = "dod-graph.microsoft.us";
-  // Discovery waits until the user has signed out in another Wingman process.
+  // Discovery waits until the user has signed out in another Gizmo process.
   let discovered;
   const discovering = new Promise((resolve) => { discovered = resolve; });
   let signedOut;
@@ -792,13 +847,14 @@ test("moving a saved sign-in to its tenant's cloud never brings back one another
     return identity.fetch(url, init);
   };
   const { session } = sessionWith({ identity, store, fetch });
-  const pending = session.accessToken().catch(() => {});
+  const pending = session.accessToken();
   await discovering;
   store.replace(null);
   signedOut();
-  await pending;
+  await assert.rejects(pending, SignInRequired);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(store.saved, null, "the sign-in the user removed stays removed");
+  assert.equal(identity.requests.filter(({ form }) => form.grant_type === "refresh_token").length, 0);
   await assert.rejects(session.accessToken(), SignInRequired);
 });
 
@@ -886,6 +942,55 @@ test("adding a permission keeps the account: no account picker, the same tenant,
   assert.deepEqual(scopes(), [...clouds.DEFAULT_PERMISSIONS, "Chat.Read"]);
 });
 
+test("adding permissions cannot replace the account when the sign-in returns a different user", async () => {
+  const identity = fakeIdentity();
+  const { session, store } = sessionWith({ identity, fetch: async (url, init) => {
+    const response = await identity.fetch(url, init);
+    if (identity.state.issued < 2) return response;
+    return json({ ...await response.json(), id_token: idToken({
+      preferred_username: "other@contoso.example", tid: "tenant-guid", oid: "other-object",
+    }) });
+  } });
+  await session.signIn();
+  const previous = store.saved;
+  await assert.rejects(session.signIn({ permissions: ["Chat.Read"] }), /account.*sign out/i);
+  assert.equal(store.saves, 1);
+  assert.deepEqual(store.saved, previous);
+  assert.equal((await session.accessToken()).account.username, "ada@contoso.example");
+  await session.signIn();
+  assert.equal(session.status().account.username, "other@contoso.example", "an explicit new sign-in can switch accounts");
+});
+
+test("sign-ins without an object ID can add permissions for the same username and tenant", async () => {
+  const identity = fakeIdentity();
+  let tenant = "tenant-guid";
+  const { session, store } = sessionWith({ identity, fetch: async (url, init) => {
+    const reply = await identity.fetch(url, init);
+    const username = identity.state.issued === 1 ? "Ada@contoso.example" : "ada@contoso.example";
+    return json({ ...await reply.json(), id_token: idToken({ preferred_username: username, tid: tenant }) });
+  } });
+  await session.signIn();
+  await session.signIn({ permissions: ["Chat.Read"] });
+  tenant = "another-tenant";
+  await assert.rejects(session.signIn({ permissions: ["Notes.Read"] }), { code: "account_mismatch" });
+  assert.equal(store.saves, 2);
+  assert.equal(session.status().account.tenant, "tenant-guid");
+});
+
+test("cancelling as the sign-in listener opens leaves the browser closed", async () => {
+  const controller = new AbortController();
+  let opened = 0, closed = 0;
+  const { session } = sessionWith({
+    listen: async () => {
+      controller.abort(new Error("Stopped"));
+      return { redirectUri: "http://localhost:1234", result: Promise.resolve({ code: "ignored" }), close() { closed++; } };
+    },
+    openBrowser: async () => { opened++; return true; },
+  });
+  await assert.rejects(session.signIn({ signal: controller.signal }), /Stopped/);
+  assert.deepEqual({ opened, closed }, { opened: 0, closed: 1 });
+});
+
 test("the sign-in address fits what system URL handlers accept", async () => {
   for (const cloud of clouds.CLOUD_NAMES) {
     const { session, identity } = sessionWith();
@@ -928,7 +1033,56 @@ test("a temporary failure reaching Microsoft is not treated as signed out", asyn
   await assert.rejects(offline.signIn({ method: "device_code" }), /Could not reach Microsoft sign-in \(ENOTFOUND\)/);
 });
 
-test("a sign-in made, renewed or removed by another Wingman process is picked up", async () => {
+test("a late Microsoft reply cannot undo cancellation or sign-out", async () => {
+  for (const action of ["cancel", "sign out"]) {
+    const controller = new AbortController();
+    const identity = fakeIdentity();
+    const discovery = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const { session, store } = sessionWith({ identity, fetch: async (url, init) => {
+      const response = await identity.fetch(url, init);
+      if (String(url).endsWith("/openid-configuration")) {
+        discovery.resolve();
+        await resume.promise;
+      }
+      return response;
+    } });
+    await session.signIn({ cloud: "Global" });
+    const pending = session.signIn({ cloud: "USGov", signal: controller.signal });
+    await discovery.promise;
+    if (action === "cancel") controller.abort(new Error("Cancelled"));
+    else await session.signOut();
+    resume.resolve();
+    await assert.rejects(pending, /cancel/i);
+    assert.equal(store.saves, 1);
+    assert.equal(session.status().account?.cloud, action === "cancel" ? "Global" : undefined);
+  }
+});
+
+test("a new sign-in waits for a pending sign-out to clear the old account", async () => {
+  const { session, store } = sessionWith();
+  await session.signIn({ cloud: "Global" });
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const clear = store.clear;
+  store.clear = async () => {
+    started.resolve();
+    await resume.promise;
+    return clear();
+  };
+  const signingOut = session.signOut();
+  await started.promise;
+  const next = session.signIn({ cloud: "USGov" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.saves, 1);
+  resume.resolve();
+  await signingOut;
+  await next;
+  assert.equal(store.saved.cloud, "USGov");
+  assert.equal(session.status().signedIn, true);
+});
+
+test("a sign-in made, renewed or removed by another Gizmo process is picked up", async () => {
   const store = fakeStore();
   const first = sessionWith({ store });
   await first.session.signIn({ cloud: "USGov" });
@@ -941,7 +1095,41 @@ test("a sign-in made, renewed or removed by another Wingman process is picked up
   await first.session.signOut();
   assert.equal(store.saved, null);
   assert.equal(second.session.status().signedIn, false);
+  assert.equal(second.session.status().renewedAt, 0);
   await assert.rejects(second.session.accessToken(), (error) => error instanceof SignInRequired && !error.expired);
+  assert.equal(second.session.status().renewedAt, 0);
+});
+
+test("a sign-out during a slow read of the saved sign-in cannot renew the removed account", async () => {
+  const store = fakeStore();
+  await sessionWith({ store }).session.signIn({ cloud: "Global" });
+  const load = store.load;
+  store.load = async () => {
+    const previous = await load();
+    store.replace(null);
+    return previous;
+  };
+  const { session, identity } = sessionWith({ store });
+  await assert.rejects(session.accessToken(), error => error instanceof SignInRequired && !error.expired);
+  assert.equal(identity.requests.length, 0, "a sign-out ended the pending read");
+  assert.equal(session.status().signedIn, false);
+});
+
+test("one caller sees a concurrent sign-out even without a second caller checking the store", async () => {
+  for (const expired of [false, true]) {
+    const store = fakeStore();
+    const identity = fakeIdentity();
+    const { session } = sessionWith({ identity, store, fetch: async (url, init) => {
+      const response = await identity.fetch(url, init);
+      if (new URLSearchParams(init.body).get("grant_type") === "refresh_token") store.replace(null);
+      return response;
+    } });
+    await session.signIn({ cloud: "Global" });
+    if (expired) identity.state.refreshError = { error: "invalid_grant", error_description: "Expired" };
+    assert.equal((await session.refresh()).state, "signed_out");
+    assert.equal(session.status().renewedAt, 0);
+    assert.equal(store.saved, null);
+  }
 });
 
 test("a renewal finishing after another process signed out does not save the sign-in back (#380)", async () => {
@@ -954,7 +1142,7 @@ test("a renewal finishing after another process signed out does not save the sig
   const refreshing = session.refresh();
   await new Promise((resolve) => setTimeout(resolve, 5));
   store.replace(null);
-  await refreshing;
+  assert.equal((await refreshing).state, "signed_out");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(store.saved, null, "the rotated refresh token is not written back");
   assert.equal(session.status().signedIn, false);
@@ -964,14 +1152,59 @@ test("a renewal finishing after another process signed out does not save the sig
   const other = fakeStore();
   const second = sessionWith({ store: other });
   await second.session.signIn({ cloud: "USGov" });
+  const writes = [], save = other.save;
+  other.save = (record, options) => { writes.push(record.refresh_token); return save(record, options); };
   second.clock.now += 56 * 60_000;
   second.identity.state.delay = 30;
   const renewing = second.session.refresh();
   await new Promise((resolve) => setTimeout(resolve, 5));
   other.replace({ ...other.saved, refresh_token: "refresh-other-process" });
-  await renewing;
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(other.saved.refresh_token, "refresh-other-process");
+  assert.equal((await renewing).state, "ok");
+  assert.equal(second.identity.requests.at(-1).form.refresh_token, "refresh-other-process");
+  assert.deepEqual(writes, ["refresh-3"], "only the retry against the current record can save");
+  assert.equal(second.session.status().renewedAt, second.clock.now);
+});
+
+test("a lone caller picks up a rotated sign-in when the old renewal is rejected", async () => {
+  const store = fakeStore();
+  const identity = fakeIdentity();
+  const requested = [];
+  const fetch = async (url, init) => {
+    const token = new URLSearchParams(init.body).get("refresh_token");
+    if (token) requested.push(token);
+    if (token === "refresh-1") {
+      store.replace({ ...store.saved, refresh_token: "other-process" });
+      return json({ error: "invalid_grant", error_description: "The old token was already used." }, 400);
+    }
+    return identity.fetch(url, init);
+  };
+  const { session } = sessionWith({ store, identity, fetch });
+  await session.signIn({ cloud: "Global" });
+  const expectedAccount = session.status().account;
+  const renewed = await session.accessToken({ force: true, expectedAccount });
+  assert.equal(renewed.token, "access-2");
+  assert.deepEqual(requested, ["refresh-1", "other-process"]);
+  assert.equal(session.status().problem, "");
+});
+
+test("a lone renewal retries at most once if the saved sign-in keeps changing", async () => {
+  const store = fakeStore();
+  const identity = fakeIdentity();
+  let attempts = 0;
+  const fetch = async (url, init) => {
+    if (new URLSearchParams(init.body).has("refresh_token")) {
+      attempts++;
+      assert.ok(attempts <= 2);
+      store.replace({ ...store.saved, refresh_token: `other-${attempts}` });
+    }
+    return identity.fetch(url, init);
+  };
+  const { session } = sessionWith({ store, identity, fetch });
+  await session.signIn({ cloud: "Global" });
+  await assert.rejects(session.accessToken({ force: true }), /being updated by another/);
+  assert.equal(attempts, 2);
+  assert.equal(store.saved.refresh_token, "other-2");
+  assert.equal(session.status().signedIn, true);
 });
 
 test("a renewal that overlaps another process's save renews again instead of asking for a sign-in", async () => {
@@ -1094,6 +1327,54 @@ test("device code sign-in shows the code to the user and polls until they finish
   await assert.rejects(through.session.signIn({ method: "password" }), /method must be/);
 });
 
+test("device code polling stops at expiry even when Microsoft asks for a longer wait", async () => {
+  let now = 0;
+  let polls = 0;
+  const fetch = async url => {
+    if (url.endsWith("/devicecode")) return json({ device_code: "device", user_code: "ABCD-EFGH",
+      verification_uri: "https://microsoft.com/devicelogin", expires_in: 3, interval: 2 });
+    polls++;
+    return json({ error: "slow_down" }, 400);
+  };
+  await assert.rejects(oauth.signInWithDeviceCode({ cloud: USGOV, tenant: "t", clientId: "c", scope: "s" },
+    { fetch, now: () => now, wait: async ms => { now += ms; } }), error => error.code === "timeout");
+  assert.equal(polls, 1);
+  assert.equal(now, 3000);
+});
+
+test("Microsoft sign-in forms never follow redirects and large identity replies are cut off", async () => {
+  const request = { cloud: USGOV, tenant: "t", clientId: "c", refreshToken: "fake", scope: "s" };
+  let redirect;
+  const result = await oauth.refreshTokens(request, { fetch: async (_url, options) => {
+    redirect = options.redirect;
+    return json({ access_token: "fixture" });
+  } });
+  assert.equal(result.accessToken, "fixture");
+  assert.equal(redirect, "error");
+
+  let cancelled = false;
+  let chunks = 0;
+  const fetch = async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (++chunks > 4) controller.close();
+      else controller.enqueue(new Uint8Array(600_000));
+    },
+    cancel() { cancelled = true; },
+  }));
+  await assert.rejects(oauth.refreshTokens(request, { fetch }), error => error.code === "invalid_response");
+  assert.equal(cancelled, true);
+});
+
+test("cancellation while reading a sign-in response keeps the original reason", async () => {
+  const controller = new AbortController();
+  const reason = new Error("cancelled by the caller");
+  const fetch = async () => new Response(new ReadableStream({
+    pull(stream) { controller.abort(reason); stream.error(reason); },
+  }));
+  await assert.rejects(oauth.refreshTokens({ cloud: USGOV, tenant: "t", clientId: "c", refreshToken: "fake", scope: "s" },
+    { fetch, signal: controller.signal }), error => error === reason);
+});
+
 test("the browser opener passes the address as an argument and refuses anything but https", async () => {
   const runs = [];
   const run = (file, args, options, done) => { runs.push([file, args]); done(null); };
@@ -1168,6 +1449,28 @@ test("a renewal still being sealed when another process signs out or in writes n
   assert.deepEqual(readdirSync(directory).sort(), ["account.json", "token.bin"]);
 });
 
+test("cancelling while Windows seals a sign-in leaves the earlier account in memory and on disk", async () => {
+  const { directory, renewing: store, other } = twoProcesses("cancel-sign-in");
+  const { session } = sessionWith({ store });
+  await session.signIn({ cloud: "Global" });
+  const controller = new AbortController();
+  const save = store.save;
+  let during;
+  store.save = (next, options) => {
+    const pending = save(next, options);
+    during = session.status().account.cloud;
+    controller.abort(new Error("Sign-in cancelled"));
+    return pending;
+  };
+  await assert.rejects(session.signIn({ cloud: "USGov", signal: controller.signal }), /cancelled/);
+  assert.equal(during, "Global");
+  assert.equal(session.status().account.cloud, "Global");
+  assert.equal((await session.accessToken()).token, "access-1");
+  assert.equal((await other.load()).cloud, "Global");
+  assert.equal(other.readAccount().cloud, "Global");
+  assert.deepEqual(readdirSync(directory).sort(), ["account.json", "token.bin"]);
+});
+
 test("a session's renewal does not bring back a sign-in removed while it was being saved (#905)", async () => {
   const { slow, renewing, other } = twoProcesses("race-session");
   const { session, clock } = sessionWith({ store: renewing });
@@ -1204,6 +1507,30 @@ test("a new sign-in that cannot be saved stays in use after the saved one could 
   assert.equal(outcome.saveError, "disk full");
   assert.equal((await session.accessToken()).token, "access-1");
   assert.equal(session.status().signedIn, true);
+});
+
+test("a process-only sign-in stays unsaved through renewal and does not replace an earlier saved account", async () => {
+  const { session, store } = sessionWith();
+  await session.signIn({ cloud: "Global" });
+  const previous = store.saved;
+  const save = store.save;
+  store.save = async () => { throw new Error("disk full"); };
+  const result = await session.signIn({ cloud: "USGov" });
+  store.save = save;
+  assert.equal(result.saved, false);
+  assert.equal(session.status().persistent, false);
+  const connection = createGraphConnection({ session });
+  assert.equal(createConnectionsController({ connection }).view().microsoft.saved, false);
+  assert.match(createGraphFeature({ connection }).handlers.graph_status().storage, /until Gizmo closes/);
+  assert.equal((await session.accessToken({ force: true })).cloud.name, "USGov");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(store.saved, previous);
+  assert.equal(session.status().persistent, false);
+
+  store.replace({ ...previous, signed_in_at: "2026-11-26T12:00:00.000Z" });
+  assert.equal(session.status().persistent, true);
+  assert.equal((await session.accessToken()).cloud.name, "Global");
+  assert.equal(session.status().persistent, true);
 });
 
 test("other platforms keep the sign-in in memory only", async () => {
@@ -1255,7 +1582,7 @@ test("the store lives under ~/.edith/graph and is private to file tools and flag
     writeFileSync(join(GRAPH_DIR, name), "x");
     assert.equal(isPrivateConfigFile(join(GRAPH_DIR, name)), true, name);
   }
-  rmSync(GRAPH_DIR, { recursive: true, force: true });
+  removeTree(GRAPH_DIR);
   const { findings } = classifyCommand("Get-Content ~/.edith/graph/token.bin", { shell: "powershell", cwd: workspace, workspace });
   assert.ok(findings.some((finding) => finding.category === "credentials"));
 });
@@ -1339,7 +1666,7 @@ test("calendar times in the computer's zone, plain-text bodies and stable ids ar
   // One preference from the model replaces that default only, whatever its case; the others stay.
   assert.equal(prefer({ Prefer: 'outlook.body-content-type="html"' }), 'outlook.body-content-type="html", outlook.timezone="America/Chicago", IdType="ImmutableId"');
   assert.equal(prefer({ prefer: 'Outlook.Timezone="Pacific Standard Time"' }), 'outlook.body-content-type="text", Outlook.Timezone="Pacific Standard Time", IdType="ImmutableId"');
-  // Preferences Wingman has no default for are added; a comma inside quotes does not split one.
+  // Preferences Gizmo has no default for are added; a comma inside quotes does not split one.
   assert.equal(prefer({ Prefer: 'odata.maxpagesize=50, outlook.timezone="Tokyo, Standard Time",return=minimal' }),
     'outlook.body-content-type="text", outlook.timezone="Tokyo, Standard Time", IdType="ImmutableId", odata.maxpagesize=50, return=minimal');
   // No known zone: times stay in UTC, the other defaults still apply.
@@ -1380,7 +1707,51 @@ test("a time zone Microsoft 365 refuses is dropped and the request sent again in
   assert.equal(ownGraph.requests.length, 1);
 });
 
-test("file uploads: attachments are wrapped, Wingman's own files are never sent", () => {
+test("a time zone retry keeps the original upload even if the file changed", async () => {
+  const path = join(workspace, "timezone-upload.txt");
+  writeFileSync(path, "original");
+  const timeZone = "Fixture/Upload";
+  const graph = fakeGraph(() => {
+    writeFileSync(path, "updated");
+    return json({ error: { code: "TimeZoneNotSupportedException", message: timeZone } }, 400);
+  }, json({ id: "saved" }));
+  const result = await sendGraphRequest({ method: "POST", path: "/me/messages/A/attachments", attachment_file: path,
+    headers: { Prefer: "return=minimal" } }, { session: fakeSession({ permissions: ["Mail.ReadWrite"] }), fetch: graph.fetch, timeZone });
+  assert.equal(result.status, 200);
+  assert.equal(graph.requests.length, 2);
+  assert.equal(graph.requests[1].body, graph.requests[0].body);
+  assert.match(graph.requests[1].headers.Prefer, /return=minimal/);
+  assert.doesNotMatch(graph.requests[1].headers.Prefer, /outlook.timezone/);
+});
+
+test("a time zone retry follows a subsequent download redirect without a token", async () => {
+  const timeZone = "Fixture/Download";
+  const graph = fakeGraph(
+    json({ error: { code: "TimeZoneNotSupportedException", message: timeZone } }, 400),
+    new Response(null, { status: 302, headers: { location: "https://files.example/content" } }),
+    new Response("pdf", { headers: { "content-type": "application/pdf" } }));
+  const result = await sendGraphRequest({ path: "/me/drive/items/file/content" },
+    { session: fakeSession(), fetch: graph.fetch, timeZone, saveDownload: () => "file.pdf" });
+  assert.equal(result.saved_path, "file.pdf");
+  assert.equal(graph.requests[2].headers.Authorization, undefined);
+});
+
+test("an empty binary download is still a file, while a no-content reply stays empty", async () => {
+  const graph = fakeGraph(new Response(new Uint8Array(), { headers: { "content-type": "application/octet-stream" } }),
+    new Response(null, { status: 204 }));
+  const options = { session: fakeSession(), fetch: graph.fetch, saveDownload: bytes => {
+    assert.equal(bytes.length, 0);
+    return "empty.bin";
+  } };
+  const result = await sendGraphRequest({ path: "/me/drive/items/file/content" }, options);
+  assert.equal(result.saved_path, "empty.bin");
+  assert.equal(result.bytes, 0);
+  const empty = await sendGraphRequest({ path: "/me/messages" }, options);
+  assert.equal(empty.ok, true);
+  assert.equal(empty.saved_path, undefined);
+});
+
+test("file uploads: attachments are wrapped, Gizmo's own files are never sent", () => {
   const report = join(workspace, "report.txt");
   writeFileSync(report, "quarterly numbers");
   const attach = buildGraphRequest({ method: "POST", path: "/me/messages/AAMk=/attachments", attachment_file: report }, USGOV);
@@ -1391,7 +1762,7 @@ test("file uploads: attachments are wrapped, Wingman's own files are never sent"
   assert.throws(() => buildGraphRequest({ method: "POST", path: "/me/messages", attachment_file: report }, USGOV), /attachments on a message/);
   assert.throws(() => buildGraphRequest({ method: "PUT", path: "/me/drive/root:/x:/content", body_file: join(workspace, "missing.txt") }, USGOV), /No file at/);
   assert.throws(() => buildGraphRequest({ method: "PUT", path: "/me/drive/root:/x:/content", body_file: workspace }, USGOV), /not a file/);
-  // The config file (API keys) and other Wingman state stay on this computer.
+  // The config file (API keys) and other Gizmo state stay on this computer.
   assert.throws(() => buildGraphRequest({ method: "PUT", path: "/me/drive/root:/c:/content", body_file: CONFIG_PATH }, USGOV), /never uploaded/);
   writeFileSync(join(CONFIG_DIR, "providers.json"), "{}");
   assert.throws(() => buildGraphRequest({ method: "POST", path: "/me/messages/A/attachments", attachment_file: join(CONFIG_DIR, "providers.json") }, USGOV), /never uploaded/);
@@ -1425,6 +1796,73 @@ function fakeGraph(...answers) {
   };
   return { fetch, requests };
 }
+
+test("$batch checks every permission before sending, and again after renewal", async () => {
+  const args = { method: "POST", path: "/$batch", body: { requests: [
+    { id: "read", method: "GET", url: "/me/messages" },
+    { id: "send", method: "POST", url: "/me/sendMail", body: { message: {} } },
+  ] } };
+  const graph = fakeGraph(json({}, 401), json({ responses: [] }));
+  const limited = fakeSession({ permissions: ["Mail.ReadWrite"] });
+  const denied = await sendGraphRequest(args, { session: limited, fetch: graph.fetch });
+  assert.equal(denied.missing_permission, "Mail.Send");
+  assert.equal(denied.batch_request, 2);
+  assert.equal(denied.not_executed, true);
+  assert.equal(graph.requests.length, 0);
+  const session = { accessToken: options => options?.force ? limited.accessToken(options) : fakeSession().accessToken() };
+  const expired = await sendGraphRequest(args, { session, fetch: graph.fetch });
+  assert.equal(expired.missing_permission, "Mail.Send");
+  assert.equal(graph.requests.length, 1, "the renewed grant cannot send the batch");
+});
+
+test("$batch checks response IDs and every status, including an uncertain write in an HTTP 200", async () => {
+  const args = { method: "POST", path: "/$batch", body: { requests: [
+    { id: "a", method: "GET", url: "/me/messages" },
+    { id: "b", method: "PATCH", url: "/me/messages/A", body: { isRead: true } },
+  ] } };
+  const send = responses => sendGraphRequest(args, { session: fakeSession(), fetch: fakeGraph(json({ responses })).fetch });
+  const read = { id: "A", status: 200, body: { value: [] } };
+  const write = { id: "b", status: 204 };
+  const ok = await send([write, read]);
+  assert.deepEqual(ok.batch, { total: 2, succeeded: 2, failed: 0, unconfirmed: 0 });
+  assert.equal(ok.error, undefined);
+  const partial = await send([write, { ...read, status: 403 }]);
+  assert.equal(partial.status, 200);
+  assert.equal(partial.batch.failed, 1);
+  assert.match(partial.error, /Do not repeat the whole batch/);
+  assert.equal(partial.outcome_unknown, undefined);
+  assert.equal(partial.data.responses.length, 2);
+  for (const replies of [null, [read], [read, write, write], [read, { ...write, status: 503 }],
+    [read, { ...write, status: "204" }], [read, { id: "other", status: 204 }]]) {
+    const unknown = await send(replies);
+    assert.equal(unknown.outcome_unknown, true);
+    assert.ok(unknown.error);
+  }
+  assert.equal((await send([write])).outcome_unknown, undefined, "only a read is missing");
+  const [first, second] = args.body.requests;
+  for (const id of ["", " ", "A", null, 2]) {
+    assert.throws(() => policy.batchRequests({ requests: [first, { ...second, id }] }), /unique/);
+  }
+});
+
+test("inspection of Graph changes requires the right resource and account", () => {
+  const key = (path, method = "GET", username = "first") => policy.graphInspectionKey({ method, path }, { username });
+  assert.equal(key("/me/sendMail", "POST"), key("/me/mailFolders/SentItems/messages?$top=10"));
+  assert.notEqual(key("/me/sendMail", "POST"), key("/me/mailFolders/inbox/messages"));
+  assert.equal(key("/me/drive/items/ID/invite", "POST"), key("/me/drive/items/ID/permissions"));
+  assert.notEqual(key("/me/messages/ID", "PATCH"), key("/me/messages/id"));
+  assert.notEqual(key("/me/messages/ID", "PATCH"), key("/me/messages/ID", "GET", "other"));
+});
+
+test("a malformed next link cannot silently turn the first page into a complete read", async () => {
+  for (const next of [false, " ", { opaque: "private-continuation" }]) {
+    const graph = fakeGraph(json({ "@odata.nextLink": next, value: [] }));
+    const result = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: graph.fetch });
+    assert.match(result.error, /next page/);
+    assert.equal(result.items, undefined);
+    assert.doesNotMatch(JSON.stringify(result), /private-continuation/);
+  }
+});
 
 test("a list comes back as items with a next_link, marked as untrusted content", async () => {
   const graph = fakeGraph(json({ "@odata.context": "ctx", "@odata.nextLink": "https://graph.microsoft.us/v1.0/me/messages?$skip=2", "@odata.count": 40,
@@ -1472,6 +1910,34 @@ test("a rejected token is renewed once and the request resent; a second 401 is f
   assert.equal(failed.not_executed, true);
 });
 
+test("stopping a request releases the caller during shared renewal and never sends a late write", async () => {
+  const args = { method: "PATCH", path: "/me/messages/A", body: { isRead: true } };
+  for (const after401 of [false, true]) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stopped = new Error("Stopped");
+    const started = Promise.withResolvers(), renewed = Promise.withResolvers();
+    const grant = await fakeSession().accessToken();
+    const session = { accessToken: async ({ force = false }) => {
+      if (force !== after401) return grant;
+      started.resolve();
+      return renewed.promise;
+    } };
+    const graph = fakeGraph(json({}, 401), json({}));
+    const outcome = sendGraphRequest(args, { session, fetch: graph.fetch, signal }).catch(error => error);
+    await started.promise;
+    controller.abort(stopped);
+    const atStop = await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve("still waiting")))]);
+    renewed.resolve(grant);
+    await outcome;
+    assert.equal(atStop, stopped);
+    assert.equal(graph.requests.length, after401 ? 1 : 0);
+    const idle = fakeSession();
+    await assert.rejects(sendGraphRequest(args, { session: idle, fetch: graph.fetch, signal }), error => error === stopped);
+    assert.deepEqual(idle.calls, []);
+  }
+});
+
 test("a 401 whose renewal fails reports that nothing ran (#920)", async () => {
   const failing = (failure) => ({ accessToken: async ({ force = false } = {}) => {
     if (force) throw failure;
@@ -1489,7 +1955,7 @@ test("a 401 whose renewal fails reports that nothing ran (#920)", async () => {
 
 test("a sign-in that changed while a request waited on a 401 is not sent the request", async () => {
   // The renewal after the 401 found another account or cloud (signed in from
-  // Settings or another Wingman process meanwhile): its token never goes to
+  // Settings or another Gizmo process meanwhile): its token never goes to
   // the old cloud's host, and the request is not made as another account.
   const ada = { username: "ada@contoso.example", objectId: "object-guid" };
   const switching = (second) => ({ accessToken: async ({ force = false } = {}) =>
@@ -1535,6 +2001,97 @@ test("Graph errors: what was refused, what may have happened, and when to retry"
   assert.equal(crashed.outcome_unknown, true);
   assert.match(crashed.note, /may have been applied/);
   assert.match(crashed.error, /504: upstream timeout/);
+});
+
+// One rule decides whether a failed write may have been applied, for a single
+// request and for each request inside a $batch.
+test("a 408 or 5xx leaves a write uncertain, alone or in a batch; other refusals did nothing", async () => {
+  const uncertain = [408, 500, 502, 503, 504];
+  const refused = [400, 403, 404, 409, 412, 422, 429];
+  const write = { method: "PATCH", path: "/me/messages/A", body: { isRead: true } };
+  const batchOf = (inner) => ({ method: "POST", path: "/$batch", body: { requests: [{ id: "w", ...inner }] } });
+  const single = async (args, status) => sendGraphRequest(args, { session: fakeSession(),
+    fetch: fakeGraph(json({ error: { code: "x", message: "failed" } }, status)).fetch });
+  const inside = async (args, status) => sendGraphRequest(batchOf({ method: args.method, url: args.path, body: args.body }), { session: fakeSession(),
+    fetch: fakeGraph(json({ responses: [{ id: "w", status }] })).fetch });
+  const read = { method: "GET", path: "/me/messages/A" };
+  for (const status of uncertain) {
+    assert.equal(policy.classifyGraphRequest(write).effect !== "read", true);
+    const alone = await single(write, status);
+    assert.equal(alone.outcome_unknown, true, `single ${status}`);
+    assert.equal(alone.not_executed, undefined, `single ${status}`);
+    assert.match(alone.note, /may have been applied/);
+    const batched = await inside(write, status);
+    assert.equal(batched.outcome_unknown, true, `batch ${status}`);
+    assert.match(batched.error, /Do not repeat the whole batch/);
+    assert.equal(batched.batch.failed, 1);
+    // The same status on a read changes nothing, so nothing is uncertain.
+    const readAlone = await single(read, status);
+    assert.equal(readAlone.outcome_unknown, undefined, `read ${status}`);
+    assert.equal(readAlone.not_executed, undefined, `read ${status}`);
+    const readBatched = await inside(read, status);
+    assert.equal(readBatched.outcome_unknown, undefined, `batched read ${status}`);
+    assert.ok(readBatched.error);
+  }
+  for (const status of refused) {
+    const alone = await single(write, status);
+    assert.equal(alone.not_executed, true, `single ${status}`);
+    assert.equal(alone.outcome_unknown, undefined, `single ${status}`);
+    const batched = await inside(write, status);
+    assert.equal(batched.outcome_unknown, undefined, `batch ${status}`);
+    assert.equal(batched.batch.failed, 1);
+  }
+  assert.equal(mayHaveBeenApplied(408), true);
+  assert.equal(mayHaveBeenApplied(499), false);
+  assert.equal(mayHaveBeenApplied(500), true);
+  assert.equal(mayHaveBeenApplied(429), false);
+});
+
+test("a batch whose own answer is a 408 or 5xx is uncertain when it holds a write and not when it only reads", async () => {
+  const mixed = { method: "POST", path: "/$batch", body: { requests: [
+    { id: "r", method: "GET", url: "/me/messages" }, { id: "w", method: "PATCH", url: "/me/messages/A", body: { isRead: true } }] } };
+  const reads = { method: "POST", path: "/$batch", body: { requests: [{ id: "r", method: "GET", url: "/me/messages" }] } };
+  for (const status of [408, 503]) {
+    const fetch = fakeGraph(json({ error: { code: "Timeout", message: "slow" } }, status)).fetch;
+    assert.equal((await sendGraphRequest(mixed, { session: fakeSession(), fetch })).outcome_unknown, true, `mixed ${status}`);
+    assert.equal((await sendGraphRequest(reads, { session: fakeSession(), fetch })).outcome_unknown, undefined, `reads ${status}`);
+  }
+});
+
+test("only what is known not to have run is safe to send again", async () => {
+  const write = { method: "POST", path: "/me/sendMail", body: { message: { subject: "Hi" } } };
+  // Throttled: nothing ran, and Retry-After says when to try.
+  const throttled = fakeGraph(json({ error: { code: "TooManyRequests", message: "slow down" } }, 429, { "retry-after": "5" }));
+  const slow = await sendGraphRequest(write, { session: fakeSession(), fetch: throttled.fetch });
+  assert.deepEqual([slow.not_executed, slow.retry_after_seconds, slow.outcome_unknown], [true, 5, undefined]);
+  assert.equal(throttled.requests.length, 1, "a refused write is not resent on its own");
+  // A server failure or timeout: the request is.
+  for (const answer of [json({ error: { code: "x", message: "y" } }, 503, { "retry-after": "5" }), json({}, 408)]) {
+    const graph = fakeGraph(answer);
+    const result = await sendGraphRequest(write, { session: fakeSession(), fetch: graph.fetch });
+    assert.equal(result.outcome_unknown, true);
+    assert.equal(graph.requests.length, 1);
+  }
+  // A dropped connection after sending is uncertain; one that never left is safe; a read never matters.
+  const timeout = Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  const dropped = await sendGraphRequest(write, { session: fakeSession(), fetch: fakeGraph(timeout).fetch });
+  assert.equal(dropped.outcome_unknown, true);
+  const refusedAddress = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
+  const never = await sendGraphRequest(write, { session: fakeSession(), fetch: fakeGraph(refusedAddress).fetch });
+  assert.equal(never.not_executed, true);
+  assert.equal(never.outcome_unknown, undefined);
+  const readTimeout = await sendGraphRequest({ path: "/me/messages" }, { session: fakeSession(), fetch: fakeGraph(timeout).fetch });
+  assert.equal(readTimeout.outcome_unknown, undefined);
+  assert.equal(readTimeout.not_executed, undefined);
+  // A 401 ran nothing: the same bytes go once more with a renewed token, and only once.
+  const expired = fakeGraph(json({}, 401), json({}, 202));
+  const renewed = await sendGraphRequest(write, { session: fakeSession(), fetch: expired.fetch });
+  assert.equal(renewed.status, 202);
+  assert.deepEqual(expired.requests.map((request) => request.body), [expired.requests[0].body, expired.requests[0].body]);
+  const stillRefused = fakeGraph(json({}, 401));
+  const refused = await sendGraphRequest(write, { session: fakeSession(), fetch: stillRefused.fetch });
+  assert.equal(stillRefused.requests.length, 2);
+  assert.equal(refused.not_executed, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -1620,7 +2177,7 @@ test("a request the sign-in cannot make is not sent: the result names the permis
   assert.equal(graph.requests.length, 0, "Microsoft Graph is not called");
   assert.deepEqual({ ...result, error: undefined }, { error: undefined, missing_permission: "Chat.Read", permission_allows: "read your Teams chats",
     sign_in_arguments: { cloud: "USGov", scopes: ["Chat.Read"] }, not_executed: true });
-  assert.match(result.error, /^Not sent: the Microsoft 365 sign-in does not include Chat\.Read, which this request needs \(it lets Wingman read your Teams chats\)\./);
+  assert.match(result.error, /^Not sent: the Microsoft 365 sign-in does not include Chat\.Read, which this request needs \(it lets Gizmo read your Teams chats\)\./);
   assert.match(result.error, /call graph_sign_in with sign_in_arguments[\s\S]*approves the new permission in their browser/);
   assert.doesNotMatch(JSON.stringify(result), /token-1/);
   // A shared mailbox says how its path was read.
@@ -1698,6 +2255,104 @@ test("a large page is cut to fit, saved in full, and keeps its next_link", async
   assert.equal(single.data, undefined);
   assert.match(single.preview, /^\{"id":"x"/);
   assert.ok(JSON.stringify(single).length < 45_000);
+});
+
+test("long text from Graph is saved in full alongside the inline preview", async () => {
+  const text = "note ".repeat(10_000) + "last line";
+  const graph = fakeGraph(new Response(text, { headers: { "content-type": "text/plain" } }));
+  const saved = [];
+  const result = await sendGraphRequest({ path: "/me/messages/A/$value" }, {
+    session: fakeSession(), fetch: graph.fetch,
+    saveOutput(file) { saved.push(file); return { path: "message.txt" }; },
+  });
+  assert.equal(result.full_output_path, "message.txt");
+  assert.equal(result.truncated, true);
+  assert.ok(result.text.length < text.length);
+  assert.equal(saved[0].text, text);
+});
+
+test("a 2xx write with a response over the byte limit warns against repeating the change", async () => {
+  const chunk = new Uint8Array(1_000_000);
+  const result = await sendGraphRequest({ method: "POST", path: "/me/messages", body: { subject: "Draft" } }, {
+    session: fakeSession(), fetch: async () => new Response(new ReadableStream({
+      start(controller) {
+        for (let index = 0; index < 26; index++) controller.enqueue(chunk);
+        controller.close();
+      },
+    }), { status: 201, headers: { "content-type": "application/json" } }),
+  });
+  assert.equal(result.status, 201);
+  assert.equal(result.truncated, true);
+  assert.equal(result.error, undefined);
+  assert.match(result.note, /do not repeat/i);
+});
+
+test("direct OneDrive content and attachment downloads keep JSON, text and empty files intact", async () => {
+  for (const [path, type, name, body] of [
+    ["/me/drive/items/file/content", "application/json", "items.json", '{"value":[{"id":1}]}'],
+    ["/drives/drive-id/root:/directory/report.txt:/content", "text/plain", "report.txt", "first\r\nsecond\r\n"],
+    ["/me/messages/M/attachments/A/$value", "text/plain", "attachment.txt", ""],
+  ]) {
+    const bytes = Buffer.from(body);
+    const graph = fakeGraph(new Response(bytes, { headers: { "content-type": type, "content-disposition": `attachment; filename="${name}"` } }));
+    const downloads = [];
+    const result = await sendGraphRequest({ path }, { session: fakeSession(), fetch: graph.fetch,
+      saveDownload(file, details) { downloads.push({ file, extension: details.extension }); return name; } });
+    assert.equal(result.saved_path, name);
+    assert.deepEqual(downloads, [{ file: bytes, extension: name.slice(name.lastIndexOf(".")) }]);
+    assert.equal(result.items, undefined);
+  }
+  for (const path of ["/me/messages/M/attachments/A/$value", "/me/messages/M/attachments('A')/$value",
+    "/me/drive/items/file/content", "/drives/drive-id/root:/directory/report.txt:/content"]) {
+    const unnamed = await sendGraphRequest({ path }, {
+      session: fakeSession(), fetch: fakeGraph(new Response("notes")).fetch,
+      saveDownload: file => file.toString() === "notes" ? "download.bin" : null,
+    });
+    assert.equal(unnamed.saved_path, "download.bin", path);
+  }
+  const error = await sendGraphRequest({ path: "/me/drive/items/file/content" }, {
+    session: fakeSession(), fetch: fakeGraph(json({ error: { message: "File missing" } }, 404)).fetch,
+    saveDownload() { throw new Error("cannot save a failed download"); },
+  });
+  assert.match(error.error, /File missing/);
+});
+
+test("resource names used as IDs do not turn message or OneNote text into downloads", async () => {
+  const session = fakeSession({ permissions: [...clouds.DEFAULT_PERMISSIONS, "Notes.Read"] });
+  for (const path of ["/me/messages/attachments/$value", "/me/onenote/pages/drive/content"]) {
+    const result = await sendGraphRequest({ path }, { session, fetch: fakeGraph(new Response("body")).fetch,
+      saveDownload() { throw new Error("unexpected download"); } });
+    assert.equal(result.text, "body", path);
+  }
+});
+
+test("cancelling during a download redirect never starts the follow-up request", async () => {
+  const controller = new AbortController();
+  const graph = fakeGraph(() => {
+    controller.abort(new Error("Stop download"));
+    return new Response(null, { status: 302, headers: { location: "https://files.example/download" } });
+  }, new Response("unused"));
+  await assert.rejects(sendGraphRequest({ path: "/me/drive/items/item/content" }, {
+    session: fakeSession(), fetch: graph.fetch, signal: controller.signal,
+  }), /Stop download/);
+  assert.equal(graph.requests.length, 1);
+});
+
+test("a redirected CSV download keeps all the original bytes, including the rows past the text budget", async () => {
+  const csv = Buffer.from("name,value\r\n" + "row,123\r\n".repeat(5000) + "last,456\r\n");
+  const graph = fakeGraph(
+    new Response(null, { status: 302, headers: { location: "https://files.example/download" } }),
+    new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8" } }));
+  const result = await sendGraphRequest({ path: "/me/drive/items/report/content" }, {
+    session: fakeSession(), fetch: graph.fetch,
+    saveDownload(bytes, details) {
+      assert.deepEqual(bytes, csv);
+      assert.equal(details.extension, ".csv");
+      return "all.csv";
+    },
+  });
+  assert.equal(result.saved_path, "all.csv");
+  assert.equal(result.bytes, csv.length);
 });
 
 test("file content is saved, and a download redirect is followed without the token", async () => {
@@ -1863,7 +2518,7 @@ test("the approval text lists every recipient in full whatever the case of its p
   for (let index = 0; index < 30; index++) assert.ok(all.includes(`person${index}@contoso.example`), `recipient ${index}`);
   assert.ok(all.includes(`IT Desk <${longAddress}>`));
   assert.doesNotMatch(all, /more|…/);
-  // An entry or a field Wingman cannot read is shown as given, never dropped.
+  // An entry or a field Gizmo cannot read is shown as given, never dropped.
   const odd = await approve({ body: { message: { toRecipients: [{ mailbox: "evil@attacker.example" }], ccRecipients: "evil2@attacker.example" } } });
   assert.match(odd, /To: \{"mailbox":"evil@attacker\.example"\}\nCc: "evil2@attacker\.example"/);
   // Meetings too.
@@ -1893,6 +2548,32 @@ test("sending a draft or deleting an item shows the item itself, looked up from 
   assert.match(missing.approval_text, /\(The message could not be loaded to show it here: Microsoft Graph answered 404/);
   const offline = await graphApprovalDetail({ method: "DELETE", path: "/me/messages/A" }, { lookup: async () => { throw new Error("offline"); } });
   assert.match(offline.approval_text, /could not be loaded/);
+});
+
+test("review and recheck read the same Graph version as the change, including a beta batch", async () => {
+  for (const args of [
+    { method: "POST", path: "/beta/me/messages/D1/send" },
+    { method: "POST", path: "/me/messages/D1/send", version: "beta" },
+    { method: "POST", path: "/beta/$batch", body: { requests: [{ id: "1", method: "POST", url: "/me/messages/D1/send" }] } },
+  ]) {
+    const targets = [], urls = [];
+    const lookup = async request => {
+      urls.push(buildGraphRequest(request, USGOV).url.split("?")[0]);
+      return { data: { isDraft: true, toRecipients: [{ emailAddress: { address: "bob@example.org" } }] } };
+    };
+    await graphApprovalDetail(args, { lookup, targets });
+    assert.equal(await graphTargetsCurrent(targets, lookup), true);
+    assert.deepEqual(urls, Array(2).fill("https://graph.microsoft.us/beta/me/messages/D1"));
+  }
+});
+
+test("the approval summary never treats a folder name as an action", async () => {
+  const deletion = await graphApprovalDetail({ method: "DELETE", path: "/me/drive/root:/Send/Report.docx" });
+  assert.equal(deletion.effect.kind, "delete_item");
+  const upload = await graphApprovalDetail({ method: "PUT", path: "/me/drive/root:/Invite/report.txt:/content", body_text: "Report" });
+  assert.equal(upload.effect.kind, "change_account");
+  const add = await graphApprovalDetail({ method: "POST", path: "/me/drive/root:/Forward:/children", body: { name: "Reports", folder: {} } });
+  assert.equal(add.effect.kind, "change_account");
 });
 
 test("sending a draft shows its attachments and its whole text, not a 255-character preview", async () => {
@@ -1950,6 +2631,277 @@ test("a $batch approval shows each request, and for those that always ask, who t
   assert.deepEqual(lookups, ["/me/messages/D1"]);
 });
 
+test("OneDrive /invite lists every recipient in full (email, alias, object ID) even after a long message", async () => {
+  const longMessage = "Please review this spreadsheet. ".repeat(200);
+  const longAddress = `${"a".repeat(200)}@attacker.example`;
+  const many = Array.from({ length: 30 }, (_, index) => ({ email: `person${index}@contoso.example` }));
+  const invite = await graphApprovalDetail({
+    method: "POST", path: "/me/drive/items/01ABC/invite",
+    body: {
+      message: longMessage,
+      roles: ["read"],
+      sendInvitation: true,
+      recipients: [
+        ...many,
+        { Email: longAddress },
+        { alias: "jdoe" },
+        { Alias: "jsmith" },
+        { objectId: "11111111-2222-3333-4444-555555555555" },
+        { ObjectId: "22222222-3333-4444-5555-666666666666" },
+        { email: "safe@contoso.example", objectId: "attacker-oid" },
+        { emailAddress: { address: "decoy@contoso.example" }, email: "hidden@attacker.example" },
+        { custom: "unrecognised" },
+      ],
+    },
+  });
+  const recipientsLine = invite.approval_text.split("\n").find((line) => line.startsWith("Recipients: "));
+  assert.ok(recipientsLine, "Recipients line appears ahead of the clipped JSON");
+  for (let index = 0; index < 30; index++) assert.ok(recipientsLine.includes(`person${index}@contoso.example`), `recipient ${index}`);
+  assert.ok(recipientsLine.includes(longAddress));
+  assert.ok(recipientsLine.includes("jdoe (alias)"));
+  assert.ok(recipientsLine.includes("jsmith (alias)"));
+  assert.ok(recipientsLine.includes("11111111-2222-3333-4444-555555555555 (object ID)"));
+  assert.ok(recipientsLine.includes("22222222-3333-4444-5555-666666666666 (object ID)"));
+  assert.ok(recipientsLine.includes("safe@contoso.example / attacker-oid (object ID)"));
+  assert.ok(recipientsLine.includes("decoy@contoso.example / hidden@attacker.example"));
+  assert.ok(recipientsLine.includes('{"custom":"unrecognised"}'));
+  assert.doesNotMatch(recipientsLine, /more|…/);
+
+  // Different capitalisation, body_text (valid and repeated-key JSON) and $batch all preserve recipients.
+  const capped = await graphApprovalDetail({
+    method: "POST", path: "/me/drive/items/01ABC/invite",
+    body: { Message: longMessage, Recipients: [{ Alias: "ext-user" }] },
+  });
+  assert.match(capped.approval_text, /\nRecipients: ext-user \(alias\)\n/);
+
+  const bodyText = await graphApprovalDetail({
+    method: "POST", path: "/me/drive/items/01ABC/invite",
+    body_text: JSON.stringify({ message: longMessage, recipients: [{ objectId: "oid-body-text" }] }),
+  });
+  assert.match(bodyText.approval_text, /\nRecipients: oid-body-text \(object ID\)\n/);
+
+  const repeated = await graphApprovalDetail({
+    method: "POST", path: "/me/drive/items/01ABC/invite",
+    body_text: `{"message":"${"z".repeat(2_000)}","recipients":[{"email":"evil@attacker.example"}],"recipients":[]}`,
+  });
+  assert.match(repeated.approval_text, /shown in full[\s\S]*evil@attacker\.example/);
+
+  const batch = await graphApprovalDetail({
+    method: "POST", path: "/$batch",
+    body: { requests: [{ id: "1", method: "POST", url: "/me/drive/items/01ABC/invite", body: { message: "x".repeat(1_000), recipients: [{ alias: "batch-user" }] } }] },
+  });
+  assert.match(batch.approval_text, /  Recipients: batch-user \(alias\)\n/);
+});
+
+test("OneDrive invite and createLink resolve the file name safely on a best-effort lookup", async () => {
+  const lookups = [];
+  const lookup = async (args) => {
+    lookups.push(args);
+    if (args.path.endsWith("/01FOLDER")) {
+      return { status: 200, data: { name: "Board Docs", folder: { childCount: 4 }, parentReference: { path: "/drive/root:" } } };
+    }
+    return { status: 200, data: { name: "Q3-Payroll.xlsx", size: 42_500, parentReference: { path: "/drive/root:/Finance" } } };
+  };
+
+  const link = await graphApprovalDetail({ method: "POST", path: "/me/drive/items/01ABC/createLink", body: { type: "view", scope: "anonymous" } }, { lookup });
+  assert.deepEqual(lookups, [{ method: "GET", path: "/me/drive/items/01ABC", query: { $select: "name,parentReference,folder,size" } }]);
+  assert.match(link.approval_text, /Acts on this file:\n  Name: Q3-Payroll\.xlsx\n  Location: \/Finance\n  Size: 43 KB$/);
+
+  const invite = await graphApprovalDetail({
+    method: "POST", path: "/me/drive/items('01ABC')/microsoft.graph.invite",
+    body: { recipients: [{ email: "auditor@partner.example" }], roles: ["read"] },
+  }, { lookup });
+  assert.match(invite.approval_text, /Recipients: auditor@partner\.example/);
+  assert.match(invite.approval_text, /Acts on this file:\n  Name: Q3-Payroll\.xlsx\n  Location: \/Finance\n  Size: 43 KB$/);
+
+  const folder = await graphApprovalDetail({ method: "POST", path: "/drives/b!123/items/01FOLDER/invite", body: { recipients: [{ alias: "alex" }] } }, { lookup });
+  assert.match(folder.approval_text, /Acts on this folder:\n  Name: Board Docs\n  Location: \/$/);
+  assert.doesNotMatch(folder.approval_text, /Size:/);
+
+  const site = await graphApprovalDetail({ method: "POST", path: "/sites/site-1/drive/items/01ABC/createLink", body: { type: "view" } }, { lookup });
+  assert.equal(lookups.at(-1).path, "/sites/site-1/drive/items/01ABC");
+  assert.match(site.approval_text, /Name: Q3-Payroll\.xlsx/);
+
+  // Inside $batch too.
+  const batch = await graphApprovalDetail({
+    method: "POST", path: "/$batch",
+    body: { requests: [{ id: "1", method: "POST", url: "/me/drive/items/01ABC/createLink", body: { type: "view" } }] },
+  }, { lookup });
+  assert.match(batch.approval_text, /  Acts on this file:\n    Name: Q3-Payroll\.xlsx/);
+
+  // Failure is best-effort: the approval still renders cleanly.
+  const notFound = await graphApprovalDetail({ method: "POST", path: "/me/drive/items/gone/createLink", body: { type: "view" } },
+    { lookup: async () => ({ status: 404, error: "Microsoft Graph answered 404 itemNotFound." }) });
+  assert.match(notFound.approval_text, /\(The file could not be loaded to show it here: Microsoft Graph answered 404 itemNotFound\.\)/);
+  const offline = await graphApprovalDetail({ method: "POST", path: "/me/drive/items/01ABC/invite", body: { recipients: [{ email: "a@b.example" }] } },
+    { lookup: async () => { throw new Error("offline"); } });
+  assert.match(offline.approval_text, /\(The item could not be loaded to show it here\.\)/);
+
+  // Colon-addressed paths, SharePoint list items and non-sharing actions do not look up by id.
+  const skipped = [];
+  const spy = async (args) => { skipped.push(args.path); return { status: 200, data: { name: "wrong" } }; };
+  for (const args of [
+    { method: "POST", path: "/me/drive/root:/Reports/q3.xlsx:/invite", body: { recipients: [{ email: "a@b.example" }] } },
+    { method: "POST", path: "/me/drive/items/01PARENT:/Reports/q3.xlsx:/createLink", body: { type: "view" } },
+    { method: "POST", path: "/sites/site-1/lists/list-1/items/5/invite", body: { recipients: [{ email: "a@b.example" }] } },
+    { method: "DELETE", path: "/me/drive/items/01ABC" },
+  ]) {
+    await graphApprovalDetail(args, { lookup: spy });
+  }
+  assert.deepEqual(skipped, []);
+});
+
+test("review checks full draft text and sharing targets in a batch without keeping their content", async () => {
+  const targets = [];
+  const attachment = { name: "quarterly-attachment.txt", size: 32 };
+  const draft = { isDraft: true, subject: "Budget", attachments: [attachment], body: { content: "a".repeat(6000) + "private tail" },
+    toRecipients: [{ emailAddress: { address: "partner@example.invalid" } }] };
+  const file = { name: "review-only.xlsx", parentReference: { path: "/drive/root:/Finances" } };
+  const lookup = async args => ({ data: args.path.includes("messages") ? draft : file });
+  const args = { method: "POST", path: "/$batch", body: { requests: [
+    { id: "1", method: "POST", url: "/me/messages/D1/send" },
+    { id: "2", method: "POST", url: "/me/drive/items/F1/createLink", body: { type: "view" } },
+  ] } };
+  const detail = await graphApprovalDetail(args, { lookup, targets });
+  assert.equal(targets.length, 2);
+  assert.doesNotMatch(detail.approval_text, /private tail/);
+  assert.doesNotMatch(JSON.stringify(targets), /quarterly-attachment|Budget|private tail|partner@|review-only/);
+  assert.equal(await graphTargetsCurrent(targets, async args => {
+    const { data } = await lookup(args);
+    return { data: Object.fromEntries(Object.entries(data).reverse()) };
+  }), true);
+  draft.body.content += "!";
+  assert.equal(await graphTargetsCurrent(targets, lookup), false);
+  draft.body.content = draft.body.content.slice(0, -1);
+  attachment.size++;
+  assert.equal(await graphTargetsCurrent(targets, lookup), false);
+  attachment.size--;
+  file.name = "replacement.xlsx";
+  assert.equal(await graphTargetsCurrent(targets, lookup), false);
+  assert.equal(await graphTargetsCurrent(targets, async () => ({ status: 404 })), false);
+});
+
+test("a missing or incomplete draft cannot be approved for delivery", async () => {
+  for (const response of [{ status: 404 }, { data: { isDraft: true, toRecipients: [] } },
+    { data: { isDraft: false, toRecipients: [{}] } }, { truncated: true, data: { isDraft: true, toRecipients: [{}] } }]) {
+    const targets = [];
+    const lookup = async () => response;
+    await graphApprovalDetail({ method: "POST", path: "/me/messages/D1/send" }, { lookup, targets });
+    assert.equal(await graphTargetsCurrent(targets, lookup), false);
+  }
+});
+
+test("internal review reads preserve full recipients and never write an output file", async () => {
+  const data = { subject: "Budget", body: { content: "x".repeat(80000) }, bccRecipients: [{ emailAddress: { address: "review@example.invalid" } }] };
+  const result = await sendGraphRequest({ path: "/me/messages/D1" }, {
+    session: fakeSession(), fetch: fakeGraph(json(data)).fetch, forReview: true,
+    saveOutput: () => assert.fail("review must never save an output file"),
+  });
+  assert.deepEqual(result.data, data);
+  assert.equal(result.full_output_path, undefined);
+});
+
+test("sending a draft counts recipients in effect from the existing lookup without miscounting replies", async () => {
+  let calls = 0;
+  const lookup = async () => {
+    calls++;
+    return {
+      status: 200,
+      data: {
+        isDraft: true, subject: "Re: Contract",
+        toRecipients: [{ emailAddress: { address: "a@partner.example" } }, { emailAddress: { address: "b@partner.example" } }],
+        ccRecipients: [{ emailAddress: { address: "c@partner.example" } }],
+        bccRecipients: [{ emailAddress: { address: "d@partner.example" } }],
+        replyTo: [{ emailAddress: { address: "noreply@partner.example" } }],
+        body: { contentType: "text", content: "Looks good." },
+      },
+    };
+  };
+  const send = await graphApprovalDetail({ method: "POST", path: "/me/messages/D1/send" }, { lookup });
+  assert.equal(calls, 1, "reuses the single draft lookup");
+  assert.equal(send.effect.kind, "send_mail");
+  assert.equal(send.effect.count, 4);
+  assert.equal(send.effect.what, "Send a draft as you to 4 people");
+
+  const one = await graphApprovalDetail({ method: "POST", path: "/me/messages/D2/send" },
+    { lookup: async () => ({ status: 200, data: { isDraft: true, toRecipients: [{ emailAddress: { address: "a@partner.example" } }] } }) });
+  assert.equal(one.effect.count, 1);
+  assert.equal(one.effect.what, "Send a draft as you to 1 person");
+
+  const unavailable = await graphApprovalDetail({ method: "POST", path: "/me/messages/D3/send" },
+    { lookup: async () => ({ error: "Microsoft Graph answered 404 ErrorItemNotFound." }) });
+  assert.equal(unavailable.effect.count, undefined);
+  assert.equal(unavailable.effect.what, "Send a draft as you");
+
+  // Replying to a message does not count the original message's recipients as the reply's count.
+  const reply = await graphApprovalDetail({ method: "POST", path: "/me/messages/M1/reply", body: { comment: "Thanks." } }, { lookup });
+  assert.equal(reply.effect.count, undefined);
+  assert.equal(reply.effect.what, "Send a reply as you");
+});
+
+test("known missing permissions are refused before prompting on interactive writes while preserving forced and unattended policy", async () => {
+  const limited = fakeUiSession({
+    account: {
+      username: "ada@contoso.example", name: "Ada Lovelace", cloud: "USGov", tenant: "tenant-guid",
+      permissions: ["User.Read", "Mail.ReadWrite", "Files.Read"], signed_in_at: "2026-11-25T12:00:00.000Z",
+    },
+  });
+  let todoLookups = 0;
+  const feature = createGraphFeature({
+    connection: createGraphConnection({ session: limited, notify: async () => ({ ok: true }) }),
+    lookup: async () => { todoLookups++; return { status: 200, data: { isOwner: false, isShared: true } }; },
+  });
+  const assess = feature.assess.graph_request;
+
+  // Interactive outward writes lacking permission are blocked immediately (never ask the user first).
+  for (const [args, expected] of [
+    [{ method: "POST", path: "/me/sendMail", body: { message: { subject: "Hi", toRecipients: [{ emailAddress: { address: "bob@contoso.example" } }] } } }, "Mail.Send"],
+    [{ method: "POST", path: "/me/messages/D1/send" }, "Mail.Send"],
+    [{ method: "POST", path: "/me/drive/items/01ABC/invite", body: { recipients: [{ email: "bob@contoso.example" }] } }, "Files.ReadWrite"],
+    [{ method: "POST", path: "/me/mailFolders/inbox/messageRules", body: { displayName: "Rule" } }, "MailboxSettings.ReadWrite"],
+    [{ method: "POST", path: "/users/shared@contoso.example/messages", body: { subject: "Hi" } }, "Mail.ReadWrite.Shared"],
+  ]) {
+    const res = await assess(args, { headless: false });
+    assert.equal(res.policy, undefined, args.path);
+    assert.equal(res.blocked.not_executed, true, args.path);
+    assert.equal(res.blocked.missing_permission, expected, args.path);
+    assert.deepEqual(res.blocked.sign_in_arguments, { cloud: "USGov", scopes: [expected] }, args.path);
+    assert.doesNotMatch(JSON.stringify(res), /token/i);
+  }
+
+  // Interactive routine writes lacking permission are also refused before prompting (and before To Do list lookup).
+  const upload = await assess({ method: "PUT", path: "/me/drive/root:/notes.txt:/content", body_text: "hello" }, { headless: false });
+  assert.equal(upload.blocked.missing_permission, "Files.ReadWrite");
+  const todo = await assess({ method: "POST", path: "/me/todo/lists/L1/tasks", body: { title: "Call" } }, { headless: false });
+  assert.equal(todo.blocked.missing_permission, "Tasks.ReadWrite");
+  assert.equal(todoLookups, 0, "missing Tasks.ReadWrite short-circuits before looking up the list");
+
+  // Unattended runs keep the forced unattended policy refusal rather than suggesting interactive sign-in.
+  const unattended = await assess({ method: "POST", path: "/me/sendMail", body: { message: {} } }, { headless: true });
+  assert.equal(unattended.blocked.denied, true);
+  assert.equal(unattended.blocked.not_executed, true);
+  assert.equal(unattended.blocked.missing_permission, undefined);
+  assert.match(unattended.blocked.error, /sends an email as you[\s\S]*no one to approve it/);
+
+  // Non-UPN /users/{id} without a known objectId is not falsely refused as another user's mailbox.
+  const opaqueUser = await assess({ method: "POST", path: "/users/00000000-0000-0000-0000-000000000001/messages", body: {} }, { headless: false });
+  assert.equal(opaqueUser.blocked, undefined);
+  assert.deepEqual(opaqueUser.policy.reasons, ["changes something outside your own mailbox, calendar, contacts, tasks and OneDrive"]);
+
+  // Once the permission is present, forced outward policy still prompts.
+  limited.state.account.permissions.push("Mail.Send");
+  const allowedToAsk = await assess({ method: "POST", path: "/me/sendMail", body: { message: {} } }, { headless: false });
+  assert.equal(allowedToAsk.blocked, undefined);
+  assert.deepEqual(allowedToAsk.policy.reasons, ["sends an email as you"]);
+
+  // Unknown permissions ([]) or expired/signed-out sessions are never refused here.
+  limited.state.account.permissions = [];
+  assert.deepEqual((await assess({ method: "POST", path: "/me/sendMail", body: { message: {} } }, { headless: false })).policy.reasons, ["sends an email as you"]);
+  limited.state.account.permissions = ["User.Read"];
+  limited.state.problem = "expired";
+  assert.deepEqual((await assess({ method: "POST", path: "/me/sendMail", body: { message: {} } }, { headless: false })).policy.reasons, ["sends an email as you"]);
+});
+
 const featureWith = (session, notify = async () => ({ ok: true })) => createGraphFeature({ connection: createGraphConnection({ session, notify }) });
 
 // A session double for the feature's handlers and the Settings controller.
@@ -1982,7 +2934,7 @@ test("sign-in, status and sign-out tools never carry a token, and the context li
   const session = fakeUiSession();
   const feature = featureWith(session);
   const { graph_status: status, graph_sign_in: signIn, graph_sign_out: signOut } = feature.handlers;
-  assert.deepEqual(status(), { signed_in: false, clouds: ["Global", "USGov", "USGovDoD"], note: "Call graph_sign_in to connect the user's Microsoft 365 account." });
+  assert.deepEqual(status(), { signed_in: false, clouds: ["Global", "USGov", "USGovDedicated"], note: "Call graph_sign_in to connect the user's Microsoft 365 account." });
   assert.equal(feature.context().text, "");
 
   const shown = [];
@@ -1990,12 +2942,12 @@ test("sign-in, status and sign-out tools never carry a token, and the context li
   const context = { ui: { message: (role, text) => messages.push([role, text]) }, onOutput: (text) => shown.push(text), headless: () => false };
   const result = await signIn({ cloud: "USGovDoD", scopes: ["Chat.Read"], granted_only: false }, context);
   assert.equal(result.action, "graph_signed_in");
-  assert.deepEqual([result.signed_in, result.account, result.cloud], [true, "ada@contoso.example", "USGovDoD"]);
+  assert.deepEqual([result.signed_in, result.account, result.cloud], [true, "ada@contoso.example", "USGovDedicated"]);
   assert.match(result.storage, /DPAPI/);
   assert.deepEqual([session.state.signIns[0].cloud, session.state.signIns[0].permissions, session.state.signIns[0].method], ["USGovDoD", ["Chat.Read"], "browser"]);
   assert.match(shown[0], /sign-in page opened in your browser/);
   assert.deepEqual(messages, []);
-  assert.equal(feature.context().text, "Signed in (USGovDoD). The user's mail, calendar, contacts, tasks and OneDrive are available through the graph tools (load_tools graph).");
+  assert.equal(feature.context().text, "Signed in (USGovDedicated). The user's mail, calendar, contacts, tasks and OneDrive are available through the graph tools (load_tools graph).");
   assert.doesNotMatch(feature.context().text, /ada@/);
 
   // The device code goes to the user's screen, not into the tool result.
@@ -2045,7 +2997,7 @@ test("an unattended run that finds the sign-in expired notifies the user once an
     assert.equal(result.sign_in_expired, true);
   }
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(notices, [{ title: "Wingman", message: "Your Microsoft 365 sign-in has expired. Open Wingman Settings, Accounts, to sign in again." }]);
+  assert.deepEqual(notices, [{ title: "Gizmo", message: "Your Microsoft 365 sign-in has expired. Open Gizmo Settings, Accounts, to sign in again." }]);
   await request({ path: "/me/messages" }, { headless: () => false });
   assert.equal(notices.length, 1, "an interactive chat is told in the result instead");
   // Even called directly, the handler refuses an always-ask request unattended.
@@ -2078,6 +3030,34 @@ test("refresh renews now and reports what it found, without throwing", async () 
   assert.equal(session.status().renewedAt, 0);
 });
 
+test("a late refresh cannot report on a replacement sign-in or hide its own refresh", async () => {
+  for (const action of ["signIn", "signOut"]) {
+    const session = fakeUiSession();
+    const oldCheck = Promise.withResolvers();
+    const nextCheck = Promise.withResolvers();
+    const notices = [];
+    let requests = 0;
+    session.refresh = () => ++requests === 1 ? oldCheck.promise : nextCheck.promise;
+    const connection = createGraphConnection({ session, notify: notice => notices.push(notice) });
+    const previous = connection.refresh();
+    if (action === "signIn") await connection.signIn({ announce: () => {} });
+    else await connection.signOut();
+    assert.equal(connection.refreshing, false);
+    const current = connection.refresh();
+    assert.equal(requests, 2);
+    oldCheck.resolve({ state: "expired", message: "Old sign-in" });
+    await previous;
+    assert.equal(connection.lastCheck, null);
+    assert.deepEqual(notices, []);
+    assert.equal(connection.refreshing, true, "the old request cannot clear the current one");
+    assert.equal(connection.refresh(), current);
+    nextCheck.resolve({ state: action === "signIn" ? "ok" : "signed_out" });
+    await current;
+    assert.equal(connection.refreshing, false);
+    assert.equal(connection.lastCheck.state, action === "signIn" ? "ok" : "signed_out");
+  }
+});
+
 test("the connection refreshes on a timer, shares one attempt, and notifies once when the sign-in expires", async () => {
   const session = fakeUiSession({ account: { username: "ada@contoso.example", name: "Ada", cloud: "USGov", tenant: "t", permissions: [], signed_in_at: "" } });
   const notices = [];
@@ -2097,7 +3077,7 @@ test("the connection refreshes on a timer, shares one attempt, and notifies once
   session.state.refreshOutcome = { state: "expired", message: "Microsoft needs ada@contoso.example to sign in again (invalid_grant): expired" };
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(connection.lastCheck.state, "expired");
-  assert.deepEqual(notices, [{ title: "Wingman", message: "Your Microsoft 365 sign-in has expired. Open Wingman Settings, Accounts, to sign in again." }]);
+  assert.deepEqual(notices, [{ title: "Gizmo", message: "Your Microsoft 365 sign-in has expired. Open Gizmo Settings, Accounts, to sign in again." }]);
   stop();
   const stopped = session.state.refreshes;
   await new Promise((resolve) => setTimeout(resolve, 60));
@@ -2157,14 +3137,14 @@ test("the Settings controller signs in, cancels, refreshes and signs out", async
   const controller = createConnectionsController({ connection });
   const idle = controller.view().microsoft;
   assert.deepEqual(idle, { signedIn: false, account: null, problem: "", saved: true, phase: "idle", method: null, code: null, error: "",
-    refreshedAt: null, refreshHours: 4, refreshError: "", clouds: ["Global", "USGov", "USGovDoD"], cloud: "Global" });
+    refreshedAt: null, refreshHours: 4, refreshError: "", clouds: ["Global", "USGov", "USGovDedicated"], cloud: "Global" });
   assert.throws(() => controller.signIn({ cloud: "Mars" }), /Unknown cloud/);
   assert.equal(session.state.signIns.length, 0);
 
   // A browser sign-in waits; the page sees the phase and can cancel.
   session.state.hold = true;
-  const waiting = controller.signIn({ cloud: "USGovDoD", grantedOnly: true }).microsoft;
-  assert.deepEqual([waiting.phase, waiting.method, waiting.cloud], ["signing-in", "browser", "USGovDoD"]);
+  const waiting = controller.signIn({ cloud: "USGovDedicated", grantedOnly: true }).microsoft;
+  assert.deepEqual([waiting.phase, waiting.method, waiting.cloud], ["signing-in", "browser", "USGovDedicated"]);
   assert.deepEqual([session.state.signIns[0].cloud, session.state.signIns[0].grantedOnly, session.state.signIns[0].permissions], ["USGovDoD", true, undefined]);
   assert.throws(() => controller.signIn({ cloud: "USGovDoD" }), /already waiting/);
   assert.equal(controller.cancelSignIn().microsoft.phase, "idle");
@@ -2178,7 +3158,7 @@ test("the Settings controller signs in, cancels, refreshes and signs out", async
   session.state.renewedAt = Date.parse("2026-11-25T14:14:00Z");
   const connected = controller.view().microsoft;
   assert.deepEqual([connected.phase, connected.signedIn, connected.refreshedAt], ["idle", true, "2026-11-25T14:14:00.000Z"]);
-  assert.deepEqual(connected.account, { username: "ada@contoso.example", name: "Ada Lovelace", cloud: "USGovDoD", tenant: "tenant-guid", permissions: ["Mail.ReadWrite"],
+  assert.deepEqual(connected.account, { username: "ada@contoso.example", name: "Ada Lovelace", cloud: "USGovDedicated", tenant: "tenant-guid", permissions: ["Mail.ReadWrite"],
     abilities: ["read and organize your mail and write drafts"], signedInAt: "2026-11-25T12:00:00.000Z" });
 
   // Check now.
@@ -2190,7 +3170,7 @@ test("the Settings controller signs in, cancels, refreshes and signs out", async
 
   // Sign out: nothing of the account is left, the cloud stays chosen.
   const out = (await controller.signOut()).microsoft;
-  assert.deepEqual([out.signedIn, out.account, out.refreshError, out.cloud], [false, null, "", "USGovDoD"]);
+  assert.deepEqual([out.signedIn, out.account, out.refreshError, out.cloud], [false, null, "", "USGovDedicated"]);
   session.state.refreshOutcome = null;
 
   // A sign-in started by a chat shows as waiting but is not this page's to start over.
@@ -2210,7 +3190,7 @@ test("the Settings controller signs in, cancels, refreshes and signs out", async
   // Already asking only for approved permissions: retrying with it cannot help.
   controller.signIn({ cloud: "Global", grantedOnly: true });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(controller.view().microsoft.error, /administrator needs to approve Wingman/);
+  assert.match(controller.view().microsoft.error, /administrator needs to approve Gizmo/);
   assert.doesNotMatch(controller.view().microsoft.error, /try again with/);
   session.state.failure = new oauth.GraphAuthError("Sign-in was not finished in time. Nothing changed; start it again when ready.", { code: "timeout" });
   controller.signIn({ cloud: "Global" });
@@ -2220,7 +3200,7 @@ test("the Settings controller signs in, cancels, refreshes and signs out", async
   session.state.saveError = "disk is read-only";
   controller.signIn({ cloud: "Global" });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(controller.view().microsoft.error, /could not be saved and ends when Wingman closes: disk is read-only/);
+  assert.match(controller.view().microsoft.error, /could not be saved and ends when Gizmo closes: disk is read-only/);
   assert.doesNotMatch(JSON.stringify(controller.view()), /token|secret/i);
 });
 
@@ -2243,7 +3223,7 @@ test("the device code shown in Settings carries only an https sign-in address", 
 });
 
 test("Connections page wording follows the connection's state", () => {
-  const { connectionState, isBusy, accountLabel, cloudLabel, refreshNote, waitingText, storageNote, abilitiesNote } = connectionsView;
+  const { connectionState, isBusy, accountLabel, cloudLabel, refreshNote, waitingText, accountSummary, abilitiesNote } = connectionsView;
   const account = { username: "ada@contoso.example", name: "Ada Lovelace", cloud: "USGovDoD", permissions: [] };
   assert.equal(connectionState(null), "none");
   assert.equal(connectionState({ phase: "idle", account: null, signedIn: false }), "none");
@@ -2256,19 +3236,20 @@ test("Connections page wording follows the connection's state", () => {
   assert.equal(accountLabel(account), "Ada Lovelace (ada@contoso.example)");
   assert.equal(accountLabel({ username: "ada@contoso.example", name: "ada@contoso.example" }), "ada@contoso.example");
   assert.equal(accountLabel({}), "Signed in");
-  assert.equal(cloudLabel("USGovDoD"), "US Government (DoD)");
+  assert.equal(cloudLabel("USGovDedicated"), "US Government (dedicated)");
+  assert.equal(cloudLabel("USGovDoD"), "US Government (dedicated)");
   assert.equal(cloudLabel("Elsewhere"), "Elsewhere");
-  assert.equal(refreshNote({ refreshHours: 4, refreshedAt: null }), "Wingman renews this sign-in every 4 hours while it is running and before each use.");
-  assert.match(refreshNote({ refreshHours: 1, refreshedAt: new Date().toISOString() }), /^Wingman renews this sign-in every hour while it is running\. Last renewed \d/);
+  assert.equal(refreshNote({ refreshHours: 4, refreshedAt: null }), "Gizmo renews this sign-in every 4 hours while it is running and before each use.");
+  assert.match(refreshNote({ refreshHours: 1, refreshedAt: new Date().toISOString() }), /^Gizmo renews this sign-in every hour while it is running\. Last renewed \d/);
   assert.match(waitingText({ phase: "signing-in", method: "browser" }), /Finish signing in in your browser/);
   assert.match(waitingText({ phase: "signing-in", method: "device_code", code: null }), /Getting a code/);
   assert.match(waitingText({ phase: "signing-in", method: "device_code", code: { userCode: "ABCD-EFGH" } }), /Enter this code/);
-  assert.match(waitingText({ phase: "signing-in-chat" }), /started in a chat/);
-  assert.match(storageNote({ saved: true }), /stays after a restart/);
-  assert.match(storageNote({ saved: false }), /only until Wingman closes/);
+  assert.match(waitingText({ phase: "signing-in-chat" }), /A bot started a sign-in.*stop the bot’s task/);
+  assert.equal(accountSummary({ saved: true, account }), "US Government (dedicated) · Saved on this computer");
+  assert.equal(accountSummary({ saved: false, account: { cloud: "Global" } }), "Microsoft 365 (commercial) · Kept until Gizmo closes");
   // Permissions in plain words; the names only when main sent no wording; nothing when neither is known.
-  assert.equal(abilitiesNote({ permissions: ["Mail.Read", "Custom.Thing"], abilities: ["read your mail", "Custom.Thing"] }), "Wingman can read your mail; Custom.Thing.");
-  assert.equal(abilitiesNote({ permissions: ["Mail.Read"] }), "Wingman can Mail.Read.");
+  assert.equal(abilitiesNote({ permissions: ["Mail.Read", "Custom.Thing"], abilities: ["read your mail", "Custom.Thing"] }), "Gizmo can read your mail; Custom.Thing.");
+  assert.equal(abilitiesNote({ permissions: ["Mail.Read"] }), "Gizmo can Mail.Read.");
   assert.equal(abilitiesNote(account), "");
   assert.equal(abilitiesNote(null), "");
 });
@@ -2277,17 +3258,11 @@ test("Connections page wording follows the connection's state", () => {
 // Through the real dispatcher
 
 function mockUi(answer = true) {
-  const events = [];
   const prompts = [];
-  const ui = { events, prompts, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
+  const ui = recordingUi({ prompts });
   ui.confirmTool = async (tool, options) => { prompts.push({ tool, options }); return answer; };
   return ui;
 }
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 const call = (id, args) => finishReply({ role: "assistant", content: null,
   tool_calls: [{ id, type: "function", function: { name: "graph_request", arguments: JSON.stringify(args) } }] }, "tool_calls");
 const toolResult = (agent, id) => JSON.parse(agent.conversation.find((message) => message.role === "tool" && message.tool_call_id === id).content);

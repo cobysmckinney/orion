@@ -1,4 +1,4 @@
-// Wingman's embedded browser: tabs the user and the agent share, inside the
+// Gizmo's embedded browser: tabs the user and the agent share, inside the
 // desktop app. The user opens the Browser panel to watch a tab and to click,
 // type and sign in themselves; the agent works in the same tabs through the
 // browser tool (src/features/browser.js), whether or not the panel is open.
@@ -9,59 +9,57 @@
 // sees only the tabs it opened. Who asks is decided here and in the main
 // process (the chat an agent was created for, the run a channel serves,
 // the chat the window shows), never by a tool argument or the renderer.
-// The panel shows the tabs of the chat in view. Wingman opens at most
+// The panel shows the tabs of the chat in view. Gizmo opens at most
 // MAX_CHAT_TABS tabs in a chat (the user's own tabs do not count); past MAX_LOADED_TABS pages loaded in all, the least
 // recently used tab of an idle chat out of view is unloaded (it keeps its
 // address and title, and loads again when used or its chat is viewed), and
 // a chat's tabs close when it is settled (Done) or closed (#810).
 //
-// Sign-ins live in the browser's own profile (~/.edith/browser): cookies and
-// site data stay on this computer and are never read by Wingman or sent to a
-// model; the model sees only the pages it is shown. The profile, its
-// sign-ins and the bookmarks are one for every chat (plan decision D7): a
-// site's account state is shared, so one chat signing out of a site signs
-// the others out of it too.
+// A bot and its scheduled runs use the same profile for sign-ins. A
+// specialist can have its own or use Gizmo's shared one. Bookmarks are
+// shared across profiles. Cookies and site data stay in the browser.
+// The model sees only the pages it is shown.
 //
 // Each tab is a WebContentsView. The tab on display sits in the main window
 // at the bounds the renderer reports. Every other tab sits in a hidden
 // holder window: a view outside any window (or in a minimized one) stops
 // rendering and answering input, a view in a hidden window does not.
-import { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, session, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, dialog, session, shell } from "electron";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
-import { createPageDriver, PageRefusal } from "./browser-driver.js";
+import { canGoBack, createPageDriver, PageRefusal } from "./browser-driver.js";
 import { isWebUrl, isTabId, browserOperationEffect, MAX_WAIT_MS } from "../browser/operations.js";
 import { pageRequestNotes } from "../browser/page-requests.js";
 import { refuseBluetoothChoice, refuseDevicePermissions } from "../browser/devices.js";
 import { hardenedPagePreferences } from "./page-hardening.js";
 import { createScreenshotStore } from "../browser/screenshots.js";
-import { claimProfile, refreshProfileClaim, releaseProfile, PROFILE_REFRESH_MS, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
+import { holdProfile, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../browser/profile-owner.js";
 import { browserUserAgent, addressToUrl, safeFileName, uniquePath, downloadPathTaken, trimDownloads, nextPageZoom, linkAddress } from "../browser/addresses.js";
 import { parseBookmarksHtml, looksLikeBookmarksFile, MAX_IMPORT_BYTES } from "../browser/bookmark-import.js";
 import { certificateChoices, certificateSite, certificateWaitNote, checkCertificateAnswer, MAX_CERTIFICATE_CHOICES } from "../browser/client-certificates.js";
 import { recordDiagnostic } from "../diagnostics.js";
-import { shortcutFor } from "./shortcuts.js";
+import { browserShortcut, shortcutFor } from "./shortcuts.js";
+import { validPanelBounds } from "./zoom.js";
 import { fillApprovalText, typedText } from "../browser/fill-form.js";
 import { uploadApprovalText } from "../browser/upload-approval.js";
-import { pageMenuTemplate } from "../browser/page-menu.js";
+import { hostOf, reloadTab, showHistoryMenu, showTabMenu, showPageMenu } from "./browser-navigation.js";
 import { createBookmarkStore, bookmarkMatches, MAX_LISTED_BOOKMARKS } from "../browser/bookmarks.js";
 import { activityOf, targetName } from "../browser/activity.js";
+import { createBrowserProfiles } from "./browser-profiles.js";
+import { BLANK, createTabLifecycle, detachView } from "./browser-tab-lifecycle.js";
 import { createVisitStore, visitUrl, MAX_LISTED_VISITS } from "../browser/visits.js";
 import { writeOutputFile } from "../output-files.js";
 import { notExecuted, outcomeUnknown } from "../tool-results.js";
+import { abortableSleep, waitOrAbort } from "../abortable-sleep.js";
 
 const HOLDER_SIZE = Object.freeze({ width: 1280, height: 800 });
-// Tabs Wingman may have open in one chat (or one run), loaded or not
+// Tabs Gizmo may have open in one chat (or one run), loaded or not
 // (#810). Tabs the user opens are not counted and never refused by it.
 export const MAX_CHAT_TABS = 8;
 // Pages loaded at once in every chat together. Past it, idle chats' tabs
 // out of view are unloaded, least recently used first (#810).
 export const MAX_LOADED_TABS = 24;
 const MAX_DOWNLOADS = 20;
-// Pages a Back or Forward history menu lists, nearest first.
-const MAX_HISTORY_ITEMS = 15;
-// The longest label a native menu row has (a page's title or address).
-const MAX_MENU_LABEL = 70;
 // Closed tabs the user can open again (Ctrl+Shift+T), newest last.
 const MAX_CLOSED_TABS = 10;
 // The longest text find in page looks for.
@@ -72,26 +70,16 @@ const LOAD_ABORTED = -3;
 const MAX_CERTIFICATE_REQUESTS = 8;
 const AGENT_ACTIVE_MS = 4_000;
 const AGENT_POINTER_MS = 1_000;
-// How long after one of Wingman's actions in a tab what the page opens still
-// counts as Wingman's doing: as long as a browser lets a click open things.
+// How long after one of Gizmo's actions in a tab what the page opens still
+// counts as Gizmo's doing: as long as a browser lets a click open things.
 const AGENT_GESTURE_MS = 5_000;
 // The longest the first load of a window a page opened waits to be connected.
 const FIRST_LOAD_HOLD_MS = 3_000;
-const hostOf = (url) => { try { return new URL(url).host; } catch { return ""; } };
 const safeCall = (work) => { try { return work(); } catch { return ""; } };
-// Whether the one page before a tab's is the blank page it was opened with.
-const backIsBlankStart = (history) => safeCall(() => history.getActiveIndex()) === 1 && safeCall(() => history.getEntryAtIndex(0)?.url) === BLANK;
-// A page's title or address as one row of a native menu: short, and with
-// "&" doubled (a single one would underline the next letter on Windows).
-const menuLabel = (text) => {
-  const line = String(text ?? "").replace(/\s+/g, " ").trim();
-  return (line.length > MAX_MENU_LABEL ? `${line.slice(0, MAX_MENU_LABEL - 1)}…` : line).replace(/&/g, "&&");
-};
-const BLANK = "about:blank";
 // The longest show with wait holds a tab for the user (#234).
 const HANDOFF_LIMIT_MS = 10 * 60 * 1000;
 const HANDOFF_DEFAULT_REASON = "Take over this tab, then hand it back.";
-// The longest note the user gives Wingman when handing a tab back (#848).
+// The longest note the user gives Gizmo when handing a tab back (#848).
 export const MAX_HAND_BACK_NOTE_CHARS = 500;
 // What a chat's timeline in the Library keeps (its newest entries), in memory only.
 const MAX_TIMELINE = 60;
@@ -105,7 +93,7 @@ const DOWNLOAD_POLL_MS = 250;
 const BOOKMARK_OPERATIONS = new Set(["bookmarks", "bookmark", "remove_bookmark"]);
 // Every tab's page, whoever opened it. disableDialogs: no native message
 // boxes; page dialogs are held by the driver (src/browser/page-dialogs.js)
-// and answered in the panel or by Wingman. Web features Wingman does not use
+// and answered in the panel or by Gizmo. Web features Gizmo does not use
 // are off (src/desktop/page-hardening.js).
 const TAB_PREFERENCES = Object.freeze({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
   backgroundThrottling: false, disableDialogs: true, ...hardenedPagePreferences() });
@@ -115,25 +103,19 @@ const TAB_PREFERENCES = Object.freeze({ sandbox: true, contextIsolation: true, n
 // chat's tabs, nor a chat another chat's.
 const scopeKey = ({ run = null, chat = null } = {}) => (run ? `run:${run}` : typeof chat === "string" && chat ? `chat:${chat}` : "");
 
-function validBounds(bounds) {
-  if (bounds === null) return true;
-  return Boolean(bounds) && typeof bounds === "object" && ["x", "y", "width", "height"].every((key) => Number.isSafeInteger(bounds[key]) && bounds[key] >= 0 && bounds[key] <= 20_000)
-    && bounds.width >= 50 && bounds.height >= 50;
-}
-
 // options: profilePath (the browser's own profile folder), send(event) to the
 // renderer, screenshots (where page screenshots are kept: src/browser/screenshots.js),
-// onHandoff() when Wingman hands a tab to the user and waits (to get their attention),
+// onHandoff({ chatId, kind }) when a chat's tab needs the user,
 // bookmarks (the pages saved for later: src/browser/bookmarks.js),
 // chatWorking(chatId) whether a chat has a task running or waits on the user
 // (its tabs are then never unloaded), maxChatTabs and maxLoadedTabs (#810),
-// visits (Wingman's own list of visited pages: src/browser/visits.js, #848),
+// visits (Gizmo's own list of visited pages: src/browser/visits.js, #848),
 // onHandBackNote({ chat, tab, note }) when the user hands a chat's tab back
-// with a note and no operation of Wingman's waits there for it: the note is
+// with a note and no operation of Gizmo's waits there for it: the note is
 // then the user's message in that chat (src/desktop/chats.js handBackNote).
 export function createBrowserManager({ profilePath, send = () => {}, screenshots = createScreenshotStore(), onHandoff = () => {}, handoffLimitMs = HANDOFF_LIMIT_MS,
   bookmarks = createBookmarkStore(), chatWorking = () => false, maxChatTabs = MAX_CHAT_TABS, maxLoadedTabs = MAX_LOADED_TABS, visits = createVisitStore(),
-  onHandBackNote = () => {} } = {}) {
+  onHandBackNote = () => {}, computerForChat = () => null } = {}) {
   const tabs = new Map();
   const downloads = [];
   // The downloads still in progress, by id: what Cancel stops.
@@ -145,30 +127,42 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // The pages not destroyed yet, closed ones included: any of them may still
   // ask for a client certificate.
   const openPages = new Set();
-  let mainWindow = null, holder = null, browserSession = null;
+  let mainWindow = null, holder = null, claimed = false;
   let panelBounds = null, nextTab = 1, nextDownload = 1, nextCertificateRequest = 1, disposed = false, stateTimer = null, choosingFiles = false;
   // The chat the window shows (decided in the main process); null: none yet.
   let chatInView = null;
-  const viewScope = () => scopeKey({ chat: chatInView });
+  // A request from the panel can arrive after another bot took its place.
+  // The id only confirms the selection. It cannot address an off-screen bot.
+  function viewScope(chatId = chatInView) {
+    if (chatId !== chatInView) throw new Error("The bot in view has changed. Try again.");
+    return scopeKey({ chat: chatInView });
+  }
   const activeIn = (scope) => activeTabs.get(scope) ?? null;
   // The window closed while chats keep working: nobody can see or hear a page.
   let windowless = false;
 
-  function profile() {
-    if (browserSession) return browserSession;
-    mkdirSync(profilePath, { recursive: true, mode: 0o700 });
-    // One Wingman process at a time opens the profile (src/browser/profile-owner.js):
-    // another one's browser has no tabs until this one has exited.
-    if (!claimProfile(profilePath)) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
-    // The profile stays open until this process exits, and so does the claim.
-    setInterval(() => { try { refreshProfileClaim(profilePath); } catch { /* the next refresh tries again */ } }, PROFILE_REFRESH_MS).unref?.();
-    process.once("exit", () => { try { releaseProfile(profilePath); } catch { /* replaced by the next owner */ } });
-    browserSession = session.fromPath(profilePath);
+  const profiles = createBrowserProfiles({ root: profilePath, visits, computerForChat, open: openProfile, claim: claimRoot });
+  function claimRoot() {
+    if (claimed) return;
+    try {
+      mkdirSync(profilePath, { recursive: true, mode: 0o700 });
+      claimed = holdProfile(profilePath);
+    } catch (error) {
+      if (["EPERM", "EACCES", "EROFS", "EBUSY"].includes(error.code)) {
+        throw new PageRefusal("Gizmo could not access its browser profile. Try again in a moment. If this continues, check the folder permissions.");
+      }
+      throw error;
+    }
+    if (!claimed) throw new PageRefusal(windowless ? PROFILE_HELD_BY_WINDOW : PROFILE_HELD_BY_BACKGROUND);
+  }
+
+  function openProfile(path) {
+    const browserSession = session.fromPath(path);
     browserSession.setUserAgent(browserUserAgent(browserSession.getUserAgent()));
     browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
     browserSession.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission));
     refuseDevicePermissions(browserSession);
-    browserSession.on("will-download", (_event, item, contents) => trackDownload(item, contents));
+    browserSession.on("will-download", trackDownload);
     browserSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"], types: ["mainFrame"] }, holdFirstLoad);
     return browserSession;
   }
@@ -186,16 +180,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // Downloads go straight to the Downloads folder under a name no file has;
   // no dialog interrupts the user or stalls the agent.
-  function trackDownload(item, contents) {
-    // Not the path of a download still in progress either: its file is not there yet.
-    const path = uniquePath(app.getPath("downloads"), safeFileName(item.getFilename()), (candidate) => downloadPathTaken(candidate, downloads));
-    item.setSavePath(path);
-    const from = [...tabs.values()].find((tab) => tab.view.webContents === contents);
-    const entry = { id: `d${nextDownload++}`, name: basename(path), path, state: "progressing", received: 0, total: item.getTotalBytes(),
-      tab: from?.id ?? null, scope: from?.scope ?? "",
+  function trackDownload(event, item, contents) {
+    // A late or unowned response must never fall back to the shared profile.
+    const from = contents && [...tabs.values()].find(tab => !tab.unloaded && tab.view.webContents === contents);
+    if (disposed || !from || contents.isDestroyed()) { event.preventDefault(); return; }
+    // Refuse the download if the bot's folder is unavailable. A different
+    // bot's folder or the user's Downloads would be the wrong destination.
+    let path;
+    try {
+      const folder = profiles.downloads(from.scope, app.getPath("downloads"));
+      path = uniquePath(folder, safeFileName(item.getFilename()), candidate => downloadPathTaken(candidate, downloads));
+      item.setSavePath(path);
+    } catch { event.preventDefault(); return; }
+    const sequence = nextDownload++;
+    const entry = { id: `d${sequence}`, sequence, name: basename(path), path, state: "progressing", received: 0, total: item.getTotalBytes(),
+      tab: from.id, scope: from.scope,
       // Where it came from (the site, for the panel's list), and whether
-      // Wingman's action started it.
-      host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from && (from.run || agentCaused(from))) };
+      // Gizmo's action started it.
+      host: hostOf(linkAddress(safeCall(() => item.getURL()))), byAgent: Boolean(from.run || agentCaused(from)) };
     downloads.unshift(entry);
     trimDownloads(downloads, MAX_DOWNLOADS);
     downloadItems.set(entry.id, item);
@@ -208,7 +210,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (!holder || holder.isDestroyed()) {
       // Never shown and never loads a page of its own. It must not hold up
       // quitting: if it is closed, the next placement makes another.
-      holder = new BrowserWindow({ ...HOLDER_SIZE, useContentSize: true, show: false, skipTaskbar: true, title: "Wingman browser",
+      holder = new BrowserWindow({ ...HOLDER_SIZE, useContentSize: true, show: false, skipTaskbar: true, title: "Gizmo browser",
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
     }
     return holder;
@@ -218,12 +220,19 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // Only the active tab of the chat in view is on display; a run's never is.
   const displayed = (tab) => !tab.run && tab.scope === viewScope() && tab.id === activeIn(tab.scope) && panelBounds !== null && mainUsable();
 
+  // Closing a tab can outpace Chromium's close event. Conversely, a view
+  // can lose its webContents while its unloaded tab stays in the list.
+  function livePage(tab, view = tab.view) {
+    return !disposed && tabs.get(tab.id) === tab && !tab.unloaded && tab.view === view &&
+      Boolean(view.webContents) && !view.webContents.isDestroyed();
+  }
+
   // Puts a tab's view where it belongs: on display in the main window, or
   // alive but out of sight in the holder. A page that failed to load leaves
   // the panel's own message about it in view, with a way to try again.
   function place(tab) {
-    if (tab.view.webContents.isDestroyed()) return;
-    const target = displayed(tab) && !tab.loadError ? mainWindow : holderWindow();
+    if (!livePage(tab)) return;
+    const target = displayed(tab) && !tab.loadError && !tab.crashed ? mainWindow : holderWindow();
     if (tab.host !== target) {
       if (tab.host && !tab.host.isDestroyed()) tab.host.contentView.removeChildView(tab.view);
       target.contentView.addChildView(tab.view);
@@ -232,6 +241,23 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     tab.view.setBounds(target === mainWindow ? panelBounds : { x: 0, y: 0, ...HOLDER_SIZE });
   }
   const placeAll = () => { for (const tab of tabs.values()) place(tab); };
+
+  // The window whose Browser panel shows the active tab (null: none).
+  const placementEvents = ["minimize", "restore", "hide", "show"];
+  const windowClosed = () => attachWindow(null);
+  function attachWindow(window) {
+    if (mainWindow) {
+      for (const name of placementEvents) mainWindow.off(name, placeAll);
+      mainWindow.off("closed", windowClosed);
+    }
+    mainWindow = disposed ? null : window;
+    if (!mainWindow) panelBounds = null;
+    else {
+      for (const name of placementEvents) mainWindow.on(name, placeAll);
+      mainWindow.once("closed", windowClosed);
+    }
+    if (!disposed) placeAll();
+  }
 
   function tabView(tab) {
     // An unloaded tab loads again as its chat comes into view; until then
@@ -246,27 +272,27 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const agent = Date.now() - tab.agentAt < AGENT_ACTIVE_MS;
     return {
       ...tabRecord(tab),
-      // What Wingman is doing here, for the line under the page: the
-      // operation and its control's name (activityOf), shown while Wingman is
+      // What Gizmo is doing here, for the line under the page: the
+      // operation and its control's name (activityOf), shown while Gizmo is
       // shown working here.
       activity: agent && tab.activity ? { ...tab.activity } : null,
       // A tab opened for an address is loading from the start, not a blank
       // page waiting for one (the panel puts the keyboard in a blank tab's address bar).
       id: tab.id, title: String(contents.getTitle() || "").slice(0, 200), url: contents.getURL(), loading: tab.opening || contents.isLoadingMainFrame(),
       // Not back to the blank page every tab starts on: there is nothing there.
-      canGoBack: history.canGoBack() && !backIsBlankStart(history), canGoForward: history.canGoForward(),
-      // Who opened it (Wingman's count toward its limit), and whether its
+      canGoBack: canGoBack(history), canGoForward: history.canGoForward(),
+      // Who opened it (Gizmo's count toward its limit), and whether its
       // page was unloaded to save memory (it loads again when shown).
       byAgent: tab.owner === "agent", unloaded: false,
-      // The link under the pointer, the user's or Wingman's: { url, agent },
-      // or null. Wingman's pointer stays where it last acted: its link is
-      // shown as long as Wingman is shown working here.
+      // The link under the pointer, the user's or Gizmo's: { url, agent },
+      // or null. Gizmo's pointer stays where it last acted: its link is
+      // shown as long as Gizmo is shown working here.
       link: tab.link && (!tab.link.agent || Date.now() - tab.agentAt < AGENT_ACTIVE_MS) ? { ...tab.link } : null,
       // The page's zoom in percent (per site; 100 is none).
       zoom: Math.round((Number(safeCall(() => contents.getZoomFactor())) || 1) * 100),
       // How far a load has come: "start", "response", "dom", or null when none runs.
       loadStage: tab.loadStage ?? null,
-      // Wingman acted in this tab moments ago.
+      // Gizmo acted in this tab moments ago.
       agent,
       crashed: tab.crashed === true,
       // The id of this page's bookmark, or null when it is not saved.
@@ -277,17 +303,17 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       failed: tab.loadError ? { ...tab.loadError } : null,
       // A site waiting for the user to choose a client certificate.
       certificate: certificateView(tab),
-      // Wingman handed this tab to the user: { reason, waiting } (waiting: it
+      // Gizmo handed this tab to the user: { reason, waiting } (waiting: it
       // holds its work until they hand it back), or null.
       handoff: tab.handoff ? { reason: tab.handoff.reason, waiting: tab.handoff.waiting, ...(tab.handoff.since ? { since: tab.handoff.since } : {}) } : null,
       // The user took this tab over: { since, waiting } (waiting: an
-      // operation of Wingman's waits for them to hand it back), or null.
+      // operation of Gizmo's waits for them to hand it back), or null.
       takenOver: tab.takenOver ? { since: tab.takenOver.since, waiting: tab.takenOver.waiting > 0 } : null,
     };
   }
 
   // A tab's own record, for its tooltip: when it was opened, and the last
-  // operation Wingman ran there and when ({ operation, at }), or null.
+  // operation Gizmo ran there and when ({ operation, at }), or null.
   function tabRecord(tab) {
     return { openedAt: tab.openedAt, lastAction: tab.lastAction ? { ...tab.lastAction } : null };
   }
@@ -306,18 +332,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (disposed && !openPages.size) app.removeListener("select-client-certificate", onCertificateRequest);
   }
 
+  function needsUser(tab, kind) {
+    if (windowless || tab.run || !tab.scope.startsWith("chat:")) return;
+    try { onHandoff({ chatId: tab.scope.slice(5), kind }); } catch { /* attention only */ }
+  }
+
   // A site asks one of the browser's tabs for a client certificate: the
   // request waits for the user's choice in the Browser panel.
   function onCertificateRequest(event, contents, url, list, callback) {
     // Never Electron's own handling: it sends the first certificate unasked.
     event.preventDefault();
     const tab = disposed ? null : [...tabs.values()].find((item) => !item.unloaded && item.view.webContents === contents);
-    // Not a live tab (closed, unloaded, or Wingman is quitting): no certificate.
+    // Not a live tab (closed, unloaded, or Gizmo is quitting): no certificate.
     if (!tab) { callback(); return; }
     recordDiagnostic("browser_certificate_request", { count: list.length });
     if (tab.certificateRequests.length >= MAX_CERTIFICATE_REQUESTS) { callback(); return; }
     const offered = list.slice(0, MAX_CERTIFICATE_CHOICES);
     tab.certificateRequests.push({ id: `c${nextCertificateRequest++}`, site: certificateSite(url), list: offered, choices: certificateChoices(offered), callback });
+    if (tab.certificateRequests.length === 1) needsUser(tab, "certificate");
     // The choice is made in the panel: it gets the keyboard when the tab is on display.
     if (displayed(tab)) mainWindow.webContents.focus();
     publish();
@@ -325,7 +357,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // Forgets a tab's waiting requests without answering them: the load that
   // asked is gone. (Answering "no certificate" would be remembered for the
-  // site until Wingman restarts.)
+  // site until Gizmo restarts.)
   function dropCertificateRequests(tab) {
     if (!tab.certificateRequests.length) return;
     tab.certificateRequests = [];
@@ -347,7 +379,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return true;
   }
 
-  // What Wingman is told about a tab that waits for the user's certificate.
+  // What Gizmo is told about a tab that waits for the user's certificate.
   // In an unattended run, or once the window has closed, nobody can choose one.
   function certificateWait(tab, unattended = false) {
     const request = tab.certificateRequests[0];
@@ -362,15 +394,15 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // the window closed. It reports the site instead of waiting for nobody.
   function nobodyThereNote(site, need, unattended) {
     if (!unattended) {
-      return `${site || "This site"} ${need}, and Wingman's window is closed, so nobody can do it now. Do not wait or try to get around it: ` +
-        "finish what you can without it and say in your reply which site needs the user, so they can do it in the Browser panel when they open Wingman again.";
+      return `${site || "This site"} ${need}, and Gizmo's window is closed, so nobody can do it now. Do not wait or try to get around it: ` +
+        "finish what you can without it and say in your reply which site needs the user, so they can do it in the Browser panel when they open Gizmo again.";
     }
     return `${site || "This site"} ${need}, and nobody is watching this unattended run to do it. Do not wait or try to get around it: ` +
-      "end the run and report which site needs the user, so they can do it once in the Browser panel of Wingman's desktop app before the next run.";
+      "end the run and report which site needs the user, so they can do it once in the Browser panel of Gizmo's desktop app before the next run.";
   }
 
   // A tab that is still there: loaded, or unloaded with its address kept.
-  const present = (tab) => Boolean(tab.unloaded) || !tab.view.webContents.isDestroyed();
+  const present = (tab) => Boolean(tab.unloaded) || livePage(tab);
   const tabsIn = (scope) => [...tabs.values()].filter((tab) => tab.scope === scope && present(tab));
 
   // What a tab waits on the user for, or null: a client certificate to
@@ -380,6 +412,21 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (tab.handoff?.waiting) return "handoff";
     if (!tab.unloaded && !tab.view.webContents.isDestroyed() && tab.driver?.pendingDialog()) return "dialog";
     return null;
+  }
+
+  // Keep tab identity and elapsed time for review, never page contents.
+  const waitStarts = new WeakMap();
+  function waitingTabs() {
+    const requests = [];
+    for (const tab of tabs.values()) {
+      if (tab.run || !tab.scope.startsWith("chat:") || !present(tab)) continue;
+      const kind = waitsFor(tab) ?? (tab.takenOver?.waiting ? "paused" : null);
+      if (!kind) { waitStarts.delete(tab); continue; }
+      if (waitStarts.get(tab)?.kind !== kind) waitStarts.set(tab, { kind, since: Date.now() });
+      requests.push({ chat: tab.scope.slice(5), tab: tab.id, kind,
+        since: kind === "handoff" ? tab.handoff.since : waitStarts.get(tab).since });
+    }
+    return requests;
   }
 
   // The chats whose browser waits on the user (#809), each once with what
@@ -407,15 +454,17 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // What the Browser panel shows: the tabs of the chat in view.
   function view() {
     const scope = viewScope();
+    const ownBrowser = profiles.ownBrowser(scope);
     return {
-      tabs: tabsIn(scope).map(tabView),
+      chatId: chatInView, ...(ownBrowser === undefined ? {} : { ownBrowser }), tabs: tabsIn(scope).map(tabView),
       activeTabId: activeIn(scope),
-      // The tabs Wingman may open in a chat: its tabs on the strip count toward it.
+      // The tabs Gizmo may open in a chat: its tabs on the strip count toward it.
       maxAgentTabs: maxChatTabs,
       // The chat's own downloads, as its tabs, newest first.
       downloads: downloads.filter((entry) => entry.scope === scope).map(({ id, name, state, received, total, host, byAgent }) => ({ id, name, state, received, total, host, byAgent })),
       // Every chat whose browser waits on the user, the one in view included.
       waiting: waitingChats(),
+      waitingTabs: waitingTabs(),
       // Every chat with a tab the user has taken over, the one in view included.
       paused: pausedChats(),
     };
@@ -434,10 +483,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // --- Visited pages and each chat's timeline (#848) --------------------------
 
   // Each chat's browsing in time order, for the Library's "This chat": pages
-  // loaded and tabs closed, by the user or by Wingman. In memory
+  // loaded and tabs closed, by the user or by Gizmo. In memory
   // only; it goes with the chat (endChat) and with browsing data.
   const timelines = new Map();
-  // Who a tab's page change is by: Wingman while its action there runs or
+  // Who a tab's page change is by: Gizmo while its action there runs or
   // has just run, else the user.
   const doneBy = (tab) => (tab.agentRunning > 0 || agentCaused(tab) ? "agent" : "user");
   function remember(tab, kind, by, page = {}) {
@@ -448,12 +497,12 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     entries.push({ at: Date.now(), kind, by, tab: tab.id, url: url ?? "", title: String(page.title ?? "").slice(0, 200) });
     timelines.set(tab.scope, entries.slice(-MAX_TIMELINE));
   }
-  // A chat's tab loaded a page: on Wingman's visited list and the chat's
+  // A chat's tab loaded a page: on Gizmo's visited list and the chat's
   // timeline. A run's browsing is neither.
   function visited(tab, url) {
     if (tab.run || !tab.scope.startsWith("chat:")) return;
     const by = doneBy(tab);
-    visits.record({ url, title: "", by, chat: tab.scope.slice(5) });
+    profiles.history(tab.scope).record({ url, title: "", by, chat: tab.scope.slice(5) });
     remember(tab, "visited", by, { url });
   }
   // The page's title arrived: the list and the timeline name the page.
@@ -463,7 +512,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     const url = visitUrl(contents.getURL());
     const title = contents.getTitle();
     if (!url || !title) return;
-    visits.retitle(url, title);
+    profiles.history(tab.scope).retitle(url, title);
     const last = timelines.get(tab.scope)?.findLast((entry) => entry.tab === tab.id && entry.kind === "visited");
     if (last?.url === url) last.title = String(title).slice(0, 200);
   }
@@ -473,9 +522,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // A bookmark as the panel lists it. by: who saved it, "user" or "agent";
   // folder: "" for none.
   const bookmarkView = ({ id, url, title, note, folder, by }) => ({ id, url, title, note, folder, by });
-  // A bookmark as Wingman is told of it.
+  // A bookmark as Gizmo is told of it.
   const agentBookmark = ({ id, url, title, note, folder, by, savedAt }) => ({ id, title, url, ...(note ? { note } : {}), ...(folder ? { folder } : {}),
-    saved_by: by === "agent" ? "Wingman" : "the user", saved: savedAt.slice(0, 10) });
+    saved_by: by === "agent" ? "Gizmo" : "the user", saved: savedAt.slice(0, 10) });
 
   // The list changed: the panel gets it, and each tab whether its page is saved.
   function bookmarksChanged(kind, by) {
@@ -533,37 +582,40 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // Only web pages: never file:, chrome: or another app's link scheme.
   const blockUnlessWeb = (event, url) => { if (!isWebUrl(url)) event.preventDefault(); };
 
-  // Whether what a tab's page does now follows from Wingman's action there
+  // Whether what a tab's page does now follows from Gizmo's action there
   // (a click that opens a link in a new tab) and not from the user's.
   const agentCaused = (tab) => tab.acting > 0 || Date.now() - tab.actedAt < AGENT_GESTURE_MS;
 
   // The page of a tab asked for something it does not get (a kind from
-  // src/browser/page-requests.js). Wingman is told with its next result in that
+  // src/browser/page-requests.js). Gizmo is told with its next result in that
   // tab when its own action led to it; the user's own browsing is not reported.
   function refusePageRequest(tab, kind) {
     if (agentCaused(tab)) tab.refusedRequests.add(kind);
   }
 
-  // owner: who opened the tab, "user" or "agent". Wingman closes only its own.
+  // owner: who opened the tab, "user" or "agent". Gizmo closes only its own.
   // scope: whose tab it is (scopeKey): the chat or run that opened it, the
   // only one that sees it. run: the scheduled or bot run, when it is a run's
   // (src/browser/run-channel.js). fromPage: the view is a window a page
   // opened, about to load its page.
   function adopt(viewInstance, { activate = true, owner = "user", scope = "", run = null, fromPage = false, opening = false } = {}) {
     const tab = { id: `t${nextTab++}`, view: viewInstance, host: null, owner, scope, run, handoff: null, agentAt: 0, agentRunning: 0, crashed: false, queue: Promise.resolve(), lastStatus: 0, opening,
-      // Wingman's actions running in the tab, and when the last one ended.
-      acting: 0, actedAt: 0, refusedRequests: new Set(),
+      // Gizmo's actions running in the tab, and when the last one ended.
+      acting: 0, actedAt: 0, refusedRequests: new Set(), pendingOperations: 0,
+      // A ref from a previous page must never name a new control, even
+      // after unloading this tab and replacing its page driver.
+      refSequence: { next: 1 },
       // Page loads so far: what was asked of one page is not given to the next.
       loads: 0, certificateRequests: [],
-      // When the user or Wingman last used it, for unloading (#810); and
+      // When the user or Gizmo last used it, for unloading (#810); and
       // { url, title } while it is unloaded, and { url, title, landed } from
       // when it loads again until that reload lands.
       usedAt: Date.now(), unloaded: null, reloading: null,
-      // For the panel: when it opened, what Wingman is doing there (activityOf)
+      // For the panel: when it opened, what Gizmo is doing there (activityOf)
       // and the last operation it ran there ({ operation, at }).
       openedAt: Date.now(), activity: null, lastAction: null,
       // The user took the tab over (#848): { since, release(outcome, note) }
-      // while Wingman's operations there wait, or null.
+      // while Gizmo's operations there wait, or null.
       takenOver: null };
     connect(tab, viewInstance, { fromPage });
     tabs.set(tab.id, tab);
@@ -579,8 +631,20 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     tab.view = viewInstance;
     tab.host = null;
     const contents = viewInstance.webContents;
-    tab.driver = createPageDriver(contents, { isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable, onDialogChange: () => dialogChanged(tab),
-      waitingForUser: () => tab.certificateRequests.length > 0, onPageRequest: (request) => pageRequested(tab, request) });
+    // Chromium can still report events while a replaced page is closing.
+    const current = () => livePage(tab, viewInstance);
+    const onPage = (name, handler) => contents.on(name, (...args) => { if (current()) handler(...args); });
+    // Waking a tab or signing out of sites reloads a page on Gizmo's
+    // initiative. Follow that one navigation through server redirects,
+    // without re-adding a cleared visit or changing who made it.
+    let restoring = null;
+    tab.restorePage = (url) => {
+      restoring = { url: url ?? contents.getURL(), started: false };
+      return url ? contents.loadURL(url) : contents.reload();
+    };
+    tab.driver = createPageDriver(contents, { refSequence: tab.refSequence, isDisplayed: () => displayed(tab), saveImage: screenshots.save, saveTable,
+      onDialogChange: () => { if (current()) dialogChanged(tab); }, waitingForUser: () => tab.certificateRequests.length > 0,
+      onPageRequest: (request) => { if (current()) pageRequested(tab, request); } });
     // The page connection needs a document to attach to. A new tab waits for
     // its blank page. A window a page opened has one from the start and is
     // connected as soon as it exists, while its first load waits
@@ -588,56 +652,69 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // window of the system's. Not sooner: inside the call that creates the
     // window, Chromium answers nothing until that first page has loaded.
     // Everything else in the tab waits for the connection.
+    const prepare = () => current() ? tab.driver.prepare() : undefined;
     const firstDocument = () => new Promise((resolve) => { contents.once("dom-ready", resolve); setTimeout(resolve, 3_000).unref?.(); })
-      .then(() => tab.driver.prepare());
+      .then(prepare);
     // Settles either way: whether the window was connected before its page.
-    tab.connecting = fromPage ? new Promise((resolve) => { setImmediate(resolve); }).then(() => tab.driver.prepare()).then(() => true, () => false) : null;
+    tab.connecting = fromPage ? new Promise((resolve) => { setImmediate(resolve); }).then(prepare).then(() => true, () => false) : null;
     tab.ready = (tab.connecting ? tab.connecting.then((connected) => { tab.connecting = null; return connected ? undefined : firstDocument(); }) : firstDocument()).catch(() => {});
     tab.queue = tab.ready;
     contents.setBackgroundThrottling(false);
     if (windowless) contents.setAudioMuted(true);
     contents.setWindowOpenHandler(({ url }) => {
-      // The new tab belongs to whoever made the page open it: Wingman when its
+      if (!current()) return { action: "deny" };
+      // The new tab belongs to whoever made the page open it: Gizmo when its
       // action here did, the user when their own click did. The opener's
-      // owner says nothing about that (Wingman also works in the user's tabs).
+      // owner says nothing about that (Gizmo also works in the user's tabs).
       // A run's tab is the exception: whatever its page opens, however long
       // after the run's last action (a slow sign-in popup), is the run's too,
       // out of the panel and closed when the run ends (#515). Either way it
       // is the opener's chat's or run's tab, never another's.
       const run = tab.run ?? null;
       const owner = run || agentCaused(tab) ? "agent" : "user";
-      // Only what Wingman opens counts toward its limit in the chat.
-      const refused = !isWebUrl(url) ? "not_web" : owner === "agent" && agentOpened(tab.scope) >= maxChatTabs ? "tab_limit" : !makeRoom() ? "loaded_limit" : null;
+      // Only what Gizmo opens counts toward its limit in the chat.
+      const refused = !isWebUrl(url) ? "not_web" : owner === "agent" && agentOpened(tab.scope) >= maxChatTabs ? "tab_limit" : !makeRoom(tab) ? "loaded_limit" : null;
       if (refused) { refusePageRequest(tab, refused); return { action: "deny" }; }
       // A link or popup the page opens becomes a tab, still tied to its opener
       // (sign-in popups report back to the page that opened them). Electron
       // hands a page's new window only the opener's security preferences:
       // the rest of a tab's are named again, or its dialogs would be native.
       return { action: "allow", overrideBrowserWindowOptions: { webPreferences: { ...TAB_PREFERENCES } },
-        createWindow: (options) => adopt(new WebContentsView(options), { owner, scope: tab.scope, run, activate: !run, fromPage: true }).view.webContents };
+        createWindow: (options) => adopt(new WebContentsView({ ...options,
+          webPreferences: { ...options.webPreferences, session: profiles.session(tab.scope), ...TAB_PREFERENCES } }), { owner, scope: tab.scope, run, activate: !run, fromPage: true }).view.webContents };
     });
     // No Bluetooth device is chosen for a page (Electron would pick the first one found).
-    refuseBluetoothChoice(contents, () => refusePageRequest(tab, "bluetooth"));
+    refuseBluetoothChoice(contents, () => { if (current()) refusePageRequest(tab, "bluetooth"); });
     contents.on("will-navigate", blockUnlessWeb);
     contents.on("will-redirect", blockUnlessWeb);
     // A page's "leave this page?" prompt must not strand a tab: leaving goes ahead.
     contents.on("will-prevent-unload", (event) => event.preventDefault());
     // A new page load replaces the one that was waiting for a certificate,
     // and the message about one that failed.
-    contents.on("did-start-navigation", (details) => {
+    onPage("did-start-navigation", (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
+      if (restoring && details.url !== BLANK) {
+        if (restoring.started || details.url !== restoring.url) restoring = null;
+        else restoring.started = true;
+      }
       if (details.url !== BLANK) tab.opening = false;
       dropCertificateRequests(tab);
       tab.link = null;
-      if (tab.loadError) { tab.loadError = null; place(tab); publishSoon(); }
+      tab.lastStatus = 0;
+      if (tab.loadError || tab.crashed) {
+        tab.loadError = null;
+        tab.crashed = false;
+        place(tab);
+        publishSoon();
+      }
     });
     // The link under the pointer or keyboard focus, for the line under the
-    // page. Wingman's own pointer moves fire it too, while its action runs.
+    // page. Gizmo's own pointer moves fire it too, while its action runs.
     tab.link = null;
-    contents.on("update-target-url", (_event, url) => {
+    onPage("update-target-url", (_event, url) => {
       const address = linkAddress(url);
-      // The event can arrive just after Wingman's action ended: a link that
-      // shows up within a moment of it is still under Wingman's pointer.
+      // The event can arrive just after Gizmo's action ended: a link that
+      // shows up within a moment of it is still under Gizmo's pointer.
       const agent = tab.agentRunning > 0 || Date.now() - tab.agentAt < AGENT_POINTER_MS;
       const next = address ? { url: address, agent } : null;
       if (next?.url === tab.link?.url && next?.agent === tab.link?.agent) return;
@@ -647,38 +724,52 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // How far the page's load has come, for the loading line in stages.
     tab.loadStage = null;
     const stage = (name) => () => { tab.loadStage = name; publishSoon(); };
-    contents.on("did-start-loading", stage("start"));
-    contents.on("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
-    contents.on("did-stop-loading", stage(null));
+    onPage("did-start-loading", stage("start"));
+    onPage("dom-ready", () => { if (tab.loadStage) { tab.loadStage = "dom"; publishSoon(); } });
+    onPage("did-stop-loading", stage(null));
     // Ctrl and the mouse wheel in the page zoom it, as in other browsers.
-    contents.on("zoom-changed", (_event, direction) => { if (direction === "in" || direction === "out") zoomTab(tab, direction); });
+    onPage("zoom-changed", (_event, direction) => { if (direction === "in" || direction === "out") zoomTab(tab, direction); });
     // The page could not be loaded (no such site, no connection, a bad
     // certificate): the panel says so instead of showing an empty page.
-    contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    onPage("did-fail-load", (_event, code, description, url, isMainFrame) => {
+      if (isMainFrame && restoring?.url === url) restoring = null;
       if (!isMainFrame || code === LOAD_ABORTED) return;
       tab.opening = false;
+      tab.crashed = false;
+      tab.lastStatus = 0;
       tab.loadError = { error: String(description || `error ${code}`).slice(0, 80), url: isWebUrl(url) ? url.slice(0, 4_096) : "" };
       place(tab);
       publish();
     });
-    contents.on("found-in-page", (_event, result) => foundInPage(tab, result));
+    onPage("found-in-page", (_event, result) => foundInPage(tab, result));
     // The user's right-click in the page they are looking at.
-    contents.on("context-menu", (_event, params) => showPageMenu(tab, params));
-    contents.on("did-navigate", (_event, url, status) => {
+    onPage("context-menu", (_event, params) => {
+      if (agentCaused(tab) || tab.agentRunning || !displayed(tab)) return;
+      showPageMenu(tab, params, mainWindow, value => { if (current() && displayed(tab)) user.open(value); });
+    });
+    onPage("did-navigate", (_event, url, status) => {
       tab.loads++; tab.lastStatus = status; tab.crashed = false;
-      visited(tab, url);
+      if (url !== BLANK) {
+        if (!restoring?.started && restoring?.url !== url) visited(tab, url);
+        restoring = null;
+      }
       if (tab.loadStage) tab.loadStage = "response";
       publishSoon();
     });
-    contents.on("did-navigate-in-page", publishSoon);
-    contents.on("page-title-updated", () => { retitled(tab); publishSoon(); });
-    contents.on("render-process-gone", (_event, details) => {
+    onPage("did-navigate-in-page", publishSoon);
+    onPage("page-title-updated", () => { retitled(tab); publishSoon(); });
+    onPage("render-process-gone", (_event, details) => {
       if (details.reason === "clean-exit") return;
       tab.crashed = true;
+      tab.opening = false;
+      tab.loadStage = null;
+      tab.lastStatus = 0;
+      dropCertificateRequests(tab);
+      place(tab);
       recordDiagnostic("browser_tab_gone", { kind: String(details.reason).slice(0, 40) });
       publish();
     });
-    contents.on("before-input-event", (event, input) => { if (shortcut(tab, input)) event.preventDefault(); });
+    onPage("before-input-event", (event, input) => { if (shortcut(tab, input)) event.preventDefault(); });
     openPages.add(contents);
     // A page unloaded here is not the tab going away.
     contents.once("destroyed", () => {
@@ -693,81 +784,30 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   function createTab({ activate = true, owner = "user", scope = "", run = null, opening = false } = {}) {
     if (owner === "agent" && agentOpened(scope) >= maxChatTabs) throw new PageRefusal(atTabLimit(scope));
     if (!makeRoom()) throw new PageRefusal(LOADED_LIMIT);
-    const tab = adopt(newTabView(), { activate, owner, scope, run, opening });
+    const tab = adopt(newTabView(scope), { activate, owner, scope, run, opening });
     tab.view.webContents.loadURL(BLANK).catch(() => {});
     return tab;
   }
-  const newTabView = () => new WebContentsView({ webPreferences: { session: profile(), ...TAB_PREFERENCES } });
-  // The tabs of a chat or run that Wingman opened: what its limit counts.
+  const newTabView = scope => new WebContentsView({ webPreferences: { session: profiles.session(scope), ...TAB_PREFERENCES } });
+
+  const { makeRoom, wake, loadWhenReady } = createTabLifecycle({
+    tabs, downloads, maxLoadedTabs, viewScope, chatWorking, livePage, placeAll, publishSoon,
+    reconnect: tab => connect(tab, newTabView(tab.scope)),
+  });
+
+  // The tabs of a chat or run that Gizmo opened: what its limit counts.
   const agentOpened = (scope) => tabsIn(scope).filter((tab) => tab.owner === "agent").length;
-  const atTabLimit = (scope) => `Wingman has ${maxChatTabs} tabs open in ${scope.startsWith("run:") ? "this run" : "this chat"}, the most allowed. Close one first.`;
-  const LOADED_LIMIT = `Wingman's browser has ${maxLoadedTabs} pages loaded, the most at once, and every one is in use by a chat that is working or waiting for the user. ` +
-    "Close a tab first.";
+  const atTabLimit = (scope) => `Gizmo has ${maxChatTabs} tabs open ${scope.startsWith("run:") ? "in this run" : "for this bot"}, the most allowed.`;
+  const LOADED_LIMIT = `All ${maxLoadedTabs} browser pages are in use. Close a tab first.`;
 
-  // --- Unloading idle chats' tabs (#810) -------------------------------------
-
-  const loadedCount = () => [...tabs.values()].filter((tab) => !tab.unloaded && !tab.view.webContents.isDestroyed()).length;
-  const downloading = (tab) => downloads.some((entry) => entry.state === "progressing" && (entry.tab === tab.id || entry.via === tab.id));
-  // A tab that may be unloaded: of a chat out of view that is not working,
-  // and with nothing waiting in it. A run's tabs and the chat in view's never are.
-  function unloadable(tab) {
-    if (tab.unloaded || tab.run || tab.view.webContents.isDestroyed() || tab.scope === viewScope()) return false;
-    if (tab.scope.startsWith("chat:") && chatWorking(tab.scope.slice(5))) return false;
-    return !tab.agentRunning && !tab.connecting && !tab.handoff && !tab.takenOver && !tab.certificateRequests.length && !tab.driver.pendingDialog() && !downloading(tab);
-  }
-
-  // Makes room for one more loaded page: unloads the least recently used
-  // tabs that may be unloaded. False when none may be and there is no room.
-  function makeRoom() {
-    let loaded = loadedCount();
-    while (loaded >= maxLoadedTabs) {
-      const oldest = [...tabs.values()].filter(unloadable).sort((a, b) => a.usedAt - b.usedAt)[0];
-      if (!oldest) return false;
-      unload(oldest);
-      loaded--;
+  function stopDownloads(scope) {
+    for (let index = downloads.length - 1; index >= 0; index--) {
+      const entry = downloads[index];
+      if (entry.scope !== scope) continue;
+      downloads.splice(index, 1);
+      if (entry.state !== "progressing") continue;
+      try { downloadItems.get(entry.id)?.cancel(); } catch { /* the item ended meanwhile */ }
     }
-    return true;
-  }
-
-  // Closes a tab's page but keeps the tab: its address and title stay, and
-  // it loads again when used or its chat comes into view. What the page held
-  // (typed text, its place in the page) is gone, which is why only idle
-  // chats' tabs with nothing waiting in them are unloaded.
-  function unload(tab) {
-    const contents = tab.view.webContents;
-    const url = tab.loadError?.url || contents.getURL();
-    tab.unloaded = { url: isWebUrl(url) ? url : BLANK, title: String(contents.getTitle() || "").slice(0, 200) };
-    tab.loadError = null; tab.crashed = false; tab.opening = false;
-    tab.driver.dispose();
-    detachView(tab);
-    try { contents.close({ waitForBeforeUnload: false }); } catch { /* already gone */ }
-    recordDiagnostic("browser_tab_unloaded", { count: loadedCount() });
-  }
-
-  // Loads an unloaded tab again, at its address. What is asked of the tab
-  // waits for the load (its queue). Past the loaded limit it still loads: a
-  // tab in use or in view must work, and the next tab opened makes room.
-  function wake(tab) {
-    tab.usedAt = Date.now();
-    if (!tab.unloaded) return tab;
-    const { url, title } = tab.unloaded;
-    makeRoom();
-    tab.unloaded = null;
-    connect(tab, newTabView());
-    const contents = tab.view.webContents;
-    contents.loadURL(BLANK).catch(() => {});
-    if (url !== BLANK) {
-      tab.opening = true;
-      const landed = tab.ready.then(() => (contents.isDestroyed() ? undefined : contents.loadURL(url).catch(() => {})));
-      // Until it lands the tab's page is the blank one (#995).
-      const reloading = { url, title, landed };
-      tab.reloading = reloading;
-      landed.then(() => { if (tab.reloading === reloading) tab.reloading = null; });
-      tab.queue = landed;
-    }
-    placeAll();
-    publishSoon();
-    return tab;
   }
 
   // The chat the window shows: its tabs are the panel's, and load again if
@@ -783,30 +823,23 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   }
 
   // Keyboard shortcuts while the page has focus. Returns true when handled.
-  // They are the user's: a key Wingman presses in a page goes to the page.
+  // They are the user's: a key Gizmo presses in a page goes to the page.
   function shortcut(tab, input) {
-    if (input.type !== "keyDown" || input.isAutoRepeat || tab.agentRunning) return false;
+    if (input.type !== "keyDown" || input.isAutoRepeat || input.isComposing || tab.agentRunning) return false;
     const command = input.control || input.meta;
+    // Leave AltGr and other Control+Alt combinations to the page.
+    if (command && input.alt) return false;
     const key = String(input.key).toLowerCase();
     // Shift reloads without the cache, as in other browsers.
     if ((command && key === "r") || key === "f5") { reloadTab(tab, { fresh: input.shift }); return true; }
-    // Ctrl+= / Ctrl+- / Ctrl+0 zoom the page, not Wingman's text.
-    const zoom = !command || input.alt ? null : key === "=" || key === "+" ? "in" : key === "-" || key === "_" ? "out" : key === "0" ? "reset" : null;
-    if (zoom) { zoomTab(tab, zoom); return true; }
-    if (input.alt && key === "arrowleft") { tab.view.webContents.navigationHistory.goBack(); return true; }
-    if (input.alt && key === "arrowright") { tab.view.webContents.navigationHistory.goForward(); return true; }
-    if (command && key === "l") {
-      // The address bar is in the app's own page: give it the keyboard first.
-      if (mainUsable()) mainWindow.webContents.focus();
-      send({ type: "browser-focus-address" });
-      return true;
-    }
+    // Ctrl+= / Ctrl+- / Ctrl+0 zoom the page, not Gizmo's text.
+    const browserAction = command ? browserShortcut(key, input.shift) : null;
+    if (browserAction?.startsWith("zoom-")) { zoomTab(tab, browserAction.slice(5)); return true; }
+    const history = tab.view.webContents.navigationHistory;
+    if (input.alt && key === "arrowleft") { if (canGoBack(history)) history.goBack(); return true; }
+    if (input.alt && key === "arrowright") { if (history.canGoForward()) history.goForward(); return true; }
     if (command && key === "w") { closeTab(tab.id); return true; }
-    // New tab, the tab closed last, find in page, the next or previous tab,
-    // the Library: the panel (in the app's own page) carries them out.
-    const browserAction = !command ? null : input.shift && key === "t" ? "reopen" : !input.shift && key === "t" ? "new-tab"
-      : !input.shift && key === "f" ? "find" : !input.shift && key === "d" ? "bookmark" : key === "pagedown" ? "next-tab" : key === "pageup" ? "previous-tab"
-        : input.shift && key === "p" ? "take-over" : !input.shift && key === "h" ? "library" : null;
+    // The panel in the app's window handles the other browser commands.
     if (browserAction) {
       if (mainUsable()) mainWindow.webContents.focus();
       send({ type: "browser-shortcut", action: browserAction });
@@ -832,9 +865,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   }
 
   // The page asked for what would open a window of the system's: a file
-  // chooser, printing or a color chooser. No such window opens for a page. What Wingman's own
+  // chooser, printing or a color chooser. No such window opens for a page. What Gizmo's own
   // action led to is told with its result; the user's own click on a file
-  // field gets Wingman's file window instead.
+  // field gets Gizmo's file window instead.
   function pageRequested(tab, request) {
     if (disposed) return;
     if (agentCaused(tab)) { tab.refusedRequests.add(request.kind); return; }
@@ -842,31 +875,24 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   }
 
   // The user clicked a file field in the page they are looking at: they
-  // choose in a window Wingman opens over its own, one at a time. A page out
+  // choose in a window Gizmo opens over its own, one at a time. A page out
   // of sight gets none.
   async function chooseFilesForUser(tab, request) {
     if (choosingFiles || !displayed(tab)) return;
     choosingFiles = true;
-    const page = tab.loads;
+    const page = tab.loads, view = tab.view;
     try {
       const chosen = await dialog.showOpenDialog(mainWindow, { properties: ["openFile", ...(request.multiple ? ["multiSelections"] : [])] });
-      const pageStillThere = !disposed && !tab.view.webContents.isDestroyed() && tab.loads === page;
+      const pageStillThere = livePage(tab, view) && tab.loads === page;
       if (!chosen.canceled && chosen.filePaths.length && pageStillThere) await request.setFiles(chosen.filePaths);
     } catch { /* the field went away while the user chose */ }
     finally { choosingFiles = false; }
   }
 
-  // Takes a tab's view out of the window that holds it.
-  function detachView(tab) {
-    const host = tab.host;
-    tab.host = null;
-    if (!host || host.isDestroyed()) return;
-    try { host.contentView.removeChildView(tab.view); } catch { /* the window is going */ }
-  }
-
   // A tab is gone: closed here, or by its own page (a sign-in popup).
   function forget(tab) {
     if (!tabs.delete(tab.id)) return;
+    tab.reloading?.loaded.resolve();
     detachView(tab);
     tab.handoff?.answer?.("closed");
     endTakeOver(tab, "closed");
@@ -892,9 +918,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // by: who closed it, "user" or "agent", for the chat's timeline.
   function closeTab(id, { remember: reopenable = true, by = "user" } = {}) {
     const tab = requireTab(id);
-    if (reopenable) rememberClosed(tab);
     if (reopenable) {
-      const url = tab.unloaded?.url || tab.loadError?.url || safeCall(() => tab.view.webContents.getURL());
+      const url = tab.unloaded?.url || tab.pendingAddress?.url || tab.loadError?.url || safeCall(() => tab.view.webContents.getURL());
+      rememberClosed(tab, url);
       remember(tab, "closed", by, { url, title: tab.unloaded?.title || safeCall(() => tab.view.webContents.getTitle()) });
     }
     detachView(tab);
@@ -914,9 +940,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // A tab the user can see is closed: its page can be opened again, in the
   // same chat. A run's tabs were never the user's to see.
-  function rememberClosed(tab) {
+  function rememberClosed(tab, url) {
     if (disposed || tab.run || !present(tab)) return;
-    const url = tab.unloaded?.url || tab.loadError?.url || tab.view.webContents.getURL();
     if (!isWebUrl(url) || url === BLANK) return;
     closedTabs.push({ url, scope: tab.scope });
     if (closedTabs.length > MAX_CLOSED_TABS) closedTabs.shift();
@@ -926,7 +951,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // Zooms a tab's page a step (direction "in", "out" or "reset"). Chromium
   // keeps the level for the page's site, so every tab of that site follows
-  // while Wingman runs. Returns the new level in percent.
+  // while Gizmo runs. Returns the new level in percent.
   function zoomTab(tab, direction) {
     if (tab.unloaded || tab.view.webContents.isDestroyed()) return 100;
     const contents = tab.view.webContents;
@@ -936,53 +961,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return Math.round(factor * 100);
   }
 
-  // Reloads the page (fresh: without the browser's cache), or tries again
-  // the address that failed to load.
-  function reloadTab(tab, { fresh = false } = {}) {
-    const contents = tab.view.webContents;
-    if (tab.loadError?.url) contents.loadURL(tab.loadError.url).catch(() => {});
-    else if (fresh) contents.reloadIgnoringCache();
-    else contents.reload();
-  }
-
-  // The native menu of a tab's pages before (back) or after (forward) the
-  // one shown, nearest first; choosing one goes there. A menu is drawn by
-  // the system, over the page, so nothing of the app's covers it.
-  function historyMenu(tab, direction) {
-    const contents = tab.view.webContents;
-    const history = contents.navigationHistory;
-    const entries = history.getAllEntries();
-    const active = history.getActiveIndex();
-    const step = direction === "back" ? -1 : 1;
-    const template = [];
-    for (let index = active + step; index >= 0 && index < entries.length && template.length < MAX_HISTORY_ITEMS; index += step) {
-      const { url, title } = entries[index];
-      if (!isWebUrl(url) || url === BLANK) continue;
-      template.push({ label: menuLabel(title || url), click: () => {
-        // Only the page the row named: the history may have changed meanwhile.
-        if (!contents.isDestroyed() && history.getAllEntries()[index]?.url === url) history.goToIndex(index);
-      } });
-    }
-    if (template.length && mainUsable()) Menu.buildFromTemplate(template).popup({ window: mainWindow });
-    return template.length;
-  }
-
-  // The native list of every tab of the chat in view, for the tabs the strip
-  // has no room for ("+3"); choosing one shows it. The shown tab is checked.
-  function tabMenu() {
-    const scope = viewScope();
-    const active = activeIn(scope);
-    const template = tabsIn(scope).map((tab) => {
-      const { title, url } = tabView(tab);
-      const name = title || (url && url !== BLANK ? hostOf(url) : "") || "New tab";
-      const host = hostOf(url);
-      const label = `${name}${host && host !== name ? ` — ${host}` : ""}${tab.owner === "agent" ? " · Wingman" : ""}${tab.unloaded ? " (reloads when opened)" : ""}`;
-      return { label: menuLabel(label), type: "checkbox", checked: tab.id === active, click: () => {
-        if (tabs.get(tab.id) === tab && present(tab) && tab.scope === viewScope()) activate(tab.id);
-      } };
+  function tabMenu(chatId) {
+    const scope = viewScope(chatId);
+    return showTabMenu(mainUsable() ? mainWindow : null, tabsIn(scope), activeIn(scope), tabView, tab => {
+      if (tabs.get(tab.id) === tab && present(tab) && tab.scope === viewScope()) activate(tab.id);
     });
-    if (template.length && mainUsable()) Menu.buildFromTemplate(template).popup({ window: mainWindow });
-    return template.length;
   }
 
   // --- Find in page and the page's menu (the user's) ------------------------
@@ -993,56 +976,41 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     send({ type: "browser-find", tab: tab.id, active: Number(activeMatchOrdinal) || 0, matches: Number(matches) || 0 });
   }
 
-  // The menu for the user's right-click on a page on display. Not for a
-  // right-click Wingman sent: that one is the page's.
-  function showPageMenu(tab, params) {
-    if (disposed || agentCaused(tab) || tab.agentRunning || !displayed(tab)) return;
-    const contents = tab.view.webContents;
-    const history = contents.navigationHistory;
-    const live = (work) => () => { if (!contents.isDestroyed()) work(); };
-    const template = pageMenuTemplate(params, { canGoBack: history.canGoBack(), canGoForward: history.canGoForward() }, {
-      openInNewTab: (url) => { try { user.open(url); } catch { /* the tab limit: nothing opens */ } },
-      search: (text) => { try { user.open(text); } catch { /* the tab limit */ } },
-      copyText: (text) => clipboard.writeText(text),
-      copyImage: live(() => contents.copyImageAt(Math.round(params.x), Math.round(params.y))),
-      replaceMisspelling: (word) => { if (!contents.isDestroyed()) contents.replaceMisspelling(word); },
-      cut: live(() => contents.cut()), copy: live(() => contents.copy()), paste: live(() => contents.paste()), selectAll: live(() => contents.selectAll()),
-      back: live(() => { if (history.canGoBack()) history.goBack(); }), forward: live(() => { if (history.canGoForward()) history.goForward(); }),
-      reload: live(() => contents.reload()),
-    });
-    if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow });
-  }
-
   // --- The user's side (the Browser panel, over IPC) ------------------------
+
+  function forgetHistory(scope) {
+    timelines.delete(scope);
+    for (let i = closedTabs.length - 1; i >= 0; i--) if (closedTabs[i].scope === scope) closedTabs.splice(i, 1);
+  }
 
   // A tab of the chat in view, the only ones the panel shows: the renderer
   // cannot act on another chat's tab by its id. wake: an unloaded tab loads.
   function userTab(id, { wake: load = true } = {}) {
     const tab = isTabId(id) ? tabs.get(id) : null;
-    if (!tab || !present(tab) || tab.scope !== viewScope()) throw new Error("That tab is not open in this chat.");
+    if (!tab || !present(tab) || tab.scope !== viewScope()) throw new Error("That tab is not open for this bot.");
     if (load) wake(tab);
     return tab;
   }
 
   const user = {
     state: view,
-    open(address) {
+    open(address, chatId) {
       const url = address === undefined || address === "" ? BLANK : addressToUrl(address);
       if (!url) throw new Error("Enter a web address.");
       // A tab the user opens belongs to the chat in view (owner decision 8 b).
-      const tab = createTab({ scope: viewScope(), opening: url !== BLANK });
-      if (url !== BLANK) tab.ready.then(() => { if (!tab.view.webContents.isDestroyed()) tab.view.webContents.loadURL(url).catch(() => {}); });
+      const tab = createTab({ scope: viewScope(chatId), opening: url !== BLANK });
+      if (url !== BLANK) void loadWhenReady(tab, url);
       return tab.id;
     },
     navigate(id, address) {
       const url = addressToUrl(address);
       if (!url) throw new Error("Enter a web address or something to search for.");
       const tab = userTab(id);
-      tab.ready.then(() => { if (!tab.view.webContents.isDestroyed()) tab.view.webContents.loadURL(url).catch(() => {}); });
+      void loadWhenReady(tab, url);
       if (displayed(tab)) tab.view.webContents.focus();
       return url;
     },
-    back: (id) => { const history = userTab(id).view.webContents.navigationHistory; if (history.canGoBack()) history.goBack(); return true; },
+    back: (id) => { const history = userTab(id).view.webContents.navigationHistory; if (canGoBack(history)) history.goBack(); return true; },
     forward: (id) => { const history = userTab(id).view.webContents.navigationHistory; if (history.canGoForward()) history.goForward(); return true; },
     // Reloads the page, or tries again the address that failed to load.
     reload: (id) => { reloadTab(userTab(id)); return true; },
@@ -1057,10 +1025,10 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     // native menu. Resolves how many pages it lists (0: no menu opened).
     historyMenu(id, direction) {
       if (direction !== "back" && direction !== "forward") throw new Error("Invalid history direction.");
-      return historyMenu(userTab(id), direction);
+      return showHistoryMenu(userTab(id), direction, mainUsable() ? mainWindow : null);
     },
     // Every tab of the chat in view, as a native menu.
-    tabMenu: () => tabMenu(),
+    tabMenu,
     // Finds text in the page: a new search, or the next (or previous) match.
     // Chromium reports the matches with a browser-find event.
     find(id, text, { forward = true, next = false } = {}) {
@@ -1071,19 +1039,32 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     stopFind(id) { userTab(id).view.webContents.stopFindInPage("keepSelection"); return true; },
     // Opens the tab closed last again. Resolves its tab id, or null when none is left.
     // Only a tab of the chat in view: another chat's closed tabs are its own.
-    reopen() {
-      const index = closedTabs.findLastIndex((closed) => closed.scope === viewScope());
+    reopen(chatId) {
+      const scope = viewScope(chatId);
+      const index = closedTabs.findLastIndex((closed) => closed.scope === scope);
       if (index < 0) return null;
-      const [{ url }] = closedTabs.splice(index, 1);
-      return user.open(url);
+      const id = user.open(closedTabs[index].url);
+      closedTabs.splice(index, 1);
+      return id;
     },
-    stop: (id) => { const tab = userTab(id); tab.view.webContents.stop(); dropCertificateRequests(tab); return true; },
+    stop(id) {
+      const tab = userTab(id);
+      tab.pendingAddress = null;
+      tab.opening = false;
+      tab.view.webContents.stop();
+      // A stopped restore need not settle its loadURL promise.
+      tab.reloading?.loaded.resolve();
+      dropCertificateRequests(tab);
+      publishSoon();
+      return true;
+    },
     close: (id) => closeTab(userTab(id, { wake: false }).id),
     activate: (id) => activate(userTab(id).id),
     // The user's answer to a page dialog: OK or Cancel, with a prompt's text.
-    async answerDialog(id, accept, text) {
-      const tab = userTab(id);
-      const answered = await tab.driver.answerDialog(accept === true, typeof text === "string" ? text : undefined);
+    async answerDialog(id, dialogId, accept, text) {
+      const tab = userTab(id, { wake: false });
+      if (tab.unloaded) return false;
+      const answered = await tab.driver.answerDialog(dialogId, accept === true, typeof text === "string" ? text : undefined);
       if (answered && displayed(tab)) tab.view.webContents.focus();
       return answered;
     },
@@ -1097,7 +1078,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       if (answered && displayed(tab)) tab.view.webContents.focus();
       return answered;
     },
-    // The user hands back a tab Wingman handed them: done (true) or "I can't do
+    // The user hands back a tab Gizmo handed them: done (true) or "I can't do
     // this" (false). False when no hand-off is waiting there.
     handoff(id, done) {
       const tab = userTab(id);
@@ -1106,9 +1087,9 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       else { tab.handoff = null; publish(); }
       return true;
     },
-    // The user takes a tab over (#848): Wingman's operations there wait until
+    // The user takes a tab over (#848): Gizmo's operations there wait until
     // they hand it back. False when it is already theirs (taken over, or
-    // handed to them by Wingman and not handed back).
+    // handed to them by Gizmo and not handed back).
     takeOver(id) {
       const tab = userTab(id);
       if (tab.takenOver || tab.handoff?.waiting) return false;
@@ -1118,54 +1099,50 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       return true;
     },
     // The user hands a tab they took over back, with an optional note for
-    // Wingman. The note goes to the operation waiting there, or else into
+    // Gizmo. The note goes to the operation waiting there, or else into
     // the tab's own chat as the user's message (onHandBackNote); never to
     // diagnostics. False when the tab was not taken over.
     handBack(id, note = "") {
       const text = handBackNote(note);
       const tab = userTab(id, { wake: false });
       if (!tab.takenOver) return false;
+      if (tab.takenOver.posting) throw new Error("This note is still being delivered.");
+      if (text && !tab.takenOver.waiters.size && !tab.run && tab.scope.startsWith("chat:")) return postNote(tab, text);
       endTakeOver(tab, "handed_back", text);
       return true;
     },
     // Where the panel shows the active tab (in the main window's content
     // area), or null while the panel is closed or covered.
     setBounds(bounds) {
-      if (!validBounds(bounds)) throw new Error("Invalid browser bounds.");
+      if (!validPanelBounds(bounds)) throw new Error("Invalid browser bounds.");
       panelBounds = bounds === null ? null : { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
       placeAll();
       return true;
     },
-    // Wingman's list of visited pages, newest first, with every word of
+    // Gizmo's list of visited pages, newest first, with every word of
     // query: [{ url, title, at, by, here }] (here: in the chat in view). For
     // the Library and the address bar only; the model is never given it.
-    history({ query = "", limit = MAX_LISTED_VISITS } = {}) {
+    history({ query = "", limit = MAX_LISTED_VISITS, chatId } = {}) {
       if (typeof query !== "string" || query.length > 200 || !Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid history request.");
-      return visits.list({ query, limit, chat: chatInView ?? "" });
+      return profiles.history(viewScope(chatId)).list({ query, limit, chat: chatInView ?? "" });
     },
     // Forgets the visited pages (the list and the chats' timelines), and nothing else.
-    async clearHistory() {
-      timelines.clear();
-      await visits.clear();
+    async clearHistory(chatId, expectedOwn) {
+      await profiles.clear(viewScope(chatId), forgetHistory, tabs, false, expectedOwn);
       recordDiagnostic("browser_history_cleared");
       return true;
     },
     // The chat in view's browsing, newest first: [{ at, kind ("visited" or
     // "closed"), by ("user", "agent"), tab, url, title, open
     // (the tab is still open) }].
-    timeline() {
-      const scope = viewScope();
+    timeline(chatId) {
+      const scope = viewScope(chatId);
       return (timelines.get(scope) ?? []).map((entry) => ({ ...entry, open: tabs.get(entry.tab)?.scope === scope && present(tabs.get(entry.tab)) })).reverse();
     },
     // Signs out of every site: cookies, site storage and cache; and forgets
-    // Wingman's list of visited pages.
-    async clearData() {
-      const active = profile();
-      await active.clearStorageData();
-      await active.clearCache();
-      timelines.clear();
-      await visits.clear();
-      for (const tab of tabs.values()) if (!tab.unloaded && !tab.view.webContents.isDestroyed()) tab.view.webContents.reload();
+    // Gizmo's list of visited pages.
+    async clearData(chatId, expectedOwn) {
+      await profiles.clear(viewScope(chatId), forgetHistory, tabs, true, expectedOwn);
       return true;
     },
     showDownload(id) {
@@ -1202,7 +1179,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       return bookmarkView(updated);
     },
     // Imports an exported bookmarks file (HTML, as every browser exports
-    // them) that the user chooses here, in Wingman's own file window. Only
+    // them) that the user chooses here, in Gizmo's own file window. Only
     // that file is read, and only its addresses, titles and folders are kept.
     // Resolves { added, existing, unusable, over_limit }, or null when the
     // user chose no file.
@@ -1222,10 +1199,11 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     removeBookmark: async (id) => Boolean(await removeBookmark(id, "user")),
     // Opens a bookmark: in the shown tab while it is a blank one of the
     // user's, else in a new tab. Resolves the tab id.
-    openBookmark(id) {
+    openBookmark(id, chatId) {
+      const scope = viewScope(chatId);
       const bookmark = bookmarks.get(id);
       if (!bookmark) throw new Error("That bookmark is no longer saved.");
-      const shown = tabs.get(activeIn(viewScope()));
+      const shown = tabs.get(activeIn(scope));
       const blank = shown && shown.owner === "user" && !shown.unloaded && !shown.view.webContents.isDestroyed() && [BLANK, ""].includes(shown.view.webContents.getURL());
       if (!blank) return user.open(bookmark.url);
       user.navigate(shown.id, bookmark.url);
@@ -1239,7 +1217,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   const inView = (tab) => !tab.run && tab.scope === viewScope();
   // An unloaded tab is described from what it kept; it loads when used.
   const describeTab = (tab) => ({ tab: tab.id, ...(tab.unloaded ? { url: tab.unloaded.url, title: tab.unloaded.title, unloaded: true } : tab.driver.location()),
-    opened_by: tab.owner === "agent" ? "Wingman" : "the user",
+    opened_by: tab.owner === "agent" ? "Gizmo" : "the user",
     ...(inView(tab) && tab.id === activeIn(tab.scope) ? { shown_in_panel: true } : {}),
     ...(tab.certificateRequests.length ? { waiting_for_user: "certificate choice" } : tab.handoff?.waiting ? { waiting_for_user: "hand-off" } : {}) });
 
@@ -1254,27 +1232,27 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     return load ? wake(tab) : tab;
   }
 
-  // Waits for promise (one that never rejects), or rejects when signal aborts.
-  function untilSettled(promise, signal) {
+  // A turn in the queue, a reload or a take-over can outlast the call or
+  // the tab. Never replace a waiting hand-off and strand its original caller.
+  function unavailableTab(tab, signal) {
     signal?.throwIfAborted();
-    if (!signal) return promise;
-    let onAbort;
-    return new Promise((resolve, reject) => {
-      onAbort = () => reject(signal.reason);
-      signal.addEventListener("abort", onAbort, { once: true });
-      promise.then(resolve);
-    }).finally(() => signal.removeEventListener("abort", onAbort));
+    if (!tabs.has(tab.id) || !present(tab)) return notExecuted("The tab closed before the operation started.", { tab: tab.id, tab_closed: true });
+    if (tab.handoff?.waiting) return notExecuted("The user has this tab: it was handed to them and they have not handed it back yet. Nothing was done.", { tab: tab.id });
+    return null;
   }
 
   // show: the tab goes to the Browser panel. With a reason the panel says
-  // what Wingman needs; with wait the call holds until the user hands the tab
-  // back (or the time limit), and Wingman does nothing in the tab meanwhile.
+  // what Gizmo needs; with wait the call holds until the user hands the tab
+  // back (or the time limit), and Gizmo does nothing in the tab meanwhile.
   // A chat out of view does not take the panel: its tab is the one the panel
   // shows when the user views that chat.
   async function showTab(tab, { reason, wait }, signal) {
     // A tab just loaded again: its address is the blank page's until the
     // reload lands, and a later load would read as the user navigating (#995).
-    if (tab.reloading) await untilSettled(tab.reloading.landed, signal);
+    if (tab.reloading) await waitOrAbort(tab.reloading.show.promise, signal);
+    const refused = unavailableTab(tab, signal);
+    if (refused) return refused;
+    if (windowless) return notExecuted("Gizmo's window closed before the tab could be shown.", { tab: tab.id, window_closed: true });
     activate(tab.id);
     const shown = inView(tab);
     if (shown) send({ type: "browser-show", tab: tab.id, requested: true });
@@ -1282,7 +1260,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       tab.handoff = reason ? { reason, waiting: false } : null;
       publish();
       return { ok: true, ...describeTab(tab), note: shown ? "The Browser panel now shows this tab to the user."
-        : "The Browser panel shows this tab when the user views this chat; the user is looking at another chat now." };
+        : "The user is working elsewhere. The Browser panel will show this tab when they return to this bot." };
     }
     signal?.throwIfAborted();
     const before = { url: tab.driver.location().url, loads: tab.loads };
@@ -1305,23 +1283,23 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       tab.handoff = { reason: reason ?? HANDOFF_DEFAULT_REASON, waiting: true, answer, since: Date.now() };
       signal?.addEventListener("abort", onAbort, { once: true });
       publish();
-      try { onHandoff(); } catch { /* attention only */ }
+      needsUser(tab, "handoff");
     });
-    if (outcome === "closed") return { handed_back: false, tab_closed: true, note: disposed ? "Wingman's browser closed while the user had the tab." : "The user closed the tab." };
+    if (outcome === "closed") return { handed_back: false, tab_closed: true, note: disposed ? "Gizmo's browser closed while the user had the tab." : "The user closed the tab." };
     // The window closed while the user had the tab: nobody can hand it back now.
     if (outcome === "window_closed") {
-      const gone = tab.view.webContents.isDestroyed();
+      const gone = !livePage(tab);
       return { handed_back: false, window_closed: true, ...(gone ? { tab_closed: true } : describeTab(tab)),
         note: nobodyThereNote(hostOf(before.url), "needed the user to take over this tab", false) };
     }
     const now = tab.driver.location();
     const result = { ok: true, handed_back: outcome === "done", ...describeTab(tab), navigated: tab.loads !== before.loads || now.url !== before.url };
-    if (outcome === "timed_out") return { ...result, timed_out: true, note: `The user did not hand the tab back within ${Math.round(handoffLimitMs / 60_000)} minutes. Ask in the chat before trying again.` };
-    if (outcome === "declined") return { ...result, note: "The user says they cannot do this. Ask them in the chat how to continue." };
+    if (outcome === "timed_out") return { ...result, timed_out: true, note: `The user did not hand the tab back within ${Math.round(handoffLimitMs / 60_000)} minutes. Ask the user before trying again.` };
+    if (outcome === "declined") return { ...result, note: "The user says they cannot do this. Ask them how to continue." };
     return result;
   }
 
-  // Wingman starts an operation in a tab: the line under the page says what,
+  // Gizmo starts an operation in a tab: the line under the page says what,
   // and names the control it acts on once the page has said which (the same
   // description an approval shows). Never the text typed or a field's value.
   function startActivity(tab, operation, args) {
@@ -1329,7 +1307,8 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (!activity) return;
     tab.activity = activity;
     if (typeof args.ref !== "string") return;
-    tab.ready.then(() => (tab.unloaded || tab.view.webContents.isDestroyed() ? null : tab.driver.describeRef(args.ref))).then((described) => {
+    const view = tab.view;
+    tab.ready.then(() => (livePage(tab, view) ? tab.driver.describeRef(args.ref) : null)).then((described) => {
       const name = targetName(described);
       if (name && tab.activity === activity && !disposed) { activity.target = name; publishSoon(); }
     }, () => { /* the page moved on: the line names no control */ });
@@ -1358,26 +1337,33 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // --- Take over and hand back (#848) ----------------------------------------
 
   // Ends a take-over: every operation waiting there learns how (outcome
-  // "handed_back", "closed", "window_closed"). A note nobody waited for goes
-  // into the tab's own chat as the user's message, and nowhere else.
+  // "handed_back", "closed", "window_closed").
   function endTakeOver(tab, outcome, note = "") {
     const takeOver = tab.takenOver;
     if (!takeOver) return;
     tab.takenOver = null;
     recordDiagnostic("browser_take_over", { kind: outcome, count: takeOver.waiters.size });
     if (takeOver.waiters.size) for (const waiter of takeOver.waiters) waiter(outcome, note);
-    else if (note && outcome === "handed_back" && !tab.run && tab.scope.startsWith("chat:")) postNote(tab, note);
     if (!disposed) publish();
   }
 
-  // The chat's own listener must not break the hand-back; a note it could
-  // not take is not kept anywhere else (and never logged).
-  function postNote(tab, note) {
-    try { onHandBackNote({ chat: tab.scope.slice(5), tab: tab.id, note }); }
-    catch { recordDiagnostic("browser_take_over", { kind: "note_not_posted" }); }
+  // Keep the tab and the user's draft until the chat accepts the note.
+  // A browser operation arriving meanwhile must not receive another copy.
+  async function postNote(tab, note) {
+    const takeOver = tab.takenOver;
+    takeOver.posting = true;
+    try {
+      await onHandBackNote({ chat: tab.scope.slice(5), tab: tab.id, note });
+    } catch (error) {
+      recordDiagnostic("browser_take_over", { kind: "note_not_posted" });
+      if (error?.code === "NOTE_QUEUE_FULL") throw error;
+      throw new Error("Could not deliver this note to the chat. Try again or hand back without a note.");
+    } finally { takeOver.posting = false; }
+    if (tab.takenOver === takeOver) endTakeOver(tab, "handed_back");
+    return true;
   }
 
-  // A note as Wingman is given it: one plain paragraph, at most MAX_HAND_BACK_NOTE_CHARS.
+  // A note as Gizmo is given it: one plain paragraph, at most MAX_HAND_BACK_NOTE_CHARS.
   function handBackNote(note) {
     if (note === null || note === undefined) return "";
     if (typeof note !== "string" || note.length > MAX_HAND_BACK_NOTE_CHARS) throw new Error("Invalid note.");
@@ -1387,15 +1373,16 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // Waits while the user has the tab taken over, until they hand it back
   // (or the time limit, the tab closing, the window closing, or a Stop).
   // Resolves null when the tab was not taken over, { paused_ms, note } when
-  // it was handed back, or { refused } with a result for Wingman.
-  async function whileTakenOver(tab, signal) {
+  // it was handed back, or { refused } with a result for Gizmo.
+  async function whileTakenOver(tab, signal, holdDeadline) {
     const takeOver = tab.takenOver;
     if (!takeOver) return null;
     const started = Date.now();
+    const release = holdDeadline?.();
     takeOver.waiting++;
-    publish();
     let waiter, timer, onAbort;
     try {
+      publish();
       const [outcome, note] = await new Promise((resolve, reject) => {
         waiter = (value, text) => resolve([value, text]);
         takeOver.waiters.add(waiter);
@@ -1406,36 +1393,50 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       });
       if (outcome === "handed_back") return { paused_ms: Date.now() - started, ...(note ? { note } : {}) };
       if (outcome === "closed") return { refused: notExecuted("The user closed the tab.", { tab: tab.id, tab_closed: true }) };
-      if (outcome === "window_closed") return { refused: notExecuted("The user had taken over this tab when Wingman's window closed. Nothing was done.", { tab: tab.id }) };
+      if (outcome === "window_closed") return { refused: notExecuted("The user had taken over this tab when Gizmo's window closed. Nothing was done.", { tab: tab.id }) };
       return { refused: notExecuted(`The user has taken over this tab and did not hand it back within ${Math.round(handoffLimitMs / 60_000)} minutes. Nothing was done.`, { tab: tab.id }) };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       takeOver.waiters.delete(waiter);
       takeOver.waiting--;
+      release?.();
       if (!disposed) publish();
     }
   }
 
-  // What the user handed back, for Wingman's result: how long the operation
+  // What the user handed back, for Gizmo's result: how long the operation
   // waited (paused) and the note it was handed back with.
   function withHandBack(result, paused) {
     return paused ? { ...result, taken_over: { by: "the user", handed_back: true, ...paused } } : result;
   }
 
   // One operation at a time per tab, in the order asked. acts: the operation
-  // can change the page, so what the page opens meanwhile is Wingman's doing.
+  // can change the page, so what the page opens meanwhile is Gizmo's doing.
   // While the user has the tab taken over, the operation waits for them.
-  function inTab(tab, signal, work, { acts = false } = {}) {
-    const run = tab.queue.then(async () => {
+  // A stopped operation stops waiting for its turn at once (the tab's queue
+  // can hold a page loading again), but the next one still waits for the
+  // operation before it.
+  function inTab(tab, signal, work, { acts = false, holdDeadline } = {}) {
+    const before = tab.queue;
+    // An operation queued behind setup or another call also needs its page.
+    tab.pendingOperations++;
+    const run = waitOrAbort(before, signal).then(async () => {
       signal?.throwIfAborted();
-      const paused = await whileTakenOver(tab, signal);
+      const paused = await whileTakenOver(tab, signal, holdDeadline);
       if (paused?.refused) return paused.refused;
+      const refused = unavailableTab(tab, signal);
+      if (refused) return withHandBack(refused, paused);
       tab.agentRunning++;
-      if (acts) tab.acting++;
+      if (acts) {
+        tab.acting++;
+        // The response headers that start a download can come after the
+        // action returns. A later wait must not pick up an earlier file.
+        tab.firstDownload = nextDownload;
+      }
       try { return withHandBack(withRefusedRequests(tab, await work()), paused); }
       catch (error) {
-        // Failed after the user handed the tab back: the note still reaches Wingman (run).
+        // Failed after the user handed the tab back: the note still reaches Gizmo (run).
         if (paused && error && typeof error === "object") error.handedBack = paused;
         throw error;
       }
@@ -1443,12 +1444,12 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
         tab.agentRunning--;
         if (acts) { tab.acting--; tab.actedAt = Date.now(); }
       }
-    });
-    tab.queue = run.catch(() => {});
+    }).finally(() => { tab.pendingOperations--; });
+    tab.queue = run.then(() => undefined, () => before);
     return run;
   }
 
-  // A table read with save, as a CSV file among Wingman's output files.
+  // A table read with save, as a CSV file among Gizmo's output files.
   function saveTable(csv) {
     return writeOutputFile({ kind: "browser-table", text: csv, extension: "csv" }).path;
   }
@@ -1485,21 +1486,30 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
 
   // wait_for download: this tab's newest download reaches its end (completed,
   // cancelled or interrupted) within the time limit.
+  // A tab that closes meanwhile (a page that started a download and closed
+  // itself) ends the wait with what is known; its page is not read then.
   async function waitForDownload(tab, { timeout_ms: timeoutMs = MAX_WAIT_MS }, signal) {
     const started = Date.now();
-    const newest = () => downloads.find((entry) => entry.tab === tab.id || entry.via === tab.id);
+    const view = tab.view;
+    const newest = () => downloads.find((entry) => entry.sequence >= (tab.firstDownload ?? 1) &&
+      (entry.tab === tab.id || entry.via === tab.id));
+    const where = () => (livePage(tab, view) ? tab.driver.location() : { tab_closed: true });
     for (;;) {
       const entry = newest();
       if (entry && entry.state !== "progressing") {
         const note = downloadNote([entry]);
-        return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, download: agentDownload(entry), ...(note ? { note } : {}), ...tab.driver.location() };
+        return { ok: true, satisfied: true, elapsed_ms: Date.now() - started, download: agentDownload(entry), ...(note ? { note } : {}), ...where() };
       }
-      if (Date.now() - started + DOWNLOAD_POLL_MS > timeoutMs) break;
-      await new Promise((resolve) => { setTimeout(resolve, DOWNLOAD_POLL_MS); });
-      signal?.throwIfAborted();
+      if (!livePage(tab, view)) {
+        return { ok: true, satisfied: false, tab_closed: true, elapsed_ms: Date.now() - started, ...(entry ? { download: agentDownload(entry) } : {}),
+          note: `This tab closed while waiting${entry ? "; the download goes on: use operation downloads to see when it is done" : ", and no download had started in it"}. Use operation tabs for the tabs still open.` };
+      }
+      const left = timeoutMs - (Date.now() - started);
+      if (left <= 0) break;
+      await abortableSleep(Math.min(DOWNLOAD_POLL_MS, left), signal);
     }
     const entry = newest();
-    return { ok: true, satisfied: false, timed_out: true, elapsed_ms: Date.now() - started, ...(entry ? { download: agentDownload(entry) } : {}), ...tab.driver.location(),
+    return { ok: true, satisfied: false, timed_out: true, elapsed_ms: Date.now() - started, ...(entry ? { download: agentDownload(entry) } : {}), ...where(),
       note: entry ? "Still downloading. Wait again, or use operation downloads later." : "No download has started in this tab." };
   }
 
@@ -1516,11 +1526,13 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // assigned by the host, never taken from the call's arguments; with
   // neither, the caller has the tabs of no chat. unattended: nobody is
   // watching the caller.
-  async function agentOperation(operation, args, { signal, run = null, chat = null, unattended = false } = {}) {
-    if (disposed) return notExecuted("Wingman's browser is closed.");
+  async function agentOperation(operation, args, { signal, run = null, chat = null, computer = null, unattended = false, holdDeadline, dialogId } = {}) {
+    signal?.throwIfAborted();
+    if (disposed) return notExecuted("Gizmo's browser is closed.");
     const scope = scopeKey({ run, chat });
-    // tabs: all the chat's tabs; opened_by_wingman: those max_tabs limits.
-    if (operation === "status") return { ok: true, available: true, tabs: agentTabs(scope).length, opened_by_wingman: agentOpened(scope), max_tabs: maxChatTabs, panel_open: panelBounds !== null };
+    if (run) profiles.bindRun(scope, computer);
+    // tabs: all the chat's tabs; opened_by_orion: those max_tabs limits.
+    if (operation === "status") return { ok: true, available: true, tabs: agentTabs(scope).length, opened_by_orion: agentOpened(scope), max_tabs: maxChatTabs, panel_open: panelBounds !== null };
     if (operation === "tabs") return { ok: true, tabs: agentTabs(scope).map(describeTab) };
     if (operation === "downloads") {
       return { ok: true, downloads: downloads.filter((entry) => entry.scope === scope).map(({ name, path, state, received, total, tab }) => ({ name, path, state, bytes: received, ...(total ? { total_bytes: total } : {}), ...(tab ? { tab } : {}) })) };
@@ -1530,16 +1542,16 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     if (operation === "open") {
       const known = new Set(tabs.keys());
       // At the chat's limit: its own tabs, so one can be closed or reused.
-      if (agentOpened(scope) >= maxChatTabs) return notExecuted(`${atTabLimit(scope)} Close one Wingman opened (close_tab) or navigate one of these, then try again. Nothing was opened.`, { tabs: agentTabs(scope).map(describeTab) });
+      if (agentOpened(scope) >= maxChatTabs) return notExecuted(`${atTabLimit(scope)} Close one Gizmo opened (close_tab) or navigate one of these, then try again. Nothing was opened.`, { tabs: agentTabs(scope).map(describeTab) });
       // A run's tab opens out of the way: nobody asked to watch it.
       const tab = createTab({ owner: "agent", scope, run, activate: !run, opening: true });
       startActivity(tab, operation, args);
       markAgent(tab);
-      // The user sees what Wingman opened (unless they closed the panel),
+      // The user sees what Gizmo opened (unless they closed the panel),
       // when it is the chat they are looking at.
       if (inView(tab)) send({ type: "browser-show", tab: tab.id, requested: false });
       let result;
-      try { result = await inTab(tab, signal, () => tab.driver.navigate(args.url, signal, viewOf(args)), { acts: true }); }
+      try { result = await inTab(tab, signal, () => tab.driver.navigate(args.url, signal, viewOf(args)), { acts: true, holdDeadline }); }
       catch (error) {
         // Cancelled or failed while loading: no result names the tab, so it does not stay (#578).
         if (tabs.has(tab.id) && !tab.view.webContents.isDestroyed()) closeTab(tab.id);
@@ -1549,18 +1561,20 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       return { ...result, tab: tab.id, ...(tab.lastStatus >= 400 ? { http_status: tab.lastStatus } : {}), ...downloadsSince(knownDownloads, tab, known), ...certificateWait(tab, unattended) };
     }
     const tab = agentTab(args.tab, scope, { wake: operation !== "close_tab" });
-    // Handed to the user: nobody else types there until they hand it back.
-    if (tab.handoff?.waiting) return notExecuted("The user has this tab: it was handed to them and they have not handed it back yet. Nothing was done.", { tab: tab.id });
-    // A reason shown without waiting stays until Wingman works in the tab again.
+    const refused = unavailableTab(tab, signal);
+    if (refused) return refused;
+    // A reason shown without waiting stays until Gizmo works in the tab again.
     if (tab.handoff) { tab.handoff = null; publish(); }
     if (operation === "close_tab" || operation === "show") {
-      const paused = await whileTakenOver(tab, signal);
+      const paused = await whileTakenOver(tab, signal, holdDeadline);
       if (paused?.refused) return paused.refused;
-      if (paused) return withHandBack(await agentOperation(operation, args, { signal, run, chat, unattended }), paused);
+      if (paused) return withHandBack(await agentOperation(operation, args, { signal, run, chat, unattended, holdDeadline }), paused);
     }
     if (operation === "close_tab") {
+      const blocked = unavailableTab(tab, signal);
+      if (blocked) return blocked;
       // A tab the user opened may hold their unsaved work.
-      if (tab.owner !== "agent") return notExecuted("The user opened this tab, so Wingman does not close it. Ask the user to close it, or leave it open.");
+      if (tab.owner !== "agent") return notExecuted("The user opened this tab, so Gizmo does not close it. Ask the user to close it, or leave it open.");
       closeTab(tab.id, { by: "agent" });
       return { ok: true, closed: tab.id, tabs: agentTabs(scope).map(describeTab) };
     }
@@ -1576,11 +1590,14 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     markAgent(tab);
     const known = new Set(tabs.keys());
     const { tab: _tab, ...rest } = args;
+    // Capture the approved question, or the one reported to Gizmo, before
+    // waiting behind another action. An earlier answer can reveal a new one.
+    if (operation === "dialog") rest.dialogId = dialogId ?? tab.driver.reportedDialogId();
     const waitsForDownload = operation === "wait_for" && rest.download === true;
     const work = waitsForDownload ? () => waitForDownload(tab, rest, signal)
       : tabOperations[operation] ? () => tabOperations[operation](tab, rest, signal) : () => tab.driver.run(operation, rest, signal);
     let result;
-    try { result = await inTab(tab, signal, work, { acts: browserOperationEffect(operation) === "mutating" }); }
+    try { result = await inTab(tab, signal, work, { acts: browserOperationEffect(operation) === "mutating", holdDeadline }); }
     finally { endActivity(tab, operation); }
     markAgent(tab);
     const opened = agentTabs(scope).filter((other) => !known.has(other.id)).map(describeTab);
@@ -1608,7 +1625,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // the page it is on, which a bare "click e12" would not tell the user.
   // Only the caller's own tab (run, chat: as for run) is described; another
   // chat's page is never named in this one's prompt.
-  async function describe(operation, args, { run = null, chat = null } = {}) {
+  async function describe(operation, args, { run = null, chat = null, rememberDialog } = {}) {
     const tab = typeof args.tab === "string" ? tabs.get(args.tab) : null;
     const live = tab && tab.scope === scopeKey({ run, chat }) && !tab.unloaded && !tab.view.webContents.isDestroyed() ? tab : null;
     const { url, title } = live ? live.driver.location() : {};
@@ -1635,6 +1652,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
       case "upload": return `${uploadApprovalText(args.files, target)}${page}`;
       case "dialog": {
         const open = live?.driver.pendingDialog();
+        rememberDialog?.(open?.id ?? 0);
         return `${args.accept ? "Accept" : "Dismiss"} the page's ${open ? `${open.type} dialog ${quoted(open.message)}` : "dialog"}${page}`;
       }
       case "bookmark": return live ? `Bookmark the page${page}` : `Bookmark ${args.url ?? "the page"}`;
@@ -1655,7 +1673,7 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     }
   }
 
-  // An operation that threw, as Wingman's result.
+  // An operation that threw, as Gizmo's result.
   function failure(operation, error) {
     // A refusal happened before anything was sent to the page.
     if (error instanceof PageRefusal) return notExecuted(error.message);
@@ -1670,41 +1688,42 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
   // Screenshots that processes which are gone left behind go soon after the
   // start, off its busiest moment. This process's own go when the browser
   // is disposed, and at the latest with the process, however it ends.
-  setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000).unref?.();
-  process.once("exit", () => screenshots.dispose());
+  const pruneTimer = setTimeout(() => { try { screenshots.prune(); } catch { /* the next start tries again */ } }, 5_000);
+  pruneTimer.unref?.();
+  const disposeScreenshots = () => screenshots.dispose();
+  process.once("exit", disposeScreenshots);
 
   return {
-    user, run, describe, pageSite, view, waitingChats, pausedChats, showChat,
-    // The window whose Browser panel shows the active tab (null: none).
-    attachWindow(window) {
-      mainWindow = window;
-      if (!window) { panelBounds = null; placeAll(); return; }
-      for (const name of ["minimize", "restore", "hide", "show"]) window.on(name, placeAll);
-      window.once("closed", () => { if (mainWindow === window) { mainWindow = null; panelBounds = null; if (!disposed) placeAll(); } });
-    },
+    user, run, describe, pageSite, view, waitingChats, pausedChats, showChat, attachWindow,
+    clearBotProfile: profiles.clearBot,
     // A run ended (src/browser/run-channel.js): the tabs it opened close.
     endRun(run) {
       if (!run || disposed) return;
       for (const tab of [...tabs.values()]) if (tab.run === run && !tab.view.webContents.isDestroyed()) closeTab(tab.id);
+      stopDownloads(scopeKey({ run }));
+      profiles.end(scopeKey({ run }));
     },
     // A chat was settled (Done) or closed (src/desktop/chats.js): its tabs
     // close, loaded or not, and are not offered to reopen (#810).
-    endChat(chatId) {
+    endChat(chatId, { closed = true } = {}) {
       if (typeof chatId !== "string" || !chatId || disposed) return;
       const scope = scopeKey({ chat: chatId });
       for (const tab of [...tabs.values()]) if (tab.scope === scope && present(tab)) closeTab(tab.id, { remember: false });
-      for (let index = closedTabs.length - 1; index >= 0; index--) if (closedTabs[index].scope === scope) closedTabs.splice(index, 1);
       activeTabs.delete(scope);
-      timelines.delete(scope);
+      forgetHistory(scope);
+      // A Done chat can reopen with its downloads. Switching the browser
+      // profile reuses the chat id, so remove the old list as well as its tabs.
+      if (closed) { stopDownloads(scope); profiles.end(scope); publish(); }
     },
     // The window closed while chats keep working in this process
     // (src/desktop/background.js). Nobody can see, hear or stop a page now:
-    // tabs only the user used close, as they do when Wingman quits; the tabs
-    // Wingman opened or worked in stay for the chats still working, silenced.
+    // tabs only the user used close, as they do when Gizmo quits; the tabs
+    // Gizmo opened or worked in stay for the chats still working, silenced.
     // A chat waiting for the user to hand a tab back stops waiting (#397).
     continueWithoutWindow() {
       windowless = true;
       for (const tab of [...tabs.values()]) {
+        tab.reloading?.show.resolve();
         tab.handoff?.answer?.("window_closed");
         endTakeOver(tab, "window_closed");
         if (!present(tab)) continue;
@@ -1715,19 +1734,26 @@ export function createBrowserManager({ profilePath, send = () => {}, screenshots
     dispose() {
       if (disposed) return;
       disposed = true;
+      attachWindow(null);
+      clearTimeout(pruneTimer);
+      for (const item of downloadItems.values()) {
+        try { item.cancel(); } catch { /* the item ended meanwhile */ }
+      }
       clearTimeout(stateTimer);
       for (const tab of [...tabs.values()]) {
+        tab.reloading?.loaded.resolve();
         tab.handoff?.answer?.("closed");
         endTakeOver(tab, "closed");
         if (!tab.unloaded) tab.driver.dispose();
-        try { if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false }); } catch { /* already gone */ }
+        try { if (!tab.unloaded && !tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false }); } catch { /* already gone */ }
       }
       tabs.clear();
       stopAnsweringCertificates();
       if (holder && !holder.isDestroyed()) holder.destroy();
       holder = null;
-      visits.flush();
-      screenshots.dispose();
+      profiles.dispose(trackDownload);
+      disposeScreenshots();
+      process.off("exit", disposeScreenshots);
     },
   };
 }

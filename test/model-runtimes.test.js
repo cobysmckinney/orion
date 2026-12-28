@@ -3,19 +3,22 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCodexClient, createCodexSession, codexModels, codexReply } from '../src/model-runtimes/codex.js';
 import { claudeModels, claudeReply, claudeEffort } from '../src/model-runtimes/claude.js';
 import { claudeCodeStatus } from '../src/model-runtimes/claude-code.js';
-import { REASONING_EFFORTS } from '../src/constants.js';
+import { MAX_RESPONSE_CHARS, REASONING_EFFORTS } from '../src/constants.js';
 import { SETTINGS } from '../src/settings-registry.js';
 import { warmExecutable, codexCommand, searchablePathEntries } from '../src/model-runtimes/executable.js';
 import { runtimeInput, runtimeEnvironment, runtimeKind } from '../src/model-runtimes/common.js';
 import { createRuntimeSessions } from '../src/model-runtimes/index.js';
-import { executeLlmCall } from '../src/api.js';
+import { executeLlmCall, streamDeadline } from '../src/api.js';
+import { extractToolInvocations } from '../src/protocol.js';
+import { removeTree } from './helpers/fixture-home.js';
 
 const input = { instructions: 'EDITH', text: 'Hello', images: [] };
+const options = () => ({ model: 'test', signal: AbortSignal.timeout(1000), onText() {}, onReasoning() {} });
 // Hermetic: no installed Codex is needed; the command resolver is injected.
 function fakeCodex(handler) {
   const requests = []; let child; let spawned = 0;
@@ -79,7 +82,7 @@ test('runtime transcript keeps message text unescaped and escapes look-alike lab
 // #790: one block per message, the turn context last, and a cache mark on the
 // last block the next request repeats; each block reads the same next time.
 test('runtime blocks repeat the previous request up to its turn context, byte for byte', () => {
-  const tail = text => ({ type: 'text', text, wingman_turn_tail: true });
+  const tail = text => ({ type: 'text', text, orion_turn_tail: true });
   const first = runtimeInput([{ role: 'system', content: 'CONTEXT' },
     { role: 'user', content: [{ type: 'text', text: 'Do it' }, tail('TURN 1')] }]);
   const second = runtimeInput([{ role: 'system', content: 'CONTEXT' }, { role: 'user', content: 'Do it' },
@@ -126,6 +129,56 @@ test('Codex validates completion, preserves streamed text, and disables inherite
   assert.equal(config.sandbox, 'read-only'); assert.equal(config.ephemeral, true);
 });
 
+async function codexMessages(deltas) {
+  const mock = fakeCodex((message, send) => {
+    if (message.method !== 'turn/start') return;
+    const { threadId } = message.params;
+    for (const [itemId, delta] of deltas) {
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: 'turn', itemId, delta } });
+    }
+    send({ method: 'turn/completed', params: { threadId, turn: { id: 'turn', status: 'completed' } } });
+    return { turn: { id: 'turn' } };
+  });
+  const streamed = [];
+  const result = await codexReply(input, { ...options(), onText: text => streamed.push(text) }, mock);
+  assert.equal(streamed.join(''), result.text);
+  return result.text;
+}
+
+test('Codex separates distinct messages, keeping deltas of one message together', async () => {
+  const request = 'orion: list_files({"path":"."})';
+  const text = await codexMessages([['a', 'I will '], ['a', 'look.'], ['b', 'orion: lis'], ['b', 't_files({"path":"."})'], ['c', request]]);
+  assert.equal(text, `I will look.\n${request}\n${request}`);
+  assert.deepEqual(extractToolInvocations(text), [['list_files', { path: '.' }], ['list_files', { path: '.' }]]);
+  assert.equal(await codexMessages([['a', 'First\n'], ['b', 'Second'], ['c', '\nThird']]), 'First\nSecond\nThird');
+  assert.equal(await codexMessages([[undefined, 'un'], [undefined, 'broken']]), 'unbroken');
+  await assert.rejects(codexMessages([['a', 'x'.repeat(MAX_RESPONSE_CHARS - 1)], ['b', 'y']]), /size limit/);
+});
+
+test('Codex cannot create a bridge request by joining fragments from distinct messages', async () => {
+  const split = await codexMessages([['a', 'orion: list_'], ['b', 'files({"path":"."})']]);
+  assert.deepEqual(extractToolInvocations(split), []);
+  // A newline alone is valid whitespace in a multi-line JSON argument.
+  await assert.rejects(codexMessages([['a', 'orion: list_files({'], ['b', '"path":"."})']]), /split.*request/i);
+  const whole = await codexMessages([['a', 'orion: list_files({\n'], ['a', '"path":"."})']]);
+  assert.deepEqual(extractToolInvocations(whole), [['list_files', { path: '.' }]]);
+  const invalid = await codexMessages([['a', 'Checking.'], ['b', 'orion: list_files({})']]);
+  assert.throws(() => extractToolInvocations(invalid), /missing required property path/);
+});
+
+test('Codex waits for the start acknowledgement and rejects an early reply for a different turn', async () => {
+  const streamed = [];
+  const mock = fakeCodex((message, send) => {
+    if (message.method !== 'turn/start') return;
+    const { threadId } = message.params;
+    send({ method: 'item/agentMessage/delta', params: { threadId, turnId: 'other', itemId: 'a', delta: 'orion: list_files({"path":"."})' } });
+    send({ method: 'turn/completed', params: { threadId, turn: { id: 'other', status: 'completed' } } });
+    return { turn: { id: 'expected' } };
+  });
+  await assert.rejects(codexReply(input, { ...options(), onText: text => streamed.push(text) }, mock), /different turn/);
+  assert.deepEqual(streamed, []);
+});
+
 for (const status of ['failed', 'interrupted']) test(`Codex ${status} turns reject partial bridge requests`, async () => {
   const mock = fakeCodex((message, send) => {
     if (message.method !== 'turn/start') return;
@@ -135,6 +188,14 @@ for (const status of ['failed', 'interrupted']) test(`Codex ${status} turns reje
   });
   await assert.rejects(codexReply(input, { signal: AbortSignal.timeout(1000), onText() {}, onReasoning() {} }, mock), /did not complete/);
   assert(mock.child.killed);
+});
+
+test('Codex identifies a context overflow without switching the sign-in off for quota', async t => {
+  const { pending, note } = await timedCodex(t);
+  note('turn/completed', { turn: { status: 'failed', error: {
+    codexErrorInfo: 'contextWindowExceeded', message: 'private context limit exceeded',
+  } } });
+  await assert.rejects(pending, error => error.failureKind === 'context_overflow' && !error.usageLimit && !error.message.includes('private'));
 });
 
 test('Codex cancellation rejects pending requests and terminates its owned process', async () => {
@@ -154,7 +215,7 @@ test('Codex malformed protocol output fails pending requests without echoing con
 });
 
 // Tests never start a real Claude Code: the SDK's query is a stand-in.
-const FAKE_CLAUDE = join(tmpdir(), 'wingman-test', 'claude.exe');
+const FAKE_CLAUDE = join(tmpdir(), 'orion-test', 'claude.exe');
 function fakeClaude(events, inspect = () => {}) {
   let closed = false;
   return { executable: FAKE_CLAUDE, get closed() { return closed; }, query(args) {
@@ -166,7 +227,6 @@ function fakeClaude(events, inspect = () => {}) {
 }
 const delta = text => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
 const success = text => ({ type: 'result', subtype: 'success', result: text, is_error: false, stop_reason: 'end_turn', usage: { input_tokens: 2, output_tokens: 1, cache_read_input_tokens: 3 } });
-const options = () => ({ model: 'test', signal: AbortSignal.timeout(1000), onText() {}, onReasoning() {} });
 
 test('Claude SDK disables runtime tools, uses stream completion and normalizes usage', async () => {
   const mock = fakeClaude([delta('Done'), success('Done')], ({ options }) => {
@@ -177,6 +237,82 @@ test('Claude SDK disables runtime tools, uses stream completion and normalizes u
   });
   const result = await claudeReply(input, options(), mock);
   assert.equal(result.text, 'Done'); assert.equal(result.usage.prompt_tokens, 5); assert(mock.closed);
+});
+
+test('Claude stream pings, hidden thinking and signatures refresh the idle timer without emitting content', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deadline = streamDeadline(undefined, 1000);
+  t.after(() => deadline.dispose());
+  const texts = [], reasoning = [];
+  const block = delta => ({ type: 'stream_event', event: { type: 'content_block_delta', delta } });
+  function* events() {
+    for (const event of [
+      { type: 'stream_event', event: { type: 'ping' } },
+      { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 12, estimated_tokens_delta: 12 },
+      block({ type: 'thinking_delta', thinking: '' }),
+      block({ type: 'signature_delta', signature: 'private' }),
+      delta(''),
+    ]) {
+      t.mock.timers.tick(600);
+      yield event;
+    }
+    t.mock.timers.tick(600);
+    yield delta('ok');
+    yield success('ok');
+  }
+  const result = await claudeReply(input, { ...options(), signal: deadline.signal, onActivity: deadline.touch,
+    onText: text => texts.push(text), onReasoning: text => reasoning.push(text) }, fakeClaude(events()));
+  assert.equal(result.text, 'ok');
+  assert.deepEqual(texts, ['ok']);
+  assert.deepEqual(reasoning, []);
+});
+
+test('Claude ignores unrelated status and nested tool events while waiting for the reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const deadline = streamDeadline(undefined, 1000);
+  t.after(() => deadline.dispose());
+  function* events() {
+    t.mock.timers.tick(600);
+    yield { type: 'system', subtype: 'status' };
+    yield { type: 'stream_event', event: { type: 'unrelated' } };
+    yield { ...delta('nested'), parent_tool_use_id: 'other' };
+    t.mock.timers.tick(600);
+    yield success('late');
+  }
+  const mock = fakeClaude(events());
+  await assert.rejects(claudeReply(input, { ...options(), signal: deadline.signal, onActivity: deadline.touch,
+    onText: () => assert.fail('unexpected text') }, mock), { name: 'TimeoutError' });
+  assert(mock.closed);
+});
+
+test('Claude identifies explicit context limits and refusals without returning a partial request', async () => {
+  for (const [reason, kind] of [
+    [{ stop_reason: 'refusal' }, 'content_filter'],
+    [{ stop_reason: 'model_context_window_exceeded' }, 'context_overflow'],
+    [{ terminal_reason: 'prompt_too_long', is_error: true }, 'context_overflow'],
+  ]) {
+    const mock = fakeClaude([{ ...success('private'), ...reason }]);
+    await assert.rejects(claudeReply(input, { ...options(), onText: () => assert.fail('unexpected text') }, mock),
+      error => error.failureKind === kind && !error.usageLimit && !error.message.includes('private'));
+  }
+});
+
+test('Claude reports a clipped reply as an output limit without blaming the account', async () => {
+  for (const event of [
+    { type: 'assistant', error: 'max_output_tokens' },
+    { ...success('private'), stop_reason: 'max_tokens' },
+    { ...success('private usage limit'), is_error: true, stop_reason: 'max_tokens' },
+  ]) {
+    const mock = fakeClaude([delta('private'), event]);
+    await assert.rejects(claudeReply(input, options(), mock), error => {
+      assert.equal(error.failureKind, 'output_limit');
+      assert.match(error.message, /output limit/i);
+      assert.doesNotMatch(error.message, /private|auth|sign-in|quota|usage limit/i);
+      assert.ok(!error.usageLimit);
+      return true;
+    });
+    assert.ok(mock.closed);
+  }
 });
 
 // #784: cache writes are reported on their own, not only folded into the input.
@@ -202,7 +338,7 @@ test('the Codex lookup searches only fully qualified PATH folders, never the cur
 });
 
 test('a codex file in the current folder is not run when PATH has an empty entry (#906)', { skip: process.platform !== 'win32' }, () => {
-  const root = mkdtempSync(join(tmpdir(), 'wingman-codex-lookup-'));
+  const root = mkdtempSync(join(tmpdir(), 'orion-codex-lookup-'));
   const originalCwd = process.cwd();
   try {
     const planted = join(root, 'cwd'); const npm = join(root, 'npm');
@@ -218,12 +354,12 @@ test('a codex file in the current folder is not run when PATH has an empty entry
     assert.throws(() => codexCommand('codex', 'win32', { PATH: ';.' }), /Cannot find Codex/);
   } finally {
     process.chdir(originalCwd);
-    rmSync(root, { recursive: true, force: true });
+    removeTree(root);
   }
 });
 
 test('on macOS and Linux a codex file in the current folder is not run when PATH has an empty entry (#992)', { skip: process.platform === 'win32' }, () => {
-  const root = mkdtempSync(join(tmpdir(), 'wingman-codex-posix-'));
+  const root = mkdtempSync(join(tmpdir(), 'orion-codex-posix-'));
   const originalCwd = process.cwd();
   try {
     const planted = join(root, 'cwd'); const bin = join(root, 'bin');
@@ -244,11 +380,11 @@ test('on macOS and Linux a codex file in the current folder is not run when PATH
     assert.throws(() => codexCommand('codex', 'linux', { PATH: bin }), /Cannot find Codex/);
   } finally {
     process.chdir(originalCwd);
-    rmSync(root, { recursive: true, force: true });
+    removeTree(root);
   }
 });
 
-// #811: Wingman starts the user's own Claude Code, found the way the Codex
+// #811: Gizmo starts the user's own Claude Code, found the way the Codex
 // lookup is (#906): only fully qualified folders, never the current one.
 test('Claude Code is the user\'s own install: the path setting, then where its installers put it', () => {
   const home = 'C:\\Users\\me';
@@ -268,11 +404,11 @@ test('Claude Code is the user\'s own install: the path setting, then where its i
   assert.ok(seen.every(candidate => /^[A-Za-z]:\\/.test(candidate)), seen.join(' '));
   // The setting wins, and must be a full path to claude.exe that is there.
   const chosen = 'D:\\apps\\claude.exe';
-  assert.equal(claudeCodeStatus({ platform: 'win32', env: { WINGMAN_CLAUDE_PATH: chosen }, home, exists: present([chosen, native]) }).path, chosen);
+  assert.equal(claudeCodeStatus({ platform: 'win32', env: { ORION_CLAUDE_PATH: chosen }, home, exists: present([chosen, native]) }).path, chosen);
   assert.equal(claudeCodeStatus({ platform: 'win32', env: { EDITH_CLAUDE_PATH: chosen }, home, exists: present([chosen]) }).source, 'setting');
-  assert.match(claudeCodeStatus({ platform: 'win32', env: { WINGMAN_CLAUDE_PATH: 'claude.exe' }, home, exists: () => true }).problem, /full path/);
-  assert.match(claudeCodeStatus({ platform: 'win32', env: { WINGMAN_CLAUDE_PATH: 'C:\\tools\\cli.js' }, home, exists: () => true }).problem, /claude\.exe/);
-  assert.match(claudeCodeStatus({ platform: 'win32', env: { WINGMAN_CLAUDE_PATH: chosen }, home, exists: present([native]) }).problem, /is not there/);
+  assert.match(claudeCodeStatus({ platform: 'win32', env: { ORION_CLAUDE_PATH: 'claude.exe' }, home, exists: () => true }).problem, /full path/);
+  assert.match(claudeCodeStatus({ platform: 'win32', env: { ORION_CLAUDE_PATH: 'C:\\tools\\cli.js' }, home, exists: () => true }).problem, /claude\.exe/);
+  assert.match(claudeCodeStatus({ platform: 'win32', env: { ORION_CLAUDE_PATH: chosen }, home, exists: present([native]) }).problem, /is not there/);
   // Linux and macOS: the native installer's ~/.local/bin, PATH, then Homebrew on macOS.
   assert.equal(claudeCodeStatus({ platform: 'linux', env: { PATH: '/usr/bin::.' }, home: '/home/me', exists: present(['/usr/bin/claude']) }).path, '/usr/bin/claude');
   assert.equal(claudeCodeStatus({ platform: 'darwin', env: { PATH: '/usr/bin' }, home: '/Users/me', exists: present(['/opt/homebrew/bin/claude']) }).path, '/opt/homebrew/bin/claude');
@@ -282,20 +418,21 @@ test('Claude Code is the user\'s own install: the path setting, then where its i
 // #826: a copy that used the Claude Code runtime on 6.4, updated without
 // installing Claude Code, gets a message to act on, before anything starts.
 test('without Claude Code a request fails with how to install it, and the SDK is never started', async () => {
-  const empty = mkdtempSync(join(tmpdir(), 'wingman-no-claude-'));
-  const saved = { ...process.env };
+  const empty = mkdtempSync(join(tmpdir(), 'orion-no-claude-'));
+  const saved = process.env.ORION_CLAUDE_PATH;
   try {
-    for (const name of ['WINGMAN_CLAUDE_PATH', 'EDITH_CLAUDE_PATH']) delete process.env[name];
-    Object.assign(process.env, { PATH: empty, Path: empty, HOME: empty, USERPROFILE: empty, APPDATA: empty, LOCALAPPDATA: empty });
+    // An explicit, absent executable prevents discovery in system-wide
+    // locations such as Homebrew, even when the developer uses Claude Code.
+    process.env.ORION_CLAUDE_PATH = join(empty, process.platform === 'win32' ? 'claude.exe' : 'claude');
     let started = false;
     const query = () => { started = true; throw new Error('started'); };
     await assert.rejects(claudeReply(input, options(), { query }), error => error.code === 'CLAUDE_CODE_MISSING' && /not installed/.test(error.message));
     await assert.rejects(claudeModels(AbortSignal.timeout(1000), { query }), /not installed/);
     assert.equal(started, false);
   } finally {
-    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
-    Object.assign(process.env, saved);
-    rmSync(empty, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.ORION_CLAUDE_PATH;
+    else process.env.ORION_CLAUDE_PATH = saved;
+    removeTree(empty);
   }
 });
 
@@ -358,7 +495,7 @@ test('Codex gets the instructions as base instructions and the transcript as one
     return {};
   });
   const transcript = runtimeInput([{ role: 'system', content: 'CONTEXT' }, { role: 'user', content: 'Do it' },
-    { role: 'assistant', content: 'edith: list_files({})' }, { role: 'user', content: [{ type: 'text', text: 'RESULT' }, { type: 'text', text: 'TURN', wingman_turn_tail: true }] }]);
+    { role: 'assistant', content: 'edith: list_files({})' }, { role: 'user', content: [{ type: 'text', text: 'RESULT' }, { type: 'text', text: 'TURN', orion_turn_tail: true }] }]);
   await codexReply(transcript, { model: 'test', signal: AbortSignal.timeout(1000), onText() {}, onReasoning() {} }, mock);
   assert.ok(mock.requests.find(r => r.method === 'thread/start').params.baseInstructions.startsWith('CONTEXT\n\nThe conversation below'));
   assert.deepEqual(mock.requests.find(r => r.method === 'turn/start').params.input,
@@ -444,6 +581,64 @@ function openTurnCodex({ holdTurnStart = false } = {}) {
   return { mock, state, sent, until };
 }
 
+async function timedCodex(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { mock, state, sent, until } = openTurnCodex();
+  const runtimeSession = createRuntimeSessions({ codex: mock });
+  t.after(() => runtimeSession.close());
+  const texts = [], reasoning = [], silence = [];
+  const pending = executeLlmCall([{ role: 'user', content: 'test' }], text => texts.push(text), undefined,
+    { mode: 'bridge', endpoint: { kind: 'codex', model: 'test' }, runtimeSession, timeoutMs: 60_000,
+      onReasoning: text => reasoning.push(text), onSilence: notice => silence.push(notice) });
+  await until(() => sent('turn/start').length);
+  const note = (method, params) => state.emit({ method, params: { threadId: 'thread-1', turnId: 'turn-of-thread-1', ...params } });
+  return { pending, note, texts, reasoning, silence };
+}
+
+test('Codex reasoning and usage refresh only the idle timer and clear silence without exposing hidden text', async t => {
+  const { pending, note, texts, reasoning, silence } = await timedCodex(t);
+  t.mock.timers.tick(35_000);
+  note('item/reasoning/textDelta', { itemId: 'thought', delta: 'private' });
+  t.mock.timers.tick(35_000);
+  note('thread/tokenUsage/updated', { tokenUsage: { last: { inputTokens: 2, outputTokens: 5, reasoningOutputTokens: 3 } } });
+  t.mock.timers.tick(35_000);
+  note('item/agentMessage/delta', { itemId: 'message', delta: 'do' });
+  assert.deepEqual(texts, ['do'], 'text streams as soon as the turn is known');
+  note('item/agentMessage/delta', { itemId: 'message', delta: 'ne' });
+  note('turn/completed', { turn: { status: 'completed' } });
+  const result = await pending;
+  assert.equal(result.text, 'done');
+  assert.equal(result.usage.completion_tokens_details.reasoning_tokens, 3);
+  assert.deepEqual(texts, ['do', 'ne']);
+  assert.deepEqual(reasoning, []);
+  const notice = { provider: 'Codex', seconds: 30 };
+  assert.deepEqual(silence, [notice, null, notice, null, notice, null]);
+});
+
+test('unrelated Codex notifications and other threads or turns cannot keep an idle request alive', async t => {
+  const { pending, note, texts } = await timedCodex(t);
+  t.mock.timers.tick(35_000);
+  note('item/reasoning/textDelta', { threadId: 'another', delta: 'private' });
+  note('item/reasoning/textDelta', { turnId: 'another', delta: 'private' });
+  note('item/agentMessage/delta', { turnId: 'another', delta: 'unrelated' });
+  note('turn/completed', { turn: { id: 'another', status: 'completed' } });
+  note('account/rateLimits/updated', {});
+  note('thread/tokenUsage/updated', {});
+  t.mock.timers.tick(30_000);
+  await assert.rejects(pending, error => error.name === 'TimeoutError' && /sent nothing/.test(error.message));
+  assert.deepEqual(texts, []);
+});
+
+test('continuous Codex activity cannot extend the overall deadline', async t => {
+  const { pending, note } = await timedCodex(t);
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(45_000);
+    note('item/reasoning/textDelta', { delta: 'private' });
+  }
+  t.mock.timers.tick(15_000);
+  await assert.rejects(pending, error => error.name === 'TimeoutError' && /reply exceeded/.test(error.message));
+});
+
 test('Codex session: a request that times out beside another is stopped alone; the process and the other request carry on', async () => {
   const { mock, state, sent, until } = openTurnCodex(); const session = createCodexSession(mock);
   const idle = new AbortController(), healthy = new AbortController();
@@ -470,6 +665,46 @@ test('Codex session: a request that times out beside another is stopped alone; t
   assert(mock.child.killed);
   assert.equal(sent('turn/interrupt').length, 1);
   session.close();
+});
+
+for (const holdTurnStart of [false, true]) {
+  test(`Codex interrupts an oversized reply with a ${holdTurnStart ? 'late' : 'known'} turn id and keeps concurrent work alive`, async () => {
+    const { mock, state, sent, until } = openTurnCodex({ holdTurnStart });
+    const session = createCodexSession(mock);
+    const signal = AbortSignal.timeout(10000);
+    try {
+      const bad = reply(mock, session, signal);
+      await until(() => sent('turn/start').length === 1);
+      const held = state.heldTurnStart;
+      const other = reply(mock, session, signal);
+      await until(() => sent('turn/start').length === 2);
+      state.emit({ method: 'item/agentMessage/delta', params: { threadId: 'thread-1', delta: 'x'.repeat(MAX_RESPONSE_CHARS + 1) } });
+      await assert.rejects(bad, /size limit/);
+      if (holdTurnStart) {
+        assert.equal(sent('turn/interrupt').length, 0);
+        state.emit({ id: held, result: { turn: { id: 'turn-of-thread-1' } } });
+        state.emit({ id: state.heldTurnStart, result: { turn: { id: 'turn-of-thread-2' } } });
+      }
+      state.emit({ method: 'item/agentMessage/delta', params: { threadId: 'thread-2', delta: 'still answering' } });
+      state.emit({ method: 'turn/completed', params: { threadId: 'thread-2', turn: { status: 'completed' } } });
+      assert.equal((await other).text, 'still answering');
+      assert.deepEqual(sent('turn/interrupt').map(item => item.params), [{ threadId: 'thread-1', turnId: 'turn-of-thread-1' }]);
+      assert.equal(mock.child.killed, false);
+      assert.equal(session.process.usable, true);
+    } finally { session.close(); }
+  });
+}
+
+test('Codex leaves a turn that already reported failure alone', async () => {
+  const { mock, state, sent, until } = openTurnCodex();
+  const session = createCodexSession(mock);
+  try {
+    const failed = reply(mock, session);
+    await until(() => sent('turn/start').length === 1);
+    state.emit({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { status: 'failed' } } });
+    await assert.rejects(failed, /did not complete/);
+    assert.equal(sent('turn/interrupt').length, 0);
+  } finally { session.close(); }
 });
 
 test('Codex session: requests cancelled together terminate the process', async () => {
@@ -532,6 +767,7 @@ test('Codex session replaces a process that sent malformed output', async () => 
   const first = mock.child;
   first.stdout.write('private malformed text\n');
   await new Promise(resolve => setImmediate(resolve));
+  assert(first.killed, 'a broken connection stops even before the next request');
   assert.equal((await reply(mock, session)).text, 'reply thread-2');
   assert.equal(mock.spawned, 2);
   assert(first.killed);

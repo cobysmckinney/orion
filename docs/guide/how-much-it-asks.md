@@ -1,29 +1,23 @@
-# How much Wingman asks
+# How much Gizmo asks
 
-Each chat has a mode that says how much Wingman asks before it acts. The chip below the message box shows it; click it to change the mode for that chat, also while a task runs.
+Gizmo works on its own. You can ask it to compare options, prepare a document or update files, and it can complete the ordinary steps without stopping at each one. If you want to review a plan, ask the bot to describe the steps and wait for your feedback.
 
-## The three modes
+## When to expect a question
 
-- **Asks first**: every step that could change something waits for your approval. A new install starts here.
-- **Works on its own**: changes run without asking.
-- **Plans first**: Wingman only looks around, then shows a plan. **Approve for this chat** carries it out; **Change the plan** keeps it in Plans first for your feedback.
+Gizmo asks when it needs information, permission for an Administrator action, or approval for a step such as sending an email through Microsoft 365. It checks risky commands and follows the rules your administrator set.
 
-In every mode, commands Wingman flags as risky, Administrator actions, and anything in Microsoft 365 that reaches other people or cannot be undone still ask.
-
-Settings, Asking and safety, **New chats start in** sets the mode for new chats.
+Use **Settings → Rules** to require approval or block an action. For example, you can have Gizmo ask before deleting files. A block applies even if another rule allows the same action.
 
 ## Answering a request
 
-When Wingman needs you, a card appears in the chat and the message box waits. The card says what will happen, where, and whether it can be undone. Wingman's own explanation comes last, marked as its own.
+Look for the bot waiting for you in the sidebar. Open its chat to see the request above the message box. An approval shows what will happen, where, and whether it can be undone. Gizmo’s own explanation comes last.
 
 - **Allow once** lets this step run.
-- **Don't allow**: the step does not run, and Wingman is told.
-- **Always allow…** first shows what a saved rule would cover, and saves it only when you confirm.
-
-A chat that waits for you moves up to **Needs you** in the sidebar.
+- **Don’t allow** stops this step and tells the bot.
+- When available, **Always allow…** shows what the rule would cover. Review the details before confirming. Gizmo saves the rule after the step succeeds.
 
 ## Bots and scheduled tasks
 
-Nobody is there to approve during a run, so each bot and scheduled task has its own mode, **Works on its own** or **Asks first**, chosen in its editor on the Bots page. What would ask is skipped and reported.
+A scheduled task skips any step that would require your approval. Check the report under **Scheduled tasks** or in your specialist’s chat. Ask the bot to complete that step with you present. Older tasks keep any stricter limits you set when you created them.
 
-The reference is in [Approvals and modes](../approvals.md).
+See [Approvals](../approvals.md) for the full rules.

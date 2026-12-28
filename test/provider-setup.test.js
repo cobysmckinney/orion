@@ -3,26 +3,19 @@
 // requests in words, and the context window saved per provider and model.
 // Every key here is a made-up fixture; no request leaves this process
 // (fetch is stubbed, or the model client is injected).
-import test, { after, afterEach, beforeEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, baseConfig, modelEnv as FIXTURE_ENV } from "./helpers/fixture-home.js";
+import { approvingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-provider-setup-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
+const { workspace } = agentFixture("provider-setup");
 const originalFetch = globalThis.fetch;
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-const FIXTURE_ENV = { API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" };
-Object.assign(process.env, FIXTURE_ENV);
 
 const { CONFIG_DIR, CONFIG_PATH, PROVIDERS_PATH } = await import("../src/constants.js");
 const { executeLlmCall, finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { classifyRequestFailure, describeRequestFailure, statedContextLimit, redactKey, explainRequestFailure } = await import("../src/request-failure.js");
 const { sanitizeDiagnostic } = await import("../src/diagnostics.js");
 const { PROVIDER_PRESETS, DEFAULT_TOOL_MODE, PLACEHOLDER_KEY, findPreset, presetForUrl, OTHER_PRESET } = await import("../src/provider-presets.js");
@@ -35,41 +28,26 @@ const { createAgent } = await import("../src/agent.js");
 const { isWarningActivity } = await import("../src/terminal-ui-shared.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
 
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => {
   writeFileSync(CONFIG_PATH, baseConfig);
   rmSync(PROVIDERS_PATH, { force: true });
   Object.assign(process.env, FIXTURE_ENV);
 });
 afterEach(() => { globalThis.fetch = originalFetch; });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 const listingCall = (id = "probe-1") => finishReply({ role: "assistant", content: null,
   tool_calls: [{ id, type: "function", function: { name: "list_files", arguments: JSON.stringify({ path: "." }) } }] }, "tool_calls");
 const httpError = (status, message) => Response.json({ error: { message } }, { status });
 const connectionFailure = (code, message = `connect ${code}`) => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(message), { code }) });
 
 function mockUi() {
-  const events = [];
-  const ui = { events, viewMode: "conversation" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
-  ui.confirmTool = async () => true;
-  return ui;
+  return approvingUi({ viewMode: "conversation" });
 }
 const messages = (ui, role) => ui.events.filter(([name, label]) => name === "message" && label === role).map(([, , text]) => text);
 // Detection stands still in these tests: windows come from providers.json.
 const noDetection = { known: () => null, refresh: async () => false };
-async function agentWith(api, { tools = [], ui = mockUi() } = {}) {
-  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => tools, contextWindows: noDetection });
+async function agentWith(api, { tools = [], ui = mockUi(), contextWindows = noDetection } = {}) {
+  const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => tools, contextWindows });
   await agent.start();
   return { agent, ui };
 }
@@ -80,9 +58,10 @@ function addProvider(fields) {
 // ------------------------------------------------------------- presets --
 
 test("service presets name a base URL, a starting tool mode and where to get a key", () => {
-  assert.deepEqual(PROVIDER_PRESETS.map((preset) => preset.id), ["openai", "openrouter", "azure", "azure-government", "anthropic", "ollama", "lmstudio"]);
+  assert.deepEqual(PROVIDER_PRESETS.map((preset) => preset.id), ["openai", "openrouter", "azure", "azure-government", "anthropic", "google", "palantir", "envision-google", "envision", "ollama", "lmstudio", "google-other"]);
   for (const preset of PROVIDER_PRESETS) {
-    assert.match(preset.apiUrl, /^https?:\/\/[^/]+.*\/v1$/);
+    if (preset.id === "envision" || preset.customAddress) assert.equal(preset.apiUrl, "");
+    else assert.match(preset.apiUrl, preset.id === "google" ? /^https:\/\/[^/]+\/v1beta$/ : /^https?:\/\/[^/]+.*\/v1$/);
     assert.ok(["native", "bridge"].includes(preset.toolMode));
     assert.ok(preset.keyHint.length > 10);
   }
@@ -94,6 +73,37 @@ test("service presets name a base URL, a starting tool mode and where to get a k
   assert.equal(DEFAULT_TOOL_MODE, "bridge");
   assert.equal(findPreset("anthropic").apiUrl, "https://api.anthropic.com/v1");
   assert.equal(presetForUrl("https://api.anthropic.com/v1/"), "anthropic");
+});
+
+// The menus offer eight choices; a saved provider keeps a service no longer offered.
+test("the service menu offers the listed services and one Other choice for either format", async () => {
+  const { OFFERED_PRESETS, serviceMenu, serviceMenuValue, isOtherService, otherService, listsModels, canQueryModels, OTHER_GOOGLE_PRESET, presetForProvider } = await import("../src/provider-presets.js");
+  assert.deepEqual(serviceMenu().map((entry) => entry.name),
+    ["OpenAI", "OpenRouter", "Anthropic", "Google Gemini", "Palantir LLM Proxy", "Ollama", "LM Studio", "Other (OpenAI- or Google-compatible)"]);
+  assert.deepEqual(serviceMenu().map((entry) => entry.id), [...OFFERED_PRESETS, OTHER_PRESET]);
+  // Editing a saved Azure or Envision provider lists its service; Other is never listed twice.
+  assert.deepEqual(serviceMenu("azure").map((entry) => entry.id).slice(-2), ["azure", OTHER_PRESET]);
+  assert.deepEqual(serviceMenu("envision").map((entry) => entry.id).slice(-2), ["envision", OTHER_PRESET]);
+  assert.equal(serviceMenu(OTHER_GOOGLE_PRESET).length, OFFERED_PRESETS.length + 1);
+  assert.equal(serviceMenu("nope").length, OFFERED_PRESETS.length + 1);
+  assert.equal(presetForProvider({ apiUrl: "https://contoso-ai.openai.azure.com/openai/v1" }), "azure");
+  // Both formats of Other are one menu choice.
+  assert.equal(serviceMenuValue(OTHER_GOOGLE_PRESET), OTHER_PRESET);
+  assert.equal(serviceMenuValue("google"), "google");
+  assert.deepEqual([isOtherService(OTHER_PRESET), isOtherService(OTHER_GOOGLE_PRESET), isOtherService("google")], [true, true, false]);
+  assert.deepEqual([otherService("google"), otherService("openai"), otherService(undefined)], [OTHER_GOOGLE_PRESET, OTHER_PRESET, OTHER_PRESET]);
+  // Models are listed before one is chosen, except where there is no list to query.
+  assert.deepEqual(["openai", "palantir", "envision-google", "envision", "ollama", OTHER_GOOGLE_PRESET].map((id) => listsModels(findPreset(id))), [true, false, false, false, true, true]);
+  assert.equal(listsModels(null), true, "another OpenAI-compatible server");
+  const openai = findPreset("openai");
+  assert.equal(canQueryModels({ preset: openai, apiUrl: openai.apiUrl }), false, "no key yet");
+  assert.equal(canQueryModels({ preset: openai, apiUrl: openai.apiUrl, apiKey: " k " }), true);
+  assert.equal(canQueryModels({ preset: openai, apiUrl: openai.apiUrl, keySaved: true }), true, "the saved key for this address");
+  assert.equal(canQueryModels({ preset: findPreset("lmstudio"), apiUrl: findPreset("lmstudio").apiUrl }), true, "no key needed");
+  for (const apiUrl of ["", "https://", "https://x", "models.example/v1", "ftp://models.example/v1"]) {
+    assert.equal(canQueryModels({ preset: null, apiUrl, apiKey: "k" }), false, apiUrl);
+  }
+  assert.equal(canQueryModels({ preset: null, apiUrl: "http://192.168.1.5:8000/v1", apiKey: "k" }), true);
 });
 
 // #812: Azure OpenAI, commercial and Government, reached by resource name.
@@ -126,29 +136,25 @@ test("Azure presets build the address from the resource name and recognise it ag
   assert.match(readFileSync(new URL("../src/agent/setup.js", import.meta.url), "utf8"), /hasResource\(preset\) \? await askResourceAddress\(ui, preset\)/);
 });
 
-// #812: a local server being added starts in native mode when the check passes.
-test("adding a local server runs the tool check first unless a check or the person already chose", async () => {
-  const { needsToolCheck } = await import("../src/provider-presets.js");
+test("the editor verifies a new destination or model but can edit a saved provider offline", async () => {
+  const { needsModelCheck } = await import("../src/provider-presets.js");
   const ollama = findPreset("ollama");
-  assert.equal(ollama.toolMode, "bridge", "until a check passes");
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: " llama3 ", check: null, modeChosen: false }), true);
-  // A check of this model already chose a mode; one of another model did not.
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: "llama3", check: { model: "llama3", toolMode: "native" } }), false);
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: "llama3", check: { model: "qwen3", toolMode: "native" } }), true);
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: "llama3", check: { model: "llama3", toolMode: null } }), true);
-  // Not for: a chosen mode, no model, an edit, a cloud service, Other.
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: "llama3", modeChosen: true }), false);
-  assert.equal(needsToolCheck({ preset: ollama, provider: null, model: " " }), false);
-  assert.equal(needsToolCheck({ preset: ollama, provider: { id: "p1" }, model: "llama3" }), false);
-  assert.equal(needsToolCheck({ preset: findPreset("openai"), provider: null, model: "gpt" }), false);
-  assert.equal(needsToolCheck({ preset: null, provider: null, model: "gpt" }), false);
-
-  // The form saves with the check's mode: native when it passes, the bridge when it fails.
+  const saved = { kind: "api", apiUrl: ollama.apiUrl, keyConfigured: true, models: ["llama3"] };
+  const values = { kind: "api", service: "ollama", apiUrl: ollama.apiUrl, apiKey: "", model: " llama3 " };
+  assert.equal(needsModelCheck(null, values), true);
+  assert.equal(needsModelCheck(null, { ...values, model: "" }), false);
+  assert.equal(needsModelCheck(saved, values), false);
+  for (const edit of [{ kind: "claude" }, { apiKey: "replacement" }, { apiUrl: "https://another.invalid" }, { model: "new" }, { service: "other" }]) {
+    assert.equal(needsModelCheck(saved, { ...values, ...edit }), true);
+  }
+  assert.equal(needsModelCheck(saved, { ...values, name: "Edited", contextTokens: "8000" }), false);
   const form = readFileSync(new URL("../src/desktop/renderer/ProvidersSettings.jsx", import.meta.url), "utf8");
-  assert.match(form, /needsToolCheck\(\{ preset, provider, model: values\.model, check, modeChosen \}\)\) \{\s*checked = await runCheck\(values\.model\.trim\(\)\);\s*toolMode = checked\?\.toolMode \?\? toolMode;/);
+  assert.ok(form.includes("if (!checkPassed(checked)) return;"));
+  assert.ok(form.includes("if (!modeChosen) toolMode = checked.toolMode ?? toolMode;"));
   // So does what it found about system messages (#791).
   assert.match(form, /if \(values\.kind === 'api' && typeof checked\?\.instructionRole === 'string'\) fields\.instructionRole = checked\.instructionRole;/);
-  assert.match(form, /apiKey: keyToSend\(\), toolMode, model:/);
+  assert.match(form, /apiKey: keyToSend\(\)/);
+  assert.match(form, /\.\.\.connectionFields\(values.model.trim\(\)\), toolMode/);
   // What that check (the form's api.checkProvider) answers for a local server.
   const checked = (nativeOk) => checkProviderFields({ kind: "api", apiUrl: ollama.apiUrl, apiKey: PLACEHOLDER_KEY, model: "llama3" }, {
     listModels: async () => ["llama3"],
@@ -289,6 +295,69 @@ test("a turn that failed after a tool ran still says earlier edits are not undon
   assert.match(messages(ui, "ERROR")[0], /Earlier completed edits are not undone/);
 });
 
+test("a chat checks only the primary, then reports the backup handling its quota refusal", async () => {
+  const primary = addProvider({ name: "Primary", apiUrl: "https://first.invalid/v1", model: "m" });
+  const backup = addProvider({ name: "Backup", apiUrl: "https://backup.invalid/v1", model: "m" });
+  await providers.setQuotaFallbackAsync(primary.id, backup.id);
+  const hosts = [], listings = [];
+  globalThis.fetch = async (url) => {
+    hosts.push(new URL(url).host);
+    if (hosts.length === 1) return httpError(429, "Insufficient quota");
+    return Response.json({ choices: [{ index: 0, message: { role: "assistant", content: "Backup answered." }, finish_reason: "stop" }] });
+  };
+  const { agent, ui } = await agentWith(undefined, {
+    contextWindows: { known: () => null, refresh: async (endpoints) => { listings.push(endpoints.map(entry => new URL(entry.apiUrl).host)); } },
+    ui: approvingUi({ viewMode: "conversation", also: ["processingProvider"] }),
+  });
+  try {
+    agent.useChatModel({ providerId: primary.id, model: "m" });
+    await agent.submit("Can you answer?");
+    assert.deepEqual(messages(ui, "ERROR"), []);
+    assert.deepEqual(listings, [["first.invalid"]]);
+    assert.deepEqual(hosts, ["first.invalid", "backup.invalid"]);
+    assert.deepEqual(ui.events.filter(([event]) => event === "processingProvider").map(([, name]) => name), ["Primary", "Backup"]);
+    assert.ok(JSON.stringify(ui.events).includes("Backup answered."));
+    assert.ok(!JSON.stringify(ui.events).includes(primary.apiKey));
+  } finally { await agent.quit(); }
+});
+
+test("a Gizmo chat on the Palantir Google proxy streams text and uses the result of a real read-only call", async () => {
+  const preset = findPreset("envision-google");
+  const provider = addProvider({ name: preset.name, dialect: preset.dialect, apiUrl: preset.apiUrl, model: preset.defaultModel });
+  const marker = "foundry-" + crypto.randomUUID() + ".txt";
+  writeFileSync(join(workspace, marker), "");
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), body: JSON.parse(init.body) });
+    const parts = requests.length === 1
+      ? [{ functionCall: { name: "list_files", args: { path: "." }, id: "listing" }, thoughtSignature: "c2ln" }]
+      : [{ text: "Fixture found." }];
+    const data = { candidates: [{ content: { parts }, finishReason: "STOP" }] };
+    return new Response("data: " + JSON.stringify(data) + "\n\n", { headers: { "content-type": "text/event-stream" } });
+  };
+  const { agent, ui } = await agentWith(undefined, { ui: approvingUi({ viewMode: "conversation", also: ["processingProvider"] }) });
+  try {
+    agent.useChatModel({ providerId: provider.id, model: preset.defaultModel });
+    await agent.submit("List the files here.");
+    assert.deepEqual(messages(ui, "ERROR"), []);
+    assert.deepEqual(ui.events.filter(([event]) => event === "processingProvider").map(([, name]) => name), [provider.name, provider.name]);
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.url, preset.apiUrl + "/models/" + preset.defaultModel + ":streamGenerateContent?alt=sse");
+    }
+    const parts = requests[1].body.contents.flatMap(turn => turn.parts);
+    assert.equal(parts.find(part => part.functionCall)?.thoughtSignature, "c2ln");
+    const result = parts.find(part => part.functionResponse)?.functionResponse;
+    assert.equal(result?.id, "listing");
+    assert.ok(JSON.stringify(result.response).includes(marker));
+    assert.ok(JSON.stringify(ui.events).includes("Fixture found."));
+    assert.ok(!JSON.stringify(ui.events).includes(provider.apiKey));
+  } finally {
+    await agent.quit();
+    rmSync(join(workspace, marker), { force: true });
+  }
+});
+
 // ------------------------------------------------------ the tool probe --
 
 test("the tool probe passes when the call comes back and its result is answered in text", async () => {
@@ -321,7 +390,7 @@ test("the connection check lists models and preselects native tool mode when a t
     { listModels: async () => ["vendor/model", "vendor/other"], callModel });
   assert.deepEqual({ reachable: result.reachable, auth: result.auth, models: result.models, nativeTools: result.nativeTools, toolMode: result.toolMode, kind: result.kind },
     { reachable: true, auth: "ok", models: ["vendor/model", "vendor/other"], nativeTools: "pass", toolMode: "native", kind: "" });
-  assert.match(result.message, /Reached OpenRouter and the key works; 2 models listed\. vendor\/model returned a native tool call/);
+  assert.match(result.message, /OpenRouter accepted the key for model discovery\. 2 models listed\. vendor\/model returned a native tool call/);
   assert.equal(sent.length, 2);
   for (const options of sent) assert.deepEqual([options.mode, options.retries, options.endpoint.apiUrl], ["native", 0, "https://openrouter.ai/api/v1"]);
   assert.deepEqual(sent[0].toolChoice, { type: "function", function: { name: "list_files" } });
@@ -358,7 +427,7 @@ test("the connection check sends a system message; a provider that refuses it is
   };
   const refused = await checkProvider({ kind: "api", name: "Gateway", apiUrl: "https://gw.invalid/v1", apiKey: "x", model: "m" }, { listModels, callModel: refusing });
   assert.deepEqual([refused.nativeTools, refused.toolMode, refused.instructionRole], ["pass", "native", "user"]);
-  assert.match(refused.message, /Gateway refuses a system message, so Wingman sends its instructions as user text./);
+  assert.match(refused.message, /Gateway refuses a system message, so Gizmo sends its instructions as user text./);
   assert.deepEqual(roles, ["system", "user", "user"]);
   // One that takes it says so; OpenAI's reasoning models get a developer message.
   const seen = [];
@@ -380,11 +449,76 @@ test("a gateway that drops tool calls, or refuses them, gets the text bridge", a
   const dropped = await checkProvider({ kind: "api", apiUrl: "https://gw.invalid/v1", apiKey: "x", model: "m" }, { listModels, callModel: async () => final("I have no tools.") });
   assert.deepEqual([dropped.nativeTools, dropped.toolMode], ["fail", "bridge"]);
   const refused = await checkProvider({ kind: "api", name: "Gateway", apiUrl: "https://gw.invalid/v1", apiKey: "x", model: "m" },
-    { listModels, callModel: async () => { throw Object.assign(new Error("Gateway refused the request (HTTP 400): tools unsupported."), { status: 400, failureKind: "bad_request", cause: new Error("400") }); } });
+    { listModels, callModel: async (_messages, _onText, _signal, options) => {
+      if (options.mode === "bridge") return final("OK");
+      throw Object.assign(new Error("Gateway refused the request (HTTP 400): tools unsupported."), { status: 400, failureKind: "bad_request", cause: new Error("400") });
+    } });
+  assert.equal(refused.generation, "pass");
   assert.deepEqual([refused.nativeTools, refused.toolMode], ["fail", "bridge"]);
-  assert.match(refused.message, /refused a request with tools \(HTTP 400\), so Wingman uses the text bridge/);
+  assert.match(refused.message, /refused a request with tools \(HTTP 400\), so Gizmo uses the text bridge/);
   const unlisted = await checkProvider({ kind: "api", apiUrl: "https://gw.invalid/v1", apiKey: "x", model: "missing" }, { listModels, callModel: async () => final("no") });
   assert.match(unlisted.message, /missing is not in its model list/);
+});
+
+test("a successful listing cannot make a refused or unusable model pass setup", async () => {
+  const { checkPassed, checkFailed } = await import("../src/desktop/renderer/first-run-view.js");
+  const fields = { kind: "api", apiUrl: "https://gw.invalid/v1", apiKey: "fixture-secret", model: "gone" };
+  for (const [kind, status, requests] of [["model_not_found", 404, 1], ["authentication", 401, 1], ["server_error", 500, 1], ["bad_request", 400, 2]]) {
+    const calls = [];
+    const result = await checkProvider(fields, {
+      listModels: async () => ["gone"],
+      callModel: async (_history, _text, _signal, options) => {
+        calls.push(options.mode);
+        throw Object.assign(new Error("Refused fixture-secret"), { status, failureKind: kind });
+      },
+    });
+    assert.deepEqual(calls, ["native", "bridge"].slice(0, requests));
+    assert.equal(result.kind, kind);
+    assert.equal(result.generation, "fail");
+    assert.equal(result.toolMode, null);
+    assert.equal(checkPassed(result), false);
+    assert.equal(checkFailed(result), true);
+    assert.doesNotMatch(JSON.stringify(result), /fixture-secret/);
+  }
+  const empty = await checkProvider(fields, { listModels: async () => [], callModel: async () => final(" ") });
+  assert.equal(empty.generation, "fail");
+  assert.equal(checkPassed(empty), false);
+});
+
+test("an entered ID can pass without a model list, including a gateway that restricts discovery", async () => {
+  const { checkPassed } = await import("../src/desktop/renderer/first-run-view.js");
+  for (const status of [0, 403, 404, 405, 501]) {
+    const models = [];
+    const result = await checkProvider({ kind: "api", apiUrl: "https://gw.invalid/v1", apiKey: "fixture", model: "manual" }, {
+      listModels: async () => {
+        if (status) throw Object.assign(new Error("No models endpoint"), { status });
+        return [];
+      },
+      callModel: async (_history, _text, _signal, options) => {
+        models.push(options.endpoint.model);
+        return final("Only text.");
+      },
+    });
+    assert.deepEqual(models, ["manual"]);
+    assert.deepEqual([result.kind, result.reachable, result.auth, result.generation, result.nativeTools, result.toolMode],
+      ["", true, "ok", "pass", "fail", "bridge"]);
+    assert.equal(checkPassed(result), true);
+  }
+});
+
+test("a local sign-in with a typed model tests just that model with a fixed text prompt", async () => {
+  for (const kind of ["codex", "claude"]) {
+    const calls = [];
+    const result = await checkProvider({ kind, model: "manual" }, {
+      listModels: async () => [],
+      callModel: async (messages, _text, _signal, options) => {
+        calls.push([messages, options.endpoint.kind, options.endpoint.model, options.mode, options.retries]);
+        return final("OK");
+      },
+    });
+    assert.deepEqual(calls, [[[{ role: "user", content: "Reply with OK." }], kind, "manual", "bridge", 0]]);
+    assert.deepEqual([result.generation, result.nativeTools, result.toolMode], ["pass", "unknown", "bridge"]);
+  }
 });
 
 test("the connection check sends the key only to the provider's own address, through the one model client", async () => {
@@ -432,6 +566,18 @@ test("desktop first-run setup is the Settings form, not prompt cards", async () 
   assert.deepEqual(asked, []);
 });
 
+test("terminal setup also leaves a refused model unsaved", async () => {
+  for (const key of ["API_URL", "API_KEY", "API_DIALECT", "MODEL", "TOOL_MODE", "MODEL_RUNTIME"]) delete process.env[key];
+  process.env.MODEL = "missing";
+  writeFileSync(CONFIG_PATH, "");
+  const answers = ["openrouter", "fixture"];
+  const ui = { pickSetting: async () => "api", ask: async () => answers.shift(), setState() {}, activity() {}, message() {} };
+  const check = async () => ({ reachable: true, auth: "ok", kind: "model_not_found", message: "Choose another model." });
+  await assert.rejects(interactiveSetup(ui, { check }), /Choose another model/);
+  assert.equal(readFileSync(CONFIG_PATH, "utf8"), "");
+  assert.equal(process.env.API_KEY, undefined);
+});
+
 test("terminal setup takes a service name, and the connection check chooses the tool mode", async () => {
   for (const key of ["API_URL", "API_KEY", "MODEL", "TOOL_MODE", "MODEL_RUNTIME"]) delete process.env[key];
   process.env.MODEL = "vendor/model";
@@ -444,7 +590,7 @@ test("terminal setup takes a service name, and the connection check chooses the 
   const check = async (fields) => { checked.push(fields); return { toolMode: "native", message: "Reached OpenRouter and the key works; 1 model listed." }; };
   const config = await interactiveSetup(ui, { check });
   assert.deepEqual([config.API_URL, config.API_KEY, config.TOOL_MODE], ["https://openrouter.ai/api/v1", "sk-setup-fixture", "native"]);
-  assert.deepEqual(checked, [{ kind: "api", apiUrl: "https://openrouter.ai/api/v1", apiKey: "sk-setup-fixture", model: "vendor/model" }]);
+  assert.deepEqual(checked, [{ kind: "api", dialect: "openai", apiUrl: "https://openrouter.ai/api/v1", apiKey: "sk-setup-fixture", model: "vendor/model" }]);
   assert.ok(events.some(([role, text]) => role === "SETUP" && /Reached OpenRouter/.test(text)));
 
   // A keyless local server takes Enter for its key; a failed check keeps the preset's mode.
@@ -460,6 +606,23 @@ test("terminal setup takes a service name, and the connection check chooses the 
   answers.push("https://gateway.invalid/v1", "gw-key");
   const kept = await interactiveSetup(ui, { check: async () => assert.fail("no check with a configured tool mode") });
   assert.equal(kept.TOOL_MODE, "native");
+});
+
+test("terminal setup saves the Palantir route and accepts the editable Envision default", async () => {
+  for (const [answers, dialect, model] of [
+    [["palantir", "https://tenant.invalid", "fixture", "my-rid"], "google", "my-rid"],
+    [["palantir", "https://tenant.invalid/api/v2/llm/proxy/openai/v1", "fixture", "rid"], "openai", "rid"],
+    [["envision-google", "fixture", ""], "google", "ri.language-model-service..language-model.gemini-4-neon"],
+  ]) {
+    for (const key of ["API_URL", "API_DIALECT", "API_KEY", "MODEL", "TOOL_MODE", "MODEL_RUNTIME"]) delete process.env[key];
+    writeFileSync(CONFIG_PATH, "");
+    const ui = { pickSetting: async () => "api", ask: async () => answers.shift(), setState() {}, activity() {}, message() {} };
+    const config = await interactiveSetup(ui, { check: async () => ({ toolMode: "bridge", message: "OK" }) });
+    assert.equal(config.API_DIALECT, dialect);
+    assert.equal(config.MODEL, model);
+    assert.ok(config.API_URL.endsWith("/api/v2/llm/proxy/" + dialect + "/v1"));
+    assert.equal(answers.length, 0);
+  }
 });
 
 // ------------------------------------------- context window per model --
@@ -603,7 +766,7 @@ test("a server's stated context limit is saved for its model and explained, with
   const { agent, ui } = await agentWith((messagesSent, onText, signal, options) => executeLlmCall(messagesSent, onText, signal, { ...options, retries: 2 }));
   await agent.submit("A long question");
   assert.equal(requests, 1, "an overflow is not retried");
-  assert.match(messages(ui, "ERROR")[0], /^The server reports a 16,384-token limit for fixture; Wingman now uses it\. Send the message again\./);
+  assert.match(messages(ui, "ERROR")[0], /^The server reports a 16,384-token limit for fixture; Gizmo now uses it\. Send the message again\./);
   assert.equal(providers.readProviders().providers.find((entry) => entry.id === p.id).windows.fixture, 16_384);
   const budgets = [];
   globalThis.fetch = originalFetch;
@@ -619,4 +782,16 @@ test("the desktop's window setter saves and clears one model's window, and refus
   await assert.rejects(providers.setProviderWindowAsync(p.id, "async-model", 12), /A context window is between/);
   await providers.setProviderWindowAsync(p.id, "async-model", null);
   assert.equal(providers.readProviders().providers.find((entry) => entry.id === p.id).windows?.["async-model"], undefined);
+});
+
+test("editing a provider address clears an entered key before discovery can reach a different host", async () => {
+  const { editConnection, canQueryModels } = await import("../src/provider-presets.js");
+  const connection = { apiUrl: "https://one.example/v1", apiKey: "fixture", resource: "first" };
+  for (const field of ["apiUrl", "resource"]) {
+    const next = editConnection(connection, field, "https://tw");
+    assert.equal(next.apiKey, "");
+    assert.equal(canQueryModels({ preset: null, ...next }), false);
+  }
+  assert.equal(editConnection(connection, "model", "m").apiKey, "fixture");
+  assert.equal(canQueryModels({ preset: null, ...connection, apiUrl: "https://someone:pass@server.example" }), false);
 });

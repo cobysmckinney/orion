@@ -1,24 +1,20 @@
-// Settings' tabs (board M6, #756): [id, label, icon, group]. Five plain tabs
-// for everyday choices, then Advanced under a divider. Only the chosen tab
-// is shown (SettingsPanel.jsx). A pointer to Settings names a tab by its id
-// (SettingsLink in ui.jsx), so it always says a tab that exists.
-//
-// The ids are kept from before the regroup (a link in an approval, a doc or
-// an older message names one): 'models' is AI model, 'connections' Accounts,
-// 'permissions' Rules and 'system' Tools and folders. New tabs got new ids.
+import { searchWords } from './search-view.js';
+import { editDistance } from '../../core/edit-distance.js';
+import { APP_INFO } from '../../apps/directory.js';
+
+// Stable ids for links in approvals, help and saved messages.
+// [id, label, icon, group] drives the rail and the compact menu.
 export const SETTINGS_TABS = [
   ['general', 'General', 'settings', 'plain'],
-  ['safety', 'Asking and safety', 'shield', 'plain'],
   ['models', 'AI model', 'layers', 'plain'],
   ['connections', 'Accounts', 'link', 'plain'],
   ['updates', 'Updates', 'download', 'plain'],
+  ['system', 'Data and transfer', 'folder', 'plain'],
+  ['permissions', 'Rules', 'lock', 'plain'],
+  ['behavior', 'Behavior', 'bot', 'advanced'],
   ['model-details', 'Model details', 'pulse', 'advanced'],
-  ['subagents', 'Subagents', 'agents', 'advanced'],
   ['web', 'Web search', 'globe', 'advanced'],
-  ['permissions', 'Rules', 'lock', 'advanced'],
-  ['system', 'Tools and folders', 'folder', 'advanced'],
-  ['usage', 'Usage', 'chart', 'advanced'],
-  ['learning', 'Learning details', 'memory', 'advanced'],
+  ['subagents', 'Extensions', 'agents', 'advanced'],
 ];
 
 // The tab's [id, label, icon, group], or null for an id no tab has.
@@ -31,6 +27,71 @@ export function settingsPointer(tab) {
   const found = settingsTab(tab);
   if (!found) throw new Error(`Unknown Settings tab: ${tab}`);
   return `Settings, ${found[1]}`;
+}
+
+// Only search static labels and aliases. Never index saved fields, messages,
+// accounts, paths or provider credentials. A target names a heading, an
+// input or row id, or the configuration key on a row.
+const destinations = [
+  ['general', 'appearance', 'Appearance', 'theme system dark light mode display'],
+  ['general', 'animate-bots', 'Animate bot avatars', 'animations motion movement reduced moving eyes faces working'],
+  ['general', 'text-size', 'Text size', 'font zoom bigger larger smaller display'],
+  ['general', 'NOTIFY_CHATS', 'Bot notifications', 'notify chats background alerts finishes tasks'],
+  ['general', 'window', 'Window and notifications', 'close closing windows mode quit background keep working tasks'],
+  ['general', 'dictation', 'Dictation', 'mic microphone voice typing input speak speech text audio download language stop when i pause filler words recognition remove dictate'],
+  ['behavior', 'scheduling', 'Scheduled tasks', 'scheduler enabled schedule schedules scheduling recurring pause all stop background runs running reminders'],
+  ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
+  ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals bot menu messages'],
+  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
+  ['models', 'context-window', 'Context window', 'context window tokens size'],
+  ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],
+  ['connections', 'apps', 'Connect an app', 'app connections gmail calendar drive docs sheets slides tasks tokens ' +
+    Object.values(APP_INFO).map(app => app.id + ' ' + app.name).join(' ').toLowerCase()],
+  ['updates', '', 'Updates', 'app new version install check restart upgrade work'],
+  ['updates', 'update-channel', 'Release channel', 'stable beta'],
+  ['updates', 'update-automatic', 'Automatic updates', 'download install schedule'],
+  ['updates', 'release-notes', 'Release notes', 'whats new changes'],
+  ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn gizmo orion'],
+  ['model-details', '', 'Message history', 'context window tokens compaction summarize messages fill budget'],
+  ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
+  ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
+  ['web', '', 'Web search', 'provider engine key api url brave tavily searxng duckduckgo address'],
+  ['permissions', '', 'Rules', 'permissions allow always block deny shell command approval tool saved'],
+  ['system', 'storage', 'Storage', 'local data folder location logs event diagnostics debug packs files downloads outputs reports history size'],
+  ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
+  ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
+  ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
+];
+
+// Treat common phrases and configuration keys alike. Use the original
+// phrase for ranking and accept a single typo only after exact search fails.
+const wordsOf = value => typeof value !== 'string' ? [] : searchWords(value.normalize('NFKC').replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' '));
+const filler = /^(a|an|and|are|at|after|by|can|change|disable|do|during|enable|for|from|gizmo|how|i|is|let|make|me|my|of|off|on|orion|set|show|the|this|to|turn|when|where)$/;
+const index = destinations.map(item => {
+  const [id, , label, aliases] = item;
+  const [, section, , group] = settingsTab(id);
+  const keywords = wordsOf([label, section, aliases, group === 'advanced' ? group : ''].join(' '));
+  return { item, title: label.toLowerCase(), section: section.toLowerCase(), keywords, text: ` ${keywords.join(' ')} ` };
+});
+
+export function findSettings(query) {
+  const raw = wordsOf(query);
+  const words = raw.filter(word => !filler.test(word));
+  if (!words.length) return [];
+  const matches = fuzzy => index.filter(({ keywords }) => words.every(word =>
+    keywords.some(term => term.includes(word) || (fuzzy && word.length >= 5 && editDistance(term, word, 1, { swaps: true }) <= 1))));
+  let results = matches(false);
+  if (!results.length) results = matches(true);
+  const phrase = raw.join(' ');
+  const subject = words.join(' ');
+  const rank = ({ title, section, keywords, text }) => {
+    if (title === phrase) return 0;
+    if (title.includes(phrase) || title.includes(subject)) return 1;
+    if (section.includes(phrase)) return 2;
+    if (text.includes(` ${phrase} `)) return 3;
+    return words.every(word => keywords.includes(word)) ? 4 : 5;
+  };
+  return results.sort((a, b) => rank(a) - rank(b)).map(result => result.item);
 }
 
 // The tab arrow keys, Home and End move to from `tab` along the rail (both

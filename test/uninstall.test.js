@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeLink, settleDataFolderAtStart } from "../src/data-folder-move.js";
 import { planUninstall, removePlanned, runsElevated, runUninstall, runsThisCopy, scannedEdithProcesses, sharedElectronProfile, sizeLabel } from "../src/update/uninstall.js";
 import { removeTreeSync } from "../src/core/remove-tree.js";
+import { folderId, runningDir } from "../src/update/versions.js";
+import { runningPointerText } from "../src/update/running-folder.js";
 
 const fixtures = [];
-test.after(() => { for (const path of fixtures) rmSync(path, { recursive: true, force: true }); });
+test.after(() => { for (const path of fixtures) removeTreeSync(path); });
 
 // An installed copy, a home with data, a shortcut that runs the copy and one
 // that runs another copy, and the per-user runtime cache.
@@ -28,8 +30,11 @@ function installed({ checkout = false } = {}) {
   mkdirSync(desktop); mkdirSync(other);
   const name = process.platform === "win32" ? "EDITH.cmd" : "edith.desktop";
   const shortcut = join(desktop, name), foreign = join(other, name);
-  writeFileSync(shortcut, `start "EDITH" /min "node" "${join(root, "src", "main.js")}" desktop\n`);
-  writeFileSync(foreign, `start "EDITH" /min "node" "${join(base, "elsewhere", "src", "main.js")}" desktop\n`);
+  const launch = (directory) => process.platform === "win32"
+    ? `start "EDITH" /min "node" "${join(directory, "src", "main.js")}" desktop\n`
+    : `[Desktop Entry]\nName=EDITH\nExec="node" "${join(directory, "src", "main.js")}" desktop\n`;
+  writeFileSync(shortcut, launch(root));
+  writeFileSync(foreign, launch(join(base, "elsewhere")));
   const localAppData = join(base, "Local");
   mkdirSync(join(localAppData, "edith-electron", "win32-x64-v1"), { recursive: true });
   writeFileSync(join(localAppData, "edith-electron", "win32-x64-v1", "electron.exe"), "x".repeat(2048));
@@ -47,13 +52,30 @@ function installed({ checkout = false } = {}) {
 const run = (fixture, args, extra = {}) => {
   const lines = [];
   return runUninstall(args, { root: fixture.root, home: fixture.home, env: fixture.env, systemFolders: fixture.systemFolders, folders: fixture.folders, readLnk: () => new Map(),
-    processes: [], write: (text) => lines.push(text),
+    processes: [], removeSignIn: async () => false, write: (text) => lines.push(text),
     // Not run as an administrator, unless a test says so (CI's Windows runner is one).
     elevated: false,
     // A test never asks Windows for an administrator.
     elevate: async () => { throw new Error("a test asked for an administrator"); }, runAdmin: async () => { throw new Error("a test ran administrator steps"); },
     ...extra }).then((code) => ({ code, output: lines.join("\n") }));
 };
+
+test("a matching sign-in entry is removed only after uninstall is confirmed", async () => {
+  const fixture = installed();
+  const calls = [];
+  const removeSignIn = async ({ root }) => { calls.push(root); return true; };
+  const declined = await run(fixture, [], { removeSignIn, ask: async () => false });
+  assert.equal(declined.code, 1);
+  assert.deepEqual(calls, []);
+  const accepted = await run(fixture, ["--yes"], { removeSignIn });
+  assert.equal(accepted.code, 0, accepted.output);
+  assert.deepEqual(calls, [fixture.root]);
+
+  const elevated = installed();
+  const admin = await run(elevated, ["--yes"], { platform: "win32", elevated: true, removeSignIn, later: () => {} });
+  assert.equal(admin.code, 0, admin.output);
+  assert.deepEqual(calls, [fixture.root, elevated.root], "an elevated uninstall cleans this account’s matching entry");
+});
 
 test("uninstall removes the shortcut, runtime, command and install folder and keeps ~/.edith", async () => {
   const fixture = installed();
@@ -76,7 +98,7 @@ test("uninstall --data also deletes ~/.edith", async () => {
   const { code, output } = await run(fixture, ["--data", "--yes"]);
   assert.equal(code, 0, output);
   assert.equal(existsSync(join(fixture.home, ".edith")), false);
-  assert.match(output, /Your Wingman data/);
+  assert.match(output, /Your Gizmo data/);
 });
 
 test("uninstall --data deletes the data folder the resolver finds, never one WINGMAN_HOME chose", async () => {
@@ -99,12 +121,12 @@ test("uninstall --data deletes the data folder the resolver finds, never one WIN
   assert.match(second.output, /WINGMAN_HOME[\s\S]*Delete it yourself/);
 });
 
-test("uninstall --data after the move removes the ~/.edith link itself, never through it, then ~/.wingman", async () => {
+test("uninstall --data after the move removes the ~/.edith link itself, never through it, then ~/.orion", async () => {
   const fixture = installed();
-  // The move (#765): the data in ~/.wingman, ~/.edith a link to it.
+  // The move (#765): the data in ~/.orion, ~/.edith a link to it.
   const result = await settleDataFolderAtStart({ role: "desktop", home: fixture.home, env: {}, inUse: async () => null, place: () => null });
   assert.equal(result.outcome, "moved");
-  const legacy = join(fixture.home, ".edith"), moved = join(fixture.home, ".wingman");
+  const legacy = join(fixture.home, ".edith"), moved = join(fixture.home, ".orion");
   const order = [];
   const { code, output } = await run(fixture, ["--data", "--yes"], {
     unlink: (path) => { order.push(["link", path]); removeLink(path); },
@@ -120,7 +142,7 @@ test("uninstall --data after the move removes the ~/.edith link itself, never th
   assert.equal(existsSync(legacy), false);
   assert.equal(existsSync(moved), false);
   assert.match(output, /A link to your data under its other name/);
-  // A link of the user's own to another folder is not Wingman's: kept.
+  // A link of the user's own to another folder is not Gizmo's: kept.
   const own = installed();
   const elsewhere = join(own.base, "Elsewhere");
   mkdirSync(elsewhere);
@@ -130,7 +152,7 @@ test("uninstall --data after the move removes the ~/.edith link itself, never th
   symlinkSync(elsewhere, join(own.home, ".edith"), process.platform === "win32" ? "junction" : "dir");
   const second = await run(own, ["--data", "--yes"]);
   assert.equal(second.code, 0, second.output);
-  assert.equal(existsSync(join(own.home, ".wingman")), false);
+  assert.equal(existsSync(join(own.home, ".orion")), false);
   assert.equal(readFileSync(join(elsewhere, "keep.txt"), "utf8"), "mine\n");
   removeLink(join(own.home, ".edith"));
 });
@@ -143,7 +165,7 @@ test("uninstall from a git checkout refuses and changes nothing", async () => {
   for (const path of [fixture.root, fixture.shortcut, fixture.runtime, join(fixture.home, ".edith")]) assert.equal(existsSync(path), true, path);
 });
 
-test("uninstall refuses while Wingman runs, by its records or its processes", async () => {
+test("uninstall refuses while Gizmo runs, by its records or its processes", async () => {
   const fixture = installed();
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
   try {
@@ -151,10 +173,10 @@ test("uninstall refuses while Wingman runs, by its records or its processes", as
     writeFileSync(join(fixture.root, "versions", "running", `${child.pid}.json`), JSON.stringify({ pid: child.pid, commit: "abcdef1" }));
     const recorded = await run(fixture, ["--yes"]);
     assert.equal(recorded.code, 1);
-    assert.match(recorded.output, /still running: .*pid \d+.*Close Wingman.*Nothing was removed/);
+    assert.match(recorded.output, /still running: .*pid \d+.*Close Gizmo.*Nothing was removed/);
     assert.equal(existsSync(fixture.root), true);
   } finally { child.kill(); }
-  rmSync(join(fixture.root, "versions"), { recursive: true, force: true });
+  removeTreeSync(join(fixture.root, "versions"));
   const scanned = await run(fixture, ["--yes"], { processes: [{ pid: 4242, command: `electron ${join(fixture.root, "src", "desktop", "main.js")}` }] });
   assert.equal(scanned.code, 1);
   assert.match(scanned.output, /pid 4242/);
@@ -167,7 +189,7 @@ test("uninstall asks once and a no changes nothing", async () => {
   const { code, output } = await run(fixture, [], { ask: async (question) => { questions.push(question); return false; } });
   assert.equal(code, 1);
   assert.equal(questions.length, 1);
-  assert.match(questions[0], /Remove Wingman\? \[y\/N\]/);
+  assert.match(questions[0], /Remove Gizmo\? \[y\/N\]/);
   assert.match(output, /Nothing was removed/);
   assert.equal(existsSync(fixture.root), true);
   const data = await run(fixture, ["--data"], { ask: async (question) => { questions.push(question); return false; } });
@@ -186,22 +208,45 @@ test("an install folder Windows keeps open is removed after exit", async () => {
   assert.match(output, /removed once this window closes/);
 });
 
-// #565: on Windows uninstall runs on the desktop runtime it removes, often
-// through the edith command; both go once it has exited.
-test("the runtime it runs on and the edith command are removed after it exits", async () => {
+// #565: Windows still has the terminal command and the runtime open.
+test("the runtime, gizmo and this install's older commands are removed after exit", async () => {
   const fixture = installed();
-  const command = join(fixture.base, "bin", "edith.cmd");
-  writeFileSync(command, `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"C:\\rt\\electron.exe" "${join(fixture.root, "src", "main.js")}" %*\r\n`);
+  const bin = join(fixture.base, "bin");
+  const commands = ["gizmo", "orion", "edith"].map(name => join(bin, `${name}.cmd`));
+  const commandText = root => `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"C:\\rt\\electron.exe" "${join(root, "src", "main.js")}" %*\r\n`;
+  for (const path of commands) writeFileSync(path, commandText(fixture.root));
+  const other = join(bin, "wingman.cmd");
+  writeFileSync(other, commandText(join(fixture.base, "elsewhere")));
   const later = [];
   const { code, output } = await run(fixture, ["--yes"], { platform: "win32", later: (path) => later.push(path),
     execPath: join(fixture.runtime, "win32-x64-v1", "electron.exe") });
   assert.equal(code, 0, output);
+  assert.match(output, /The gizmo command: .*gizmo\.cmd/);
+  assert.match(output, /The orion command: .*orion\.cmd/);
   assert.match(output, /The edith command: .*edith\.cmd/);
-  assert.deepEqual(later, [command, fixture.runtime]);
-  assert.equal(existsSync(command), true, "left for after this command ends");
+  assert.deepEqual(later, [...commands, fixture.runtime]);
+  for (const path of commands) assert.equal(existsSync(path), true, "left for after this command ends");
+  assert.equal(existsSync(other), true);
   assert.equal(existsSync(fixture.root), false);
   assert.match(output, /edith\.cmd is in use by this command; it is removed a few seconds after it ends/);
   assert.doesNotMatch(output, /Node\.js stays installed/);
+});
+
+test("uninstall removes only desktop commands that launch this copy", async () => {
+  const fixture = installed();
+  const [desktop, other] = fixture.folders.map(({ folder }) => folder);
+  const main = join(fixture.root, "src", "main.js");
+  const commands = ["Gizmo", "Orion", "Wingman", "EDITH"].map(name => `${name}.cmd`);
+  for (const name of commands) {
+    writeFileSync(join(desktop, name), `start "App" "C:\\rt\\electron.exe" "${main}" desktop\r\n`);
+    writeFileSync(join(other, name), `rem "${main}"\r\nstart "App" "C:\\rt\\electron.exe" "${main}.old" desktop\r\n`);
+  }
+  const { code, output } = await run(fixture, ["--yes"], { platform: "win32", later: () => {} });
+  assert.equal(code, 0, output);
+  for (const name of commands) {
+    assert.equal(existsSync(join(desktop, name)), false);
+    assert.equal(existsSync(join(other, name)), true);
+  }
 });
 
 // #519: an all-users copy under Program Files, run without elevation.
@@ -230,8 +275,8 @@ test("an install folder this account cannot change is left for an administrator,
   assert.ok(!removed.includes(fixture.root));
   assert.deepEqual(later, []);
   assert.match(output, /need an administrator and are left in place:\n\s+Install folder \(installed by an administrator; shared by every user of this computer\): /);
-  assert.match(output, /Wingman was partly removed; its install folder needs an administrator/);
-  assert.doesNotMatch(output, /Wingman was removed/);
+  assert.match(output, /Gizmo was partly removed; its install folder needs an administrator/);
+  assert.doesNotMatch(output, /Gizmo was removed/);
 });
 
 test("canChangeFolder: a folder this account can write to, and one that does not exist", async () => {
@@ -269,26 +314,86 @@ test("a real Windows .lnk that runs this copy is found through the shortcut obje
   assert.deepEqual(findShortcuts(fixture.root, { folders: [{ folder, admin: false }] }).map((entry) => entry.path), [join(folder, "EDITH.lnk")]);
   assert.equal(make("EDITH.lnk", join(fixture.base, "other", "src", "main.js")).status, 0);
   assert.deepEqual(findShortcuts(fixture.root, { folders: [{ folder, admin: false }] }), []);
-  // Wingman.lnk, and EDITH.lnk from before the rename, are both found.
+  // All four shortcut names can be installed on one machine.
+  assert.equal(make("Orion.lnk", join(fixture.root, "src", "main.js")).status, 0);
+  assert.equal(make("Gizmo.lnk", join(fixture.root, "src", "main.js")).status, 0);
   assert.equal(make("Wingman.lnk", join(fixture.root, "src", "main.js")).status, 0);
   assert.equal(make("EDITH.lnk", join(fixture.root, "src", "main.js")).status, 0);
-  assert.deepEqual(findShortcuts(fixture.root, { folders: [{ folder, admin: false }] }).map((entry) => entry.path), [join(folder, "Wingman.lnk"), join(folder, "EDITH.lnk")]);
+  assert.deepEqual(findShortcuts(fixture.root, { folders: [{ folder, admin: false }] }).map((entry) => entry.path), [join(folder, "Gizmo.lnk"), join(folder, "Orion.lnk"), join(folder, "Wingman.lnk"), join(folder, "EDITH.lnk")]);
 });
 
 // Installed under Program Files by the website installer: the install folder
 // and the runtime there are removed as an administrator once this ends.
 function programFilesCopy() {
   const fixture = installed();
-  const programFiles = join(fixture.base, "PF");
+  const programFiles = join(fixture.base, "Program Files");
   mkdirSync(join(programFiles, "Wingman", "electron", "win32-x64-v1"), { recursive: true });
   const root = join(programFiles, "Wingman", "app");
   renameSync(fixture.root, root);
   // The update task's inbox would be in this ProgramData (none yet).
-  const programData = join(fixture.base, "PD");
+  const programData = join(fixture.base, "Shared data");
   mkdirSync(programData);
   // Program Files and ProgramData as Windows names them: stand-ins, never the environment (#945).
   return { ...fixture, root, programFiles, programData, systemFolders: { programFiles, programData } };
 }
+
+test("uninstall checks live shared records even when Windows omits another user's command line", async t => {
+  const fixture = programFilesCopy();
+  const { programData, root } = fixture;
+  const shared = join(programData, "running");
+  mkdirSync(shared);
+  mkdirSync(join(root, "versions"));
+  writeFileSync(runningDir(root), runningPointerText({ folder: shared, id: folderId(shared) }));
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  t.after(() => child.kill());
+  const record = join(shared, `${child.pid}.json`);
+  const options = { platform: "win32", ask: async () => false, processes: [{ pid: child.pid, command: "" }] };
+  writeFileSync(record, JSON.stringify({ pid: child.pid, install: root, commit: "abcdef1" }));
+  const busy = await run(fixture, [], options);
+  assert.match(busy.output, /still running.*Nothing was removed/);
+  assert.ok(busy.output.includes(`pid ${child.pid}`));
+  writeFileSync(record, JSON.stringify({ pid: child.pid, install: join(root, "other"), commit: "abcdef1" }));
+  assert.doesNotMatch((await run(fixture, [], options)).output, /still running/);
+  renameSync(shared, shared + "-old");
+  mkdirSync(shared);
+  assert.match((await run(fixture, [], options)).output, /cannot check.*Nothing was removed/i);
+  assert.ok(existsSync(fixture.root));
+});
+
+test("only a confirmed elevated process scan can replace missing shared records", async () => {
+  const fixture = programFilesCopy();
+  mkdirSync(join(fixture.root, "versions"));
+  writeFileSync(runningDir(fixture.root), runningPointerText(null));
+  let asked = 0;
+  const options = { platform: "win32", ask: async () => { asked++; return false; }, processes: [{ pid: 4242, command: "other.exe" }] };
+  for (const elevated of [false, null]) {
+    const blocked = await run(fixture, [], { ...options, elevated });
+    assert.match(blocked.output, /cannot check.*Nothing was removed/);
+  }
+  const empty = await run(fixture, [], { ...options, elevated: true, processes: [{ pid: 4242, command: " " }] });
+  assert.match(empty.output, /cannot check.*Nothing was removed/);
+  assert.equal(asked, 0);
+  const declined = await run(fixture, [], { ...options, elevated: true });
+  assert.equal(asked, 1, declined.output);
+  assert.ok(existsSync(fixture.root));
+});
+
+test("uninstall checks the machine runtime, including when processes start while the user confirms", async () => {
+  const fixture = programFilesCopy();
+  const runtime = join(fixture.programFiles, "Wingman", "electron");
+  const processes = [{ pid: 4242, command: join(runtime + "-other", "electron.exe") }];
+  let asked = false;
+  const result = await run(fixture, [], { platform: "win32", processes, later: () => {},
+    ask: async () => {
+      asked = true;
+      processes.push({ pid: 4343, command: join(runtime, "win32-x64-v1", "electron.exe") });
+      return true;
+    } });
+  assert.equal(asked, true);
+  assert.match(result.output, /still running.*pid 4343.*Nothing was removed/);
+  assert.ok(existsSync(fixture.root));
+  assert.ok(existsSync(fixture.runtime));
+});
 
 test("an install under Program Files is removed as an administrator once the uninstall ends", async () => {
   const fixture = programFilesCopy();
@@ -297,14 +402,14 @@ test("an install under Program Files is removed as an administrator once the uni
     elevate: async (options) => { asked.push(options); return { approved: true }; } });
   assert.equal(code, 0, output);
   assert.match(output, /And, as an administrator \(Windows asks first; other users of this computer lose them too\):\n\s+Desktop runtime under Program Files[^\n]*\n\s+Install folder \(installed by an administrator/);
-  assert.match(output, /They are removed a few seconds after this ends\.\nWingman was removed\. Your data is kept\./);
+  assert.match(output, /They are removed a few seconds after this ends\.\nGizmo was removed\. Your data is kept\./);
   assert.equal(asked.length, 1);
   assert.equal(asked[0].wait, false, "it waits for this process, so this one must not wait for it");
   assert.match(asked[0].script, new RegExp(`Wait-Process -Id ${process.pid} `));
   assert.ok(asked[0].script.includes(`'${join(fixture.programFiles, "Wingman", "electron")}'`) && asked[0].script.includes(`'${fixture.root}'`));
   assert.equal(existsSync(fixture.root), true, "the administrator removes it, not this process");
-  // The Wingman Update task goes with it (#729); there was no inbox to remove.
-  assert.match(output, /Wingman Update task \(installs updates for every user of this computer\): \\Wingman\\Update/);
+  // The scheduled update task goes with it (#729); there was no inbox to remove.
+  assert.match(output, /scheduled update task \(installs updates for every user of this computer\): \\Wingman\\Update/);
   assert.match(asked[0].script, /schtasks\.exe'\) \/delete \/tn '\\Wingman\\Update' \/f/);
   assert.doesNotMatch(asked[0].script, /\$inboxParent/);
   assert.ok(!asked[0].script.includes("'\\Wingman\\Update', "), "the task is not a path to remove");
@@ -320,7 +425,7 @@ test("the update task's inbox is removed only when it is a folder Administrators
   const { code, output } = await run(fixture, ["--yes"], { platform: "win32", canChange: (path) => !path.startsWith(fixture.programFiles), later: () => {},
     elevate: async (options) => { asked.push(options); return { approved: true }; } });
   assert.equal(code, 0, output);
-  assert.match(output, /Update inbox \(files the update task had not used yet\) and running-copy records: \S+PD\\?\/?Wingman/);
+  assert.ok(output.includes("Update inbox (files the update task had not used yet) and running-copy records: " + join(fixture.programData, "Wingman")), output);
   const script = asked[0].script.split("\r\n");
   // The task first, so it does not start while its files go; the inbox after the install folder.
   const taskLine = script.findIndex((line) => line.includes("/delete /tn"));
@@ -343,16 +448,24 @@ test("when nobody approves, the update task is left with the command that remove
   const fixture = programFilesCopy();
   const { output } = await run(fixture, ["--yes"], { platform: "win32", canChange: (path) => !path.startsWith(fixture.programFiles), later: () => {},
     elevate: async () => ({ approved: false }) });
-  assert.match(output, /Remove-Item -Recurse -Force -LiteralPath '<path>'\n {2}and the Wingman Update task with: schtasks \/delete \/tn \\Wingman\\Update \/f/);
+  assert.match(output, /Remove-Item -Recurse -Force -LiteralPath '<path>'\n {2}and the scheduled update task with: schtasks \/delete \/tn \\Wingman\\Update \/f/);
 });
 
 test("when nobody approves, the Program Files parts are left and the uninstall says how to remove them", async () => {
   const fixture = programFilesCopy();
+  let removed = false;
   const { code, output } = await run(fixture, ["--yes"], { platform: "win32", canChange: (path) => !path.startsWith(fixture.programFiles), later: () => {},
-    elevate: async () => ({ approved: false }) });
+    removeSignIn: async () => { removed = true; }, elevate: async () => ({ approved: false }) });
+  assert.equal(removed, false, "a declined administrator step preserves registration");
   assert.equal(code, 1, output);
-  assert.match(output, /Nobody approved it, so these are left in place:\n\s+\S*Wingman\S+electron\n\s+\S*Wingman\S+app\n\s+HKLM:\\SOFTWARE\\Wingman\n\s+Remove them from an administrator PowerShell/);
-  assert.match(output, /Wingman was partly removed; its install folder needs an administrator/);
+  assert.ok(output.includes([
+    "Nobody approved it, so these are left in place:",
+    "  " + join(fixture.programFiles, "Wingman", "electron"),
+    "  " + fixture.root,
+    "  HKLM:\\SOFTWARE\\Wingman",
+    "  Remove them from an administrator PowerShell",
+  ].join("\n")), output);
+  assert.match(output, /Gizmo was partly removed; its install folder needs an administrator/);
 });
 
 test("the administrator's removal checks every path again against the folders Windows names", async () => {
@@ -361,9 +474,9 @@ test("the administrator's removal checks every path again against the folders Wi
   assert.match(script, /\$programFiles = \[Environment\]::GetFolderPath\('ProgramFiles'\)/);
   assert.match(script, /CommonDesktopDirectory.*CommonPrograms/);
   // The runtime, and an install folder in Program Files\Wingman (app) or directly under Program Files.
-  assert.match(script, /\$wingman = Join-Path \$programFiles 'Wingman'/);
-  assert.match(script, /if \(\$full -ieq \(Join-Path \$wingman 'electron'\)\) \{ return \$true \}/);
-  assert.match(script, /if \(\(\$parent -ieq \$programFiles -or \$parent -ieq \$wingman\) -and \(Test-Path/);
+  assert.match(script, /\$installParent = Join-Path \$programFiles 'Wingman'/);
+  assert.match(script, /if \(\$full -ieq \(Join-Path \$installParent 'electron'\)\) \{ return \$true \}/);
+  assert.match(script, /if \(\(\$parent -ieq \$programFiles -or \$parent -ieq \$installParent\) -and \(Test-Path/);
   assert.match(script, /Test-Path -LiteralPath \(Join-Path \$full 'release\.json'\)\) -and \(Test-Path -LiteralPath \(Join-Path \$full 'src\\main\.js'\)\)/);
   assert.match(script, /Wait-Process -Id 4321 -Timeout 120/);
   // Removed without going through a link or junction (#974).
@@ -371,18 +484,18 @@ test("the administrator's removal checks every path again against the folders Wi
   assert.ok(script.includes("function Remove-TreeNoFollow {"), "defined in the script itself");
   assert.doesNotMatch(script.replace(/Remove-Item -LiteralPath 'HKLM:[^']*' -Recurse/g, ""), /-Recurse/, "no recursive Remove-Item");
   // Program Files\Wingman goes too once only the copy of these steps, and their temporary folders, are left in it.
-  assert.match(script, /Get-ChildItem -LiteralPath \$wingman -Force \| Where-Object \{ \$_\.Name -notlike '\.elevated-\*' -and \$_\.Name -notlike '\.temp-\*' \}\)\) \{ Remove-TreeNoFollow \$wingman \}/);
+  assert.match(script, /Get-ChildItem -LiteralPath \$installParent -Force \| Where-Object \{ \$_\.Name -notlike '\.elevated-\*' -and \$_\.Name -notlike '\.temp-\*' \}\)\) \{ Remove-TreeNoFollow \$installParent \}/);
 });
 
-// Wingman's own Electron profile is in the data folder (#763); the shared
+// Gizmo's own Electron profile is in the data folder (#763); the shared
 // one releases before 27.1 used is named, and left to the user.
-test("the shared Electron profile of older releases is named and kept; Wingman's own goes with the data", () => {
+test("the shared Electron profile of older releases is named and kept; Gizmo's own goes with the data", () => {
   assert.equal(sharedElectronProfile({ platform: "win32", env: { APPDATA: "C:\\Users\\me\\AppData\\Roaming" } }), join("C:\\Users\\me\\AppData\\Roaming", "Electron"));
   assert.equal(sharedElectronProfile({ platform: "win32", env: {} }), null);
   assert.equal(sharedElectronProfile({ platform: "darwin", env: {}, home: "/Users/me" }), join("/Users/me", "Library", "Application Support", "Electron"));
   assert.equal(sharedElectronProfile({ platform: "linux", env: {}, home: "/home/me" }), join("/home/me", ".config", "Electron"));
   assert.equal(sharedElectronProfile({ platform: "linux", env: { XDG_CONFIG_HOME: "/home/me/conf" }, home: "/home/me" }), join("/home/me/conf", "Electron"));
-  const base = mkdtempSync(join(tmpdir(), "wingman-uninstall-profile-"));
+  const base = mkdtempSync(join(tmpdir(), "orion-uninstall-profile-"));
   try {
     const root = join(base, "app");
     mkdirSync(root);
@@ -395,7 +508,7 @@ test("the shared Electron profile of older releases is named and kept; Wingman's
       systemFolders: { programFiles: join(base, "no-PF"), programData: join(base, "no-PD") } });
     assert.ok(plan.kept.some((line) => line.startsWith(join(appData, "Electron")) && /before 27\.1/.test(line)), plan.kept.join("\n"));
     assert.ok(plan.remove.some((item) => item.path === join(home, ".edith") && /window preferences/.test(item.label)));
-  } finally { rmSync(base, { recursive: true, force: true }); }
+  } finally { removeTreeSync(base); }
 });
 
 // --- Run as an administrator or SYSTEM (#974) ----------------------------------
@@ -412,18 +525,18 @@ test("as an administrator, uninstall --data keeps the user's own folders and say
   assert.equal(existsSync(fixture.root), false, "the install folder, outside the user's profile, is removed");
   assert.match(output, /Kept:[^]*\n\s+Your data in [^\n]+? \(chats, memory, skills, bots, settings\): kept, since this runs as an administrator, which never deletes your own folders\. Delete it yourself, from a window that is not an administrator's\./);
   assert.match(output, /Desktop runtime \(shared[^\n]*: kept, since this runs as an administrator/);
-  assert.doesNotMatch(output.split("Kept:")[0], /Your Wingman data/, "not listed as removed");
-  assert.match(output, /Wingman was removed\. Your data is kept\./);
+  assert.doesNotMatch(output.split("Kept:")[0], /Your Gizmo data/, "not listed as removed");
+  assert.match(output, /Gizmo was removed\. Your data is kept\./);
   // Not as an administrator: removed as before.
   const own = installed();
   const second = await run(own, ["--data", "--yes"], { platform: "win32", elevated: false, later: () => {} });
   assert.equal(second.code, 0, second.output);
   assert.equal(existsSync(join(own.home, ".edith")), false);
   assert.equal(existsSync(own.runtime), false);
-  assert.match(second.output, /Wingman was removed\.$/);
+  assert.match(second.output, /Gizmo was removed\.$/);
 });
 
-test("as an administrator, uninstall --data after the move keeps ~/.wingman and the ~/.edith link to it", async () => {
+test("as an administrator, uninstall --data after the move keeps ~/.orion and the ~/.edith link to it", async () => {
   const fixture = installed();
   const result = await settleDataFolderAtStart({ role: "desktop", home: fixture.home, env: {}, inUse: async () => null, place: () => null });
   assert.equal(result.outcome, "moved");
@@ -431,7 +544,7 @@ test("as an administrator, uninstall --data after the move keeps ~/.wingman and 
   const { code, output } = await run(fixture, ["--data", "--yes"], { platform: "win32", elevated: true, later: () => {}, unlink: (path) => unlinked.push(path) });
   assert.equal(code, 0, output);
   assert.deepEqual(unlinked, [], "no link to the kept data is removed");
-  assert.equal(readFileSync(join(fixture.home, ".wingman", "memory", "office.md"), "utf8"), "kept\n");
+  assert.equal(readFileSync(join(fixture.home, ".orion", "memory", "office.md"), "utf8"), "kept\n");
   assert.equal(readFileSync(join(fixture.home, ".edith", "memory", "office.md"), "utf8"), "kept\n", "6.4's name still finds the data");
   assert.match(output, /A link to your data under its other name: [^\n]+: kept, since this runs as an administrator/);
   removeLink(join(fixture.home, ".edith"));
@@ -439,7 +552,7 @@ test("as an administrator, uninstall --data after the move keeps ~/.wingman and 
 
 test("as an administrator, a copy in the user's own profile is not removed at all", async () => {
   const fixture = installed();
-  const root = join(fixture.home, "AppData", "Local", "Programs", "Wingman");
+  const root = join(fixture.home, "AppData", "Local", "Programs", "Orion");
   mkdirSync(join(fixture.home, "AppData", "Local", "Programs"), { recursive: true });
   renameSync(fixture.root, root);
   const { code, output } = await run({ ...fixture, root }, ["--yes"], { platform: "win32", elevated: true, later: () => {} });
@@ -451,9 +564,9 @@ test("as an administrator, a copy in the user's own profile is not removed at al
 // Elevated, items other than the install folder are removed only when they
 // are a file, a link (itself) or an empty folder: nothing is walked.
 test("removing without walking takes files and links, never a folder's contents", () => {
-  const base = mkdtempSync(join(tmpdir(), "wingman-uninstall-nowalk-"));
+  const base = mkdtempSync(join(tmpdir(), "orion-uninstall-nowalk-"));
   fixtures.push(base);
-  const file = join(base, "Wingman.cmd"), folder = join(base, "folder"), link = join(base, "link"), victim = join(base, "victim");
+  const file = join(base, "Gizmo.cmd"), folder = join(base, "folder"), link = join(base, "link"), victim = join(base, "victim");
   writeFileSync(file, "x");
   mkdirSync(folder);
   writeFileSync(join(folder, "inside.txt"), "x");
@@ -476,6 +589,7 @@ test("an uninstall knows it runs as an administrator or SYSTEM by its integrity 
   assert.equal(runsElevated({ platform: "win32", run: whoami(line("S-1-16-12288")) }), true, "high: elevated");
   assert.equal(runsElevated({ platform: "win32", run: whoami(line("S-1-16-16384")) }), true, "system");
   assert.equal(runsElevated({ platform: "win32", run: whoami("", 1) }), true, "unknown");
+  assert.equal(runsElevated({ platform: "win32", run: whoami("", 1), unknown: null }), null, "cannot confirm elevation");
   assert.equal(runsElevated({ platform: "win32", run: whoami("\"Everyone\",\"Well-known group\",\"S-1-1-0\",\"\"\r\n") }), true, "no label: unknown");
   assert.equal(runsElevated({ platform: "linux", run: () => { throw new Error("not run"); } }), false);
 });

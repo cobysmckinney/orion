@@ -3,22 +3,14 @@
 //   its limit stops itself first, saving its conversation and its record (#769);
 // - a run that needs the model waits for the network after sleep, without
 //   using its slot, and a silent provider shows on the live status line (#777).
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-scheduler-limits-"));
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-const originalEnv = { ...process.env };
-const originalCwd = process.cwd();
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+agentFixture("scheduler-limits");
 
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const schedule = await import("../src/schedule.js");
@@ -30,12 +22,7 @@ const { finishReply } = await import("../src/api.js");
 const { createHeadlessUI } = await import("../src/headless-ui.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 
-after(() => {
-  process.chdir(originalCwd);
-  process.env = originalEnv;
-  rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
-});
-beforeEach(() => { rmSync(CONFIG_DIR, { recursive: true, force: true }); mkdirSync(CONFIG_DIR, { recursive: true }); });
+beforeEach(() => { removeTree(CONFIG_DIR); mkdirSync(CONFIG_DIR, { recursive: true }); });
 
 const MINUTE = 60_000;
 
@@ -98,6 +85,43 @@ test("a run that finishes in time is not stopped", async () => {
   });
   assert.equal(cancelled, false);
   assert.equal(result.outcome, "Finished");
+});
+
+test("startup that exhausts the work budget never submits a new task", async () => {
+  const job = schedule.addJob({ name: "Delayed", schedule: "every 6h", prompt: "Check." });
+  const calls = [];
+  const result = await scheduler.runJobHere(job.id, {
+    limitMs: MINUTE,
+    createAgent: () => ({
+      async start() {},
+      async submit() { calls.push("submit"); },
+      async quit() { calls.push("quit"); },
+      sessionSnapshot: () => ({ messages: [] }),
+    }),
+  });
+  assert.deepEqual(calls, ["quit"]);
+  assert.equal(result.outcome, "Timed out");
+  assert.match(readFileSync(result.runRecord, "utf8"), /before .*start/i);
+});
+
+test("a run launched from a different folder uses and records its scheduled workspace", async () => {
+  const workspace = join(process.cwd(), "task-folder");
+  mkdirSync(workspace);
+  const job = schedule.addJob({ name: "Report", workspace, schedule: "every 6h", prompt: "Check." });
+  const { workspaceDirectory } = await import("../src/workspace.js");
+  const { lastRun } = await import("../src/run-records.js");
+  let folder;
+  const result = await scheduler.runJobHere(job.id, {
+    createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false, loadCustomTools: async () => [],
+      executeLlmCall: async () => {
+        folder = workspaceDirectory();
+        return finishReply({ role: "assistant", content: "Checked." }, "stop");
+      } }),
+  });
+  assert.equal(result.outcome, "Finished");
+  assert.equal(folder, workspace);
+  assert.equal(lastRun(job.id).workspace, workspace);
+  assert.notEqual(process.cwd(), workspace);
 });
 
 test("a timed-out run's note names the time the run was given", async () => {
@@ -163,6 +187,30 @@ test("a run due while offline waits, keeps its slot, and starts once when the ne
   assert.ok(recorded.includes("scheduled_job_network_back"));
 });
 
+test("stopping during a provider check leaves the due run for the next scheduler", async () => {
+  for (const online of [true, false]) {
+    const job = dueJob();
+    const checking = Promise.withResolvers();
+    const answer = Promise.withResolvers();
+    const runs = [];
+    const loop = scheduler.startScheduler({
+      networkReady() { checking.resolve(); return answer.promise; },
+      runJob: async (entry) => { runs.push(entry.id); return { outcome: "Finished" }; },
+    });
+    const tick = loop.tick();
+    await checking.promise;
+    assert.equal(loop.running, true);
+    assert.equal(loop.runInFlight, false, "a provider check alone does not delay an update restart");
+    loop.stop({ endRun: true });
+    answer.resolve(online);
+    await tick;
+    assert.equal(await loop.idle(), true);
+    assert.deepEqual(runs, []);
+    assert.deepEqual(schedule.findJob(job.id), job);
+    schedule.removeJob(job.id);
+  }
+});
+
 test("the network is checked once per round of due runs, not once per run", async () => {
   dueJob("First"); dueJob("Second"); dueJob("Third");
   const { network, runs, loop, tick } = fakeScheduler();
@@ -175,6 +223,45 @@ test("the network is checked once per round of due runs, not once per run", asyn
     // Checked again after each run, since a run can take a long time.
     assert.equal(network.checks, 1 + 3);
   } finally { loop.stop(); }
+});
+
+test("Pause scheduling during a network check or an earlier run keeps the remaining slots", async () => {
+  const first = dueJob("First");
+  const second = dueJob("Second");
+  let pauseOnCheck = true;
+  const runs = [];
+  const pause = () => writeFileSync(CONFIG_PATH, "SCHEDULER_ENABLED=0\n");
+  const resume = () => writeFileSync(CONFIG_PATH, "SCHEDULER_ENABLED=1\n");
+  const loop = scheduler.startScheduler({
+    networkReady: async () => { if (pauseOnCheck) pause(); return true; },
+    runJob: async (entry) => { runs.push(entry.id); pause(); return { outcome: "Finished" }; },
+  });
+  try {
+    await loop.tick();
+    assert.deepEqual(runs, []);
+    assert.deepEqual(schedule.readJobs(), [first, second]);
+    resume();
+    pauseOnCheck = false;
+    await loop.tick();
+    assert.deepEqual(runs, [first.id]);
+    assert.deepEqual(schedule.findJob(second.id), second);
+    resume();
+    await loop.tick();
+    assert.deepEqual(runs, [first.id, second.id]);
+  } finally { loop.stop(); }
+});
+
+test("a job edited during the network check runs and reports under its new name", async () => {
+  const job = dueJob();
+  const seen = [];
+  const loop = scheduler.startScheduler({
+    networkReady: async () => { schedule.updateJob(job.id, { name: "Updated", prompt: "New instructions." }); return true; },
+    runJob: async (entry) => { seen.push(entry.prompt); return { outcome: "Crashed" }; },
+    onEvent: (event) => seen.push(event.job.name),
+    notify: async (notice) => seen.push(notice.title),
+  });
+  try { await loop.tick(); } finally { loop.stop(); }
+  assert.deepEqual(seen, ["Updated", "New instructions.", "Gizmo · Updated", "Updated"]);
 });
 
 test("a run waits for the network at most its limit of waking time, then runs and reports itself", async () => {

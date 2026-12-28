@@ -1,9 +1,9 @@
-// A chat's artifacts: the documents Wingman created or showed in it. The list
+// A chat's artifacts: the documents Gizmo created or showed in it. The list
 // belongs to the conversation: it is saved with the session and comes back
 // when the conversation is resumed. The files themselves stay where they
 // were written; a record only points at one.
 import { basename, isAbsolute } from "node:path";
-import { artifactKindOf, isArtifactType } from "./kinds.js";
+import { artifactKindOf, isArtifactType, MAX_VIEW_BYTES } from "./kinds.js";
 import { canonicalPath } from "../paths.js";
 import { withoutUnsupportedCharacters } from "../documents/xml.js";
 
@@ -43,37 +43,54 @@ export function listArtifacts(state) {
 
 const samePath = (a, b) => { try { return canonicalPath(a) === canonicalPath(b); } catch { return a === b; } };
 
+// A restored list may end with the largest valid ID. Keep IDs acceptable
+// to the panel and skip any still in use when the counter wraps.
+function nextArtifactId(state) {
+  let id;
+  do {
+    if (!ARTIFACT_ID.test(`a${state.nextId}`)) state.nextId = 1;
+    id = `a${state.nextId++}`;
+  } while (findArtifact(state, id));
+  return id;
+}
+
 // Adds an artifact, or records a new version of the one already at this
 // path. The oldest record is dropped past MAX_ARTIFACTS (its file stays).
 export function registerArtifact(state, { kind, title, path, bytes = 0 }, now = Date.now()) {
   const existing = state.items.find((item) => samePath(item.path, path));
   if (existing) {
-    Object.assign(existing, { kind, title: title ? cleanTitle(title, existing.title) : existing.title, bytes, version: existing.version + 1, updatedAt: now });
+    Object.assign(existing, { kind, path, title: title ? cleanTitle(title, existing.title) : existing.title, bytes, version: existing.version + 1, updatedAt: now });
     return existing;
   }
-  const record = { id: `a${state.nextId++}`, kind, title: title ? cleanTitle(title, basename(path)) : basename(path).slice(0, MAX_TITLE_CHARS), path, bytes, version: 1, createdAt: now, updatedAt: now };
+  const record = { id: nextArtifactId(state), kind, title: title ? cleanTitle(title, basename(path)) : basename(path).slice(0, MAX_TITLE_CHARS), path, bytes, version: 1, createdAt: now, updatedAt: now };
   state.items.push(record);
   while (state.items.length > MAX_ARTIFACTS) state.items.shift();
   return record;
 }
 
-// Tells the chat's interface about an artifact (the desktop shows a card and,
-// with show, opens the panel on it). Other interfaces ignore it.
-export function announceArtifact(state, record, { show = true, card = true } = {}) {
-  try { state.ui?.artifact?.(artifactView(record), { show, card }); } catch { /* the card is a convenience */ }
+// A card asks the desktop to open the file. Only the viewer can say it
+// loaded. The card is still useful for a file too large to preview.
+export async function announceArtifact(state, record, { show = true, card = true } = {}) {
+  if (typeof state.ui?.artifact !== "function") return "unavailable";
+  const tooLarge = record.bytes > MAX_VIEW_BYTES;
+  try {
+    const sent = await state.ui.artifact(artifactView(record), { show: show && !tooLarge, card });
+    if (sent === false) return "failed";
+    return tooLarge ? "too_large" : "requested";
+  } catch { return "failed"; }
 }
 
 // A file another tool of this chat wrote (write_document's workbook): when
 // it is a kind the panel shows, it becomes an artifact of the chat and is
 // shown. featureStates: the chat's feature states. Returns its record, or
-// null when the file is not a kind Wingman shows.
+// null when the file is not a kind Gizmo shows.
 export function offerArtifact(featureStates, { path, bytes = 0 } = {}) {
   const state = featureStates?.artifacts;
   const kind = artifactKindOf(path);
   if (!state || !kind || typeof path !== "string" || !isAbsolute(path)) return null;
   const record = registerArtifact(state, { kind, title: null, path, bytes });
-  announceArtifact(state, record);
-  return record;
+  // Keep transient display state out of the saved record.
+  return { ...record, preview: announceArtifact(state, record) };
 }
 
 // --- Saved with the session ---------------------------------------------------
@@ -81,7 +98,7 @@ export function offerArtifact(featureStates, { path, bytes = 0 } = {}) {
 const number = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : fallback);
 
 function savedRecord(entry) {
-  if (!entry || typeof entry !== "object" || !ARTIFACT_ID.test(entry.id ?? "") || !isArtifactType(entry.kind)) return null;
+  if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !ARTIFACT_ID.test(entry.id) || !isArtifactType(entry.kind)) return null;
   if (typeof entry.path !== "string" || !entry.path || entry.path.length > MAX_PATH_CHARS || !isAbsolute(entry.path)) return null;
   // The file's extension must be the kind's: a record never names another sort of file.
   if (artifactKindOf(entry.path) !== entry.kind) return null;

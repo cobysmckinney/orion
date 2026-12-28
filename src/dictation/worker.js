@@ -1,6 +1,6 @@
 // The dictation process: loads sherpa-onnx (a native addon) and the speech
 // model once, then turns 16 kHz mono samples into text. It runs apart from
-// Wingman (an Electron utility process, or a Node child in tests) so a native
+// Gizmo (an Electron utility process, or a Node child in tests) so a native
 // crash or the model's ~1 GB of memory never lands in the main process; the
 // host (transcriber.js) ends it when dictation has been idle a while.
 //
@@ -18,9 +18,9 @@ const onMessage = handler => (port ? port.on("message", event => handler(event.d
 
 let recognizer = null;
 let loaded = null;
-// WINGMAN_TEST_DICTATION_ENGINE: a module with the same OfflineRecognizer API, so
+// ORION_TEST_DICTATION_ENGINE: a module with the same OfflineRecognizer API, so
 // tests can run this process without the native addon or a model.
-const engine = () => require(process.env.WINGMAN_TEST_DICTATION_ENGINE || "sherpa-onnx-node");
+const engine = () => require(process.env.ORION_TEST_DICTATION_ENGINE || "sherpa-onnx-node");
 
 async function recognizerFor({ paths, sampleRate, threads }) {
   const key = JSON.stringify({ paths, sampleRate, threads });
@@ -42,7 +42,9 @@ async function transcribe(request) {
   const stream = active.createStream();
   stream.acceptWaveform({ samples: request.samples, sampleRate: request.sampleRate });
   const result = await active.decodeAsync(stream);
-  return String(result?.text ?? "").trim();
+  // Silence is an empty string. A missing recognizer result is a failure.
+  if (typeof result?.text !== "string") throw new Error("The speech model returned no transcription. Try again.");
+  return result.text.trim();
 }
 
 // One request at a time: decodes share the recognizer.

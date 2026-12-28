@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOL_REGISTRY } from '../src/tools.js';
@@ -9,11 +8,11 @@ import { pptxZip, slide, shape, table, P, R } from './fixtures/pptx-package.js';
 import { readFileSync } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
 import { docxZip } from './fixtures/docx-package.js';
-const root = mkdtempSync(join(tmpdir(), 'edith-pptx-'));
+import { temporaryFolder, fileWriter } from './helpers/fixture-home.js';
+const root = temporaryFolder('orion-pptx-');
 // file() writes the decks of the tests that name their folder workspace.
 const workspace = root;
 const PPTX_REL = R;
-test.after(() => rmSync(root, { recursive: true, force: true }));
 function source(name, bytes) { const path = join(root, name); writeFileSync(path, bytes); return path; }
 test('PPTX preserves slide order, text blocks, table coordinates, notes and empty slides', () => {
   const bytes = pptxZip([slide(shape('Title') + table('Cell')), slide(''), slide(shape('Third'))], { notes: { 1: shape('Presenter only') } });
@@ -148,11 +147,7 @@ test('genuine deck with an extension the reader does not know is extracted, and 
 
 const PACKAGE_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
 
-function file(name, content) {
-  const path = join(workspace, name);
-  writeFileSync(path, content);
-  return path;
-}
+const file = fileWriter(workspace);
 
 test("PPTX hyperlinks keep their text instead of failing the deck", () => {
   const linked = slide(shape("Plain") + `<p:sp><p:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rLink"/></a:rPr><a:t>Linked text</a:t></a:r></a:p></p:txBody></p:sp>`);
@@ -167,7 +162,7 @@ test("PPTX hyperlinks keep their text instead of failing the deck", () => {
 
 // A deck create_artifact writes (pptxgenjs: jpg declared as image/jpg, chart
 // targets with a leading "/") reads back through extract_document.
-test("extract_document reads the decks Wingman writes, with charts, tables, pictures and notes", async () => {
+test("extract_document reads the decks Gizmo writes, with charts, tables, pictures and notes", async () => {
   const { validateDeckSpec, writeDeck } = await import("../src/artifacts/pptx-writer.js");
   const picture = Buffer.from("89504E470D0A1A0A0000000D4948445200000001000000010806000000" + "1F15C4890000000D49444154789C6360000002000154A24F5D0000000049454E44AE426082", "hex");
   const deck = validateDeckSpec({ slides: [
@@ -221,4 +216,24 @@ test("a slide's relationship id is found by its namespace, whatever prefix the p
   assert.deepEqual(other.items.map((item) => item.text), ["Hello"]);
   assert.deepEqual(read("usual-prefix.pptx", presentation(`xmlns:r="${R}"`, "r:id")).items, other.items);
   assert.match(read("unrelated-namespace.pptx", presentation('xmlns:r="urn:example:not-relationships"', "r:id")).error, /Malformed or unsafe PPTX package/);
+});
+
+test("each shape of a group is its own shape, not more paragraphs of the shape before it", () => {
+  const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shape('In group A')}${shape('In group B')}</p:grpSp>`;
+  const result = TOOL_REGISTRY.extract_document({ path: source('grouped.pptx', pptxZip([slide(shape('Title') + group + shape('After'))])) });
+  assert.deepEqual(result.items.map(({ shape: number, paragraph, text }) => [number, paragraph, text]),
+    [[1, 1, 'Title'], [2, 1, 'In group A'], [3, 1, 'In group B'], [4, 1, 'After']]);
+});
+
+test("a notes page's slide number, date, header and footer are not read as notes; the notes and the slide's own footer are", () => {
+  const placeholder = (type, paragraph) => `<p:sp><p:nvSpPr><p:cNvPr id="4" name="${type}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}" idx="5"/></p:nvPr></p:nvSpPr>` +
+    `<p:spPr/><p:txBody><a:bodyPr/><a:p>${paragraph}</a:p></p:txBody></p:sp>`;
+  const slideNumber = placeholder('sldNum', '<a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:t>1</a:t></a:fld>');
+  const notes = placeholder('sldImg', '') + placeholder('body', '<a:r><a:t>Say hello</a:t></a:r>') + slideNumber +
+    placeholder('dt', '<a:fld id="{1}" type="datetime1"><a:t>12/19/2026</a:t></a:fld>') + placeholder('hdr', '<a:r><a:t>Handout</a:t></a:r>') +
+    placeholder('ftr', '<a:r><a:t>Confidential</a:t></a:r>') + table('Talking points');
+  const bytes = pptxZip([slide(shape('Title') + slideNumber)], { notes: { 1: notes } });
+  const result = TOOL_REGISTRY.extract_document({ path: source('notes-page.pptx', bytes) });
+  assert.deepEqual(result.items.map(({ kind, text }) => [kind, text]),
+    [['text', 'Title'], ['text', '1'], ['note', 'Say hello'], ['table_cell', 'Talking points']]);
 });

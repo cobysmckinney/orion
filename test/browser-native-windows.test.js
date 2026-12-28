@@ -1,11 +1,10 @@
-// Wingman's browser opens no window for a page, and keeps what it writes and
+// Gizmo's browser opens no window for a page, and keeps what it writes and
 // holds to itself: what a page asked for and did not get, screenshots, the
 // profile. The tabs themselves are checked in Electron (test/desktop-smoke.js).
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { claimProfile, refreshProfileClaim, releaseProfile, profileOwnerPath, PROFILE_REFRESH_MS, PROFILE_HELD_BY_BACKGROUND, PROFILE_HELD_BY_WINDOW } from "../src/browser/profile-owner.js";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createScreenshotStore } from "../src/browser/screenshots.js";
 import { pageRequestNotes, PAGE_REQUEST_KINDS } from "../src/browser/page-requests.js";
@@ -13,6 +12,8 @@ import { pageDialogScript, frameWindowScript, parseDialogRequest, DIALOG_PATH, P
 import { createPageDriver, MAX_HELD_DIALOGS } from "../src/desktop/browser-driver.js";
 import { browserViewOf } from "../src/desktop/renderer/browser-panel-view.js";
 import { refuseBluetoothChoice, refuseDevicePermissions } from "../src/browser/devices.js";
+import { withStoreLock } from "../src/store-file.js";
+import { temporaryFolder, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const TOKEN = "ab12cd34ef56ab12cd34ef56";
 const PICKERS = ["showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker"];
@@ -64,14 +65,13 @@ function standInTab() {
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-native-windows-"));
-after(() => rmSync(fixture, { recursive: true, force: true }));
+const fixture = temporaryFolder("orion-native-windows-");
 const emptyFolder = (name) => { const path = join(fixture, name); mkdirSync(path); return path; };
 
 test("what a page asked for and did not get is told once each, in words", () => {
   assert.deepEqual(pageRequestNotes([]), []);
   const [limit] = pageRequestNotes(new Set(["tab_limit"]), { maxTabs: 8 });
-  assert.match(limit, /Wingman already has 8 tabs open in this chat, the most allowed, so none was opened/);
+  assert.match(limit, /Gizmo already has 8 tabs open here, the most allowed, so none was opened/);
   assert.match(pageRequestNotes(["loaded_limit"], { maxLoaded: 24 })[0], /already has 24 pages loaded, the most at once/);
   assert.match(limit, /close_tab/);
   const [address] = pageRequestNotes(["not_web", "not_web"]);
@@ -241,6 +241,28 @@ test("a page cannot pile up held dialogs: past the cap each is declined at once 
   assert.equal(driver.pendingDialog().message, "m0", "the oldest still waits for its answer");
 });
 
+test("a dialog holding a navigation is reported while the load still needs its answer", async () => {
+  const tab = standInTab();
+  const driver = createPageDriver(tab.webContents);
+  await driver.prepare();
+  const token = /"([a-f0-9]{24})"/.exec(tab.sent.find(command => command.method === "Page.addScriptToEvaluateOnNewDocument").params.source)[1];
+  const question = { type: "confirm", message: "Continue?" };
+  const request = { url: `https://shop.example${DIALOG_PATH}${token}?d=${encodeURIComponent(JSON.stringify(question))}` };
+  const load = Promise.withResolvers();
+  tab.webContents.loadURL = () => {
+    setImmediate(() => tab.emit("Fetch.requestPaused", { requestId: "during-load", request }));
+    return load.promise;
+  };
+  try {
+    const result = await driver.navigate("https://shop.example/", AbortSignal.timeout(1_500));
+    assert.deepEqual(result.dialog, question);
+    assert.match(result.note, /answer.*dialog/i);
+    assert.equal(tab.sent.some(command => command.method === "Fetch.fulfillRequest"), false);
+    const answered = await driver.run("dialog", { accept: false });
+    assert.deepEqual(answered.answered, { type: "confirm", accepted: false });
+  } finally { load.resolve(); driver.dispose(); }
+});
+
 test("each held dialog has an id of its own, so the same question asked twice is a new card (#997)", async () => {
   const tab = standInTab();
   const driver = createPageDriver(tab.webContents);
@@ -252,7 +274,8 @@ test("each held dialog has an id of its own, so the same question asked twice is
   const first = driver.pendingDialog();
   assert.deepEqual(first, { type: "confirm", message: "Delete order 1042?", id: first.id });
   assert.ok(Number.isSafeInteger(first.id) && first.id > 0);
-  assert.equal(await driver.answerDialog(true), true);
+  await assert.rejects(driver.run("snapshot", {}), /Delete order 1042/);
+  assert.equal(await driver.answerDialog(first.id, true), true);
   assert.equal(driver.pendingDialog(), null);
   // The page asks exactly the same again: another dialog, another id.
   tab.emit("Fetch.requestPaused", { requestId: "r2", request: confirm });
@@ -260,10 +283,15 @@ test("each held dialog has an id of its own, so the same question asked twice is
   const second = driver.pendingDialog();
   assert.equal(second.message, first.message);
   assert.notEqual(second.id, first.id);
+  assert.equal(await driver.answerDialog(first.id, true), false, "a late answer cannot accept another prompt");
+  await assert.rejects(driver.run("dialog", { accept: true }), /dialog changed.*Delete order 1042/i);
+  assert.deepEqual(driver.pendingDialog(), second);
   // The panel's view carries the id through; the model's words never have it.
   assert.equal(browserViewOf({ tabs: [{ id: "t1", url: "https://shop.example/", dialog: second }] }).tabs[0].dialog.id, second.id);
   assert.equal(browserViewOf({ tabs: [{ id: "t1", url: "https://shop.example/", dialog: { type: "alert", message: "Hi", id: "<x>" } }] }).tabs[0].dialog.id, 0);
   const answered = await driver.run("dialog", { accept: false });
+  assert.deepEqual(answered.answered, { type: "confirm", accepted: false });
+  assert.equal(driver.pendingDialog(), null);
   assert.doesNotMatch(JSON.stringify(answered), /"id"/);
 });
 
@@ -307,7 +335,7 @@ test("screenshots go to a folder of this process's own and leave with it", () =>
   const first = store.save(Buffer.from("one"), "png");
   const folder = dirname(first);
   assert.equal(dirname(folder), directory);
-  assert.match(basename(folder), new RegExp(`^wingman-browser-pages-${process.pid}-[A-Za-z0-9]{6}$`), "a new folder under a name nobody could prepare");
+  assert.match(basename(folder), new RegExp(`^orion-browser-pages-${process.pid}-[A-Za-z0-9]{6}$`), "a new folder under a name nobody could prepare");
   assert.equal(readFileSync(first, "utf8"), "one");
   if (process.platform !== "win32") {
     assert.equal(statSync(folder).mode & 0o777, 0o700);
@@ -320,7 +348,7 @@ test("screenshots go to a folder of this process's own and leave with it", () =>
   assert.ok(paths.every((path) => dirname(path) === folder));
   // What a process that is gone left there is removed on request; this process's own stays.
   // Under either name: releases before 27.1 wrote edith-browser-pages-.
-  for (const name of ["edith-browser-pages-999999999-AbC123", "wingman-browser-pages-999999998-AbC123"]) mkdirSync(join(directory, name));
+  for (const name of ["edith-browser-pages-999999999-AbC123", "orion-browser-pages-999999998-AbC123"]) mkdirSync(join(directory, name));
   store.prune();
   assert.deepEqual(readdirSync(directory), [basename(folder)]);
   // Closing the browser removes them all; a later screenshot starts a new folder.
@@ -330,7 +358,7 @@ test("screenshots go to a folder of this process's own and leave with it", () =>
   const again = store.save(Buffer.from("six"), "png");
   assert.notEqual(dirname(again), folder);
   // A folder cleared away under the store (a temp cleaner) is replaced.
-  rmSync(dirname(again), { recursive: true });
+  removeTree(dirname(again));
   const replaced = store.save(Buffer.from("seven"), "png");
   assert.equal(readFileSync(replaced, "utf8"), "seven");
   store.dispose();
@@ -341,7 +369,7 @@ test("screenshots a process left behind are removed by the next one", () => {
   const directory = emptyFolder("stale");
   const LIVE = 4242, GONE = 4343, SELF = 4444;
   const alive = (pid) => pid === LIVE;
-  const folderOf = (pid, suffix = "AbC123", prefix = "wingman") => { const path = join(directory, `${prefix}-browser-pages-${pid}-${suffix}`); mkdirSync(path); writeFileSync(join(path, "page-1.png"), "x"); return path; };
+  const folderOf = (pid, suffix = "AbC123", prefix = "orion") => { const path = join(directory, `${prefix}-browser-pages-${pid}-${suffix}`); mkdirSync(path); writeFileSync(join(path, "page-1.png"), "x"); return path; };
   const live = folderOf(LIVE), gone = folderOf(GONE), earlierSelf = folderOf(SELF);
   // What a release before 27.1 left, under its name: removed alike, unless its process runs.
   const goneEarlier = folderOf(GONE, "XyZ789", "edith"), liveEarlier = folderOf(LIVE, "XyZ789", "edith");
@@ -385,7 +413,95 @@ test("a link where a screenshot folder should be is never followed", { skip: pro
   assert.equal(readdirSync(directory).length, 2);
 });
 
-test("one Wingman process at a time holds the browser's profile", () => {
+test("two windows taking over a crashed browser profile cannot both win", () => {
+  const profile = join(emptyFolder("profile-takeover"), "browser");
+  const record = profileOwnerPath(profile);
+  const first = { pid: 1001, startedAt: 11 }, second = { pid: 1002, startedAt: 12 };
+  writeFileSync(record, JSON.stringify({ pid: 999, startedAt: 10 }));
+  // A second window starts between checking the old owner and replacing it.
+  let other;
+  const won = claimProfile(profile, { ...first, alive() {
+    other = claimProfile(profile, { ...second, alive: () => false });
+    return false;
+  } });
+  assert.equal(won, true);
+  assert.equal(other, false);
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), first);
+});
+
+test("taking over a browser profile stops if an older release replaced the record", () => {
+  const profile = join(emptyFolder("profile-replaced"), "browser");
+  const record = profileOwnerPath(profile);
+  const replacement = { pid: 1006, startedAt: Date.now() };
+  writeFileSync(record, JSON.stringify({ pid: 1005, startedAt: 10 }));
+  assert.equal(claimProfile(profile, { alive() {
+    writeFileSync(record, JSON.stringify(replacement));
+    return false;
+  } }), false);
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), replacement);
+});
+
+test("a busy browser profile is left alone during creation, refresh and exit", () => {
+  const profile = join(emptyFolder("profile-busy"), "browser");
+  const record = profileOwnerPath(profile);
+  const owner = { pid: 1003, startedAt: Date.now() };
+  withStoreLock(record, () => {
+    writeFileSync(record, "");
+    assert.equal(claimProfile(profile, owner), false);
+    assert.equal(readFileSync(record, "utf8"), "");
+    writeFileSync(record, JSON.stringify(owner));
+    const previous = statSync(record).mtimeMs;
+    assert.equal(refreshProfileClaim(profile, { ...owner, now: previous + PROFILE_REFRESH_MS }), false);
+    releaseProfile(profile, owner);
+    assert.equal(statSync(record).mtimeMs, previous);
+  });
+  assert.equal(refreshProfileClaim(profile, owner), true);
+  releaseProfile(profile, owner);
+  assert.equal(existsSync(record), false);
+  removeTree(dirname(profile));
+  assert.equal(refreshProfileClaim(profile, owner), false);
+  releaseProfile(profile, owner);
+  assert.equal(existsSync(dirname(profile)), false, "cleanup must not restore a removed profile folder");
+});
+
+test("Windows reports a profile lock refusal without a holder as an access error", t => {
+  const profile = join(emptyFolder("profile-denied"), "browser");
+  const record = profileOwnerPath(profile);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const write = writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === `${record}.lock`) throw Object.assign(new Error("Access denied"), { code: "EPERM" });
+      return write(file, ...args);
+    });
+    assert.throws(() => claimProfile(profile), { code: "EPERM" });
+    assert.equal(existsSync(record), false);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    restore();
+  }
+});
+
+test("a read error is not evidence that the browser profile is free", t => {
+  const profile = join(emptyFolder("profile-read"), "browser");
+  const record = profileOwnerPath(profile);
+  const owner = { pid: 1004, startedAt: Date.now() };
+  writeFileSync(record, JSON.stringify(owner));
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === record) throw Object.assign(new Error("Read failed"), { code: "EIO" });
+      return read(file, ...args);
+    });
+    assert.throws(() => claimProfile(profile), { code: "EIO" });
+  } finally { restore(); }
+  assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), owner);
+});
+
+test("one Gizmo process at a time holds the browser's profile", () => {
   const profile = join(emptyFolder("profiles"), "browser");
   const record = profileOwnerPath(profile);
   const NOW = 1_800_000_000_000;
@@ -425,6 +541,6 @@ test("one Wingman process at a time holds the browser's profile", () => {
   assert.equal(claimProfile(profile, { ...background, alive: everyoneAlive, now: NOW }), true);
 
   // Each side is told what holds the browser, in its own words.
-  assert.match(PROFILE_HELD_BY_BACKGROUND, /keep the browser until they finish; it is available here after that/);
+  assert.match(PROFILE_HELD_BY_BACKGROUND, /using this browser profile in the background.*when that work finishes/);
   assert.match(PROFILE_HELD_BY_WINDOW, /continues without the browser/);
 });

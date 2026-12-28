@@ -2,31 +2,94 @@
 // keeps running after an error nothing caught, the process --detach leaves
 // behind starts it again when it dies (within a budget), and of several
 // started at once exactly one claims the place.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-scheduler-daemon-"));
-const home = join(fixture, "home");
-mkdirSync(home);
-const originalEnv = { ...process.env };
-process.env.HOME = home; process.env.USERPROFILE = home;
+const { root: fixture, home } = fixtureHome("scheduler-daemon");
 const daemon = await import("../src/scheduler-daemon.js");
+const { createSignInStart, removeUserSignInEntry, signInCommand, windowsCommandLine, RUN_KEY, APPROVED_KEY,
+  MACHINE_RUN_KEY, MACHINE_APPROVED_KEY } = await import("../src/desktop/autostart.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 const daemonModule = pathToFileURL(fileURLToPath(new URL("../src/scheduler-daemon.js", import.meta.url))).href;
 const childEnv = { ...process.env, HOME: home, USERPROFILE: home };
-after(() => {
-  process.env = originalEnv;
-  rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
-});
 
 const events = (name) => diagnosticEvents().filter((entry) => entry.event === name);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Simulate the two startup scopes. A desktop repair may only write HKCU.
+function signInFixture() {
+  const values = new Map();
+  const reg = async ([verb, key, , name, , type, , data]) => {
+    const id = key + "|" + name;
+    if (verb === "query") {
+      const value = values.get(id);
+      return value ? { ok: true, stdout: "    " + name + "    " + value } : { ok: false, code: 1 };
+    }
+    assert.ok(key === RUN_KEY || key === APPROVED_KEY, key);
+    if (verb === "delete") return { ok: values.delete(id) };
+    assert.equal(verb, "add");
+    values.set(id, type + "    " + data);
+    return { ok: true };
+  };
+  const options = { platform: "win32", node: "C:\\Program Files\\Wingman\\electron\\pinned\\electron.exe",
+    root: "C:\\Program Files\\Wingman\\app", home, reg };
+  return { values, options, start: createSignInStart(options), command: "REG_SZ    " + windowsCommandLine(signInCommand(options)) };
+}
+
+test("a shared Orion startup keeps the machine and personal switches without a second Gizmo launcher", async () => {
+  const { start, command, values } = signInFixture();
+  const shared = MACHINE_RUN_KEY + "|Orion scheduler";
+  const personal = APPROVED_KEY + "|Orion scheduler";
+  const disabled = "REG_BINARY    030000000000000000000000";
+  const launch = ["main.js", "desktop", "--hidden"];
+  values.set(shared, command);
+  for (const key of [MACHINE_APPROVED_KEY + "|Orion scheduler", personal]) {
+    values.set(key, disabled);
+    assert.equal(await start.shouldSkipSignIn(launch), true);
+    assert.equal((await start.status()).switchedOffElsewhere, true);
+    assert.equal(await start.repair(), false);
+    values.delete(key);
+    assert.equal(await start.shouldSkipSignIn(launch), false);
+  }
+  values.set(RUN_KEY + "|Gizmo scheduler", command);
+  values.set(APPROVED_KEY + "|Gizmo scheduler", disabled);
+  assert.equal(await start.repair(), true);
+  assert.deepEqual(values, new Map([[shared, command], [personal, disabled]]));
+  assert.equal(await start.shouldSkipSignIn(launch), true);
+  assert.equal(await start.repair(), false);
+});
+
+test("startup repair and removal leave a conflicting Gizmo launcher alone", async () => {
+  const { start, options, command, values } = signInFixture();
+  const current = RUN_KEY + "|Gizmo scheduler";
+  for (const foreign of [command.replace("Wingman\\app", "Other\\app"), command.replace("electron.exe", "other.exe"), command + " --custom"]) {
+    values.set(current, foreign);
+    assert.equal(await start.repair(), false);
+    assert.equal((await start.status()).enabled, false);
+    values.set(RUN_KEY + "|Orion scheduler", command);
+    assert.equal(await start.repair(), false);
+    assert.equal((await start.status()).current, true);
+    assert.equal(await removeUserSignInEntry(options), true);
+    assert.deepEqual(values, new Map([[current, foreign]]));
+  }
+});
+
+test("releasing a daemon twice cannot give up a replacement's claim", async () => {
+  const path = join(fixture, "repeated-release.lock");
+  const release = await daemon.holdDaemon(path);
+  await release();
+  const replacement = await daemon.holdDaemon(path);
+  try {
+    await release();
+    assert.equal(daemon.runningDaemon(path)?.pid, process.pid);
+  } finally { await replacement(); }
+});
 
 // Runs a Node.js script from the fixture; resolves { code, stdout }.
 function runScript(name, source, args = []) {
@@ -39,6 +102,41 @@ function runScript(name, source, args = []) {
     child.on("error", reject);
     child.on("exit", (code) => resolve({ code, stdout }));
   });
+}
+
+for (const starting of [false, true]) {
+test(`a daemon stop ${starting ? "during" : "after"} the first tick waits for both leases to close`, async () => {
+  const cli = new URL("../src/cli.js", import.meta.url).href;
+  const { code, stdout } = await runScript("close-leases.mjs", `
+    import { Server } from "node:net";
+    import { writeSync } from "node:fs";
+    import { runCli } from ${JSON.stringify(cli)};
+    // Node on Windows does not forward a process.kill signal to JS.
+    const stop = () => { process.emit("SIGTERM"); process.emit("SIGINT"); };
+    let opened = 0;
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function (...args) {
+      if (++opened === 2 && ${starting}) this.once("listening", stop);
+      return listen.apply(this, args);
+    };
+    const close = Server.prototype.close;
+    let closed = 0;
+    Server.prototype.close = function (callback) {
+      return close.call(this, () => setTimeout(() => {
+        closed++;
+        callback?.();
+      }, 20));
+    };
+    process.once("exit", () => writeSync(1, "leases closed " + closed + "\\n"));
+    setTimeout(() => process.exit(2), 15000).unref();
+    await runCli([process.execPath, "main.js", "scheduler"]);
+    if (!${starting}) stop();
+  `);
+  assert.equal(code, 0, stdout);
+  assert.match(stdout, /leases closed 2/);
+  assert.equal(stdout.includes("Gizmo scheduler running."), !starting);
+  assert.equal(daemon.runningDaemon(), null);
+});
 }
 
 test("an injected throw and an unhandled rejection are recorded and the daemon keeps ticking", async () => {

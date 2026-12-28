@@ -7,26 +7,29 @@ import { randomBytes } from "node:crypto";
 import { createDesktopUI } from "./ui.js";
 import { loadSession as loadSavedSession, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
 import { sameFile } from "../paths.js";
+import { clearFileChanges } from "../file-undo.js";
 import { recordDiagnostic } from "../diagnostics.js";
-import { HARD_MAX_WORKING, parseSetting } from "../settings-registry.js";
+import { parseSetting } from "../settings-registry.js";
 import { CHAT_ID_PATTERN, SESSION_ID_PATTERN, BOT_ID_PATTERN } from "./ids.js";
 import { createReplayBuffer, REPLAY_LIMITS } from "./chats/replay-buffer.js";
-import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
+import { createChatListStore, validSelection, MAX_OPEN_CHATS, MAX_SAVED_CHATS, MAX_TITLE_CHARS, NEW_CHAT_TITLE } from "./chats/chat-list-store.js";
 import { createBotReports } from "./chats/bot-reports.js";
 import { createBackgroundHandoff, BACKGROUND_NOTES } from "./chats/background-handoff.js";
 import { createModelDone } from "./chats/model-done.js";
-import { bounded } from "./chats/shared.js";
+import { bounded, quitChat } from "./chats/shared.js";
 import { isFailure } from "../outcomes.js";
-import { discardStagedAttachments } from "../attachments.js";
+import { MAX_ATTACHMENTS, stageAttachmentsFromPaths } from "../attachments.js";
+import { acceptsAttachments, MAX_TASK_TEXT_CHARS, parseInput, parseResume, TASK_BUSY } from "../message-input.js";
 import { combineFollowUps } from "./task-update.js";
 
 // The pieces that live in ./chats/ are exported from here too.
 export { CHAT_ID_PATTERN, createReplayBuffer, createChatListStore, validSelection };
-const BOT_CHAT_SETTLE = "A bot's chat stays with its bot. Close it instead; the bot keeps the conversation.";
-const BOT_CHAT_DELETE = "A bot's chat stays with its bot. Delete the bot to delete its conversation.";
+const BOT_CHAT_SETTLE = "This conversation stays with its bot. Switch bots to return to it later.";
+const BOT_CHAT_DELETE = "This conversation stays with its bot. Open the bot settings to remove it.";
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const BACKGROUND_PHASE = "Finishing in the background";
-const BACKGROUND_BUSY = "This chat is finishing its task in the background. It opens here when the task ends; Stop ends it now.";
+const STARTING = "This bot is still starting.";
+const BACKGROUND_BUSY = "The bot is finishing its task in the background. Wait for it to finish or choose Stop.";
 // The most hand-back notes an idle chat keeps for the user's next message,
 // and the longest one (MAX_HAND_BACK_NOTE_CHARS of src/desktop/browser-view.js,
 // which this module does not import: it stays independent of Electron).
@@ -44,9 +47,9 @@ function newChatId() {
 }
 
 function cleanTitle(value) {
-  if (typeof value !== "string") throw new Error("Enter a chat name.");
+  if (typeof value !== "string") throw new Error("Enter a title.");
   const title = value.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!title || title.length > MAX_TITLE_CHARS) throw new Error(`Enter a chat name of 1 to ${MAX_TITLE_CHARS} characters.`);
+  if (!title || title.length > MAX_TITLE_CHARS) throw new Error(`Enter a title of 1 to ${MAX_TITLE_CHARS} characters.`);
   return title;
 }
 
@@ -66,7 +69,6 @@ async function waitUntil(condition, ms, interval = 25) {
 //   agentDependencies              merged into every agent's dependencies
 //   onExitRequest()                /exit in any chat: close the app, or ask first;
 //                                  the chat stays as it is until quitAll or drain
-//   onSessionsChanged()            saved sessions may have changed
 //   onStatus(summary)              after every chats:status event
 //   onRun(event)                   a chat's task started or ended (src/desktop/attention.js):
 //                                  { type: "start", chatId } or { type: "finished", chatId,
@@ -76,15 +78,18 @@ async function waitUntil(condition, ms, interval = 25) {
 //                                  that keep working after the window closes
 //   backgroundPollMs               how often background records are read
 //   bots                           the user's bots (src/bots.js, src/desktop/bots-data.js):
+//                                  ids() -> Set of bot ids, null while the schedule cannot be read
 //                                  find(id) -> { id, name } | null
+//                                  defaultFolder(id) -> the bot's working folder | null
 //                                  session(id) -> the session id of the bot chat's last conversation | null
 //                                  reports(id) -> { runs, earlier }: run reports the bot's chat is owed
 //                                  post(run) -> { note, text }: a report as it is placed in the chat
 //                                  reported(id, started): the chat was given that run's report
-//   onChatEnd(chatId)              a chat was made Done (settled) or closed: what it
+//   onChatEnd(chatId, { closed })  a chat was made Done (settled) or closed: what it
 //                                  kept open for itself (its browser tabs) closes
-//   modelDone()                    whether Wingman may mark finished chats Done
-//                                  (Settings, General; ./chats/model-done.js)
+//   resetBrowser(chatId)           a bot changed browser settings or its download folder
+//   modelDone()                    whether Gizmo may mark finished chats Done
+//                                  (Settings, Behavior; ./chats/model-done.js)
 //   onScreen()                     whether the window is in front of the user
 //   browserWaiting()               ids of the chats whose browser waits on the user
 //                                  (a hand-off, a page dialog, a certificate, or
@@ -101,15 +106,18 @@ export function createChatManager(options) {
   const {
     createAgent, send, createUI = createDesktopUI, store = null, agentDependencies = {},
     onExitRequest = () => {},
-    onSessionsChanged = () => {}, onStatus = () => {}, onRun = () => {}, replayLimits = REPLAY_LIMITS, now = Date.now, defaultSelection = () => null,
+    onStatus = () => {}, onRun = () => {}, replayLimits = REPLAY_LIMITS, now = Date.now, defaultSelection = () => null,
     background = null, backgroundPollMs = 1500, bots = null, loadSession = loadSavedSession, conversations = { history: () => [] },
-    onChatEnd = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
+    onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
   const chats = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
   // The chat the window showed at the last status: when another is shown,
-  // the user has left it (Done by Wingman, ./chats/model-done.js).
+  // the user has left it (Done by Gizmo, ./chats/model-done.js).
   let shownChatId = null;
+  // Restoring a saved session takes time. A later selection, even of the
+  // current bot, should win while that work finishes in the background.
+  let openingToShow = null;
   // Whether the window shows the chat rather than a page over it (setInView).
   let chatInView = true;
 
@@ -120,6 +128,7 @@ export function createChatManager(options) {
   const readMaxWorking = () => (knownMaxWorking = normalizeMaxWorking(typeof options.maxWorking === "function" ? options.maxWorking() : options.maxWorking));
   const maxWorking = () => knownMaxWorking ?? readMaxWorking();
   const isWorking = (chat) => Boolean(chat.agent?.busy || chat.submitting);
+  const hasDraft = (chat) => chat.staged.size > 0 || chat.heldNotes.length > 0 || chat.postingNote;
   const workingCount = () => [...chats.values()].filter(isWorking).length;
   // The chat's own listeners must not break the chat.
   const reportRun = (event) => { try { onRun(event); } catch { /* a notice is best effort */ } };
@@ -127,13 +136,20 @@ export function createChatManager(options) {
   const recordChat = (action) => recordDiagnostic("desktop_chat", { action, count: chats.size, items: workingCount() });
   const othersWorking = (chat) => [...chats.values()].some((other) => other !== chat && isWorking(other));
   // A chat ended: its listeners must not break the settle or close.
-  const endChat = (chat) => { try { onChatEnd(chat.id); } catch { /* best effort */ } };
+  const endChat = (chat, closed) => { try { onChatEnd(chat.id, { closed }); } catch { /* best effort */ } };
 
   function get(chatId) {
     if (typeof chatId !== "string" || !CHAT_ID_PATTERN.test(chatId)) throw new Error("Invalid chat.");
     const chat = chats.get(chatId);
-    if (!chat || chat.closing) throw new Error("That chat is closed.");
+    if (!chat || chat.closing) throw new Error("That conversation is closed.");
     return chat;
+  }
+
+  // Opening a chat or waiting for its agent can outlive the window that
+  // asked. Do not accept new work once the open-chat list has been saved.
+  function getForInput(chatId) {
+    if (quitting) throw new Error("Gizmo is closing.");
+    return get(chatId);
   }
 
   function statusOf(chat) {
@@ -160,14 +176,17 @@ export function createChatManager(options) {
       id: chat.id, title: titleOf(chat), customTitle: chat.customTitle, status: statusOf(chat),
       phase: chat.background ? BACKGROUND_PHASE : chat.phase, background: Boolean(chat.background), promptKind: chat.promptKind, outcome: chat.lastOutcome, unseen: chat.unseen,
       active: chat.id === activeChatId, createdAt: chat.createdAt, lastActivity: chat.lastActivity,
+      ...(chat.ui.prompting && { promptSince: chat.promptSince }),
       // A chat not opened yet (only the shown chat starts at launch) is not
       // ready; it names the session it will reopen, and starts when shown.
       sessionId: chat.agent?.conversation.length ? chat.agent.recoveryId : chat.restoreSessionId ?? null, ready: Boolean(chat.agent?.ready),
+      // Also matches a manual save when the current recovery record was never written.
+      conversationId: chat.agent?.conversation.length ? chat.agent.conversationId : null,
       // Pin; a chat not opened yet says what its saved conversation says.
       kept: chat.agent?.conversation.length ? Boolean(chat.agent.kept)
         : Boolean(chat.restoreSessionId && savedSessionInfo(chat.restoreSessionId)?.kept === true),
       // settled is Done; settledAuto: it became Done by itself (autoDone);
-      // settledByModel: Wingman marked it Done (./chats/model-done.js).
+      // settledByModel: Gizmo marked it Done (./chats/model-done.js).
       admin: chat.admin === true, settled: chat.settled, settledAt: chat.settledAt, settledAuto: chat.settledAuto === true,
       settledByModel: chat.settledByModel === true,
       selection: chat.agent?.selection ?? chat.pendingSelection ?? null,
@@ -195,12 +214,16 @@ export function createChatManager(options) {
     return view;
   }
 
-  // The chat's working folder: the one saved with the open-chat list until
-  // the chat has started, then its agent's.
-  const directoryOf = (chat) => (chat.savedDirectory !== undefined ? chat.savedDirectory : chat.agent?.directory ?? null);
+  // A reopened bot may be listed before /resume has loaded its folder.
+  // A choice from the open list wins, including an explicit clear (null).
+  function directoryOf(chat) {
+    if (chat.savedDirectory !== undefined) return chat.savedDirectory;
+    if (chat.restoreSessionId && !chat.agent?.conversation.length) return savedSessionInfo(chat.restoreSessionId)?.directory ?? null;
+    return chat.agent?.directory ?? null;
+  }
 
   // The saved session a chat reopens from after a restart: the one its agent
-  // names (its recovery record, or with recovery off its last save), or for a
+  // names (its most recent successful save or checkpoint), or for a
   // chat not opened yet the one it is still to restore. A chat whose first
   // task has just started already has its recovery record's name.
   function reopenSessionOf(chat) {
@@ -212,9 +235,9 @@ export function createChatManager(options) {
   // the renderer's first `ready`): a window closed before that knows no
   // chats, and saving would replace the user's list with an empty one.
   function persistList() {
-    if (!store || quitting || !restored) return;
+    if (!store || quitting || !restored) return false;
     try {
-      store.save({ activeChatId, chats: [...chats.values()].filter((chat) => !chat.closing).map((chat) => ({
+      const entries = [...chats.values()].filter((chat) => !chat.closing).map((chat) => ({
         id: chat.id, title: titleOf(chat), customTitle: chat.customTitle,
         sessionId: reopenSessionOf(chat),
         settled: chat.settled, settledAt: chat.settledAt, ...(chat.settledAuto ? { settledAuto: true } : {}),
@@ -224,9 +247,17 @@ export function createChatManager(options) {
         createdAt: chat.createdAt, lastActivity: chat.lastActivity,
         selection: chat.agent?.selection ?? chat.pendingSelection ?? null,
         ...(chat.botId ? { botId: chat.botId } : {}),
-        ...(directoryOf(chat) ? { directory: directoryOf(chat) } : {}),
-      })) });
-    } catch { /* The list is a convenience; chats keep working without it. */ }
+        directory: directoryOf(chat) ?? undefined,
+      }));
+      store.save({ activeChatId, chats: entries });
+      for (const entry of entries) {
+        if (!entry.botId) continue;
+        const chat = chats.get(entry.id);
+        chat.listedSessionId = entry.sessionId;
+        if (entry.sessionId) reports.confirmReports(chat);
+      }
+      return true;
+    } catch { return false; } // Chats keep working; handoffs retry before acknowledging.
   }
 
   // Tracks what the sidebar shows from the chat's own event stream.
@@ -235,6 +266,7 @@ export function createChatManager(options) {
       case "state": chat.phase = event.phase; break;
       case "prompt":
         chat.promptKind = event.kind;
+        chat.promptSince = now();
         modelDoneRule.cancel(chat);
         // Nobody can answer once the window is gone.
         if (handoffs.drainingChat(chat.id)) queueMicrotask(() => handoffs.stopInBackground(chat, "needs_answer"));
@@ -243,13 +275,13 @@ export function createChatManager(options) {
       case "admin-session": chat.admin = event.active === true; break;
       // A new or resumed conversation: the view drops a queued note, so it is not sent either.
       case "reset": chat.heldNotes = []; return;
-      // Saved now, so a chat whose first task is cut short (Wingman killed,
+      // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
       case "run-start": chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
       case "finished":
         chat.lastOutcome = event.outcome;
         chat.unseen = chat.id !== activeChatId;
-        // A chat finishing without a window cannot be seen: no Done by Wingman.
+        // A chat finishing without a window cannot be seen: no Done by Gizmo.
         modelDoneRule.finished(chat, event.done === true && !handoffs.drainingChat(chat.id));
         chat.lastActivity = now();
         persistList();
@@ -285,27 +317,24 @@ export function createChatManager(options) {
     try { chat.agent.featureAction?.("bindBotChat", botId); } catch { /* an agent without the bots feature */ }
   }
 
-  // Chats in the list, Done ones included; one being closed no longer counts.
-  const listedCount = () => [...chats.values()].filter((chat) => !chat.closing).length;
-
   // A Done chat that may be closed to make room: idle, not shown, and not
   // finishing elsewhere. Its conversation stays in History.
   const closable = (chat) => chat.settled && !chat.closing && !chat.opening && !chat.background && chat.id !== activeChatId &&
-    !isWorking(chat) && !chat.ui.prompting && !chat.starting;
+    !isWorking(chat) && !chat.ui.prompting && !chat.starting && !hasDraft(chat);
 
-  // There is no Clear: at the limit, the Done chat made Done longest ago
-  // closes to make room for a new one. Only when every listed chat is in
-  // Chats (none is Done) is a new chat refused.
-  function makeRoom() {
-    if (listedCount() < MAX_OPEN_CHATS) return;
+  // Every specialist has its own slot. Only new general work counts
+  // toward the old limit or needs to close the oldest finished item.
+  function makeRoom(botId, restoring) {
+    const open = [...chats.values()].filter(chat => !chat.closing);
+    if (open.length < MAX_SAVED_CHATS && (restoring || botId || open.filter(chat => !chat.botId).length < MAX_OPEN_CHATS)) return;
     const oldest = [...chats.values()].filter(closable).sort((a, b) => (a.settledAt ?? 0) - (b.settledAt ?? 0))[0];
-    if (!oldest) throw new Error(`At most ${MAX_OPEN_CHATS} chats can be in Chats at once. Mark one Done first; its conversation stays in History.`);
+    if (!oldest) throw new Error(`Gizmo has reached its limit of ${MAX_OPEN_CHATS} open items. Mark one Done first. You can ask Gizmo to recall it later.`);
     close(oldest.id).catch(() => { /* its conversation is in History already */ });
   }
 
-  function createChat({ id = newChatId(), title = NEW_CHAT_TITLE, customTitle = false, restoreSessionId = null, settled = false, settledAt = null, settledAuto = false, settledByModel = false, selection = null,
+  function createChat({ id = newChatId(), restoring = false, title = NEW_CHAT_TITLE, customTitle = false, restoreSessionId = null, settled = false, settledAt = null, settledAuto = false, settledByModel = false, selection = null,
     backgroundOwner = null, botId = null, directory, createdAt = null, lastActivity = null } = {}) {
-    makeRoom();
+    makeRoom(botId, restoring);
     if (!CHAT_ID_PATTERN.test(id) || chats.has(id)) throw new Error("Invalid chat.");
     const chat = {
       id, title, customTitle, restoreSessionId, settled, settledAt: settled ? settledAt ?? now() : null, settledAuto: settled && settledAuto === true,
@@ -321,7 +350,7 @@ export function createChatManager(options) {
       unrecordedRuns: [], reportedRuns: new Set(),
       // Notes the user handed back with a browser tab while the chat was
       // idle, sent with their next message (handBackNote). In memory only.
-      heldNotes: [],
+      heldNotes: [], postingNote: false,
       // From the open-chat list (a path or null); undefined once applied.
       savedDirectory: directory,
     };
@@ -335,6 +364,7 @@ export function createChatManager(options) {
       // The chat's own id: what the agent keeps per chat (its browser tabs)
       // follows the chat, through /new and /resume.
       chatId: id,
+      onReopenSessionChanged: persistList,
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with
       // the setting off.
@@ -350,18 +380,17 @@ export function createChatManager(options) {
   async function restoreConversation(chat) {
     if (chat.background) { chat.ui.message("SYSTEM", BACKGROUND_BUSY); return; }
     const id = chat.restoreSessionId;
-    chat.restoreSessionId = null;
     let found = Boolean(id);
     if (id) {
       try { loadSession(id); }
-      catch { found = false; chat.ui.message("SYSTEM", "The saved conversation for this chat could not be found. It starts empty."); }
+      catch { found = false; chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
     }
     if (found) {
       await chat.agent.submit(`/resume ${id}`);
-      // A refused resume (Wingman started from another folder, the session is
-      // open elsewhere) must not make the chat forget its conversation.
-      if (!chat.agent.conversation.length) chat.restoreSessionId = id;
     }
+    // Another chat can save the open list while /resume is pending. Keep
+    // the id until the conversation is available, including on refusal.
+    if (!found || chat.agent.conversation.length) chat.restoreSessionId = null;
     if (chat.backgroundNote) { chat.ui.message("SYSTEM", BACKGROUND_NOTES[chat.backgroundNote]); chat.backgroundNote = null; }
     applySavedDirectory(chat);
   }
@@ -369,11 +398,17 @@ export function createChatManager(options) {
   // The open-chat list is saved on every change, so its folder is the chat's
   // latest choice: it wins over the one its last checkpoint recorded.
   function applySavedDirectory(chat) {
-    const saved = chat.savedDirectory;
+    const saved = chat.savedDirectory === undefined ? (chat.agent.directory || chat.botFolder) : (chat.savedDirectory ?? chat.botFolder ?? null);
     chat.savedDirectory = undefined;
     if (saved === undefined || saved === (chat.agent.directory ?? null)) return;
     try { chat.agent.setDirectory?.(saved); }
-    catch (error) { chat.ui.message("SYSTEM", `This chat's folder is not available (${error.message}). It works in the default workspace.`); }
+    catch (error) {
+      // /resume may already have applied a different, older folder. Never
+      // leave tools working there after announcing the fallback.
+      chat.agent.setDirectory?.(chat.botFolder ?? null);
+      const fallback = chat.botFolder ? "the bot’s working folder" : "the default workspace";
+      chat.ui.message("SYSTEM", `The working folder is unavailable (${error.message}). Gizmo is using ${fallback}.`);
+    }
   }
 
   // Starts a chat's agent once. The first start may run first-time setup
@@ -384,12 +419,18 @@ export function createChatManager(options) {
     chat.ui.initialize();
     emitStatus();
     chat.startPromise = (async () => {
+      if (chat.botId && bots?.defaultFolder) {
+        chat.botFolder = bots.defaultFolder(chat.botId) ?? undefined;
+        if (chat.botFolder) chat.agent.setDirectory(chat.botFolder);
+      }
       await chat.agent.start();
       if (!chat.agent.ready) throw new Error("Setup incomplete.");
       configured = true;
+      const restoring = chat.restoreSessionId && !chat.background;
       await restoreConversation(chat);
       applySelection(chat);
       nameConversation(chat);
+      if (restoring && chat.agent.conversation.length) persistList();
       recordChat("start");
     })().catch((error) => {
       chat.startPromise = null;
@@ -420,7 +461,7 @@ export function createChatManager(options) {
     for (const selection of [saved, defaultSelection()]) {
       if (!selection) continue;
       try { chat.agent.useChatModel?.(selection); return; }
-      catch (error) { if (selection === saved) chat.ui.activity(`The saved model for this chat is unavailable (${error.message}); using the default.`, "warning"); }
+      catch (error) { if (selection === saved) chat.ui.activity(`The saved model is unavailable (${error.message}). Using the default.`, "warning"); }
     }
   }
 
@@ -431,7 +472,7 @@ export function createChatManager(options) {
     const valid = validSelection(selection);
     if (!valid) throw new Error("Choose a provider and model.");
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (isWorking(chat) || chat.ui.prompting) throw new Error("Finish or stop the current task in this chat first.");
+    if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     if (!chat.agent.ready) { chat.pendingSelection = valid; persistList(); emitStatus(true); return summary(chat); }
     chat.agent.useChatModel(valid);
     persistList();
@@ -439,18 +480,26 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
-  // A chat that has not started (or failed to) starts now, once Wingman is
+  // A chat that has not started (or failed to) starts now, once Gizmo is
   // configured: the first chat's start runs first-time setup.
   function startWhenNeeded(chat) {
     if (chat.startPromise) return chat.startPromise.catch(() => {});
-    if (!configured || chat.closing) return Promise.resolve();
+    if (!configured || chat.closing || quitting) return Promise.resolve();
     return ensureStarted(chat).catch(() => {});
+  }
+
+  // A schedule being repaired is not evidence that a specialist went
+  // away. Keep its binding and sign-ins separate until we can tell.
+  function knownBots() {
+    const ids = bots?.ids?.();
+    return id => ids === null || (ids?.has(id) ?? Boolean(bots?.find(id)));
   }
 
   function restoreList() {
     if (restored) return;
     restored = true;
     const saved = store?.load();
+    const exists = knownBots();
     // Chats a closed window's process finished, or is still finishing.
     const records = background?.others() ?? [];
     const finishing = new Map(records.flatMap((record) => record.chats.map((entry) => [entry.id, { ...entry, pid: record.pid, alive: record.alive }])));
@@ -462,26 +511,35 @@ export function createChatManager(options) {
         // The saved list's id is the chat's recovery record, which a task
         // keeps; the record's id covers a chat saved without one, and a task
         // that ended names the session it was saved as (handoffSession).
-        const chat = createChat({ id: entry.id, title: entry.title, customTitle: entry.customTitle,
+        const chat = createChat({ id: entry.id, restoring: true, title: entry.title, customTitle: entry.customTitle,
           restoreSessionId: ended ? handoffs.handoffSession(handoff, entry.sessionId) : entry.sessionId ?? handoff?.sessionId ?? null,
           settled: entry.settled, settledAt: entry.settledAt, settledAuto: entry.settledAuto, settledByModel: entry.settledByModel, selection: entry.selection, backgroundOwner: handoff?.alive && !handoff.done ? handoff.pid : null,
           directory: entry.directory, createdAt: entry.createdAt, lastActivity: entry.lastActivity,
           // A bot deleted since leaves an ordinary chat with its conversation.
-          botId: entry.botId && bots?.find(entry.botId) ? entry.botId : null });
+          botId: entry.botId && exists(entry.botId) ? entry.botId : null });
+        if (chat.botId) chat.listedSessionId = entry.sessionId;
         // What the task left arrives in the chat now, as it does in a window
         // that was open when the task ended (checkBackground).
         if (handoff && !chat.background) { handoffs.noteHandoff(chat, handoff); chat.lastActivity = now(); }
-        // Applied here once: later windows no longer see it (#498).
-        if (ended && handoff.alive) handoffs.take(handoff.pid, chat.id);
       } catch { /* Skip an entry that cannot be restored. */ }
     }
-    for (const record of records) if (!record.alive) background.remove(record.pid);
-    handoffs.watchBackground();
     activeChatId = chats.has(saved?.activeChatId) ? saved.activeChatId : chats.keys().next().value ?? null;
+    // A missing bot folder is local to that bot. Start Gizmo normally
+    // without mistaking it for a failed provider setup or changing the bot.
+    const active = chats.get(activeChatId);
+    if (active?.botId) {
+      try { bots.defaultFolder?.(active.botId); }
+      catch (error) {
+        active.startError = error.message;
+        activeChatId = [...chats.values()].find(chat => !chat.botId && !chat.settled)?.id ?? null;
+      }
+    }
     if (!activeChatId) activeChatId = createChat().id;
     // The handoffs above were noted before the active chat was known. The
     // window opens on that chat, so what it finished is not unseen.
     chats.get(activeChatId).unseen = false;
+    handoffs.commitHandoffs(records);
+    handoffs.watchBackground();
   }
 
   // Renderer start (and restart after a reload or finished setup). Returns
@@ -500,8 +558,8 @@ export function createChatManager(options) {
 
   function create({ title, activate = true } = {}) {
     const chat = createChat(title === undefined ? {} : { title: cleanTitle(title), customTitle: true });
-    if (activate) activeChatId = chat.id;
-    if (configured) ensureStarted(chat).catch(() => {});
+    if (activate) showChat(chat);
+    else startWhenNeeded(chat);
     persistList();
     emitStatus();
     return summary(chat);
@@ -514,10 +572,7 @@ export function createChatManager(options) {
 
   function activate(chatId) {
     const chat = get(chatId);
-    activeChatId = chat.id;
-    chat.unseen = false;
-    // Shown for the first time since launch (or after it failed to start).
-    startWhenNeeded(chat);
+    showChat(chat);
     persistList();
     emitStatus();
     return snapshot(chat.id);
@@ -536,7 +591,6 @@ export function createChatManager(options) {
     }
     persistList();
     emitStatus();
-    onSessionsChanged();
     return summary(chat);
   }
 
@@ -546,22 +600,25 @@ export function createChatManager(options) {
     const chat = get(chatId);
     if (typeof kept !== "boolean") throw new Error("Invalid keep request.");
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (!chat.agent.ready || !chat.agent.conversation.length) throw new Error("This chat has no conversation to keep yet.");
+    if (!chat.agent.ready || !chat.agent.conversation.length) throw new Error("There’s no conversation to keep yet.");
     chat.agent.updateConversation({ kept });
+    persistList();
     emitStatus(true);
-    onSessionsChanged();
     return summary(chat);
   }
 
   function assertCanSubmit(chat) {
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (!configured || !chat.agent.ready) throw new Error(chat.startError && configured ? `This chat could not start: ${chat.startError}` : "Finish setup before sending a message.");
-    if (chat.starting) throw new Error("This chat is still opening its conversation.");
-    if (isWorking(chat) || chat.ui.prompting) throw new Error("Finish or stop the current task in this chat first.");
+    if (!configured || !chat.agent.ready) throw new Error(chat.startError && configured ? `The bot could not start. ${chat.startError}` : "Finish setup before sending a message.");
+    if (chat.starting || chat.opening) throw new Error("The bot is still opening this conversation.");
+    if (chat.botId && bots?.defaultFolder && bots.defaultFolder(chat.botId) !== (chat.botFolder ?? null)) {
+      throw new Error("This bot’s computer changed. Restart Gizmo before sending a message.");
+    }
+    if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     const limit = readMaxWorking();
     if (workingCount() >= limit) {
       recordChat("limit_reached");
-      throw new Error(`${limit} chats are already working, the most allowed at once. Wait for one to finish or stop one, then send again. Settings, General changes the limit.`);
+      throw new Error(`${limit === 1 ? "One task is" : `${limit} tasks are`} already running. Finish or stop a task, or change Concurrent tasks in Settings, Behavior.`);
     }
   }
 
@@ -575,45 +632,117 @@ export function createChatManager(options) {
     return configured && (!chat.agent.ready || chat.starting) ? startWhenNeeded(chat) : Promise.resolve();
   }
 
+  // A native picker can outlive the chat that opened it. Only copy the
+  // selection if that chat can still own it, and only if every file fits.
+  async function pickAttachments(chatId, choose) {
+    const chat = get(chatId);
+    if (quitting) return [];
+    const { canceled, filePaths } = await choose();
+    if (canceled || quitting || chat.closing || chats.get(chatId) !== chat) return [];
+    return stageAttachmentsFromPaths(chat.staged, filePaths);
+  }
+
+  // A command can reject its arguments after looking up a workflow. Keep
+  // the staged files until a turn accepts them, without waiting for a reply.
+  async function submitDraft(chatId, text, attachmentIds = [], invitees) {
+    await whenStarted(chatId);
+    const chat = getForInput(chatId);
+    if (typeof text !== "string" || text.length > 100_000) throw new Error("Enter a message under 100,000 characters.");
+    if (!Array.isArray(attachmentIds) || attachmentIds.length > MAX_ATTACHMENTS ||
+        new Set(attachmentIds).size !== attachmentIds.length || attachmentIds.some(id => !chat.staged.has(id))) {
+      throw new Error("An attachment is no longer available. Attach it again.");
+    }
+    const board = invitees?.length ? bots.invitedBots(text, chat.botId, invitees) : null;
+    if (!attachmentIds.length) {
+      if (!text.trim()) throw new Error("Enter a message.");
+      const { command, argument } = parseInput(text.trim());
+      if (command === "/resume") {
+        const { sessionId, here } = parseResume(argument);
+        // Preserve the current bot, work and draft exactly as History does.
+        if (chat.agent.conversation.length || hasDraft(chat) || chat.customTitle) {
+          await openSession(sessionId, { here });
+        } else await resumeInto(chatId, sessionId, { here });
+        return;
+      }
+      submit(chatId, text, [], null, board);
+      return;
+    }
+    if (!acceptsAttachments(text)) throw new Error("This command does not use attachments. The files are still in your draft.");
+    const files = attachmentIds.map(id => chat.staged.get(id));
+    const taken = Promise.withResolvers();
+    const { done } = submit(chatId, text, files, () => {
+      for (const id of attachmentIds) chat.staged.delete(id);
+      taken.resolve(true);
+    }, board);
+    done.then(() => taken.resolve(false), taken.reject);
+    if (!await taken.promise) throw new Error("The request did not start. The files are still attached.");
+  }
+
   // Runs input in a chat. Validation errors throw at once; the returned
   // promise (done) settles when the request ends.
-  function submit(chatId, text, attachments = []) {
-    const chat = get(chatId);
+  function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null) {
+    const chat = getForInput(chatId);
     assertCanSubmit(chat);
+    const { message, notes } = withHeldNotes(chat, text);
+    const includedNotes = chat.heldNotes.length;
+    const onMessageAccepted = () => {
+      if (notes) {
+        chat.heldNotes.splice(0, includedNotes);
+        chat.ui.followUp({ status: "applied", text: notes, next: true });
+        if (chat.heldNotes.length) showHeldNotes(chat);
+      }
+      onAttachmentsTaken?.();
+    };
     // Writing in a settled chat picks its work back up; a new message
-    // cancels a Done Wingman marked and that is still to happen.
+    // cancels a Done Gizmo marked and that is still to happen.
     if (chat.settled) { chat.settled = false; chat.settledAt = null; chat.settledAuto = false; chat.settledByModel = false; }
     modelDoneRule.cancel(chat);
-    const message = withHeldNotes(chat, text);
-    return { done: run(chat, () => chat.agent.submit(message, { attachments })) };
+    return { done: run(chat, () => chat.agent.submit(message, { attachments, onMessageAccepted, plainText: Boolean(notes), ...(board && { board }) })) };
   }
 
   // --- Hand-back notes (#848) ------------------------------------------------
   // A note the user handed back with one of this chat's browser tabs while
-  // no operation of Wingman's waited there for it (src/desktop/browser-view.js
+  // no operation of Gizmo's waited there for it (src/desktop/browser-view.js
   // onHandBackNote) is the user's own message in this chat. A running task
   // reads it before its next step, as a follow-up. An idle chat shows it
   // queued and sends it with the user's next message: it does not start a
   // turn by itself. Its text is never logged. Returns where it went:
   // "follow-up" or "next-message".
   async function handBackNote(chatId, note) {
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
     const text = typeof note === "string" ? note.trim() : "";
     if (!text || text.length > MAX_HELD_NOTE_CHARS) throw new Error("Invalid note.");
+    if (chat.postingNote) throw new Error("Another browser note is still being delivered.");
+    if (chat.heldNotes.length >= MAX_HELD_NOTES) {
+      throw Object.assign(new Error("The browser note queue is full. Send the queued notes in chat first, or hand back without a note."),
+        { code: "NOTE_QUEUE_FULL" });
+    }
     // The note is the user's message: like a new one, it cancels a Done
-    // Wingman marked and that is still to happen.
+    // Gizmo marked and that is still to happen.
     modelDoneRule.cancel(chat);
-    if (await followUpToTask(chat, text)) return "follow-up";
-    chat.heldNotes = [...chat.heldNotes, text].slice(-MAX_HELD_NOTES);
-    chat.ui.followUp({ status: "queued", text: chat.heldNotes.join("\n\n"), next: true });
+    chat.lastActivity = now();
+    persistList();
+    emitStatus(true);
+    if (!chat.background && chat.agent?.busy) {
+      chat.postingNote = true;
+      try {
+        if (await followUpToTask(chat, text)) return "follow-up";
+        getForInput(chatId); // The chat or window may have closed during delivery.
+      } finally { chat.postingNote = false; }
+    }
+    chat.heldNotes.push(text);
+    showHeldNotes(chat);
     return "next-message";
+  }
+
+  function showHeldNotes(chat) {
+    chat.ui.followUp({ status: "queued", text: chat.heldNotes.join("\n\n"), next: true });
   }
 
   // The note (with any held before it) as a follow-up to the chat's running
   // task, as the composer sends one (chats:task-update). False when no task
   // runs or it was not taken.
   async function followUpToTask(chat, text) {
-    if (chat.background || !chat.agent?.busy) return false;
     const { taskEvidence, taskUpdate } = chat.agent.sessionSnapshot();
     const taskId = taskEvidence?.taskId;
     if (typeof taskId !== "string" || !taskId) return false;
@@ -629,11 +758,13 @@ export function createChatManager(options) {
   // The user's message with the notes held for it in front, each a paragraph
   // of its own. A slash command leaves them held for the next message.
   function withHeldNotes(chat, text) {
-    if (!chat.heldNotes.length || typeof text !== "string" || text.trimStart().startsWith("/")) return text;
+    if (typeof text !== "string" || text.trimStart().startsWith("/")) return { message: text };
     const notes = chat.heldNotes.join("\n\n");
-    chat.heldNotes = [];
-    chat.ui.followUp({ status: "applied", text: notes, next: true });
-    return text.trim() ? `${notes}\n\n${text}` : notes;
+    const message = !notes ? text : text.trim() ? `${notes}\n\n${text}` : notes;
+    if (message.trim().length > MAX_TASK_TEXT_CHARS) {
+      throw new Error("A message, including any queued browser notes, can be at most 50,000 characters. Shorten it and try again.");
+    }
+    return { message, notes };
   }
 
   // The chat to show when the active one is closed: the most recently used
@@ -646,11 +777,10 @@ export function createChatManager(options) {
     return recent(open.filter((chat) => !chat.botId)) ?? recent(open);
   }
 
-  // Shows a chat because the shown one was made Done or closed. The renderer
-  // follows activeChatId without calling activate, so what activate does for
-  // a chat the user picks happens here: its result is seen, and it starts if
-  // it has not since launch.
+  // Every selection sees the result and starts the agent if needed, including
+  // the automatic selection when the previous item is done or closed.
   function showChat(chat) {
+    openingToShow = null;
     activeChatId = chat.id;
     chat.unseen = false;
     startWhenNeeded(chat);
@@ -660,18 +790,18 @@ export function createChatManager(options) {
   // else a new one. (Done is called settle in code and stored data.)
   function showNewChat(leaving) {
     const empty = [...chats.values()].find((chat) => chat !== leaving && !chat.closing && !chat.opening && !chat.settled && !chat.botId &&
-      !chat.restoreSessionId && !chat.agent.conversation.length && !isWorking(chat) && !chat.background);
+      !chat.restoreSessionId && !chat.agent.conversation.length && !hasDraft(chat) && !isWorking(chat) && !chat.background);
     if (empty) { showChat(empty); return; }
-    try { activeChatId = create({ activate: true }).id; }
+    try { create(); }
     catch { showChat(chats.get(nextActiveChat(leaving) ?? leaving.id)); }
   }
 
   // Done (settle) marks a chat's work complete: its conversation is saved
   // to History, the chat leaves Chats for History, and when it was the
-  // shown chat Wingman shows a new chat. Undoing it (settled false) or
+  // shown chat Gizmo shows a new chat. Undoing it (settled false) or
   // sending a message in it brings it back to Chats.
   // automatic: made Done by autoDone, which History says. byModel: made
-  // Done by Wingman (./chats/model-done.js), which History says too.
+  // Done by Gizmo (./chats/model-done.js), which History says too.
   function settle(chatId, settled = true, { automatic = false, byModel = false } = {}) {
     if (typeof settled !== "boolean") throw new Error("Invalid settle request.");
     const chat = get(chatId);
@@ -679,10 +809,10 @@ export function createChatManager(options) {
     if (settled) {
       if (chat.botId) throw new Error(BOT_CHAT_SETTLE);
       if (chat.background) throw new Error(BACKGROUND_BUSY);
-      if (isWorking(chat) || chat.ui.prompting || chat.starting) throw new Error("Finish or stop this chat's task before marking it Done.");
+      if (isWorking(chat) || chat.ui.prompting || chat.starting) throw new Error("Finish or stop the task before marking it Done.");
       // A chat not opened since launch has its conversation saved already.
       const unopened = !chat.agent.ready && Boolean(chat.restoreSessionId);
-      if (!chat.agent?.conversation.length && !unopened) throw new Error("This chat has no conversation to mark Done yet.");
+      if (!chat.agent?.conversation.length && !unopened) throw new Error("There’s no conversation to mark Done yet.");
       try { chat.agent.persistConversation?.(); } catch { /* History is a convenience; settling still applies. */ }
     }
     chat.settled = settled;
@@ -692,12 +822,11 @@ export function createChatManager(options) {
     chat.doneSignal = null;
     chat.unseen = false;
     // Done: the tabs it opened close, and are not opened again if it is reopened.
-    if (settled) endChat(chat);
+    if (settled) endChat(chat, false);
     if (settled && activeChatId === chat.id) showNewChat(chat);
     recordChat(settled ? (chat.settledAuto ? "auto_done" : chat.settledByModel ? "model_done" : "settle") : "unsettle");
     persistList();
     emitStatus();
-    onSessionsChanged();
     return { settled, activeChatId };
   }
 
@@ -707,7 +836,7 @@ export function createChatManager(options) {
   // shown, or finishing in another process.
   function idleEnough(chat, cutoff, browserWaits) {
     if (chat.closing || chat.opening || chat.settled || chat.botId || chat.background || chat.id === activeChatId) return false;
-    if (browserWaits.has(chat.id)) return false;
+    if (browserWaits.has(chat.id) || hasDraft(chat)) return false;
     if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.unseen) return false;
     if (!(chat.lastActivity < cutoff)) return false;
     if (chat.agent.conversation.length) return !chat.agent.kept;
@@ -716,15 +845,15 @@ export function createChatManager(options) {
     return savedSessionInfo(chat.restoreSessionId)?.kept !== true;
   }
 
-  // Done by Wingman (./chats/model-done.js): what keeps a chat whose work
+  // Done by Gizmo (./chats/model-done.js): what keeps a chat whose work
   // the model marked finished in Chats when the user leaves it.
   const modelDoneOn = () => { try { return modelDone() === true; } catch { return false; } };
   function modelDoneBlocked(chat) {
     if (chat.closing || chat.opening || chat.settled || chat.botId || chat.background) return "gone";
     if (isWorking(chat) || chat.starting || chat.ui.prompting) return "busy";
     if (chat.unseen) return "unread";
-    // A hand-back note queued for the next message is the user's own words, not read yet.
-    if (chat.heldNotes.length) return "queued";
+    // Notes and files for the next message still need this chat.
+    if (hasDraft(chat)) return "queued";
     if (!chat.agent?.ready || !chat.agent.conversation.length || chat.agent.kept) return "pinned";
     return "";
   }
@@ -733,8 +862,8 @@ export function createChatManager(options) {
     settle: (chat) => {
       settle(chat.id, true, { byModel: true });
       // The window offers Undo, as for a Done the user chose.
-      // A global event: `id`, not chatId (PROTOCOL.md, done-by-wingman).
-      send({ type: "done-by-wingman", id: chat.id, title: titleOf(chat) });
+      // A global event: `id`, not chatId (PROTOCOL.md, done-by-orion).
+      send({ type: "done-by-orion", id: chat.id, title: titleOf(chat) });
     },
   });
 
@@ -775,14 +904,14 @@ export function createChatManager(options) {
     return shown ? modelDoneRule.left(shown) : false;
   }
 
-  // Makes chats left idle `days` days Done (Settings, General; 0: never).
-  // browserWaiting: ids of the chats whose browser waits on the user (a
-  // hand-off, a page dialog, a certificate; browser-view.js waitingChats).
+  // Makes chats left idle `days` days Done (Settings, Behavior; 0: never).
+  // Uses the same browser waits as Done by Gizmo, including tabs the user
+  // has taken over. A caller can supply the waiting ids directly.
   // Returns the ids of the chats it made Done.
-  function autoDone(days, { browserWaiting = [] } = {}) {
-    if (!Number.isFinite(days) || days <= 0 || !restored) return [];
+  function autoDone(days, { browserWaiting: waiting } = {}) {
+    if (quitting || !Number.isFinite(days) || days <= 0 || !restored) return [];
     const cutoff = now() - days * DAY_MS;
-    const browserWaits = new Set(browserWaiting);
+    const browserWaits = new Set(waiting ?? browserWaiting());
     const done = [];
     for (const chat of [...chats.values()].filter((item) => idleEnough(item, cutoff, browserWaits))) {
       try { settle(chat.id, true, { automatic: true }); done.push(chat.id); } catch { /* left in Chats; tried again later */ }
@@ -806,7 +935,6 @@ export function createChatManager(options) {
       nameConversation(chat);
       persistList();
       emitStatus();
-      onSessionsChanged();
     }
   }
 
@@ -816,10 +944,10 @@ export function createChatManager(options) {
   // still continues by itself.
   async function command(chatId, text, { housekeeping = false } = {}) {
     await whenStarted(chatId);
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (!configured || !chat.agent.ready) throw new Error("Finish setup first.");
-    if (isWorking(chat) || chat.ui.prompting) throw new Error("Finish or stop the current task in this chat first.");
+    if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
     return run(chat, () => chat.agent.submit(text, housekeeping ? { housekeeping: true } : {}));
   }
 
@@ -828,7 +956,7 @@ export function createChatManager(options) {
   // itself after a usage-limit pause (src/agent/quota-pause.js) was not
   // started through run(), so `submitting` is false while it works.
   function updateTask(chatId, taskId, text) {
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
     if (!chat.agent.busy) throw new Error("No in-flight task update is available.");
     return chat.agent.submit(`/update ${taskId} ${text}`);
   }
@@ -836,9 +964,9 @@ export function createChatManager(options) {
   // A side question (/btw): answered beside the conversation, whether or not
   // the chat is working. It changes neither the chat's status nor its task.
   function sideQuestion(chatId, question) {
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (!configured || !chat.agent.ready || chat.starting) throw new Error("This chat is still starting.");
+    if (!configured || !chat.agent.ready || chat.starting) throw new Error(STARTING);
     chat.agent.submit(`/btw ${question}`).catch((error) => chat.ui.message("ERROR", error.message));
     return true;
   }
@@ -854,7 +982,7 @@ export function createChatManager(options) {
     const chat = get(chatId);
     if (chat.background) {
       background.requestStop(chat.background.pid, chat.id);
-      chat.ui.activity("Asked the background task to stop; this chat opens once it has.");
+      chat.ui.activity("Asked the background task to stop. The conversation will open when it stops.");
       return true;
     }
     chat.ui.cancelModal();
@@ -862,26 +990,16 @@ export function createChatManager(options) {
     return true;
   }
 
-  // The chat's approval mode: ask, auto or plan (src/agent/modes.js). Allowed
-  // while the chat works, so a running task can switch to auto.
-  function setMode(chatId, mode) {
-    const chat = get(chatId);
-    if (!["ask", "auto", "plan"].includes(mode)) throw new Error("Invalid mode.");
-    const problem = chat.agent.setApprovalMode(mode);
-    if (problem) throw new Error(problem);
-    return chat.agent.approvalMode;
-  }
-
   // The folder the chat works in: an existing folder's full path, or null for
   // the default workspace (src/agent/directory.js). The chat must be idle.
   // Returns the folder now in use, or null.
   function setDirectory(chatId, directory) {
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
     if (directory !== null && typeof directory !== "string") throw new Error("Invalid folder.");
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (!configured || !chat.agent.ready || chat.starting) throw new Error("This chat is still starting.");
-    if (isWorking(chat) || chat.ui.prompting) throw new Error("Finish or stop the current task in this chat first.");
-    const applied = chat.agent.setDirectory(directory);
+    if (!configured || !chat.agent.ready || chat.starting) throw new Error(STARTING);
+    if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    const applied = chat.agent.setDirectory(directory ?? chat.botFolder ?? null);
     chat.savedDirectory = undefined;
     recordChat(applied ? "set_directory" : "clear_directory");
     persistList();
@@ -934,27 +1052,30 @@ export function createChatManager(options) {
       await null;
       if (isWorking(chat) || chat.ui.prompting) {
         chat.ui.cancelModal();
-        chat.agent.cancel(false, "Chat closed");
+        chat.agent.cancel(false, "Conversation closed");
         await waitUntil(() => !chat.agent.busy, timeoutMs);
       }
       // A chat not started since launch holds its conversation in the
       // session it was to reopen; nothing needs saving.
       const sessionId = discard ? null : chat.agent.ready && !chat.agent.busy ? chat.agent.persistConversation?.() ?? null
         : !chat.startPromise ? chat.restoreSessionId ?? null : null;
-      await bounded(chat.agent.quit(), timeoutMs);
-      discardStagedAttachments(chat.staged);
+      await bounded(quitChat(chat), timeoutMs);
       chats.delete(chat.id);
-      endChat(chat);
+      endChat(chat, true);
       recordChat("close");
       if (activeChatId === chat.id) {
         // A chat opened while this one was closing.
-        const next = nextActiveChat(chat);
-        if (next) showChat(chats.get(next));
-        else activeChatId = create({ activate: true }).id;
+        if (quitting) activeChatId = null;
+        else {
+          const next = nextActiveChat(chat);
+          if (next) showChat(chats.get(next));
+          else create();
+        }
       }
-      persistList();
+      // Once the close is saved, opening the bot selects its latest session.
+      const listed = persistList();
+      if (listed && chat.botId && sessionId) reports.confirmReports(chat);
       emitStatus();
-      onSessionsChanged();
       return { closed: true, sessionId, activeChatId };
     })();
     emitStatus();
@@ -999,7 +1120,7 @@ export function createChatManager(options) {
   // chat a conversation with that bot continues in, or null.
   function resumeRoute(sessionId, saved, { here, current = null }) {
     const open = chatWithSession(sessionId, saved);
-    if (open && open !== current) return { open };
+    if (open && (open !== current || open.opening)) return { open };
     const foreign = !saved.workspace || !sameFile(saved.workspace, process.cwd());
     if (!here && foreign) {
       throw new Error("This session belongs to a different workspace. Choose Resume here to continue it in the current workspace.");
@@ -1007,38 +1128,57 @@ export function createChatManager(options) {
     return { open: null, bot: foreign ? null : sessionBot(saved) };
   }
 
+  // Open and Resume must both wait for the same success or failure. A
+  // second request may arrive before /resume has loaded the conversation.
+  function showSession(chat) {
+    if (chat.opening) {
+      openingToShow = chat.id;
+      return chat.opening.done;
+    }
+    activate(chat.id);
+    return summary(chat);
+  }
+
   // Opens a saved conversation in a new chat, or focuses the chat that
   // already has it open.
   async function openSession(sessionId, { here = false } = {}) {
     checkSessionRequest(sessionId, here);
+    if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
     const saved = loadSession(sessionId);
     const route = resumeRoute(sessionId, saved, { here });
-    // Asked again while it is still opening: the same chat, or the same failure.
-    if (route.open?.opening) return route.open.opening.done;
-    if (route.open) { activate(route.open.id); return summary(route.open); }
+    if (route.open) return showSession(route.open);
     // A conversation with a bot opens in that bot's chat.
     if (route.bot) return openBot(saved.botChat, { sessionId });
-    const chat = createChat();
+    return startResume(createChat(), sessionId, saved, { here, created: true });
+  }
+
+  function startResume(chat, sessionId, saved, { here, created = false }) {
+    if (chat.opening) throw new Error("The chat is still opening another conversation.");
     // Recorded before anything is awaited: until /resume has filled the
     // chat's conversation nothing else says which session it is for, and a
     // second request would open the conversation in a second chat.
-    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInNewChat(chat, sessionId, here) };
+    openingToShow = created ? chat.id : null;
+    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created) };
     return chat.opening.done;
   }
 
-  // Starts the chat openSession created and resumes the session in it. The
-  // chat is closed again when that fails.
-  async function resumeInNewChat(chat, sessionId, here) {
+  // Only a chat created for this request is closed when the resume fails.
+  async function resumeInChat(chat, sessionId, here, created) {
     try {
       await ensureStarted(chat);
-      await run(chat, () => chat.agent.submit(`/resume ${sessionId}${here ? " --here" : ""}`));
-      if (!chat.agent.conversation.length) throw new Error("The session was not resumed.");
+      const previous = chat.agent.conversation;
+      await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`);
+      getForInput(chat.id);
+      if (chat.agent.conversation === previous || (created && !chat.agent.conversation.length)) {
+        throw new Error(created ? "The session was not resumed." : "The session was not resumed. See the conversation for details.");
+      }
     } catch (error) {
-      await close(chat.id).catch(() => {});
+      if (openingToShow === chat.id) openingToShow = null;
+      if (created && !chat.closing && !quitting) await close(chat.id).catch(() => {});
       throw error;
     } finally { chat.opening = null; }
-    activeChatId = chat.id;
+    if (openingToShow === chat.id && !chat.closing) showChat(chat);
     persistList();
     emitStatus();
     return summary(chat);
@@ -1048,17 +1188,17 @@ export function createChatManager(options) {
   // session open in another chat activates that chat instead. Resolves
   // { chatId }: the chat that shows it.
   async function resumeInto(chatId, sessionId, { here = false } = {}) {
-    const chat = get(chatId);
+    const chat = getForInput(chatId);
+    // A specialist always keeps its own role, messages and working folder.
+    if (chat.botId) return { chatId: (await openSession(sessionId, { here })).id };
     checkSessionRequest(sessionId, here);
+    if (!configured) throw new Error("Finish setup first.");
     const saved = loadSession(sessionId);
     const route = resumeRoute(sessionId, saved, { here, current: chat });
-    if (route.open) { activate(route.open.id); return { chatId: route.open.id }; }
+    if (route.open) return { chatId: (await showSession(route.open)).id };
     // A conversation with a bot continues in that bot's chat, not this one.
-    if (route.bot) { const botChat = await openSession(sessionId); onSessionsChanged(); return { chatId: botChat.id }; }
-    const previousConversation = chat.agent.conversation;
-    await command(chatId, `/resume ${sessionId}${here ? " --here" : ""}`);
-    if (chat.agent.conversation === previousConversation) throw new Error("The session was not resumed. See the conversation for details.");
-    onSessionsChanged();
+    if (route.bot) { const botChat = await openSession(sessionId); return { chatId: botChat.id }; }
+    await startResume(chat, sessionId, saved, { here });
     return { chatId };
   }
 
@@ -1071,7 +1211,6 @@ export function createChatManager(options) {
     if (conversations.history().some((item) => item.ids.some((existing) => ids.includes(existing)))) {
       throw new Error("The conversation was not deleted. See the conversation for details.");
     }
-    onSessionsChanged();
     return true;
   }
 
@@ -1092,8 +1231,9 @@ export function createChatManager(options) {
     const chat = get(chatId);
     if (chat.botId) throw new Error(BOT_CHAT_DELETE);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
-    if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening) throw new Error("Finish or stop this chat's task before deleting it.");
+    if (isWorking(chat) || chat.ui.prompting || chat.starting || chat.opening) throw new Error("Finish or stop the task before deleting this conversation.");
     const sessionId = reopenSessionOf(chat);
+    const conversationId = chat.agent?.conversationId;
     if (activeChatId === chat.id) showNewChat(chat);
     const listed = sessionId ? historyEntryOf(sessionId, chat.agent?.conversation.length ? chat.agent.conversationId : null) : null;
     const ids = sessionId ? [...new Set([...(listed?.ids ?? []), sessionId])] : [];
@@ -1103,9 +1243,10 @@ export function createChatManager(options) {
     for (const id of ids) {
       try { if (sessionExists(id)) deleteSavedSession(id); } catch { failed.push(id); }
     }
+    // An unsaved conversation has no session deletion to drop its backups.
+    if (!listed && conversationId) await clearFileChanges({ botId: null, conversationId });
     recordChat("delete");
-    onSessionsChanged();
-    if (failed.length) throw new Error("The chat was closed, but its conversation could not be deleted. Delete it in History.");
+    if (failed.length) throw new Error("The conversation closed but could not be deleted. Try again after any other Gizmo windows using it have closed.");
     return { deleted: true, activeChatId: closed.activeChatId };
   }
 
@@ -1130,14 +1271,35 @@ export function createChatManager(options) {
     if (!chat) chat = createChat({ botId, customTitle: true, restoreSessionId: sessionId ?? bots.session?.(botId) ?? null });
     // A bot's chat restored at launch starts when it is opened; its owed run
     // reports are placed once it has (ensureStarted).
-    startWhenNeeded(chat);
     chat.title = String(bot.name).slice(0, MAX_TITLE_CHARS);
-    activeChatId = chat.id;
-    chat.unseen = false;
+    showChat(chat);
     reports.deliverRunReports(chat);
     persistList();
     emitStatus();
     return summary(chat);
+  }
+
+  // A computer change leaves the conversation, unsent draft and notebook
+  // in place. End the old tabs before the next request can use a new profile.
+  function computerChange(botId) {
+    return {
+      checkIdle() {
+        const chat = botChat(botId);
+        if (chat && busy(chat.id)) throw new Error("Finish or stop this bot's current work first.");
+      },
+      computerChanged(folder) {
+        const chat = botChat(botId);
+        if (!chat) return;
+        resetBrowser(chat.id);
+        if (folder !== (chat.botFolder ?? null)) {
+          chat.botFolder = folder ?? undefined;
+          if (chat.agent.ready) setDirectory(chat.id, folder);
+          else { chat.savedDirectory = folder; persistList(); }
+        }
+        if (chat.startError && chat.id === activeChatId) startWhenNeeded(chat);
+        emitStatus(true);
+      },
+    };
   }
 
   // Closes a bot's chat, if it is open (the bot is being deleted).
@@ -1148,8 +1310,15 @@ export function createChatManager(options) {
 
   // Chats whose bot was deleted become ordinary chats with their conversation.
   function forgetMissingBots() {
-    const orphaned = [...chats.values()].filter((chat) => chat.botId && !chat.closing && !bots?.find(chat.botId));
-    for (const chat of orphaned) bindBot(chat, null);
+    const bound = [...chats.values()].filter(chat => chat.botId && !chat.closing);
+    if (!bound.length) return 0;
+    const exists = knownBots();
+    const orphaned = bound.filter(chat => !exists(chat.botId));
+    for (const chat of orphaned) {
+      endChat(chat, true);
+      chat.botFolder = undefined;
+      bindBot(chat, null);
+    }
     if (orphaned.length) { persistList(); emitStatus(true); }
     return orphaned.length;
   }
@@ -1168,7 +1337,7 @@ export function createChatManager(options) {
 
   // A task that goes on without its window: a request in flight, or input
   // just sent that has not started one yet. A chat that only waits on a
-  // prompt (a /settings or /model picker, the AGENTS.md editor, first-run
+  // prompt (a /settings or /model picker, first-run
   // setup) has none: nobody could answer it, and it has nothing to finish.
   const hasTask = (chat) => Boolean(chat.agent?.busy || (chat.submitting && !chat.ui.prompting));
 
@@ -1187,7 +1356,7 @@ export function createChatManager(options) {
   // Global settings (model, provider, endpoint, tool mode) change only while
   // no chat is working; they then apply to every chat.
   function assertNoneWorking() {
-    if (anyWorking()) throw new Error("Finish or stop the tasks in every chat first.");
+    if (anyWorking()) throw new Error("Finish or stop all active tasks first.");
   }
 
   // The providers that working chats' requests use: the ones they chose
@@ -1227,20 +1396,32 @@ export function createChatManager(options) {
   // worked, so each idle conversation is saved now and the list written next
   // names a session that exists. With recovery on, its record is current.
   function keepIdleConversations() {
+    let saved = true;
     for (const chat of chats.values()) {
       if (chat.closing || chat.background || !chat.agent?.ready) continue;
-      try { chat.agent.persistConversation?.({ unsavedOnly: true }); } catch { /* quitting goes on */ }
+      if (chat.agent.busy || !chat.agent.conversation.length) continue;
+      try { if (!chat.agent.persistConversation?.({ unsavedOnly: true })) saved = false; }
+      catch { saved = false; }
     }
+    return saved;
   }
 
-  // Quits every chat within the time limit.
+  // A setup import needs a clean shutdown, including the final saves. Even
+  // a failed save must still release every chat and its recovery record.
+  // After agents release those records, another window may already own
+  // them. A second quit can retry cleanup, never those writes.
+  let savedBeforeQuit = true;
   async function quitAll({ timeoutMs = 15_000 } = {}) {
-    keepIdleConversations();
-    persistList();
-    quitting = true;
-    // Files attached to a message never sent: staging lives only in this process.
-    for (const chat of chats.values()) discardStagedAttachments(chat.staged);
-    await bounded(Promise.all([...chats.values()].map((chat) => chat.agent.quit())), timeoutMs);
+    if (!quitting) {
+      const saved = keepIdleConversations();
+      const listed = !restored || !store || persistList();
+      savedBeforeQuit = saved && listed;
+      quitting = true;
+      handoffs.stopWatching();
+    }
+    const results = await bounded(Promise.allSettled([...chats.values()].map(quitChat)), timeoutMs);
+    if (savedBeforeQuit && results?.every(result => result.status === "fulfilled")) return true;
+    recordChat("quit_incomplete");
   }
 
   function debugState() {
@@ -1248,7 +1429,11 @@ export function createChatManager(options) {
   }
 
   const reports = createBotReports({
-    chats, bots, botChat, isWorking, isQuitting: () => quitting, activeChatId: () => activeChatId, now, persistList, emitStatus,
+    chats, bots, botChat, isWorking, isQuitting: () => quitting, activeChatId: () => activeChatId, now, emitStatus,
+    // A report saved in the already listed conversation is reachable even
+    // if saving the new title or activity time fails.
+    persistList: (chat) => !store || persistList() ||
+      Boolean(chat.listedSessionId && chat.listedSessionId === reopenSessionOf(chat)),
   });
   const handoffs = createBackgroundHandoff({
     chats, background, pollMs: backgroundPollMs, now, loadSession, isWorking, hasTask, titleOf, reportRun, recordChat,
@@ -1260,8 +1445,12 @@ export function createChatManager(options) {
     get activeChatId() { return activeChatId; },
     get configured() { return configured; },
     get(chatId) { return get(chatId); },
-    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setMode, setDirectory,
-    openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, forgetMissingBots,
+    // History needs only this owner's live work. A normal list also reads
+    // pin metadata for every chat waiting to restore, including other bots.
+    historyChats: botId => [...chats.values()].filter(chat => !chat.closing && chat.botId === botId),
+    pickAttachments, submitDraft,
+    list, busy, start, create, snapshot, whenStarted, activate, rename, keep, submit, handBackNote, settle, autoDone, windowShown, windowLeft, setInView, deleteChat, setModel, command, updateTask, sideQuestion, dismissSide, cancel, answer, answerCredential, close, closeAdmin, setDirectory,
+    openSession, resumeInto, deleteConversation, chatWithSession, openBot, closeBot, computerChange, forgetMissingBots,
     botRunFinished: reports.botRunFinished, deliverBotReports: reports.deliverBotReports, anyWorking, anyTaskRunning, assertNoneWorking, providersInUse, settingsChat, afterSettingsChange, quitAll, debugState,
     drain: handoffs.drain, runningTasks,
     get draining() { return handoffs.draining; },

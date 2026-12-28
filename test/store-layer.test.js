@@ -3,24 +3,16 @@
 // reported by name only), two processes changing one store lose no change,
 // and the desktop's main process never waits on another process's lock with
 // its event loop held up.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { basename, dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-store-layer-"));
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-mkdirSync(home);
-process.env.HOME = home; process.env.USERPROFILE = home;
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+const { root: fixture, home } = fixtureHome("store-layer");
 
 const SRC = join(import.meta.dirname, "..", "src");
 const source = (name) => pathToFileURL(join(SRC, name)).href;
@@ -32,10 +24,8 @@ const { readProviders } = await import("../src/providers.js");
 const { readApprovalRules } = await import("../src/approvals.js");
 const { createBookmarkStore, BOOKMARKS_PATH } = await import("../src/browser/bookmarks.js");
 const { readHosts, readFacts, HOSTS_PATH, factsPath } = await import("../src/hosts.js");
-const { readScriptMeta, scriptFiles } = await import("../src/scripts.js");
 const { readSubagentSettings, subagentSettingsPath } = await import("../src/subagents/settings.js");
 const health = await import("../src/health.js");
-const { loadRecord, recordDir } = await import("../src/change-records.js");
 const { createTokenStore, GRAPH_DIR } = await import("../src/graph/token-store.js");
 const { SCHEDULE_PATH, MEMORY_DIR, SKILLS_DIR, BOTS_DIR, USAGE_PATH, SESSION_DIR } = await import("../src/constants.js");
 const { readJobs } = await import("../src/schedule.js");
@@ -64,16 +54,19 @@ test("a damaged config-class file is set aside and its last good copy put back",
   const file = join(fixture, "policy", "list.json");
   const store = defineStore({ name: "list", path: file, empty: () => ({ items: [] }) });
   assert.deepEqual(store.read(), { items: [] }, "a missing file is empty");
+  assert.equal(store.check().intact, false);
   store.update((value) => ({ ...value, items: [...value.items, "one"] }));
   assert.equal(readFileSync(`${file}.bak`, "utf8"), readFileSync(file, "utf8"), "every write keeps a copy");
 
   writeFileSync(file, '{ "items": ["one", ');
-  const { value, incident } = store.check();
+  const { value, incident, intact } = store.check();
+  assert.equal(intact, false, "the value came from the backup");
   assert.deepEqual(value, { items: ["one"] });
   assert.deepEqual({ store: incident.store, outcome: incident.outcome }, { store: "list", outcome: "restored" });
   assert.equal(readFileSync(join(dirname(file), incident.kept), "utf8"), '{ "items": ["one", ', "the damaged file is kept as it was");
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { items: ["one"] }, "the good copy is back in place");
   assert.equal(store.check().incident, null, "the next read finds nothing wrong");
+  assert.equal(store.check().intact, true);
 
   // Without a good copy: set aside and read as empty; the next write starts over.
   rmSync(`${file}.bak`);
@@ -102,6 +95,91 @@ test("the copy follows a file written by something else, even one with an older 
   assert.deepEqual(JSON.parse(readFileSync(`${file}.bak`, "utf8")), { from: "the export", more: true });
 });
 
+test("a same-size edit with an older timestamp becomes the last good copy", async () => {
+  const { utimesSync } = await import("node:fs");
+  const file = join(fixture, "policy", "same-size.json");
+  const store = defineStore({ name: "same-size", path: file });
+  store.replace({ mode: "auto" });
+  const edited = readFileSync(file, "utf8").replace("auto", "plan");
+  writeFileSync(file, edited);
+  utimesSync(file, 1_600_000_000, 1_600_000_000);
+  assert.equal(store.read().mode, "plan");
+  writeFileSync(file, "{");
+  assert.equal(store.read().mode, "plan", "repair must not silently restore an older setting");
+});
+
+test("reading a changed file can refresh its backup after a writer died", () => {
+  const file = join(fixture, "policy", "abandoned-refresh.json");
+  const store = defineStore({ name: "abandoned-refresh", path: file });
+  store.replace({ n: 1 });
+  writeFileSync(`${file}.lock`, JSON.stringify({ pid: 1, started: 0, token: "old" }));
+  writeFileSync(file, '{"n":2}');
+  assert.equal(store.read().n, 2);
+  assert.equal(JSON.parse(readFileSync(`${file}.bak`, "utf8")).n, 2);
+});
+
+test("reading a good file leaves its backup alone while another writer holds the lock", () => {
+  const file = join(fixture, "policy", "copy-during-save.json");
+  const store = defineStore({ name: "copy-during-save", path: file });
+  store.replace({ n: 1 });
+  writeFileSync(`${file}.lock`, ""); // a writer has just created its lock
+  writeFileSync(file, '{"n":999}');
+  try {
+    assert.equal(store.read().n, 999);
+    assert.equal(JSON.parse(readFileSync(`${file}.bak`, "utf8")).n, 1);
+  } finally { rmSync(`${file}.lock`); }
+  assert.equal(store.read().n, 999);
+  assert.equal(JSON.parse(readFileSync(`${file}.bak`, "utf8")).n, 999);
+});
+
+test("an I/O error reading the recovery copy cannot turn a damaged store into an empty one", (t) => {
+  const file = join(fixture, "backup-error", "settings.json");
+  const store = defineStore({ name: "settings", path: file });
+  store.replace({ kept: "last good", newerField: 42 });
+  writeFileSync(file, "{");
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (path, ...args) => {
+    if (path === `${file}.bak`) throw Object.assign(new Error("temporary read failure"), { code: "EIO" });
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => store.update(current => ({ ...current, added: true })), { code: "EIO" });
+    assert.equal(readFileSync(file, "utf8"), "{");
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual(store.update(current => ({ ...current, added: true })), { kept: "last good", newerField: 42, added: true });
+  assert.equal(setAsideCopies(file).length, 1);
+});
+
+test("removal respects another writer's lock, including when called through a separate store instance", () => {
+  const file = join(fixture, "remove", "list.json");
+  const store = () => defineStore({ name: "list", path: file });
+  store().replace({ n: 1 });
+  writeFileSync(`${file}.lock`, ""); // another writer is creating its lock
+  try {
+    assert.throws(() => store().remove(), { code: "ELOCKED" });
+    assert.equal(readFileSync(file, "utf8"), readFileSync(`${file}.bak`, "utf8"));
+  } finally { rmSync(`${file}.lock`); }
+  // Memory and skill deletion already hold this lock inside update().
+  store().update(() => { assert.equal(store().remove(), true); });
+  assert.deepEqual(readdirSync(dirname(file)), []);
+});
+
+for (const method of ["replace", "replaceAsync"]) {
+  test(`${method} keeps a damaged file even when no one has read it yet`, async () => {
+    const file = join(fixture, "policy", `${method}.json`);
+    const store = defineStore({ name: "whole-list", path: file });
+    store.replace({ n: 1 });
+    writeFileSync(file, '{"some":"unfinished');
+    await store[method]({ n: 2 });
+    assert.equal(store.read().n, 2);
+    const copies = setAsideCopies(file);
+    assert.equal(copies.length, 1);
+    assert.equal(readFileSync(join(dirname(file), copies[0]), "utf8"), '{"some":"unfinished');
+    assert.equal(storeIncidents().at(-1).store, "whole-list");
+  });
+}
+
 test("only the newest damaged copies are kept, and remove() takes them all", () => {
   const file = join(fixture, "policy", "pruned.json");
   const store = defineStore({ name: "pruned", path: file });
@@ -115,6 +193,17 @@ test("only the newest damaged copies are kept, and remove() takes them all", () 
   store.replace({ fresh: true });
   assert.equal(store.remove(), true);
   assert.deepEqual(readdirSync(dirname(file)).filter((name) => name.startsWith("pruned.json")), []);
+});
+
+test("store cleanup leaves similarly named files outside its recovery copies alone", () => {
+  const file = join(fixture, "policy", "mine.json");
+  const store = defineStore({ name: "mine", path: file });
+  store.replace({ n: 1 });
+  const note = `${file}.unreadable-20261211T101500123Z.notes`;
+  writeFileSync(note, "my notes");
+  assert.deepEqual(store.keptCopies(), []);
+  store.remove();
+  assert.equal(readFileSync(note, "utf8"), "my notes");
 });
 
 // Within one millisecond the copies are numbered: a later one never takes
@@ -191,16 +280,12 @@ const STORES = [
     good: JSON.stringify({ hosts: [{ name: "web01", address: "web01.example", transport: "ssh", os: "linux", auth: "key", tags: [] }] }) },
   { name: "host facts", file: factsPath("web01"), read: () => readFacts("web01"),
     good: JSON.stringify({ host: "web01", observed_at: null, facts: {}, notes: [{ note: "Patched on Fridays", provenance: "user-explicit" }], history: [] }) },
-  { name: "script metadata", file: scriptFiles("Get-Report").meta, read: () => readScriptMeta("Get-Report"),
-    good: JSON.stringify({ name: "Get-Report", description: "A report", version: 3, runs: 2 }) },
   { name: "subagent settings", file: subagentSettingsPath(SUBAGENTS_DIR), read: () => readSubagentSettings().settings,
     good: JSON.stringify({ enabled: false, profiles: {} }) },
   { name: "health checks", file: join(health.HEALTH_DIR, "checks.json"), read: () => health.readCustomChecks(),
     good: JSON.stringify({ checks: [{ name: "disk", command: "Get-PSDrive C" }] }) },
   { name: "health baseline", file: health.BASELINE_PATH, read: () => health.readBaseline(),
     good: JSON.stringify({ created_at: "2026-01-01T00:00:00.000Z", checks: { disk: { status: "ok" } } }) },
-  { name: "change record", file: join(recordDir("CHG-20260101-001"), "change.json"), read: () => loadRecord("CHG-20260101-001"),
-    good: JSON.stringify({ id: "CHG-20260101-001", title: "Set a value", status: "applied", history: [] }) },
   { name: "Microsoft 365 account summary", file: join(GRAPH_DIR, "account.json"), record: true, read: () => tokenStore.readAccount(),
     good: JSON.stringify({ username: "user@example.com", name: "User", cloud: "Global", tenant: "common", permissions: [], signed_in_at: "" }),
     setup: () => { mkdirSync(GRAPH_DIR, { recursive: true }); writeFileSync(join(GRAPH_DIR, "token.bin"), "sealed"); } },
@@ -278,7 +363,7 @@ for (const store of STORES) {
 // to sessions/unreadable, the others are still listed, and History counts it.
 for (const [kind, damage] of Object.entries(DAMAGE)) {
   test(`sessions: a ${kind} conversation does not throw, moves to sessions/unreadable and is counted`, () => {
-    rmSync(SESSION_DIR, { recursive: true, force: true });
+    removeTree(SESSION_DIR);
     const good = sessions.saveSession({ messages: [{ role: "user", content: "Plan the trip" }, { role: "assistant", content: "Done." }] });
     const other = sessions.saveSession({ messages: [{ role: "user", content: "Second" }, { role: "assistant", content: "Fine." }] });
     const text = readFileSync(other.file, "utf8");
@@ -298,7 +383,7 @@ for (const [kind, damage] of Object.entries(DAMAGE)) {
 }
 
 test("a session of another version is not damage: it stays where it is", () => {
-  rmSync(SESSION_DIR, { recursive: true, force: true });
+  removeTree(SESSION_DIR);
   const saved = sessions.saveSession({ messages: [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi." }] });
   const newer = JSON.stringify({ ...JSON.parse(readFileSync(saved.file, "utf8")), version: 2 });
   writeFileSync(saved.file, newer);
@@ -366,72 +451,121 @@ test("two processes updating one store at once lose no change", async () => {
 
 // --- The main process does not wait with its event loop held up ------------------------
 
-const HOLDER = `
-const { withStoreLock } = await import(process.argv[1]);
-withStoreLock(process.argv[2], () => {
-  console.log("locked");
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.argv[3]));
-});
-`;
-
-test("updateAsync waits for another process's lock without blocking the event loop", async () => {
+test("updateAsync waits for another process's lock without blocking the event loop", async (t) => {
   const file = join(fixture, "async", "settings.json");
   const store = defineStore({ name: "settings", path: file, empty: () => ({ n: 0 }) });
   store.replace({ n: 1 });
-  const holdMs = 600;
-  let locked;
-  const isLocked = new Promise((resolve) => { locked = resolve; });
-  const holder = runChild({ script: HOLDER, argv: [source("store-file.js"), file, String(holdMs)] }, { onLine: (line) => line === "locked" && locked() });
-  await isLocked;
-  let ticks = 0;
-  const timer = setInterval(() => { ticks++; }, 10);
-  const started = Date.now();
-  const saved = await store.updateAsync((value) => ({ n: value.n + 1 }));
-  const waited = Date.now() - started;
-  clearInterval(timer);
-  await holder;
+  const saved = await whileLocked(t, file, () => store.updateAsync((value) => ({ n: value.n + 1 })));
   assert.deepEqual(saved, { n: 2 });
-  assert.ok(waited >= 100, `it waited for the other process (${waited} ms)`);
-  assert.ok(ticks >= Math.floor(waited / 10 / 4), `the event loop kept running while it waited (${ticks} ticks in ${waited} ms)`);
 });
 
-// Holds a file's lock in another process for argv[3] ms; with argv[4], writes
-// that text to the file before letting go (a change made meanwhile).
-const HOLDER_WRITING = `
+// Keep the lock until the parent signals. A fixed sleep can expire before
+// a busy parent even receives "locked". Bound the wait if the parent dies.
+const HOLDER = `
+const { existsSync } = await import("node:fs");
 const { withStoreLock, replaceStoreFile } = await import(process.argv[1]);
 withStoreLock(process.argv[2], () => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 15_000;
   console.log("locked");
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.argv[3]));
+  while (!existsSync(process.argv[3])) {
+    if (Date.now() >= deadline) throw new Error("Parent did not release the store lock");
+    Atomics.wait(pause, 0, 0, 5);
+  }
   if (process.argv[4]) replaceStoreFile(process.argv[2], process.argv[4]);
 });
 `;
 
-// Runs `write` while another process holds `file`'s lock; resolves what it
-// returned and the event loop's ticks while it waited.
-async function whileLocked(file, write, { holdMs = 400, text = "" } = {}) {
+// Count five responsive turns. A busy runner can miss individual ticks.
+// A writer that blocks on every retry cannot free the holder before the
+// store's timeout, even if it yields briefly between long stalls.
+function afterResponsiveTurns(release) {
+  let previous = performance.now(), ticks = 0;
+  return setInterval(() => {
+    const now = performance.now();
+    if (now - previous < 100 && ++ticks === 5) release();
+    previous = now;
+  }, 10);
+}
+
+// Count only the lock wait, excluding startup and post-write view refreshes.
+// The terminal's synchronous first setup only needs to exercise the race.
+let holderId = 0;
+async function whileLocked(t, file, write, { text = "", what = basename(file), synchronous = false } = {}) {
   mkdirSync(dirname(file), { recursive: true });
-  let locked;
-  const isLocked = new Promise((resolve) => { locked = resolve; });
-  const holder = runChild({ script: HOLDER_WRITING, argv: [source("store-file.js"), file, String(holdMs), ...(text ? [text] : [])] },
-    { onLine: (line) => line === "locked" && locked() });
-  await isLocked;
-  let ticks = 0;
-  const timer = setInterval(() => { ticks++; }, 10);
-  const started = Date.now();
+  const signal = join(fixture, `release-${++holderId}`);
+  const locked = Promise.withResolvers();
+  const holder = runChild({ script: HOLDER, argv: [source("store-file.js"), file, signal, ...(text ? [text] : [])] },
+    { onLine: (line) => line === "locked" && locked.resolve() });
+  await Promise.race([locked.promise, holder]);
+
+  const writeFile = fs.writeFileSync;
+  const { spy, restore } = spyOnFs(t, "writeFileSync");
+  let timer, released = false;
+  function release() {
+    clearInterval(timer);
+    writeFile(signal, "");
+    released = true;
+  }
+  // Observe a real failed attempt. Let the store handle the original error.
+  spy.mock.mockImplementation((path, ...args) => {
+    try { return writeFile(path, ...args); }
+    catch (error) {
+      if (path === `${file}.lock` && !released && !timer) {
+        if (synchronous) release();
+        else timer = afterResponsiveTurns(release);
+      }
+      throw error;
+    }
+  });
   try {
     const result = await write();
-    return { result, ticks, waited: Date.now() - started };
+    assert.ok(released, `${what} finished without waiting for the other process's lock`);
+    return result;
   } finally {
-    clearInterval(timer);
+    restore();
+    if (!released) release();
     await holder;
   }
 }
 
-test("the desktop's schedule, bot, memory, provider and setting writes wait for another process's lock without holding up the window (#915)", async () => {
+test("a pending key change checks the address after another process releases the settings lock", async (t) => {
+  const { saveConfig, saveConfigAsync } = await import("../src/config.js");
+  const address = "https://fixture.invalid/v1";
+  const replacement = "API_URL=https://other.invalid/v1\nAPI_KEY=other-fixture\n";
+  saveConfig({ API_URL: address, API_KEY: "first-fixture" });
+  try {
+    const result = await whileLocked(t, CONFIG_PATH, () =>
+      saveConfigAsync({ API_KEY: "typed-fixture" }, { forApiUrl: address }), { text: replacement });
+    assert.equal(result, false);
+    assert.equal(readFileSync(CONFIG_PATH, "utf8"), replacement);
+  } finally {
+    clearCopies(CONFIG_PATH);
+  }
+});
+
+test("first setup rechecks an empty configuration after waiting for another process", async (t) => {
+  const { saveApiSetup } = await import("../src/config.js");
+  const address = "https://fixture.invalid/v1";
+  const replacement = "API_URL=https://other.invalid/v1\nAPI_KEY=other-fixture\n";
+  clearCopies(CONFIG_PATH);
+  try {
+    const result = await whileLocked(t, CONFIG_PATH, () =>
+      saveApiSetup({ API_URL: address, MODEL: "temporary" }, {}, address), { text: replacement, synchronous: true });
+    assert.equal(result, false);
+    assert.equal(readFileSync(CONFIG_PATH, "utf8"), replacement);
+  } finally {
+    clearCopies(CONFIG_PATH);
+  }
+});
+
+test("the desktop's schedule, bot, memory, provider and setting writes wait for another process's lock without holding up the window (#915)", async (t) => {
   const data = await import("../src/desktop/data.js");
   const botsData = await import("../src/desktop/bots-data.js");
   const providers = await import("../src/providers.js");
   const { saveConfigAsync } = await import("../src/config.js");
+  // The desktop reads machine policy at startup. Do the same here.
+  data.schedulerView();
   const workspace = join(fixture, "workspace-915");
   mkdirSync(workspace, { recursive: true });
   const task = { name: "Tea reminder", schedule: "every 1h", prompt: "Remind me to drink tea." };
@@ -444,56 +578,82 @@ test("the desktop's schedule, bot, memory, provider and setting writes wait for 
     ["provider", PROVIDERS_PATH, () => providers.saveProviderAsync({ name: "Desk", apiUrl: "https://desk.example/v1", apiKey: "fixture-key" })],
     ["setting", CONFIG_PATH, () => saveConfigAsync({ ON_CLOSE: "background" })],
   ];
-  for (const [what, file, write] of writes) {
-    const { ticks, waited } = await whileLocked(file, write);
-    assert.ok(waited >= 100, `${what}: it waited for the other process (${waited} ms)`);
-    assert.ok(ticks >= Math.floor(waited / 10 / 4), `${what}: the event loop kept running while it waited (${ticks} ticks in ${waited} ms)`);
-  }
+  for (const [what, file, write] of writes) await whileLocked(t, file, write, { what });
   assert.equal(data.scheduleView().jobs[0].enabled, false);
   assert.equal(botsData.botsView().bots[0].enabled, false);
   assert.equal(readSavedConfig().ON_CLOSE, "background");
 });
 
-test("the Bots page's notebook edit, Undo and Restore, and the run-report marker wait for another process's lock without holding up the window", async () => {
+test("the Bots page's notebook edit, Undo and Restore, and the run-report marker wait for another process's lock without holding up the window", async (t) => {
   const botsData = await import("../src/desktop/bots-data.js");
   const bots = await import("../src/bots.js");
   const workspace = join(fixture, "workspace-notebook");
   mkdirSync(workspace, { recursive: true });
-  const { bots: [bot] } = await botsData.createBotFromDesktop({ name: "Notes", mission: "Keep notes.", schedule: null }, workspace);
-  bots.writeNotebook(bot.id, "First notes.", { by: "user" });
-  const notebook = join(BOTS_DIR, `${bot.id}.md`);
+  const { created: id } = await botsData.createBotFromDesktop({ name: "Notes", mission: "Keep notes.", schedule: null }, workspace);
+  bots.writeNotebook(id, "First notes.", { by: "user" });
+  const notebook = join(BOTS_DIR, `${id}.md`);
+  const marker = join(BOTS_DIR, `${id}.reported`);
   const writes = [
-    ["notebook edit", notebook, () => botsData.botActionFromDesktop(bot.id, "notebook", "Second notes.")],
-    ["Undo last change", notebook, () => botsData.botActionFromDesktop(bot.id, "restore-notebook")],
-    ["Restore a version", notebook, () => botsData.botActionFromDesktop(bot.id, "restore-notebook-version", 2)],
-    ["report marker", join(BOTS_DIR, `${bot.id}.reported`), () => botsData.botChatDirectory.reported(bot.id, "2026-03-01T08:00:00.000Z")],
+    ["notebook edit", notebook, () => botsData.botActionFromDesktop(id, "notebook", "Second notes.")],
+    ["Undo last change", notebook, () => botsData.botActionFromDesktop(id, "restore-notebook")],
+    ["Restore a version", notebook, () => botsData.botActionFromDesktop(id, "restore-notebook-version", 2)],
+    ["report marker", marker, () => botsData.botChatDirectory.reported(id, "2026-03-01T08:00:00.000Z")],
   ];
-  for (const [what, file, write] of writes) {
-    const { ticks, waited } = await whileLocked(file, write);
-    assert.ok(waited >= 100, `${what}: it waited for the other process (${waited} ms)`);
-    assert.ok(ticks >= Math.floor(waited / 10 / 4), `${what}: the event loop kept running while it waited (${ticks} ticks in ${waited} ms)`);
-  }
-  assert.equal(bots.readNotebook(bot.id), "Second notes.", "version 2 is back");
-  assert.deepEqual(bots.notebookHistory(bot.id).map((entry) => entry.by), ["restore", "undo", "user", "user"]);
-  assert.equal(readFileSync(join(BOTS_DIR, `${bot.id}.reported`), "utf8"), "2026-03-01T08:00:00.000Z\n");
+  for (const [what, file, write] of writes) await whileLocked(t, file, write, { what });
+  assert.equal(bots.readNotebook(id), "Second notes.", "version 2 is back");
+  assert.deepEqual(bots.notebookHistory(id).map((entry) => entry.by), ["restore", "undo", "user", "user"]);
+  assert.equal(readFileSync(marker, "utf8"), "2026-03-01T08:00:00.000Z\n");
   // The marker only moves forward, also from the desktop.
-  await botsData.botChatDirectory.reported(bot.id, "2026-02-01T08:00:00.000Z");
-  assert.equal(readFileSync(join(BOTS_DIR, `${bot.id}.reported`), "utf8"), "2026-03-01T08:00:00.000Z\n");
+  await botsData.botChatDirectory.reported(id, "2026-02-01T08:00:00.000Z");
+  assert.equal(readFileSync(marker, "utf8"), "2026-03-01T08:00:00.000Z\n");
 });
 
-test("Undo on a saved-memory notice waits for another process's lock without holding up the window", async () => {
+test("a desktop removal cannot delete tasks added or promoted while waiting for the schedule lock", async (t) => {
+  const { addJob, removeJob, updateJobs } = await import("../src/schedule.js");
+  const { botFromScheduledTask, findBot, tasksOf, deleteBot } = await import("../src/bots.js");
+  const { jobActionFromDesktop } = await import("../src/desktop/data.js");
+  const { botActionFromDesktop } = await import("../src/desktop/bots-data.js");
+  const fields = { name: "Report", prompt: "Prepare a report.", schedule: "every 2h", workspace: fixture };
+  const { id } = addJob(fields);
+  const before = readJobs();
+  botFromScheduledTask(id);
+  const extra = addJob({ ...fields, botId: id });
+  const text = readFileSync(SCHEDULE_PATH, "utf8");
+  // Each time, have the other process publish the finished bot and its
+  // task while the window waits to remove what it saw a moment earlier.
+  updateJobs(() => before);
+  await assert.rejects(whileLocked(t, SCHEDULE_PATH, () => jobActionFromDesktop(id, "remove"), { text }), /now a bot/);
+  assert.ok(findBot(id));
+  removeJob(extra.id);
+  const review = { tasks: 1, taskIds: [id], clearBrowser: false };
+  await assert.rejects(whileLocked(t, SCHEDULE_PATH, () => botActionFromDesktop(id, "remove", review), { text }), /task list changed/);
+  assert.deepEqual(tasksOf(id).map(task => task.id), [extra.id]);
+  deleteBot(id);
+});
+
+test("deleting a bot waits for a last notebook, chat or report save before removing its files", async (t) => {
+  const bots = await import("../src/bots.js");
+  for (const [suffix, text] of [[".md", "Last notes."], [".chat.json", '{"exchanges":[]}'], [".reported", "2026-03-01T08:00:00.000Z"]]) {
+    const { id } = bots.createBot({ name: "Leaving", mission: "Keep notes." });
+    const file = join(BOTS_DIR, id + suffix);
+    await whileLocked(t, file, () => bots.deleteBotAsync(id), { text });
+    assert.ok(!existsSync(file), `the last ${suffix} write did not outlive deletion`);
+    await assert.rejects(bots.markRunsReportedAsync(id, "2026-03-01T08:00:00.000Z"), /No bot/);
+    assert.ok(!readdirSync(BOTS_DIR).some((name) => name.startsWith(id)));
+  }
+});
+
+test("Undo on a saved-memory notice waits for another process's lock without holding up the window", async (t) => {
   const data = await import("../src/desktop/data.js");
   const { saveMemory, readMemory: readSaved } = await import("../src/memory.js");
   const stamp = rememberLearnedMemory(saveMemory({ name: "learned-tea", description: "Prefers tea", type: "preference", content: "Green tea." }));
-  const { result, ticks, waited } = await whileLocked(join(LEARNING_DIR, "memory-undo.json"), () => data.undoLearnedMemoryFromDesktop("learned-tea", stamp));
+  const result = await whileLocked(t, join(LEARNING_DIR, "memory-undo.json"), () => data.undoLearnedMemoryFromDesktop("learned-tea", stamp));
   assert.equal(result.action, "memory_deleted");
-  assert.ok(waited >= 100, `it waited for the other process (${waited} ms)`);
-  assert.ok(ticks >= Math.floor(waited / 10 / 4), `the event loop kept running while it waited (${ticks} ticks in ${waited} ms)`);
   assert.equal(readSaved("learned-tea"), null);
   assert.doesNotMatch(readFileSync(join(LEARNING_DIR, "memory-undo.json"), "utf8"), /learned-tea/);
 });
 
-test("saving subagent settings from the desktop keeps a change another process made meanwhile (#915)", async () => {
+test("saving subagent settings from the desktop keeps a change another process made meanwhile (#915)", async (t) => {
   const { saveSubagentsFromDesktop } = await import("../src/desktop/subagents-data.js");
   const file = subagentSettingsPath(SUBAGENTS_DIR);
   mkdirSync(SUBAGENTS_DIR, { recursive: true });
@@ -501,8 +661,7 @@ test("saving subagent settings from the desktop keeps a change another process m
   // Another process saves an override for a subagent this one does not know
   // (a personal one it has not loaded) while the desktop's save waits.
   const meanwhile = JSON.stringify({ enabled: true, profiles: { "from-elsewhere": { enabled: false } } });
-  const { ticks, waited } = await whileLocked(file, () => saveSubagentsFromDesktop({ enabled: false, profiles: {} }), { text: meanwhile });
-  assert.ok(ticks >= Math.floor(waited / 10 / 4), `the event loop kept running while it waited (${ticks} ticks in ${waited} ms)`);
+  await whileLocked(t, file, () => saveSubagentsFromDesktop({ enabled: false, profiles: {} }), { text: meanwhile });
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { enabled: false, profiles: { "from-elsewhere": { enabled: false } } });
 });
 
@@ -542,7 +701,7 @@ const WHOLE_FILE_WRITERS = new Map([
   ["graph/token-store.js", "the sign-in's stamp"],
   ["learning/skill-store.js", "a skill version kept in history"],
   ["learning/session-index-store.js", "the search index, a cache rebuilt from the sessions"],
-  ["scripts.js", "a script's text"],
+  ["run-records.js", "a run's record, written once when the run ends"],
   ["session-listing-store.js", "the History listing, a cache rebuilt from the sessions"],
 ]);
 

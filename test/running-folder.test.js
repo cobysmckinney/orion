@@ -7,21 +7,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { lockOldRecords, lockRunningFolder, moveRunningRecords, OLD_RUNNING_PREFIX, runningPointerText, underProgramFiles } from "../src/update/running-folder.js";
 import { inboxRecordPath, verifiedRunningFolder } from "../src/update/update-inbox.js";
-import { folderId, homeTag, readRunningPointer, recordedCommits, registerRunningVersion, runningCommits, runningDir } from "../src/update/versions.js";
+import { folderId, homeTag, liveRunningRecords, readRunningPointer, recordedCommits, registerRunningVersion, runningCommits, runningDir } from "../src/update/versions.js";
 import { windowsSystemTool } from "../src/windows-system.js";
+import { removeTree, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 
 const windowsOnly = { skip: process.platform !== "win32" && "Windows paths, junctions and icacls" };
 const LINK = process.platform === "win32" ? "junction" : "dir";
 
 function folder(t, prefix = "wingman-running-") {
-  const path = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
-  t.after(() => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
-  return path;
+  return temporaryFolder(prefix, t);
 }
 
 // icacls as the code calls it: every call recorded, each answered with status.
@@ -42,6 +40,29 @@ function pointed(t) {
 
 // --- The pointer, as every process reads it -------------------------------------
 
+test("repeated launches share one exit cleanup and leave a replacement record alone", (t) => {
+  const root = folder(t);
+  const alternate = join(root, "other");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { registerRunningVersion, runningDir } from ${JSON.stringify(new URL("../src/update/versions.js", import.meta.url).href)};
+    import { renameSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    const root = ${JSON.stringify(root)}, alternate = ${JSON.stringify(alternate)};
+    const before = process.listenerCount("exit");
+    for (let n = 0; n < 12; n++) registerRunningVersion(root, "abcdef123456");
+    registerRunningVersion(alternate, "abcdef123456");
+    const path = join(runningDir(alternate), process.pid + ".json");
+    renameSync(path, path + ".old");
+    writeFileSync(path, "replacement");
+    console.log(JSON.stringify({ pid: process.pid, listeners: process.listenerCount("exit") - before }));
+  `], { encoding: "utf8" });
+  assert.equal(child.status, 0, child.stderr);
+  const { pid, listeners } = JSON.parse(child.stdout);
+  assert.equal(listeners, 1);
+  assert.deepEqual(readdirSync(runningDir(root)), []);
+  assert.equal(readFileSync(join(runningDir(alternate), `${pid}.json`), "utf8"), "replacement");
+});
+
 test("a process records the release it runs in the folder the running pointer names, with its install folder", (t) => {
   const { root, shared } = pointed(t);
   assert.deepEqual(readRunningPointer(root), { folder: shared, id: folderId(shared) });
@@ -58,6 +79,24 @@ test("a process records the release it runs in the folder the running pointer na
   assert.equal(existsSync(join(shared, "4242.json")), false);
 });
 
+test("a live process can own a shared record this account can list but cannot read", (t) => {
+  const { root, shared } = pointed(t);
+  const path = join(shared, "2121.json");
+  writeFileSync(path, "{}");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  try {
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path) throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      return read(file, ...args);
+    });
+    assert.deepEqual(liveRunningRecords(root, { isAlive: pid => pid === 2121 }), [{ pid: 2121, home: null }]);
+    assert.deepEqual(liveRunningRecords(root, { isAlive: () => false }), []);
+    assert.deepEqual([...recordedCommits(shared, { isAlive: () => false })], []);
+    assert.ok(existsSync(path));
+  } finally { restore(); }
+});
+
 test("a pointer that names no folder, another folder, or a folder that is not there keeps no records, and makes no folder", (t) => {
   const { base, root, shared } = pointed(t);
   // The folder it names was replaced: its file ID is not the recorded one.
@@ -65,7 +104,7 @@ test("a pointer that names no folder, another folder, or a folder that is not th
   // the first one's file ID (Linux reuses a removed folder's inode at once).
   const replacement = join(base, "replacement");
   mkdirSync(replacement);
-  rmSync(shared, { recursive: true });
+  removeTree(shared);
   registerRunningVersion(root, "abcdef123456", 4242);
   assert.equal(existsSync(shared), false, "never made by a process that records");
   renameSync(replacement, shared);
@@ -73,7 +112,7 @@ test("a pointer that names no folder, another folder, or a folder that is not th
   assert.deepEqual(readdirSync(shared), [], "another folder under that name");
   assert.deepEqual([...runningCommits(root, { isAlive: () => true })], []);
   // A link where it was.
-  rmSync(shared, { recursive: true });
+  removeTree(shared);
   const elsewhere = join(base, "elsewhere");
   mkdirSync(elsewhere);
   symlinkSync(elsewhere, shared, LINK);
@@ -200,7 +239,7 @@ test("an inbox made before #953 gets its running folder beside it", windowsOnly,
   const record = JSON.parse(readFileSync(inboxRecordPath(root), "utf8"));
   delete record.running;
   writeFileSync(inboxRecordPath(root), JSON.stringify(record));
-  rmSync(shared, { recursive: true });
+  removeTree(shared);
   const calls = tools.calls.length;
   const result = moveRunningRecords({ root, folders, run: tools.run, platform: "win32" });
   assert.deepEqual(result, { status: "ready", folder: shared, reason: null });

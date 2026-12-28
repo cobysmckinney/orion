@@ -1,12 +1,89 @@
 import {
   openSync, writeFileSync, closeSync, fsyncSync, fchmodSync, renameSync,
-  linkSync, unlinkSync, readFileSync, statSync, fstatSync, fchownSync,
+  linkSync, unlinkSync, lstatSync, fstatSync, fchownSync, readSync, writeSync, constants,
 } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 export function fileRevision(content) {
   return createHash("sha256").update(content).digest("hex");
+}
+
+const changed = () => new Error("File changed during edit. Read it again before retrying.");
+
+function checkTarget(current, previous) {
+  if (!current.isFile() || current.nlink > 1 || current.ino !== previous.ino || current.dev !== previous.dev ||
+      current.mode !== previous.mode || current.uid !== previous.uid || current.gid !== previous.gid ||
+      (previous.size !== undefined && current.size !== previous.size)) throw changed();
+}
+
+// Hash from a newly opened descriptor, bounded by the size at open even
+// if another program keeps appending. Callers check the file's identity.
+export function readFileRevision(fd, size) {
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, size));
+  let remaining = size;
+  while (remaining > 0) {
+    const read = readSync(fd, chunk, 0, Math.min(remaining, chunk.length), null);
+    if (!read) throw changed();
+    hash.update(chunk.subarray(0, read));
+    remaining -= read;
+  }
+  return hash.digest("hex");
+}
+
+export function fileRevisionOnDisk(path, expected) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    checkTarget(opened, expected);
+    const revision = readFileRevision(fd, opened.size);
+    const current = lstatSync(path);
+    checkTarget(current, opened);
+    if (current.mtimeMs !== opened.mtimeMs) throw changed();
+    return revision;
+  } finally { closeSync(fd); }
+}
+
+// A successful writeSync can accept just part of the buffer.
+export function writeAll(fd, buffer, length = buffer.length) {
+  let done = 0;
+  while (done < length) {
+    const written = writeSync(fd, buffer, done, length - done);
+    if (!(written > 0)) throw Object.assign(new Error("File write made no progress."), { code: "EIO" });
+    done += written;
+  }
+  return done;
+}
+
+// Append a regular file to an open descriptor in bounded chunks.
+export function copyFileInto(targetFd, sourcePath, chunk = Buffer.allocUnsafe(64 * 1024)) {
+  const sourceFd = openSync(sourcePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let copied = 0;
+  try {
+    let read;
+    while ((read = readSync(sourceFd, chunk, 0, chunk.length, null)) > 0) copied += writeAll(targetFd, chunk, read);
+  } finally { closeSync(sourceFd); }
+  return copied;
+}
+
+// Keep the identity of an exclusively created file through the final close.
+// If writing or closing failed, never unlink another program's replacement.
+export function writeExclusiveFile(target, write, mode = 0o600) {
+  const fd = openSync(target, "wx", mode);
+  let result, failure, written;
+  try { result = write(fd); } catch (error) { failure = error; }
+  try { written = fstatSync(fd, { bigint: true }); } catch { /* keep an unverified file on failure */ }
+  try { closeSync(fd); } catch (error) { failure ??= error; }
+  if (!failure) return result;
+  if (written) {
+    try {
+      const current = lstatSync(target, { bigint: true });
+      if (current.isFile() && current.dev === written.dev && current.ino === written.ino &&
+          current.birthtimeNs === written.birthtimeNs && current.size === written.size) unlinkSync(target);
+    } catch { /* preserve the original error */ }
+  }
+  throw failure;
 }
 
 // A same-directory temp keeps replacement atomic on supported filesystems.
@@ -21,20 +98,6 @@ export function fileRevision(content) {
 // reports ERROR_INVALID_FUNCTION, which Node passes on as EISDIR. So every
 // link failure falls back, except the one that says the file already exists.
 
-function writeNewFileExclusively(target, content) {
-  // "wx" fails with EEXIST rather than replacing someone else's file.
-  const fd = openSync(target, "wx", 0o666 & ~process.umask());
-  let complete = false;
-  try {
-    writeFileSync(fd, content, "utf8");
-    fsyncSync(fd);
-    complete = true;
-  } finally {
-    closeSync(fd);
-    if (!complete) try { unlinkSync(target); } catch {}
-  }
-}
-
 function installNewFile(temporary, target, content) {
   try {
     // link is an exclusive installation: a concurrently created destination
@@ -46,18 +109,33 @@ function installNewFile(temporary, target, content) {
     // error this code does not recognise is safe: a failure that would stop
     // any write (the folder is gone, access is denied) fails again here. Only
     // the all-or-nothing installation is lost.
-    writeNewFileExclusively(target, content);
+    writeExclusiveFile(target, fd => {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    }, 0o666 & ~process.umask());
   }
+}
+
+// Windows can briefly refuse a rename just after a file was read. Check
+// identity and contents on each attempt, including after a busy wait.
+function replaceUnchangedFile(temporary, target, previous) {
+  const current = lstatSync(target);
+  checkTarget(current, previous);
+  if (fileRevisionOnDisk(target, current) !== previous.revision) throw changed();
+  renameSync(temporary, target);
 }
 
 export function atomicWriteFile(target, content, previous = null) {
   // Beside the user's own file: a neutral name, so one an interrupted write
   // leaves behind names no program (#768).
-  const temporary = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
-  let fd;
-  let succeeded = false;
+  // A legal target can already fill the filesystem's entire component
+  // limit. Leave space for the UUID, including for multibyte names.
+  const name = basename(target);
+  const stem = Buffer.byteLength(name) <= 200 ? name : "save";
+  const temporary = join(dirname(target), `.${stem}.${randomUUID()}.tmp`);
+  // Do not clean up a name that we never acquired.
+  let fd = openSync(temporary, "wx", 0o600);
   try {
-    fd = openSync(temporary, "wx", 0o600);
     writeFileSync(fd, content, "utf8");
     if (previous) {
       if (process.platform !== "win32") {
@@ -71,23 +149,35 @@ export function atomicWriteFile(target, content, previous = null) {
       fchmodSync(fd, previous.mode & 0o7777);
     } else fchmodSync(fd, 0o666 & ~process.umask());
     fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    if (previous) {
-      const current = statSync(target);
-      if (!current.isFile() || current.nlink > 1 || current.ino !== previous.ino || current.dev !== previous.dev ||
-          current.mode !== previous.mode || current.uid !== previous.uid || current.gid !== previous.gid ||
-          fileRevision(readFileSync(target)) !== previous.revision) {
-        throw new Error("File changed during edit. Read it again before retrying.");
-      }
-      renameSync(temporary, target);
-    } else {
-      installNewFile(temporary, target, content);
+    // An undo receipt must belong to the file we installed. The name may
+    // already refer to another save when the caller resumes after an await.
+    const identity = previous ? fstatSync(fd, { bigint: true }) : undefined;
+    // Some filesystems silently clear permission bits, even when chmod
+    // succeeds. Check the replacement while the original is still intact.
+    if (previous && process.platform !== "win32" && (Number(identity.mode) !== previous.mode ||
+        Number(identity.uid) !== previous.uid || Number(identity.gid) !== previous.gid)) {
+      throw new Error("Cannot preserve file ownership and permissions. The original file was not changed.");
     }
-    succeeded = true;
-  } finally {
+    // Forget the descriptor before closing it: a close that fails has still
+    // released the number, which another open may already reuse.
+    const written = fd;
+    fd = undefined;
+    closeSync(written);
+    if (previous) {
+      replaceUnchangedFile(temporary, target, previous);
+      return identity; // rename consumed the temporary name
+    }
+    installNewFile(temporary, target, content);
+  } catch (error) {
     // Cleanup failures must not hide the error that is already propagating.
-    if (fd !== undefined) try { closeSync(fd); } catch (err) { if (succeeded) throw err; }
-    try { unlinkSync(temporary); } catch (err) { if (succeeded && err.code !== "ENOENT") throw err; }
+    if (fd !== undefined) try { closeSync(fd); } catch { /* original error below */ }
+    try { unlinkSync(temporary); } catch { /* original error below */ }
+    throw error;
+  }
+  try { unlinkSync(temporary); }
+  catch (error) {
+    if (error.code !== "ENOENT") {
+      throw new Error(`The file was written to ${target}. A temporary copy may remain at ${temporary}.`, { cause: error });
+    }
   }
 }

@@ -129,15 +129,18 @@ export function keepManifest(directory, channel, signed, action, now = Date.now(
 }
 
 // The kept manifests of a channel, oldest first, each { action, file, ...opened }.
-// One that the release key did not sign stops the read. open: openSigned
-// (format 2) or openRelease (format 3).
-export function readHistory(directory, channel, publicKeys, { open = openSigned } = {}) {
+// One that the release key did not sign stops the read, or is left out with
+// skipUnusable. open: openSigned (format 2) or openRelease (format 3).
+export function readHistory(directory, channel, publicKeys, { open = openSigned, skipUnusable = false } = {}) {
   const folder = join(directory, channel);
-  return historyEntries(folder).map((entry) => {
+  return historyEntries(folder).flatMap((entry) => {
     const bytes = readFileSync(join(folder, entry.file));
     const signature = readFileSync(join(folder, `${entry.file}.sig`), "utf8");
     try { return { action: entry.action, file: entry.file, ...open(bytes, signature, channel, publicKeys) }; }
-    catch (error) { throw new Error(`The kept manifest ${join(folder, entry.file)} cannot be used: ${error.message}`); }
+    catch (error) {
+      if (skipUnusable) return [];
+      throw new Error(`The kept manifest ${join(folder, entry.file)} cannot be used: ${error.message}`);
+    }
   });
 }
 
@@ -186,9 +189,9 @@ export function chooseTarget(releases, { channel, to = null, force = false }) {
   return { release, steps, newest: releases[newest] };
 }
 
-// Why a beta rollback to target would not work, or null. Beta copies run the
-// later released of beta and stable (latestForChannel and withoutOvertakenBeta,
-// src/update/updater.js). When the live stable release is not older than the
+// Why a beta rollback to target would not work, or null. Older beta copies
+// chose by publish time even across channels (newer copies use updateTarget
+// in src/update/updater.js). When the live stable release is not older than the
 // target's own release, a copy that still has the target on disk and runs a
 // release from before #925 keeps that copy's older release.json (its
 // stageVersion reuses a complete folder as it is), drops it for stable, and

@@ -1,12 +1,28 @@
-import { chmodSync, lstatSync, readdirSync, readlinkSync, rmdirSync, unlinkSync } from "node:fs";
-import { chmod, lstat, readdir, readlink, rmdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import fs, { chmodSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmod, rmdir, unlink } from "node:fs/promises";
+import { join, parse, sep } from "node:path";
+
+// Inspect entries on disk. Electron's virtual filesystem can open .asar
+// files as folders, or throw before cleanup if an archive is incomplete.
+const disk = process.getBuiltinModule?.("original-fs") ?? fs;
+const { lstatSync, readdirSync, readlinkSync } = disk;
+const { lstat, readdir, readlink } = disk.promises;
+
+// Even lstat follows a directory link when its name ends in a separator.
+// Strip only that suffix, leaving the rest of the path as supplied.
+function removalPath(path) {
+  const { base } = parse(path);
+  if (!base || base === "." || base === "..") throw new Error("Cleanup needs a named file or folder.");
+  let end = path.length;
+  while (end && (path[end - 1] === sep || path[end - 1] === "/")) end--;
+  return path.slice(0, end);
+}
 
 // Removes a folder (or file) and everything in it, one entry at a time,
 // never going through a link or junction: each link is removed itself and
 // what it points to is left alone. A path already gone is fine.
 //
-// Every recursive removal in Wingman goes through here
+// Every recursive removal in Gizmo goes through here
 // (test/remove-tree.test.js checks), never a recursive rmSync or
 // rm: the desktop runtime's Node (Electron 44, Node 24.21) follows a
 // junction inside the tree and deletes what it points to (#967), so a
@@ -19,8 +35,9 @@ import { join } from "node:path";
 // (EBUSY, EPERM, ENOTEMPTY while Windows finishes a deletion, ...) is tried
 // again after retryDelay, then twice that, and so on.
 export function removeTreeSync(path, { maxRetries = 0, retryDelay = 100 } = {}) {
+  const entry = removalPath(path);
   for (let attempt = 1; ; attempt++) {
-    try { return removeEntrySync(path); }
+    try { return removeEntrySync(entry, entry !== path); }
     catch (error) {
       if (attempt > maxRetries || !RETRIED.has(error?.code)) throw error;
       sleepSync(retryDelay * attempt);
@@ -30,8 +47,9 @@ export function removeTreeSync(path, { maxRetries = 0, retryDelay = 100 } = {}) 
 
 // The same, without blocking the process.
 export async function removeTree(path, { maxRetries = 0, retryDelay = 100 } = {}) {
+  const entry = removalPath(path);
   for (let attempt = 1; ; attempt++) {
-    try { return await removeEntry(path); }
+    try { return await removeEntry(entry, entry !== path); }
     catch (error) {
       if (attempt > maxRetries || !RETRIED.has(error?.code)) throw error;
       await new Promise((done) => setTimeout(done, retryDelay * attempt));
@@ -47,22 +65,22 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function removeEntrySync(path) {
+function removeEntrySync(path, directoryOnly = false) {
   let stats;
   try { stats = lstatSync(path); }
   catch (error) { if (GONE.has(error.code)) return; throw error; }
   if (stats.isSymbolicLink() || (stats.isDirectory() && hasLinkTargetSync(path))) return removeLinkSync(path);
-  if (!stats.isDirectory()) return removeFileSync(path, stats);
+  if (!stats.isDirectory()) return directoryOnly ? undefined : removeFileSync(path, stats);
   for (const name of readdirSync(path)) removeEntrySync(join(path, name));
   ignoreGone(() => rmdirSync(path));
 }
 
-async function removeEntry(path) {
+async function removeEntry(path, directoryOnly = false) {
   let stats;
   try { stats = await lstat(path); }
   catch (error) { if (GONE.has(error.code)) return; throw error; }
   if (stats.isSymbolicLink() || (stats.isDirectory() && await hasLinkTarget(path))) return removeLink(path);
-  if (!stats.isDirectory()) return removeFile(path, stats);
+  if (!stats.isDirectory()) return directoryOnly ? undefined : removeFile(path, stats);
   for (const name of await readdir(path)) await removeEntry(join(path, name));
   await ignoreGoneAsync(() => rmdir(path));
 }

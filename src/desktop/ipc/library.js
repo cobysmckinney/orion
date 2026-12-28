@@ -1,181 +1,110 @@
-// What Wingman keeps and learns: memories, skills and the learning loop,
-// the script library and recorded changes. Names and ids are re-validated
-// in main.
-import { arg, method, v } from './declare.js';
+// Memories, skills and the learning loop. Main revalidates names and ids.
+import { arg, method, methodsFor, v } from './declare.js';
+import { OPTIONAL_SKILL_NAMES } from '../../optional-skills/catalog.js';
+
+const learning = methodsFor('learning');
+// Explicit null for the main Gizmo bot. An omitted owner is a stale or
+// incomplete request and must never save a different bot's knowledge.
+const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
 
 export default [
-  method('memories', 'memories'),
-  method('saveMemory', 'memory-save', { params: [arg('fields')] }),
-  method('deleteMemory', 'memory-delete', { params: [arg('name')] }),
-  // Undo on a "saved a memory" notice; version is the notice's.
-  method('undoMemory', 'memory-undo', {
-    params: [arg('name', v.string()), arg('version', v.integer())],
+  method('memories', 'memories', { params: [bot] }),
+  method('relatedMemories', 'memory-related', {
+    params: [bot, arg('query', v.string({ nonBlank: true, max: 512 }))],
+    invalid: 'Invalid memory query.',
+  }),
+  method('saveMemory', 'memory-save', { params: [bot, arg('fields', v.plainObject())], invalid: 'Invalid memory.' }),
+  method('deleteMemory', 'memory-delete', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid memory.',
   }),
-  method('skills', 'skills'),
-  method('learning.view', 'learning', {
-    doc: {
-      table: 'learning',
-      returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
-      notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in `{dataDir}/skills` that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
-    },
+  // Undo on a "saved a memory" notice; version is the notice's.
+  method('undoMemory', 'memory-undo', {
+    params: [bot, arg('name', v.string()), arg('version', v.integer())],
+    invalid: 'Invalid memory.',
   }),
-  method('learning.history', 'learning-history', {
-    params: [arg('name', v.string())],
+  method('skills', 'skills', { params: [bot] }),
+  method('optionalSkills', 'optional-skills', {
+    params: [bot], returns: '`{ enabled, conflicts }`', notes: 'Bundled skill selections and personal name conflicts for this bot.',
+  }),
+  method('setOptionalSkill', 'optional-skill-set', {
+    params: [bot, arg('name', v.oneOf(...OPTIONAL_SKILL_NAMES)), arg('enabled', v.boolean())],
+    invalid: 'Invalid optional skill.', returns: '`{ enabled, conflicts }`',
+    notes: 'Enable or disable one packaged workflow for this bot. Account access stays unchanged.',
+  }),
+  learning('pstackCatalog', 'pstack-catalog', {
+    returns: 'skill names',
+    notes: 'Only on request, from the public Cursor pstack repository.',
+  }),
+  learning('pstackPreview', 'pstack-preview', {
+    params: [bot, arg('name', v.string({ min: 1, max: 57 }))],
+    invalid: 'Invalid pstack skill.',
+    returns: 'review',
+    notes: 'Checks the Markdown and returns the source, text, any problem and a one-use review id. Never executes plugin code.',
+  }),
+  learning('pstackInstall', 'pstack-install', {
+    params: [bot, arg('id', v.string({ min: 36, max: 36 }))],
+    invalid: 'Invalid pstack review.',
+    returns: 'skill name and version',
+    notes: 'Creates only the reviewed skill for its original bot. Refuses an existing name.',
+  }),
+  learning('view', 'learning', {
+    params: [bot],
+    returns: '`{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }`',
+    notes: '`mode`: `auto`, `suggest` or `off` (`LEARNING` in `{dataDir}/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: \'memory\', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot\'s skills folder that did not load (too long, a malformed metadata block, unreadable): the file\'s name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet.',
+  }),
+  learning('history', 'learning-history', {
+    params: [bot, arg('name', v.string())],
     invalid: 'Invalid skill.',
-    doc: {
-      table: 'learning',
-      returns: '`[{ version, current, updated, text, diff }]`',
-      notes: 'Newest first; `diff` is plain text against the version it replaced.',
-    },
+    returns: '`[{ version, current, updated, text, diff }]`',
+    notes: 'Newest first; `diff` is plain text against the version it replaced.',
   }),
-  method('learning.undo', 'learning-undo', {
-    params: [arg('name', v.string()), arg('version', v.nullOr(v.integer()), { default: null })],
+  learning('undo', 'learning-undo', {
+    params: [bot, arg('name', v.string()), arg('version', v.nullOr(v.integer()), { default: null })],
     invalid: 'Invalid skill.',
-    doc: {
-      table: 'learning',
-      returns: '`{ action, name, version }`',
-      notes: 'Restores the version that change replaced (after an earlier undo that is not always the number below), or removes a newly learned skill (its text stays in `.history`). Rejects when the skill changed since `version`.',
-      signature: 'undo(name, version?)',
-    },
+    returns: '`{ action, name, version }`',
+    notes: 'Restores the version that change replaced (after an earlier undo that is not always the number below), or removes a newly learned skill (its text stays in `.history`). Rejects when the skill changed since `version`.',
+    signature: 'undo(botId, name, version?)',
   }),
-  method('learning.restore', 'learning-restore', {
-    params: [arg('name', v.string()), arg('version', v.integer())],
+  learning('restore', 'learning-restore', {
+    params: [bot, arg('name', v.string()), arg('version', v.integer())],
     invalid: 'Invalid version.',
-    doc: {
-      table: 'learning',
-      returns: '`{ action, name, version }`',
-      notes: 'An earlier version\'s text becomes a new version. Version numbers are never reused and no history file is written over.',
-    },
+    returns: '`{ action, name, version }`',
+    notes: 'An earlier version\'s text becomes a new version. Version numbers are never reused and no history file is written over.',
   }),
-  method('learning.archive', 'learning-archive', {
-    params: [arg('name', v.string())],
+  learning('archive', 'learning-archive', {
+    params: [bot, arg('name', v.string()), arg('version', v.integer({ min: 1 }), { optional: true })],
     invalid: 'Invalid skill.',
-    doc: {
-      table: 'learning',
-      returns: '`{ action, name }`',
-      notes: 'Moves to or from `{dataDir}/skills/.archive`; never deletes. `unarchive` takes a `name` from the view\'s `archived` list: the skill\'s name, or `<name>.<number>` for a further archived skill of the same name (it comes back as `<name>`).',
-    },
+    returns: '`{ action, name }`',
+    notes: 'Moves to or from `.archive` in this bot\'s skills folder; never deletes. `unarchive` takes a `name` from the view\'s `archived` list: the skill\'s name, or `<name>.<number>` for a further archived skill of the same name (it comes back as `<name>`).',
   }),
-  method('learning.unarchive', 'learning-unarchive', {
-    params: [arg('name', v.string())],
+  learning('unarchive', 'learning-unarchive', {
+    params: [bot, arg('name', v.string())],
     invalid: 'Invalid skill.',
-    doc: { table: 'learning', joinPrevious: true },
+    joinPrevious: true,
   }),
   // text: a suggested skill as the user edited it before approving.
-  method('learning.decide', 'learning-suggestion', {
-    params: [arg('suggestionId', v.string()), arg('decision', v.oneOf('approve', 'reject')), arg('text', v.nullOr(v.string()), { default: null })],
+  learning('decide', 'learning-suggestion', {
+    params: [bot, arg('suggestionId', v.string()), arg('decision', v.oneOf('approve', 'reject')), arg('text', v.nullOr(v.string()), { default: null }),
+      arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid suggestion.',
     rules: [['nullUnless', 'text', 'decision', 'approve']],
-    doc: {
-      table: 'learning',
-      returns: 'view',
-      notes: '`decision`: `approve` or `reject` (suggest-mode review queue). With `approve`, `text` is a suggested skill as the user edited it ("Edit, then approve"): it is checked like a learned skill before the suggestion leaves the queue, so a refusal leaves it pending, and it is saved instead of the suggested text. Only suggestions with `editable: true` take it.',
-      signature: 'decide(suggestionId, decision, text?)',
-    },
+    returns: 'view',
+    notes: 'Use `approve` or `reject` for a queued suggestion. With `approve`, pass the `revision` from the skill comparison. If the skill changed, approval is refused and stays pending. An optional `text` for an editable suggestion replaces the proposal after the usual checks. Check `warning` in the returned view for an incomplete archive.',
+    signature: 'decide(botId, suggestionId, decision, text?, revision?)',
   }),
   // A personal skill's Markdown for the editor, and saving an edit of it as a new version.
-  method('learning.source', 'learning-source', {
-    params: [arg('name', v.string())],
+  learning('source', 'learning-source', {
+    params: [bot, arg('name', v.string())],
     invalid: 'Invalid skill.',
-    doc: {
-      table: 'learning',
-      returns: '`{ name, version, text }`',
-      notes: 'A personal skill\'s Markdown for the editor, without the learning front matter. Rejects for built-in skills.',
-    },
+    returns: '`{ name, version, text, revision }`',
+    notes: 'A personal skill\'s Markdown for the editor, without the learning front matter. Rejects for built-in skills.',
   }),
-  method('learning.edit', 'learning-edit', {
-    params: [arg('name', v.string()), arg('text', v.string()), arg('version', v.integer())],
+  learning('edit', 'learning-edit', {
+    params: [bot, arg('name', v.string()), arg('text', v.string()), arg('version', v.integer()),
+      arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid skill edit.',
-    doc: {
-      table: 'learning',
-      returns: '`{ action, name, version, previousVersion }`',
-      notes: 'Saves the edited Markdown as the skill\'s next version (History and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Wingman\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
-    },
-  }),
-  // Script library: list, show (with diff), delete, export (main shows the save dialog).
-  method('scripts', 'scripts', {
-    doc: {
-      table: 'scripts',
-      returns: '`{ scripts, total, folder }`',
-      notes: 'Summaries: name, description, tags, version, parameters, admin, risks, runs, failures, last_run, has_tests.',
-    },
-  }),
-  method('script', 'script', {
-    params: [arg('name', v.string({ pattern: 'SCRIPT_NAME' })), arg('version', v.integer({ safe: false }), { optional: true })],
-    invalid: 'Invalid script.',
-    doc: {
-      table: 'scripts',
-      returns: 'script detail',
-      notes: 'Text (show as plain text only), parameters, requires, risks, versions, run stats, and `diff` against the previous version. `version` is a positive integer.',
-    },
-  }),
-  method('deleteScript', 'script-delete', {
-    params: [arg('name', v.string({ pattern: 'SCRIPT_NAME' }))],
-    invalid: 'Invalid script.',
-    doc: {
-      table: 'scripts',
-      returns: '`scripts()` result',
-      notes: 'Moves the script to `{dataDir}/scripts/.archive`.',
-    },
-  }),
-  method('exportScript', 'script-export', {
-    params: [arg('name', v.string({ pattern: 'SCRIPT_NAME' }))],
-    invalid: 'Invalid script.',
-    doc: {
-      table: 'scripts',
-      returns: '`{ path, ... }` or `null`',
-      notes: 'The main process shows a save dialog and writes the current version there; `null` when cancelled. The renderer never supplies a path.',
-    },
-  }),
-  // Import: main shows the open dialog and keeps the path; the form sends back the token it was
-  // given.
-  method('chooseScriptImport', 'script-import-choose', {
-    doc: {
-      table: 'scripts',
-      returns: 'import preview or `null`',
-      notes: 'The main process shows an open dialog for a `.ps1` file and checks it like `script_save` (syntax, risks, admin). Resolves `{ token, path, file, bytes, lines, encoding, text, name, exists, description, errors, risks, admin }`; `token` is `null` when the file has syntax errors. A file Wingman may not import (its own files, not UTF-8/UTF-16 text, too large) rejects.',
-    },
-  }),
-  method('importScript', 'script-import', {
-    params: [arg('token', v.string({ pattern: 'IMPORT_TOKEN' })), arg('fields', v.scriptImport(), { default: {}, shape: ['scriptImport'] })],
-    invalid: 'Invalid import.',
-    doc: {
-      table: 'scripts',
-      returns: '`script_save` result',
-      notes: 'Saves the chosen file under that name; `token` is a 32-hex string from the preview, valid once. A taken name without `overwrite` resolves `{ exists: true }` and keeps the token. A file changed since the preview is not saved.',
-      signature: 'importScript(token, { name, description, overwrite })',
-    },
-  }),
-  method('restoreScript', 'script-restore', {
-    params: [arg('name', v.string({ pattern: 'SCRIPT_NAME' })), arg('version', v.integer({ safe: false, min: 1 }))],
-    invalid: 'Invalid script.',
-    doc: {
-      table: 'scripts',
-      returns: 'script detail',
-      notes: 'Saves stored version `version` (earlier than the current one) as the next version; nothing is removed.',
-    },
-  }),
-  // Recorded changes: list and show only. Verify and roll back are chat requests.
-  method('changes', 'changes', {
-    doc: {
-      table: 'changes',
-      returns: '`{ changes, total, folder }`',
-      notes: 'Newest first (at most 1000): id, title, host, status, created_at, updated_at, targets (labels), requires_admin.',
-    },
-  }),
-  method('change', 'change', {
-    params: [arg('id', v.string({ pattern: 'CHANGE_ID' }))],
-    invalid: 'Invalid change.',
-    doc: {
-      table: 'changes',
-      returns: 'change detail',
-      notes: 'Reason, targets, full apply/verify/rollback scripts (`rollback` null when it is generated from the before snapshot; show as plain text only), snapshots, preview/apply/verify/rollback outcome, `diff` (before → after, at most 200 changes per target, values clipped to 2000 characters) or null, history, record_path, can_verify, can_rollback.',
-    },
-  }),
-  method('openChangeFolder', 'change-folder', {
-    params: [arg('id', v.string({ pattern: 'CHANGE_ID' }))],
-    invalid: 'Invalid change.',
-    doc: { table: 'changes', returns: '`true`', notes: 'Opens that record\'s folder.' },
+    returns: '`{ action, name, version, previousVersion }`',
+    notes: 'Saves the edited Markdown as the skill\'s next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Gizmo\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
   }),
 ];

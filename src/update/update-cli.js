@@ -3,21 +3,21 @@
 // Brings the installed copy this runs in up to date, as Settings, Updates
 // does, with the same functions (src/update/install-release.js): the newer
 // release staged beside it, made the channel's release, and releases nothing
-// uses removed. Where Wingman is installed under Program Files, which the
-// desktop cannot change itself, the Wingman Update task runs it as SYSTEM
+// uses removed. Where Gizmo is installed under Program Files, which the
+// desktop cannot change itself, the Gizmo Update task runs it as SYSTEM
 // (src/update/system-task.js), and Settings, Updates runs it as an
 // administrator (src/update/elevate.js) while the task is missing; that run
 // also registers the task. --runtime-dir puts a new desktop runtime in that
 // folder (the one under Program Files) instead of this user's own; --keep
-// keeps a release a running Wingman uses. An option a newer release added is
+// keeps a release a running Gizmo uses. An option a newer release added is
 // skipped with a warning. Exit codes: 0 updated, 3 already up to date, 1 failed.
 //
 // node src/main.js update-task on --runtime-dir <folder> | off | status
 //
 // Turns the update task on (with its inbox, src/update/update-inbox.js) or
 // off, as an administrator, or says how it stands.
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { PACKAGE_ROOT } from "../constants.js";
 import { installerDownloads, installRelease } from "./install-release.js";
@@ -26,6 +26,7 @@ import { activeVersionRoot, installRoot, validCommit } from "./versions.js";
 import { displayVersion } from "./version-scheme.js";
 import { latestProgress, progressLine } from "./progress-lines.js";
 import { readEnv } from "../env-names.js";
+import { runsElevated } from "../windows-system.js";
 import { insideFolder, machineFolder, machineTaskPaths, queryUpdateTask, readTaskStatus, registerUpdateTask, removeUpdateTask, writeTaskStatus } from "./system-task.js";
 import { cleanInbox, ensureUpdateInbox, inboxDownloads, verifiedInbox } from "./update-inbox.js";
 import { writeDetectionVersion } from "./detection.js";
@@ -48,7 +49,7 @@ export function parseUpdateArguments(args, { warn = () => {} } = {}) {
     const name = args[index], value = args[index + 1];
     if (!UPDATE_OPTIONS.includes(name)) {
       if (!/^--[a-z0-9][a-z0-9-]*$/i.test(name)) throw new Error(`Unknown option: ${name}`);
-      warn(`Wingman: ignoring ${name}, which this release does not know.`);
+      warn(`Gizmo: ignoring ${name}, which this release does not know.`);
       if (value !== undefined && !value.startsWith("--")) index++;
       continue;
     }
@@ -64,7 +65,7 @@ export function parseUpdateArguments(args, { warn = () => {} } = {}) {
   return options;
 }
 
-// Every Wingman records the release it runs, so an update never removes it.
+// Every Gizmo records the release it runs, so an update never removes it.
 // Under Program Files those records now go to ProgramData\Wingman\running
 // and versions\running becomes a file users cannot change
 // (src/update/running-folder.js, #953). Run as an administrator, first
@@ -136,11 +137,11 @@ const machineInstall = (root, runtimeDirectory, folders) => Boolean(runtimeDirec
 // an administrator or SYSTEM. force: also when an administrator turned it
 // off (an administrator asked for it now). Returns { task, inbox }
 // (registerUpdateTask's and ensureUpdateInbox's answers).
-export async function enableUpdateTask({ root, runtimeDirectory, env = process.env, platform = process.platform, run, execPath = process.execPath, force = false, folders = null } = {}) {
+export async function enableUpdateTask({ root, runtimeDirectory, platform = process.platform, run, execPath = process.execPath, force = false, folders = null } = {}) {
   const runtime = await taskRuntime(root, runtimeDirectory, execPath);
   const paths = machineTaskPaths({ root, runtime, runtimeDirectory, folders });
   const inbox = ensureUpdateInbox({ root, folders, platform, ...(run ? { run } : {}) });
-  const task = registerUpdateTask(paths, { definitionFolder: root, env, platform, force, ...(run ? { run } : {}) });
+  const task = registerUpdateTask(paths, { definitionFolder: root, platform, force, ...(run ? { run } : {}) });
   return { task, inbox };
 }
 
@@ -149,26 +150,26 @@ export async function enableUpdateTask({ root, runtimeDirectory, env = process.e
 async function turnOnAfterUpdate(context) {
   try {
     const { task } = await enableUpdateTask(context);
-    return task === "disabled" ? "Automatic updates stay off: an administrator turned the Wingman Update task off." :
+    return task === "disabled" ? "Automatic updates stay off: an administrator turned the Gizmo Update task off." :
       "Automatic updates are on: Windows installs new releases without asking an administrator.";
   } catch (error) { return `Automatic updates are not on: ${error.message}`; }
 }
 
-// Writes the task's progress (each step, at most every intervalMs) to its
-// status file. Returns write(line), for the update's lines.
+// Always show the start and end of a phase, even when a step label is
+// reused. Throttle only the intermediate percentages.
 function statusProgress(root, status, write, { intervalMs = 500, now = Date.now } = {}) {
   let shown = null, at = 0;
   return (line) => {
     write(line);
     const step = latestProgress(`${line}\n`);
     if (!step) return;
-    if (step.step === shown?.step && now() - at < intervalMs) return;
+    if (step.step === shown?.step && step.percent !== null && step.percent !== 100 && now() - at < intervalMs) return;
     shown = step; at = now();
     writeTaskStatus(root, { ...status, step: step.step, percent: step.percent });
   };
 }
 
-// The update as the task runs it (WINGMAN_UPDATE_TASK=1, as SYSTEM): only
+// The update as the task runs it (ORION_UPDATE_TASK=1, as SYSTEM): only
 // from Program Files\Wingman; files from the inbox when it is the recorded
 // one; its progress and result in the status file every user can read.
 async function runAsTask(options, { root, write, install, platform, run, env, execPath, now, detect, folders }) {
@@ -186,12 +187,12 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
     const report = lineReporter(statusProgress(root, status, write, { now }), { progress: true });
     // The task passes no --channel: the copy keeps its own.
     const result = await install({ directory: root, installed: true, channel: options.channel, base: updateBaseUrl(env), report,
-      runtimeDirectory: paths.runtimeDirectory, keep: options.keep, downloads });
+      runtimeDirectory: paths.runtimeDirectory, keep: options.keep, retainRollback: true, resultPath: null, downloads });
     if (inbox) cleanInbox(inbox, { before: startedAt });
     const upToDate = result.status === "up-to-date";
     writeTaskStatus(root, { ...status, state: "done", result: upToDate ? "up-to-date" : "updated", version: result.version ?? null, finishedAt: new Date(now()).toISOString() });
-    write(upToDate ? `Wingman ${displayVersion(result.version)} is up to date  ${result.channel} channel`
-      : `Updated Wingman${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
+    write(upToDate ? `Gizmo ${displayVersion(result.version)} is up to date  ${result.channel} channel`
+      : `Updated Gizmo${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
     // For deployment tools (#737): HKLM\SOFTWARE\Wingman, Version, the
     // version the copy now runs, as install.ps1 and the elevated update write it.
     const detected = detect(root, { env, platform });
@@ -199,7 +200,7 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
     // Last, once the status says how it went: a new release may name another
     // runtime, and the task then starts that one (registering it again while
     // it runs may end this run).
-    write(await turnOnAfterUpdate({ root, runtimeDirectory: paths.runtimeDirectory, env, platform, run, execPath, folders }));
+    write(await turnOnAfterUpdate({ root, runtimeDirectory: paths.runtimeDirectory, platform, run, execPath, folders }));
     return upToDate ? UP_TO_DATE : 0;
   } catch (error) {
     if (inbox) cleanInbox(inbox);
@@ -210,40 +211,45 @@ async function runAsTask(options, { root, write, install, platform, run, env, ex
 
 // progress: also write progress lines (when the output is not a terminal).
 export async function runUpdate(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), install = installRelease, platform = process.platform, run,
-  warn = (line) => console.error(line), progress = false, env = process.env, execPath = process.execPath, now = Date.now, detect = writeDetectionVersion, folders = null } = {}) {
+  warn = (line) => console.error(line), progress = false, env = process.env, execPath = process.execPath, now = Date.now, detect = writeDetectionVersion, folders = null, home = homedir() } = {}) {
   const options = parseUpdateArguments(args, { warn });
   if (readEnv(env, "UPDATE_TASK") === "1") return runAsTask(options, { root, write, install, platform, run, env, execPath, now, detect, folders });
   const report = lineReporter(write, { progress });
   const machine = platform === "win32" && machineInstall(root, options.runtimeDirectory, folders);
-  const task = { root, runtimeDirectory: options.runtimeDirectory, env, platform, run, execPath, folders };
+  const task = { root, runtimeDirectory: options.runtimeDirectory, platform, run, execPath, folders };
   const releaseTemp = adminTempFor(root, { platform, run, folders });
   try {
     // First, so the task is on even when this update does not get through.
     const turnedOn = machine ? await turnOnAfterUpdate(task) : null;
-    // Before the update prunes releases, which reads the records.
-    protectRunningRecords(root, { platform, run, folders, write });
+    // Never grant other users access to a personal copy. An administrator
+    // can also maintain a shared installation outside Program Files.
+    const elevated = releaseTemp ? true : runsElevated({ platform, run, unknown: null });
+    if (releaseTemp || (elevated === true && !insideFolder(root, home))) {
+      protectRunningRecords(root, { platform, run, folders, write });
+    }
     const result = await install({ directory: root, installed: true, channel: options.channel, base: updateBaseUrl(env), report,
-      runtimeDirectory: options.runtimeDirectory, keep: options.keep });
+      ...(elevated !== false ? { resultPath: null } : {}),
+      runtimeDirectory: options.runtimeDirectory, keep: options.keep, ...(machine ? { retainRollback: true } : {}) });
     // Again: the release now active may name another runtime.
     if (machine) write(result.status === "up-to-date" ? turnedOn : await turnOnAfterUpdate(task));
     if (result.status === "up-to-date") {
-      write(`Wingman ${displayVersion(result.version)} is up to date  ${result.channel} channel`);
+      write(`Gizmo ${displayVersion(result.version)} is up to date  ${result.channel} channel`);
       return UP_TO_DATE;
     }
-    write(`Updated Wingman${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
+    write(`Updated Gizmo${result.from ? ` ${displayVersion(result.from)}` : ""} to ${displayVersion(result.version)}  ${result.channel} channel`);
     return 0;
   } finally { releaseTemp?.(); }
 }
 
 export function runUpdateCli(args) {
   return runUpdate(args, { progress: !process.stdout.isTTY }).then((code) => { process.exitCode = code; }, (error) => {
-    console.error(`Wingman: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }
 
 export const UPDATE_TASK_USAGE = [
-  "Usage: wingman update-task on --runtime-dir <folder> | off | status",
+  "Usage: gizmo update-task on --runtime-dir <folder> | off | status",
   "",
   "  on      as an administrator: Windows installs new releases of this copy (under",
   "          Program Files) by itself, as SYSTEM, with no administrator prompt",
@@ -252,17 +258,17 @@ export const UPDATE_TASK_USAGE = [
 ].join("\n");
 
 // runs update-task's action. Exit codes: 0 done, 1 failed, 2 usage.
-export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), env = process.env, platform = process.platform, run,
+export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), write = (line) => console.log(line), platform = process.platform, run,
   execPath = process.execPath, folders = null } = {}) {
   const [action, ...rest] = args;
-  const common = { env, platform, ...(run ? { run } : {}) };
+  const common = { platform, ...(run ? { run } : {}) };
   if (action === "status") {
     write(JSON.stringify({ task: queryUpdateTask(common), lastRun: readTaskStatus(root), inbox: verifiedInbox(root, folders) }, null, 2));
     return 0;
   }
   if (action === "off" && !rest.length) {
     const removed = removeUpdateTask(common);
-    write(removed ? "Automatic updates are off: the Wingman Update task was removed." : "Windows did not remove the Wingman Update task. Run this as an administrator.");
+    write(removed ? "Automatic updates are off: the Gizmo Update task was removed." : "Windows did not remove the Gizmo Update task. Run this as an administrator.");
     return removed ? 0 : 1;
   }
   if (action !== "on") { write(UPDATE_TASK_USAGE); return 2; }
@@ -277,7 +283,7 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
     // A copy an older release installed: its running-copy records move out
     // of Program Files (#953), also when the task cannot be registered.
     protectRunningRecords(root, { platform, run, folders, write });
-    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, env, platform, run, execPath, force: true, folders });
+    const { task, inbox } = await enableUpdateTask({ root, runtimeDirectory, platform, run, execPath, force: true, folders });
     write(`Automatic updates are on${task === "unchanged" ? " (they already were)" : ""}: Windows installs new releases without asking an administrator.`);
     if (inbox.reason) write(`  ${inbox.reason} The task downloads updates itself instead.`);
     return 0;
@@ -286,7 +292,7 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
 
 export function runUpdateTaskCli(args) {
   return runUpdateTask(args).then((code) => { process.exitCode = code; }, (error) => {
-    console.error(`Wingman: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     process.exitCode = 1;
   });
 }

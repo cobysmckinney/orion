@@ -1,24 +1,17 @@
-// Wingman's browser for scheduled and bot runs (src/browser/run-channel.js):
+// Gizmo's browser for scheduled and bot runs (src/browser/run-channel.js):
 // the run's side (a browser host that asks over the run's IPC channel), the
 // desktop's side (it serves only the run it started, checks every call again
 // and owns the run's tabs), and a real job process asking a stand-in browser.
 // The desktop's own browser with run tabs is exercised by test/desktop-smoke.js.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-browser-run-"));
-const originalEnv = { ...process.env };
-process.env.HOME = fixture; process.env.USERPROFILE = fixture;
-after(() => {
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
+const { home: fixture } = fixtureHome("browser-run");
 
 const { createRunBrowserHost, serveRunBrowser, browserRunServer, BROWSER_CHANNEL_ENV, NO_DESKTOP, MAX_PENDING_CALLS } = await import("../src/browser/run-channel.js");
 const { spawnJobProcess } = await import("../src/scheduler.js");
@@ -95,9 +88,47 @@ test("a run's stop cancels its call at the desktop; a lost desktop leaves the ou
   // empty before the limit fires; hold it open for the wait.
   const keepAlive = setTimeout(() => {}, 10_000);
   try {
-    const slow = createRunBrowserHost({ channel: runProcess(), env: offered, limitMs: 20 });
+    const delayed = runProcess();
+    const slow = createRunBrowserHost({ channel: delayed, env: offered, limitMs: 20 });
     assert.equal((await slow.run("tabs", {})).outcome_unknown, true, "a desktop that never answers does not hold the run forever");
+    assert.deepEqual(delayed.sent.at(-1), { type: "edith-browser-cancel", id: 1 }, "a timed-out operation does not stay queued at the desktop");
+    assert.equal(delayed.listenerCount("message"), 0);
   } finally { clearTimeout(keepAlive); }
+});
+
+test("an asynchronous IPC write failure ends the call with an uncertain outcome", async () => {
+  const channel = runProcess();
+  let report;
+  channel.send = (_message, callback) => { report = callback; };
+  const pending = createRunBrowserHost({ channel, env: offered }).run("press", { tab: "t1", key: "Enter" });
+  assert.equal(typeof report, "function", "an IPC error should be handled by the sender");
+  report(new Error("channel closed"));
+  const result = await pending;
+  assert.equal(result.outcome_unknown, true);
+  assert.equal(channel.listenerCount("message"), 0);
+});
+
+test("disconnecting a run cancels pending browser work and releases its tabs even before exit", async () => {
+  const child = childProcess();
+  const pending = Promise.withResolvers(), ended = [];
+  let signal;
+  const browser = {
+    run(_operation, _args, context) { signal = context.signal; return pending.promise; },
+    endRun: run => ended.push(run),
+  };
+  serveRunBrowser(child, { browser: () => browser, runId: "disconnected" });
+  child.emit("message", { type: "edith-browser-call", id: 1, operation: "tabs", args: {} });
+  child.connected = false;
+  child.emit("disconnect");
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(ended, ["disconnected"]);
+  assert.equal(child.listenerCount("message"), 0);
+  assert.equal(child.listenerCount("exit"), 0);
+  pending.resolve({ ok: true });
+  await tick();
+  child.emit("exit", 0);
+  assert.deepEqual(ended, ["disconnected"]);
+  assert.deepEqual(child.sent, []);
 });
 
 test("the desktop checks a run's calls again and runs them as that run, unattended", async () => {

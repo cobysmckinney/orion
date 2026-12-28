@@ -1,10 +1,10 @@
-// The store layer: one way for every small file Wingman keeps in ~/.edith to
+// The store layer: one way for every small file Gizmo keeps in ~/.edith to
 // be read, changed and replaced, so a damaged file is handled the same
 // everywhere and two processes changing one file never lose a change.
 //
 //   const store = defineStore({ name, path, kind, parse, format, empty });
 //   store.read()               the value; a damaged file is dealt with below
-//   store.check()              { value, incident }: what was done about one
+//   store.check()              { value, intact, incident }: what was done about one
 //   store.update(change)       lock, read, change(value), replace
 //   store.updateAsync(change)  the same for the desktop's main process
 //   store.replace(value)       write the whole value, under the lock
@@ -25,14 +25,15 @@
 // A missing file is never "damaged": it reads as empty, and a .bak is not
 // brought back, since the user may have removed the file on purpose.
 //
-// Files stay readable by older Wingman releases (a beta user who switches
+// Files stay readable by older Gizmo releases (a beta user who switches
 // back to stable runs older code on newer data): the file keeps its name and
 // format, and the copies' names (.bak, .unreadable-<time>, .lock) are ones
 // no store lists or reads. Writers keep top-level fields they do not know.
-import { copyFileSync, readdirSync, renameSync, rmSync, statSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { copyFileSync, readdirSync, renameSync, rmSync, mkdirSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { recordDiagnostic } from "../diagnostics.js";
-import { readJsonOr, replaceStoreFile, retryWhileBusy, withStoreLock, withStoreLockAsync } from "../store-file.js";
+import { isRecord } from "../is-record.js";
+import { holdsStoreLock, readJsonOr, replaceStoreFile, retryWhileBusy, withStoreLock, withStoreLockAsync } from "../store-file.js";
 
 export { readJsonOr };
 
@@ -55,12 +56,23 @@ export function parseJson(text) {
   return JSON.parse(text);
 }
 
+// Accept any JSON object, including fields from a newer version. A scalar,
+// array or null is damage, so reject it before an update can overwrite it.
+export function jsonObjectParser(message) {
+  return text => {
+    const value = JSON.parse(text);
+    if (!isRecord(value)) throw new Error(message);
+    return value;
+  };
+}
+
 export function formatJson(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
 // The incidents this process has seen: { store, outcome, at, kept }, where
-// outcome is "restored" (from the .bak), "set_aside" (read as empty) or
+// outcome is "restored" (from the .bak), "set_aside" (read as empty or
+// replaced with a safe fallback) or
 // "unrepaired" (the file could not be moved; read from the .bak or as empty
 // and left where it is), and kept is the set-aside file's name.
 export function storeIncidents() {
@@ -86,7 +98,7 @@ const timeStamp = () => new Date().toISOString().replace(/[-:.]/g, "");
 
 function unusedName(path) {
   let candidate = path;
-  for (let count = 2; existsSync(candidate); count++) candidate = `${path}-${count}`;
+  for (let count = 2; lstatSync(candidate, { throwIfNoEntry: false }); count++) candidate = `${path}-${count}`;
   return candidate;
 }
 
@@ -102,10 +114,14 @@ function oldestFirst(a, b) {
   return x.stamp < y.stamp ? -1 : x.stamp > y.stamp ? 1 : x.count - y.count;
 }
 
+// "<file>.unreadable-20261211T101500123Z" (or "...-2"). Never delete
+// unrelated files that only share the start of a recovery copy's name.
+const KEPT_TIME = /^\.unreadable-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z(?:-\d+)?$/;
+
 // The set-aside copies of a file, oldest first.
 function setAsideNames(file) {
-  const prefix = `${basename(file)}.unreadable-`;
-  return readdirSync(dirname(file)).filter((name) => name.startsWith(prefix)).sort(oldestFirst);
+  const base = basename(file);
+  return readdirSync(dirname(file)).filter(name => name.startsWith(base) && KEPT_TIME.test(name.slice(base.length))).sort(oldestFirst);
 }
 
 // The name for a copy set aside now: after every copy already set aside in
@@ -114,12 +130,11 @@ function setAsideNames(file) {
 function nextSetAsideName(path) {
   const stamp = basename(path);
   let last = 0;
-  try {
-    for (const name of readdirSync(dirname(path))) {
-      if (name === stamp) last = Math.max(last, 1);
-      else if (name.startsWith(`${stamp}-`) && /^\d+$/.test(name.slice(stamp.length + 1))) last = Math.max(last, Number(name.slice(stamp.length + 1)));
-    }
-  } catch { /* no folder yet */ }
+  // The damaged file exists. A failed listing is not an empty folder.
+  for (const name of readdirSync(dirname(path))) {
+    if (name === stamp) last = Math.max(last, 1);
+    else if (name.startsWith(`${stamp}-`) && /^\d+$/.test(name.slice(stamp.length + 1))) last = Math.max(last, Number(name.slice(stamp.length + 1)));
+  }
   return last ? `${path}-${last + 1}` : path;
 }
 
@@ -140,6 +155,7 @@ function setAside(file, kind, copy = false) {
   if (kind === "session") {
     const folder = join(dirname(file), "unreadable");
     mkdirSync(folder, { recursive: true, mode: 0o700 });
+    if (!lstatSync(folder).isDirectory()) throw new Error("The unreadable sessions folder must not be a symlink.");
     target = unusedName(join(folder, basename(file)));
   } else {
     target = nextSetAsideName(`${file}.unreadable-${timeStamp()}`);
@@ -149,22 +165,22 @@ function setAside(file, kind, copy = false) {
   return target;
 }
 
-// "<file>.unreadable-20261211T101500123Z" (or "...-2") set aside at that time.
-const KEPT_TIME = /\.unreadable-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z/;
 function keptCopiesOf(file) {
   let names;
   try { names = setAsideNames(file); } catch { return []; }
   return names.map((name) => {
-    const parts = KEPT_TIME.exec(name);
-    const at = parts ? `${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}.${parts[7]}Z` : null;
+    const parts = KEPT_TIME.exec(name.slice(basename(file).length));
+    const at = `${parts[1]}-${parts[2]}-${parts[3]}T${parts[4]}:${parts[5]}:${parts[6]}.${parts[7]}Z`;
     return { name, at };
   });
 }
 
 // allowEmpty: an empty file is this store's own empty state (one the user
 // may empty on purpose), given to parse, rather than damage.
+// onDamage: for stores where missing and damaged must mean different things.
+// Without a good backup, install its safe value under the repair lock.
 export function defineStore({ name, path, kind = "config", parse = parseJson, format = formatJson, empty = () => ({}),
-  allowEmpty = false, mode = 0o600, directoryMode = 0o700 } = {}) {
+  allowEmpty = false, onDamage, mode = 0o600, directoryMode = 0o700 } = {}) {
   if (!STORE_NAME.test(String(name))) throw new Error("A store needs a short name (lower-case letters, digits and -).");
   if (!KINDS.has(kind)) throw new Error(`Unknown store kind: ${kind}.`);
   if (typeof path !== "string" && typeof path !== "function") throw new Error(`Store ${name} needs a path.`);
@@ -184,22 +200,24 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
 
   function readBackup(file) {
     if (!backups) return null;
-    let text;
-    try { text = readText(backupOf(file)); } catch { return null; }
+    // Only a missing or invalid backup permits starting over. A temporary
+    // read failure must leave both files in place for the next attempt.
+    const text = readText(backupOf(file));
     if (text === null) return null;
     const parsed = attempt(text);
     return parsed.ok ? { text, value: parsed.value } : null;
   }
 
-  // The .bak follows the file: refreshed when the file is newer or another
-  // size (written by an older release, by hand, or copied in by an import,
-  // which keeps the original's time). Best effort; the file is what counts.
+  // A file copied in from elsewhere can be older than its backup and still
+  // have the same size. Compare the text, and refresh only if it is still
+  // current under the writer's lock. A read never waits for that lock.
   function keepBackup(file, text) {
     try {
-      const copy = statSync(backupOf(file), { throwIfNoEntry: false });
-      const current = statSync(file);
-      if (copy && copy.mtimeMs >= current.mtimeMs && copy.size === current.size) return;
-      replaceStoreFile(backupOf(file), text, modes);
+      const backup = backupOf(file);
+      if (existsSync(backup) && readFileSync(backup, "utf8") === text) return;
+      withStoreLock(file, () => {
+        if (readFileSync(file, "utf8") === text) replaceStoreFile(backup, text, modes);
+      }, { waitMs: 0 });
     } catch { /* tried again on the next read */ }
   }
 
@@ -212,18 +230,23 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     const again = attempt(text);
     if (again.ok) return { value: again.value };
     const { problem } = again;
-    const backup = readBackup(file);
+    let backup;
+    try { backup = readBackup(file); }
+    catch (error) { report(name, "unrepaired"); throw error; }
+    const value = backup ? backup.value : (onDamage ?? empty)();
     let kept;
     try {
-      kept = setAside(file, kind, Boolean(backup));
+      // Copy before replacing so another reader never sees a missing file.
+      kept = setAside(file, kind, Boolean(backup || onDamage));
       if (backup) replaceStoreFile(file, backup.text, modes);
+      else if (onDamage) write(file, value);
     } catch {
       // Kept where it was (and perhaps copied aside): the next read tries again.
       const incident = report(name, "unrepaired", kept && basename(kept));
-      return { value: backup ? backup.value : empty(), stuck: true, incident, problem };
+      return { value, stuck: true, incident, problem };
     }
     const incident = report(name, backup ? "restored" : "set_aside", basename(kept));
-    return { value: backup ? backup.value : empty(), incident, problem };
+    return { value, incident, problem };
   }
 
   // { value, stuck }. locked: this process holds the file's lock already.
@@ -233,14 +256,14 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     const parsed = attempt(text);
     if (parsed.ok) {
       if (backups && !locked) keepBackup(file, text);
-      return { value: parsed.value };
+      return { value: parsed.value, intact: true };
     }
     if (locked) return repair(file);
     try { return withStoreLock(file, () => repair(file), { waitMs: REPAIR_WAIT_MS }); }
     catch (error) {
       if (error.code !== "ELOCKED") throw error;
       // Another process holds the lock and repairs the file when it reads it.
-      return { value: readBackup(file)?.value ?? empty(), stuck: true };
+      return { value: readBackup(file)?.value ?? (onDamage ?? empty)(), stuck: true };
     }
   }
 
@@ -254,7 +277,10 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
 
   // The read-change-write, under the lock. `change` gets the current value
   // and returns the value to save, or undefined to leave the file as it is.
-  function commit(file, change) {
+  // afterWrite, when supplied, records a successful change (for example in
+  // a version history) before a second writer can get ahead of it. Like
+  // change it is synchronous and must not lock this file again.
+  function commit(file, change, afterWrite) {
     const current = load(file, true);
     if (current.stuck) {
       throw Object.assign(new Error(`${basename(file)} could not be read and could not be set aside, so it was not changed.`), { code: "ESTORE" });
@@ -262,39 +288,48 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     const next = change(current.value);
     if (next === undefined) return undefined;
     write(file, next);
+    afterWrite?.(next);
     return next;
+  }
+
+  function remove(file) {
+    const existed = existsSync(file);
+    const copies = setAsideNames(file);
+    rmSync(file, { force: true });
+    rmSync(backupOf(file), { force: true });
+    for (const entry of copies) rmSync(join(dirname(file), entry), { force: true });
+    return existed;
   }
 
   return Object.freeze({
     name, kind,
     path: () => pathOf(),
     read: () => load(pathOf(), false).value,
-    // read(), and what was done about a damaged file: { value, incident,
-    // problem }. incident is as storeIncidents() lists it, or null when the
+    // intact is true only for a successful read of the file itself, never
+    // a missing file, a repair or a fallback while another process repairs.
+    // incident is as storeIncidents() lists it, or null when the
     // file was fine; problem is the parser's message, for the caller alone
     // (it may quote the file): never put it in diagnostics.
     check: () => {
-      const { value, incident = null, problem = null } = load(pathOf(), false);
-      return { value, incident, problem: incident ? problem : null };
+      const { value, intact = false, incident = null, problem = null } = load(pathOf(), false);
+      return { value, intact, incident, problem: incident ? problem : null };
     },
     // Returns what was saved, or undefined when change saved nothing.
-    update: (change, { waitMs } = {}) => {
+    update: (change, { waitMs, afterWrite } = {}) => {
       const file = pathOf();
-      return withStoreLock(file, () => commit(file, change), { waitMs });
+      return withStoreLock(file, () => commit(file, change, afterWrite), { waitMs });
     },
-    updateAsync: async (change, { waitMs } = {}) => {
+    updateAsync: async (change, { waitMs, afterWrite } = {}) => {
       const file = pathOf();
-      return withStoreLockAsync(file, () => commit(file, change), { waitMs });
+      return withStoreLockAsync(file, () => commit(file, change, afterWrite), { waitMs });
     },
     replace: (value, { waitMs } = {}) => {
       const file = pathOf();
-      withStoreLock(file, () => write(file, value), { waitMs });
-      return value;
+      return withStoreLock(file, () => commit(file, () => value), { waitMs });
     },
     replaceAsync: async (value, { waitMs } = {}) => {
       const file = pathOf();
-      await withStoreLockAsync(file, () => write(file, value), { waitMs });
-      return value;
+      return withStoreLockAsync(file, () => commit(file, () => value), { waitMs });
     },
     // The damaged copies of a config or record file that were set aside and
     // are still kept, oldest first: { name, at } with the time it was set
@@ -303,14 +338,9 @@ export function defineStore({ name, path, kind = "config", parse = parseJson, fo
     // Deletes the file, its .bak and its set-aside copies. True when the file was there.
     remove: () => {
       const file = pathOf();
-      const existed = existsSync(file);
-      rmSync(file, { force: true });
-      rmSync(backupOf(file), { force: true });
-      const prefix = `${basename(file)}.unreadable-`;
-      try {
-        for (const entry of readdirSync(dirname(file))) if (entry.startsWith(prefix)) rmSync(join(dirname(file), entry), { force: true });
-      } catch { /* no folder, nothing set aside */ }
-      return existed;
+      if (holdsStoreLock(file)) return remove(file);
+      if (!lstatSync(dirname(file), { throwIfNoEntry: false })) return false;
+      return withStoreLock(file, () => remove(file), { waitMs: 0 });
     },
   });
 }

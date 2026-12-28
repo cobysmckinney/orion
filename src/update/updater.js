@@ -9,12 +9,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { removeTreeSync } from "../core/remove-tree.js";
+import { copyFile, readdir } from "node:fs/promises";
+import { removeTree as removeTreeAsync, removeTreeSync } from "../core/remove-tree.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
-import { removeUnusedModules } from "./unused-modules.js";
+import { removeUnusedFiles, removeUnusedModules, trimPdfDistribution } from "./unused-modules.js";
 import { elevatedPowerShellHost, powerShellChildEnv, windowsSystemTool } from "../windows-system.js";
 import { asNodeEnvironment } from "../launcher-executable.js";
+import { pause } from "../core/wait.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { renameWithRetry } from "../store-file.js";
 import { downloadBuffer, retrieve as transportRetrieve } from "./transport.js";
@@ -22,15 +24,15 @@ import { verifyRelease, MAX_SIGNATURE_CHARS } from "./signing.js";
 import { currentRelease, isExpired, isNewer, parseChannelManifest, sameCommit, MAX_CHANNEL_MANIFEST_BYTES } from "./release.js";
 import { readEnvelope, updateSources, MAX_ENVELOPE_BYTES } from "./release-envelope.js";
 import { outranksAcrossChannels, preferredRelease } from "./version-scheme.js";
-import { CHANNELS, channelCommit, COMPLETE_MARKER, isCompleteVersion, readActive, runningCommits, runningRecordsKnown, validCommit, versionPath, versionsDir, writeActive } from "./versions.js";
+import { CHANNELS, channelCommit, COMPLETE_MARKER, isCompleteVersion, isPlainDirectory, readActive, runningCommits, validCommit, versionPath, versionsDir, writeActive } from "./versions.js";
 import { readEnv } from "../env-names.js";
 import { launcherNodeVersion, releaseNodeHold } from "../node-floor.js";
 
-// The format-2 release tree on the Wingman website (channels/, source/,
+// The format-2 release tree on the Gizmo website (channels/, source/,
 // objects/, modules/, models/). Releases are read first from the format-3
 // envelopes beside it, with their files on GitHub Releases, and from this
 // tree when there is none (updateSources, src/update/release-envelope.js).
-// WINGMAN_UPDATE_URL (or EDITH_UPDATE_URL) overrides it (https:// or http://),
+// ORION_UPDATE_URL (or EDITH_UPDATE_URL) overrides it (https:// or http://),
 // and every other address with it.
 export const DEFAULT_UPDATE_URL = "https://agent.ascii.computer/content/";
 export const UPDATES_DIR = join(CONFIG_DIR, "updates");
@@ -47,22 +49,27 @@ export function updateBaseUrl(env = process.env) {
 // install folder's own release (currentRelease of the install root).
 export function installBlocker(install, env = process.env) {
   if (install.checkout) return "This copy is a git checkout. Update it with git pull instead.";
-  if (!readEnv(env, "NODE")) return "Start Wingman from its shortcut to install updates.";
+  if (!readEnv(env, "NODE")) return "Start Gizmo from its shortcut to install updates.";
   return null;
 }
 
-export function hashFile(path) {
+export function hashFile(path, { signal } = {}) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const hash = createHash("sha256");
     let size = 0;
     // 8 MiB chunks: the default 64 KiB makes a 158 MB file take many seconds.
     // Settled once the file is closed, not at its end: on Windows a file still
     // open when the caller removes it stays in its folder until it closes.
-    let ended = false;
-    createReadStream(path, { highWaterMark: 8 << 20 }).on("data", (chunk) => { hash.update(chunk); size += chunk.length; })
+    let ended = false, failure = null;
+    createReadStream(path, { highWaterMark: 8 << 20, signal }).on("data", (chunk) => { hash.update(chunk); size += chunk.length; })
       .once("end", () => { ended = true; })
-      .once("error", reject)
-      .once("close", () => (ended ? resolve({ size, sha256: hash.digest("hex") }) : reject(new Error(`${path} was closed before it was read whole.`))));
+      .once("error", error => { failure = error; })
+      .once("close", () => {
+        if (signal?.aborted) reject(signal.reason);
+        else if (failure || !ended) reject(failure ?? new Error(`${path} was closed before it was read whole.`));
+        else resolve({ size, sha256: hash.digest("hex") });
+      });
   });
 }
 
@@ -91,6 +98,7 @@ async function streamToFile(url, partial, manifest, { retrieve, onProgress, sign
 // (src/update/update-inbox.js). mismatch: the error for a bad file.
 export async function downloadRelease(manifest, path, { baseUrl = updateBaseUrl(), retrieve = transportRetrieve, downloadFile = null,
   onProgress = () => {}, signal, mismatch = "The downloaded release did not match its signed checksum, so it was discarded. Try again." } = {}) {
+  signal?.throwIfAborted();
   const partial = `${path}.part`;
   const url = manifest.url ?? `${baseUrl}${manifest.file}`;
   let result;
@@ -98,60 +106,87 @@ export async function downloadRelease(manifest, path, { baseUrl = updateBaseUrl(
     if (downloadFile) {
       await downloadFile(url, partial, { maxBytes: manifest.size, sha256: manifest.sha256, signal,
         onProgress: ({ received }) => onProgress({ phase: "downloading", received, total: manifest.size }) });
-      result = await hashFile(partial);
+      result = await hashFile(partial, { signal });
     } else {
       result = await streamToFile(url, partial, manifest, { retrieve, onProgress, signal });
     }
+    signal?.throwIfAborted();
+    if (result.size !== manifest.size || result.sha256 !== manifest.sha256) throw new Error(mismatch);
+    renameSync(partial, path);
   } catch (error) {
     rmSync(partial, { force: true });
     throw error;
   }
-  if (result.size !== manifest.size || result.sha256 !== manifest.sha256) {
-    rmSync(partial, { force: true });
-    throw new Error(mismatch);
-  }
-  renameSync(partial, path);
 }
 
-// Unpacks a zip with Windows' own tar.exe (much faster than Expand-Archive),
-// falling back to Expand-Archive; unzip elsewhere. What a failed tar.exe left
-// is cleared before the fallback only from a folder that was empty: files
-// already there (the release, when its dependencies are unpacked beside it)
-// are not this function's to remove, and Expand-Archive overwrites (#630).
-export function extractZip(archive, destination, { run = spawnSync, env = process.env, platform = process.platform, exists = existsSync } = {}) {
+const TREE_RETRIES = { maxRetries: 5, retryDelay: 200 };
+const unpacked = (result) => !result.error && result.status === 0;
+const unpackFailure = (result) => (result.error?.message || result.stderr || result.output || result.signal || `exit ${result.status}`).trim();
+
+// The same tools and limits for the synchronous release scripts and the
+// background updater. Look up PowerShell only if tar.exe couldn't do it.
+function zipTools(archive, destination, { env = process.env, platform = process.platform, exists = existsSync, runtime = false }) {
   mkdirSync(destination, { recursive: true });
-  const wasEmpty = readdirSync(destination).length === 0;
-  const options = { encoding: "utf8", windowsHide: true, timeout: 600_000, maxBuffer: 4_000_000 };
-  const failure = (result) => (result.error?.message || result.stderr || `exit ${result.status}`).trim();
-  if (platform !== "win32") {
-    const result = run("unzip", ["-q", "-o", archive, "-d", destination], options);
-    if (result.error || result.status !== 0) throw new Error(`Could not unpack ${basename(archive)}: ${failure(result)}`);
-    return "unzip";
-  }
+  const windows = platform === "win32";
+  const options = { encoding: "utf8", windowsHide: true, timeout: runtime ? 300_000 : 600_000, maxBuffer: runtime ? 1_000_000 : 4_000_000 };
   // From System32 as Windows reports it, never %SystemRoot%: this runs elevated (#940).
-  const tar = windowsSystemTool("tar.exe");
-  let tarFailure = "tar.exe is not available";
-  if (exists(tar)) {
-    const result = run(tar, ["-xf", archive, "-C", destination], options);
-    if (!result.error && result.status === 0) return "tar";
-    tarFailure = `tar.exe: ${failure(result)}`;
-    if (wasEmpty) {
-      removeTreeSync(destination, { maxRetries: 5, retryDelay: 200 });
-      mkdirSync(destination, { recursive: true });
-    }
+  const path = windows && windowsSystemTool("tar.exe");
+  const tar = path && exists(path) ? [path, ["-xf", archive, "-C", destination], options] : null;
+  // The runtime has its own folder. Dependencies unpack beside the checked
+  // release, which a failed tar must never take with it (#630).
+  const clearAfterTar = tar && (runtime || readdirSync(destination).length === 0);
+  function fallback() {
+    if (!windows) return ["unzip", ["-q", "-o", archive, "-d", destination], options];
+    // PowerShell 7 under the Program Files Windows names, even elevated (#945).
+    const host = elevatedPowerShellHost(exists);
+    return [host.path, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:ORION_ZIP -DestinationPath $env:ORION_DEST -Force"],
+    { ...options, env: powerShellChildEnv(host, { ...env, ORION_ZIP: archive, ORION_DEST: destination }) }];
   }
-  // PowerShell 7 when installed (src/windows-system.js): Windows PowerShell
-  // 5.1 may be blocked by policy. This runs elevated too, so PowerShell 7 is
-  // looked for under the Program Files Windows names (#945).
-  const host = elevatedPowerShellHost(exists);
-  const result = run(host.path, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath $env:WINGMAN_ZIP -DestinationPath $env:WINGMAN_DEST -Force"],
-  { ...options, env: powerShellChildEnv(host, { ...env, WINGMAN_ZIP: archive, WINGMAN_DEST: destination }) });
-  if (result.error || result.status !== 0) throw new Error(`Could not unpack ${basename(archive)} (${tarFailure}; Expand-Archive: ${failure(result)}).`);
-  return "Expand-Archive";
+  function finish(result, tarResult) {
+    if (unpacked(result)) return windows ? "Expand-Archive" : "unzip";
+    if (!windows) throw new Error(`Could not unpack ${basename(archive)}: ${unpackFailure(result)}`);
+    const tarFailure = tarResult ? `tar.exe: ${unpackFailure(tarResult)}` : "tar.exe is not available";
+    throw new Error(`Could not unpack ${runtime ? "the desktop runtime" : basename(archive)} (${tarFailure}; Expand-Archive: ${unpackFailure(result)}).`);
+  }
+  return { tar, clearAfterTar, fallback, finish };
 }
 
-// The lockfile's dependencies, without Wingman's own version, so a version
+// Release scripts use the extracted files immediately, before returning to the event loop.
+export function extractZip(archive, destination, { run = spawnSync, ...options } = {}) {
+  const tools = zipTools(archive, destination, options);
+  const tar = tools.tar && run(...tools.tar);
+  if (tar && unpacked(tar)) return "tar";
+  if (tools.clearAfterTar) {
+    removeTreeSync(destination, TREE_RETRIES);
+    mkdirSync(destination, { recursive: true });
+  }
+  return tools.finish(run(...tools.fallback()), tar);
+}
+
+// An abort stops the extractor and waits for close before the caller
+// removes the archive, the staging folder or its lock. Never retry an abort.
+export async function extractZipAsync(archive, destination, { run = spawn, signal, ...options } = {}) {
+  signal?.throwIfAborted();
+  const tools = zipTools(archive, destination, options);
+  const execute = async ([command, args, settings]) => {
+    signal?.throwIfAborted();
+    const result = await runQuietly(command, args, { ...settings, signal, killSignal: "SIGKILL", stdio: ["ignore", "ignore", "pipe"] }, run)
+      .catch(error => ({ error }));
+    signal?.throwIfAborted();
+    return result;
+  };
+  const tar = tools.tar && await execute(tools.tar);
+  if (tar && unpacked(tar)) return "tar";
+  if (tools.clearAfterTar) {
+    await removeTreeAsync(destination, TREE_RETRIES);
+    signal?.throwIfAborted();
+    mkdirSync(destination, { recursive: true });
+  }
+  return tools.finish(await execute(tools.fallback()), tar);
+}
+
+// The lockfile's dependencies, without Gizmo's own version, so a version
 // bump alone does not change which node_modules a release uses.
 export function lockFingerprint(path) {
   if (!existsSync(path)) return null;
@@ -164,21 +199,22 @@ export function lockFingerprint(path) {
   } catch { return createHash("sha256").update(text).digest("hex"); }
 }
 
-const NPM_OUTPUT_CHARS = 20_000;
+const CHILD_OUTPUT_CHARS = 20_000;
 const NPM_ERROR_LINES = 12;
 
 // Runs a program without blocking (a progress line keeps redrawing).
-// Resolves { status, error, output }: the exit code (null when it could not
-// start or was stopped) and the end of what it wrote.
+// Resolves with the exit code (null when it could not start or was stopped),
+// any error or signal, and the end of what it wrote.
 function runQuietly(command, args, options, run = spawn) {
   return new Promise((done) => {
-    let output = "";
-    const keep = (chunk) => { output = `${output}${chunk}`.slice(-NPM_OUTPUT_CHARS); };
+    let error = null, output = "";
+    const keep = (chunk) => { output = `${output}${chunk}`.slice(-CHILD_OUTPUT_CHARS); };
     const child = run(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options });
     child.stdout?.on("data", keep);
     child.stderr?.on("data", keep);
-    child.once("error", (error) => done({ status: null, error, output }));
-    child.once("close", (status) => done({ status, error: null, output }));
+    // spawn's AbortError can arrive while the child still has files open.
+    child.once("error", (failure) => { error = failure; });
+    child.once("close", (status, signal) => done({ status: error ? null : status, signal, error, output }));
   });
 }
 
@@ -191,7 +227,13 @@ export async function installModules(directory, node, run = spawn) {
   if (!npm) throw new Error("npm was not found next to Node.js, so the dependencies could not be installed.");
   // The desktop runtime (Windows) runs npm as Node; it has no npm of its own, so npm comes from a Node.js beside it, if any.
   const result = await runQuietly(node, [npm, "ci", "--omit=dev", "--no-audit", "--no-fund"], { cwd: directory, timeout: 900_000, env: asNodeEnvironment(node) }, run);
-  if (result.status === 0) { removeUnusedModules(join(directory, "node_modules")); return; }
+  if (result.status === 0) {
+    const modules = join(directory, "node_modules");
+    removeUnusedModules(modules);
+    trimPdfDistribution(modules);
+    removeUnusedFiles(modules);
+    return;
+  }
   // npm's own last lines say why (no registry access, a proxy, a full disk).
   const reason = (result.error?.message || result.output).trim().split(/\r?\n/).slice(-NPM_ERROR_LINES).join("\n");
   throw new Error(`npm ci failed, so nothing was installed. This computer needs access to the npm registry (or your proxy or mirror).${reason ? `\n${reason}` : ""}`);
@@ -203,13 +245,6 @@ export async function installModules(directory, node, run = spawn) {
 // they did not match: a publish replaces the two files one after the other.
 export const SIGNATURE_RETRY_MS = 3_000;
 
-const pause = (ms, signal) => new Promise((done, fail) => {
-  if (signal?.aborted) { fail(signal.reason); return; }
-  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); done(); }, ms);
-  const stop = () => { clearTimeout(timer); fail(signal.reason); };
-  signal?.addEventListener("abort", stop, { once: true });
-});
-
 // The file at url when its signature (url.sig) verifies. A pair that does
 // not match is read once more, after retryMs, before it is refused.
 async function downloadSigned(url, { download, maxBytes, publicKeys, signal, retryMs = SIGNATURE_RETRY_MS }) {
@@ -218,7 +253,7 @@ async function downloadSigned(url, { download, maxBytes, publicKeys, signal, ret
     const signature = await download(`${url}.sig`, { maxBytes: MAX_SIGNATURE_CHARS, signal });
     if (verifyRelease(bytes, signature.toString("utf8"), publicKeys)) return bytes;
     if (attempt >= 2) {
-      throw new Error("The release on the update server is not signed by the Wingman release key, so it was not used. Ask whoever publishes Wingman to republish it.");
+      throw new Error("The release on the update server is not signed by the Gizmo release key, so it was not used. Ask whoever publishes Gizmo to republish it.");
     }
     await pause(retryMs, signal);
   }
@@ -257,26 +292,22 @@ export async function channelManifest(channel, { baseUrl = updateBaseUrl(), down
     }
   }
   if (isExpired(manifest, now)) {
-    throw Object.assign(new Error(`The ${channel} release information on the update server expired on ${manifest.expires.slice(0, 10)}, so it was not used. Ask whoever publishes Wingman to republish it.`), { expired: true });
+    throw Object.assign(new Error(`The ${channel} release information on the update server expired on ${manifest.expires.slice(0, 10)}, so it was not used. Ask whoever publishes Gizmo to republish it.`), { expired: true });
   }
   return manifest;
 }
 
 const releasedAt = (manifest) => Date.parse(manifest?.releasedAt ?? "") || 0;
 
-// The release a channel should run: stable's newest, or for beta the
-// preferred of beta's and stable's (preferredRelease: the higher calendar
-// version, else the later published; a promoted release reaches beta users
-// too).
 // Beta reads two manifests, so one that is missing or has expired leaves the
 // other: a channel nothing was published to for a while does not stop the
 // other channel's releases. An expired manifest is never the answer itself.
-export async function latestForChannel(channel, options = {}) {
-  const unpublished = () => new Error(`No Wingman release has been published at ${options.baseUrl ?? updateBaseUrl()} yet.`);
+async function publishedReleases(channel, options) {
+  const unpublished = () => new Error(`No Gizmo release has been published at ${options.baseUrl ?? updateBaseUrl()} yet.`);
   if (channel !== "beta") {
     const stable = await channelManifest("stable", options);
     if (!stable) throw unpublished();
-    return stable;
+    return { stable, beta: null };
   }
   const expired = {};
   const usable = async (name) => {
@@ -290,7 +321,25 @@ export async function latestForChannel(channel, options = {}) {
   const stable = await usable("stable");
   const beta = await usable("beta");
   if (!stable && !beta) throw expired.beta ?? expired.stable ?? unpublished();
+  return { stable, beta };
+}
+
+// A new installation follows the preferred release across its channels.
+export async function latestForChannel(channel, options = {}) {
+  const { stable, beta } = await publishedReleases(channel, options);
   return preferredRelease(stable, beta);
+}
+
+function updateTarget(stable, beta, installed) {
+  const preferred = preferredRelease(stable, beta);
+  // Do not roll back only to reinstall the very same commit from beta.
+  if (sameCommit(preferred.commit, installed.commit)) return preferred;
+  // A promoted stable build can outrank both live releases after a stable
+  // rollback. Apply that rollback first. Otherwise the older beta is refused
+  // on every check, or discarded during activation in favour of stale stable.
+  if (installed.channel === "stable" && stable && beta && isNewer(stable, installed) &&
+      preferredRelease(installed, beta) === installed) return stable;
+  return preferred;
 }
 
 // Whether a copy running installed should take latest: a later published
@@ -304,7 +353,7 @@ export function isUpdate(latest, installed) {
 
 // The folder a channel runs from: its complete release, else the install
 // folder's own copy.
-export function channelRoot(root, channel, active = readActive(root)) {
+export function channelRoot(root, channel, active = readActive(root, { forUpdate: true })) {
   const commit = channelCommit(active, channel);
   const directory = commit ? versionPath(root, commit) : null;
   return directory && isCompleteVersion(directory) ? directory : resolve(root);
@@ -312,12 +361,13 @@ export function channelRoot(root, channel, active = readActive(root)) {
 
 // { latest, installed, available, held } for a channel of the install at
 // root. held: why a newer release is not staged, else null (available is
-// then false): it needs a newer Node.js than the one that starts Wingman
+// then false): it needs a newer Node.js than the one that starts Gizmo
 // here (#833). options.nodeVersion: that Node.js (default
 // launcherNodeVersion; null when not known, which holds nothing).
 export async function checkChannel(root, channel, options = {}) {
-  const latest = await latestForChannel(channel, options);
+  const { stable, beta } = await publishedReleases(channel, options);
   const installed = currentRelease(channelRoot(root, channel));
+  const latest = updateTarget(stable, beta, installed);
   const newer = isUpdate(latest, installed);
   const nodeVersion = "nodeVersion" in options ? options.nodeVersion : launcherNodeVersion({ env: options.env ?? process.env });
   const held = newer ? releaseNodeHold(latest, nodeVersion) : null;
@@ -335,7 +385,7 @@ function isLink(path) {
 // Removes a staged or old release. Its node_modules is a link to a shared
 // set: removeTreeSync removes the link itself, never the shared files.
 export function removeTree(directory) {
-  removeTreeSync(directory, { maxRetries: 5, retryDelay: 200 });
+  removeTreeSync(directory, TREE_RETRIES);
 }
 
 function linkDirectory(target, path) {
@@ -350,13 +400,15 @@ function linkDirectory(target, path) {
 // program (an antivirus scan) holds it, and the next copy to that name then
 // fails (EPERM, seen with the desktop runtime's Node). The copy is verified
 // too, not only the source.
-async function copyFromLocal(file, trees, destination) {
+async function copyFromLocal(file, trees, destination, signal) {
   for (const tree of trees) {
+    signal?.throwIfAborted();
     const source = join(tree, ...file.path.split("/"));
     try { if (!statSync(source).isFile() || statSync(source).size !== file.size) continue; } catch { continue; }
-    try { if ((await hashFile(source)).sha256 !== file.sha256) continue; } catch { continue; }
-    copyFileSync(source, destination);
-    if ((await hashFile(destination)).sha256 === file.sha256) return true;
+    try { if ((await hashFile(source, { signal })).sha256 !== file.sha256) continue; }
+    catch { signal?.throwIfAborted(); continue; }
+    await copyFile(source, destination);
+    if ((await hashFile(destination, { signal })).sha256 === file.sha256) return true;
     rmSync(destination, { force: true });
     return false;
   }
@@ -395,7 +447,7 @@ async function gatherFiles(manifest, staging, { trees, baseUrl, retrieve, downlo
     const destination = join(staging, ...file.path.split("/"));
     mkdirSync(dirname(destination), { recursive: true });
     if (file.size === 0 && file.sha256 === EMPTY_SHA256) { writeFileSync(destination, ""); continue; }
-    if (await copyFromLocal(file, trees, destination)) copied++;
+    if (await copyFromLocal(file, trees, destination, signal)) copied++;
     else missing.push({ ...file, destination });
   }
   // One download per distinct content; duplicates are copied from it.
@@ -413,7 +465,10 @@ async function gatherFiles(manifest, staging, { trees, baseUrl, retrieve, downlo
     });
     progress.set(first.sha256, first.size);
     report();
-    for (const duplicate of duplicates) copyFileSync(first.destination, duplicate.destination);
+    for (const duplicate of duplicates) {
+      stopSignal.throwIfAborted();
+      await copyFile(first.destination, duplicate.destination);
+    }
   });
   return { copied, downloaded: unique.length, bytes: total };
 }
@@ -424,21 +479,23 @@ export async function checkReleaseTree(directory, files, { signal } = {}) {
   const wrong = (why) => new Error(`The downloaded release ${why}, so nothing was installed. Try again.`);
   const listed = new Map(files.map((file) => [file.path, file]));
   const found = [];
-  const walk = (folder, prefix) => {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+  const walk = async (folder, prefix) => {
+    signal?.throwIfAborted();
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) walk(join(folder, entry.name), path);
+      if (entry.isDirectory()) await walk(join(folder, entry.name), path);
       else if (entry.isFile()) found.push(path);
       else throw wrong(`holds ${path}, which is not a plain file`);
     }
   };
-  walk(directory, "");
+  await walk(directory, "");
+  signal?.throwIfAborted();
   for (const path of found) {
     signal?.throwIfAborted();
     const file = listed.get(path);
     if (!file) throw wrong(`holds ${path}, which its signed manifest does not list`);
     listed.delete(path);
-    const actual = await hashFile(join(directory, ...path.split("/")));
+    const actual = await hashFile(join(directory, ...path.split("/")), { signal });
     if (actual.size !== file.size || actual.sha256 !== file.sha256) throw wrong(`file ${path} did not match its signed checksum`);
   }
   if (listed.size) throw wrong(`is missing ${[...listed.keys()][0]}`);
@@ -450,7 +507,8 @@ export async function checkReleaseTree(directory, files, { signal } = {}) {
 // archive already on disk (the installer downloaded it to run this code);
 // it is checked again here and left where it is.
 async function unpackSource(manifest, staging, { sourceArchive, baseUrl, retrieve, downloadFile, onProgress, signal, extract }) {
-  const local = sourceArchive ? await hashFile(sourceArchive).catch(() => null) : null;
+  const local = sourceArchive ? await hashFile(sourceArchive, { signal }).catch(() => null) : null;
+  signal?.throwIfAborted();
   const reuse = local?.size === manifest.source.size && local?.sha256 === manifest.source.sha256;
   const archive = reuse ? sourceArchive : `${staging}.zip`;
   try {
@@ -460,7 +518,9 @@ async function unpackSource(manifest, staging, { sourceArchive, baseUrl, retriev
     }
     signal?.throwIfAborted();
     onProgress({ phase: "unpacking" });
-    extract(archive, staging);
+    signal?.throwIfAborted();
+    await extract(archive, staging, { signal });
+    signal?.throwIfAborted();
   } finally { if (!reuse) rmSync(archive, { force: true }); }
   await checkReleaseTree(staging, manifest.files, { signal });
   return { copied: 0, downloaded: reuse ? 0 : 1, bytes: reuse ? 0 : manifest.source.size };
@@ -471,7 +531,7 @@ async function unpackSource(manifest, staging, { sourceArchive, baseUrl, retriev
 // published before the archive, file by file (copying unchanged files from
 // `trees`). Returns { copied, downloaded, bytes }.
 export async function writeReleaseFiles(manifest, staging, { trees = [], sourceArchive = null, baseUrl = updateBaseUrl(), retrieve = transportRetrieve,
-  downloadFile = null, onProgress = () => {}, signal, extract = extractZip } = {}) {
+  downloadFile = null, onProgress = () => {}, signal, extract = extractZipAsync } = {}) {
   const common = { baseUrl, retrieve, downloadFile, onProgress, signal, extract };
   return manifest.source ? unpackSource(manifest, staging, { ...common, sourceArchive }) : gatherFiles(manifest, staging, { ...common, trees });
 }
@@ -481,11 +541,13 @@ export async function writeReleaseFiles(manifest, staging, { trees = [], sourceA
 // it was built from this lockfile (fingerprint), else npm ci. Returns
 // "prebuilt" or "npm".
 export async function addModules(manifest, fingerprint, folder, { baseUrl = updateBaseUrl(), retrieve = transportRetrieve, downloadFile = null,
-  onProgress = () => {}, signal, extract = extractZip, install = installModules, node, platformKey = `${process.platform}-${process.arch}` } = {}) {
+  onProgress = () => {}, signal, extract = extractZipAsync, install = installModules, node, platformKey = `${process.platform}-${process.arch}` } = {}) {
   const build = fingerprint && manifest.modules?.fingerprint === fingerprint ? manifest.modules.builds?.[platformKey] : null;
   if (!build) {
     onProgress({ phase: "installing dependencies" });
+    signal?.throwIfAborted();
     await install(folder, node);
+    signal?.throwIfAborted();
     return "npm";
   }
   const archive = `${folder}.modules.zip`;
@@ -494,7 +556,9 @@ export async function addModules(manifest, fingerprint, folder, { baseUrl = upda
       onProgress: (progress) => onProgress({ ...progress, phase: "downloading dependencies" }),
       mismatch: "The downloaded dependencies did not match their signed checksum, so nothing was installed. Try again." });
     onProgress({ phase: "unpacking dependencies" });
-    extract(archive, folder);
+    signal?.throwIfAborted();
+    await extract(archive, folder, { signal });
+    signal?.throwIfAborted();
   } finally { rmSync(archive, { force: true }); }
   if (!existsSync(join(folder, "node_modules"))) throw new Error("The downloaded dependencies archive has no node_modules folder.");
   return "prebuilt";
@@ -515,17 +579,20 @@ async function prepareModules(manifest, staging, { root, baseUrl, retrieve, down
       return "install_folder";
     }
     const building = join(modulesRoot(root), `.staging-${fingerprint}`);
-    removeTree(building);
+    await removeTreeAsync(building, TREE_RETRIES);
+    signal?.throwIfAborted();
     mkdirSync(building, { recursive: true });
     try {
       copyFileSync(join(staging, "package.json"), join(building, "package.json"));
       copyFileSync(join(staging, "package-lock.json"), join(building, "package-lock.json"));
       source = await addModules(manifest, fingerprint, building, { baseUrl, retrieve, downloadFile, onProgress, signal, extract, install, node, platformKey });
+      signal?.throwIfAborted();
       writeFileSync(join(building, COMPLETE_MARKER), `${fingerprint}\n`);
-      removeTree(shared);
+      await removeTreeAsync(shared, TREE_RETRIES);
+      signal?.throwIfAborted();
       renameWithRetry(building, shared);
     } catch (error) {
-      removeTree(building);
+      try { await removeTreeAsync(building, TREE_RETRIES); } catch { /* pruned later */ }
       throw error;
     }
   }
@@ -570,8 +637,9 @@ function restampRelease(directory, manifest) {
 // install, platformKey, prepareRuntime(manifestPath, { onProgress, signal }),
 // record (diagnostics).
 export async function stageVersion(manifest, { root, trees = [], sourceArchive = null, baseUrl = updateBaseUrl(), retrieve = transportRetrieve, downloadFile = null,
-  onProgress = () => {}, signal, env = process.env, extract = extractZip, install = installModules,
+  onProgress = () => {}, signal, env = process.env, extract = extractZipAsync, install = installModules,
   platformKey = `${process.platform}-${process.arch}`, prepareRuntime = null, record = recordDiagnostic } = {}) {
+  signal?.throwIfAborted();
   const commit = validCommit(manifest.commit);
   if (!commit) throw new Error("The release manifest has an invalid commit.");
   const directory = versionPath(root, commit);
@@ -580,9 +648,11 @@ export async function stageVersion(manifest, { root, trees = [], sourceArchive =
     return { directory, reused: true };
   }
   const staging = join(versionsDir(root), `.staging-${commit}`);
-  removeTree(staging);
+  await removeTreeAsync(staging, TREE_RETRIES);
+  signal?.throwIfAborted();
   mkdirSync(staging, { recursive: true });
   const timed = async (phase, work) => {
+    signal?.throwIfAborted();
     const started = Date.now();
     const result = await work();
     record("update_stage", { phase, duration_ms: Date.now() - started, ...(result && typeof result === "object" ? result : {}) });
@@ -602,15 +672,19 @@ export async function stageVersion(manifest, { root, trees = [], sourceArchive =
           signal, onProgress: (progress) => onProgress({ ...progress, phase: "downloading runtime" }) });
       });
     }
+    // A dependency install or runtime preparation can finish after the
+    // caller cancelled. Never publish the staging folder in that case.
+    signal?.throwIfAborted();
     writeReleaseStamp(staging, manifest);
     writeFileSync(join(staging, COMPLETE_MARKER), `${JSON.stringify({ commit, staged: new Date().toISOString(), modules: modules.source })}\n`);
-    removeTree(directory);
+    await removeTreeAsync(directory, TREE_RETRIES);
+    signal?.throwIfAborted();
     renameWithRetry(staging, directory);
     return { directory, reused: false, modules: modules.source };
   } catch (error) {
     // The error that stopped the update is the one to report, also when the
     // half-staged folder cannot be removed now; pruneVersions removes it later.
-    try { removeTree(staging); } catch { /* still in use */ }
+    try { await removeTreeAsync(staging, TREE_RETRIES); } catch { /* still in use */ }
     throw error;
   }
 }
@@ -632,6 +706,8 @@ function withoutOvertakenBeta(root, active) {
   const beta = isCompleteVersion(betaFolder) ? currentRelease(betaFolder) : null;
   const stable = currentRelease(channelRoot(root, "stable", active));
   if (!releasedAt(beta) || !releasedAt(stable)) return active;
+  // A beta pointer to a promoted stable release follows stable's rollbacks.
+  if (beta.channel === "stable" && isNewer(stable, beta)) return { ...active, beta: null };
   return preferredRelease(beta, stable) === stable ? { ...active, beta: null } : active;
 }
 
@@ -651,11 +727,14 @@ function withPrevious(before, after) {
 // beta user receives (it was newer than beta) also becomes stable's. The
 // release each changed channel ran until now is kept as its previous one.
 export function activateVersion(root, channel, manifest, { resultPath = LAST_UPDATE_PATH } = {}) {
-  const before = readActive(root);
+  const before = readActive(root, { forUpdate: true });
   const active = { ...before };
   active[channel] = manifest.commit;
   if (manifest.channel === "stable") active.stable = manifest.commit;
-  const written = writeActive(root, withPrevious(before, withoutOvertakenBeta(root, active)));
+  const written = writeActive(root, withPrevious(before, withoutOvertakenBeta(root, active)), renameWithRetry);
+  // Machine updates report through their own status file. An elevated
+  // process must never write a record into a user's data folder.
+  if (resultPath === null) return written;
   try {
     mkdirSync(dirname(resultPath), { recursive: true });
     writeFileSync(resultPath, JSON.stringify({ ok: true, to: manifest.commit, version: manifest.version, channel, at: new Date().toISOString() }, null, 2));
@@ -664,40 +743,70 @@ export function activateVersion(root, channel, manifest, { resultPath = LAST_UPD
 }
 
 export function selectChannel(root, channel) {
-  return writeActive(root, withoutOvertakenBeta(root, { ...readActive(root), channel }));
+  const active = readActive(root, { forUpdate: true });
+  return writeActive(root, withoutOvertakenBeta(root, { ...active, channel }), renameWithRetry);
 }
 
 // Removes releases no channel uses or used last, and no live process runs,
 // and node_modules sets no remaining release links to. keep: more commits to
-// keep. A copy without running records to rely on (runningRecordsKnown)
+// keep. A copy without running records to rely on
 // cannot tell which releases are in use, so no release is removed in that
 // run: disk space is cheaper than removing one a user runs. Returns the
-// folders of the releases that remain. Call it while holding lockStaging.
+// folders of the releases that remain, or null if the list is uncertain
+// and runtime cleanup must wait too. Call it while holding lockStaging.
 export function pruneVersions(root, { keep = [], isAlive } = {}) {
-  const active = readActive(root);
-  const known = runningRecordsKnown(root);
-  const kept = new Set([active.stable, active.beta, active.previous.stable, active.previous.beta,
-    ...runningCommits(root, isAlive ? { isAlive } : {}), ...keep].filter(Boolean));
-  let names = [];
-  try { names = readdirSync(versionsDir(root)); } catch { return []; }
-  for (const name of names) {
-    if ((known && validCommit(name) && !kept.has(name)) || name.startsWith(".staging-")) {
-      try { removeTree(versionPath(root, name)); } catch { /* in use: next time */ }
+  if (!isPlainDirectory(versionsDir(root))) return null;
+  let names, running, kept;
+  try {
+    const active = readActive(root, { forUpdate: true });
+    if (!active.stable && !active.beta) return null;
+    names = readdirSync(versionsDir(root));
+    running = runningCommits(root, { isAlive, requireKnown: true });
+    const required = [active.stable, active.beta, ...(running ?? [])].filter(Boolean);
+    kept = new Set([...required, active.previous.stable, active.previous.beta, ...keep].filter(validCommit));
+    // Only a rollback or extra copy can be missing. Confirm its absence
+    // on disk before dropping any possible fallback.
+    for (const commit of kept) {
+      const directory = versionPath(root, commit);
+      if (names.includes(commit)) {
+        if (!isCompleteVersion(directory)) return null;
+      } else if (required.includes(commit) || lstatSync(directory, { throwIfNoEntry: false })) return null;
     }
+  } catch { return null; }
+  const remaining = [];
+  for (const name of names) {
+    const directory = versionPath(root, name);
+    if ((running !== null && validCommit(name) && !kept.has(name)) || /^\.staging-[0-9a-f]+(?:\.zip)?$/.test(name)) {
+      try { removeTree(directory); continue; } catch { /* in use: count it below */ }
+    }
+    if (!validCommit(name)) continue;
+    if (!isCompleteVersion(directory)) return null;
+    remaining.push(directory);
   }
-  const remaining = completeVersions(root);
+  pruneModules(root, remaining);
+  return remaining;
+}
+
+function pruneModules(root, remaining) {
+  const modules = modulesRoot(root);
+  if (!isPlainDirectory(modules)) return;
   const usedModules = new Set();
   for (const directory of remaining) {
-    try { usedModules.add(basename(dirname(realpathSync(join(directory, "node_modules"))))); } catch { /* none */ }
-  }
-  let sets = [];
-  try { sets = readdirSync(modulesRoot(root)); } catch { /* none */ }
-  for (const name of sets) {
-    if (!usedModules.has(name)) {
-      try { removeTree(join(modulesRoot(root), name)); } catch { /* in use: next time */ }
+    const path = join(directory, "node_modules");
+    try { usedModules.add(basename(dirname(realpathSync(path)))); }
+    catch (error) {
+      // Some releases have no dependencies. A link we cannot resolve, or
+      // a release with a lockfile, is not evidence of an unused set.
+      if (error.code !== "ENOENT" || isLink(path) || existsSync(join(directory, "package-lock.json"))) return;
     }
   }
-  return remaining;
+  let sets;
+  try { sets = readdirSync(modules); } catch { return; }
+  for (const name of sets) {
+    if (/^(?:[0-9a-f]{64}|\.staging-[0-9a-f]{64}(?:\.modules\.zip)?)$/.test(name) && !usedModules.has(name)) {
+      try { removeTree(join(modules, name)); } catch { /* in use: next time */ }
+    }
+  }
 }
 
 export function lastUpdateResult(path = LAST_UPDATE_PATH) {

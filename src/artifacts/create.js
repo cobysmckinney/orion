@@ -10,8 +10,7 @@ import { basename, dirname, extname, join, relative, isAbsolute } from "node:pat
 import { randomBytes } from "node:crypto";
 import { ARTIFACTS_DIR } from "../constants.js";
 import { canonicalPath, describeProtection, isPrivateConfigFile, resolveAbsPath } from "../paths.js";
-import { atomicWriteFile } from "../file-writes.js";
-import { replaceableFile, writeFailureMessage } from "../file-destination.js";
+import { destinationRefusal, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { hasChosenDirectory, workspaceDirectory } from "../workspace.js";
 import { ARTIFACT_KINDS, ARTIFACT_TYPES, CREATABLE_TYPES, MAX_VIEW_BYTES, artifactKindOf } from "./kinds.js";
 import { cleanTitle } from "./store.js";
@@ -81,7 +80,8 @@ function uniqueIn(folder, name) {
   const extension = extname(name), stem = name.slice(0, name.length - extension.length);
   for (let count = 1; count < 1_000; count++) {
     const candidate = join(folder, count === 1 ? name : `${stem} ${count}${extension}`);
-    if (!existsSync(candidate)) return candidate;
+    // A dangling link still occupies the name for an exclusive save.
+    if (!linkStatOrNull(candidate)) return candidate;
   }
   return join(folder, `${stem} ${randomBytes(4).toString("hex")}${extension}`);
 }
@@ -90,8 +90,8 @@ const inside = (folder, path) => { const rest = relative(canonicalPath(folder), 
 const statOrNull = (path) => { try { return statSync(path); } catch { return null; } };
 const linkStatOrNull = (path) => { try { return lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
 
-// Wingman's own artifacts folder is where files go by default; elsewhere the
-// usual protection of Wingman's configuration applies.
+// Gizmo's own artifacts folder is where files go by default; elsewhere the
+// usual protection of Gizmo's configuration applies.
 function protectionOf(path) {
   return inside(ARTIFACTS_DIR, path) ? "" : describeProtection(path);
 }
@@ -114,7 +114,7 @@ export function resolveTarget(request) {
     const named = { folder, name: fileNameFor(request.title, extension) };
     const path = uniqueIn(named.folder, named.name);
     const protection = protectionOf(path);
-    if (protection) refuse(`${protection} Pass a path outside Wingman's own folders.`);
+    if (protection) refuse(`${protection} Pass a path outside Gizmo's own folders.`);
     return { path, replaces: false, writePath: path, previous: null, named };
   }
   let path = resolveAbsPath(request.path);
@@ -139,21 +139,21 @@ function writeFailure(error, target) {
     busy: `${target.path} could not be replaced. It may be open in another program; close it there and try again.` });
 }
 
-function writeBytes(target, bytes) {
-  // Wingman's own folder is made on first use; any other folder must exist.
+async function writeBytes(target, bytes, signal) {
+  // Gizmo's own folder is made on first use; any other folder must exist.
   if (inside(ARTIFACTS_DIR, target.writePath)) mkdirSync(dirname(target.writePath), { recursive: true, mode: 0o700 });
-  try { atomicWriteFile(target.writePath, bytes, target.previous); }
+  try { await writeDocumentBytes(target.writePath, bytes, target.previous, signal); }
   catch (error) { throw new Error(writeFailure(error, target), { cause: error }); }
 }
 
-// Writes the bytes and returns the target written. A name Wingman chose from
+// Writes the bytes and returns the target written. A name Gizmo chose from
 // the title (no file path given) may be taken while the file was built, by
 // another create_artifact with the same title: the next free name is taken
 // then. A path the caller named is never changed.
 const NAME_RETRIES = 5;
-function writeNewFile(target, bytes) {
+async function writeNewFile(target, bytes, signal) {
   for (let attempt = 0; ; attempt++) {
-    try { writeBytes(target, bytes); return target; }
+    try { await writeBytes(target, bytes, signal); return target; }
     catch (error) {
       if (!target.named || error.cause?.code !== "EEXIST" || attempt >= NAME_RETRIES) throw error;
       const path = uniqueIn(target.named.folder, target.named.name);
@@ -166,26 +166,60 @@ function writeNewFile(target, bytes) {
 
 // Addresses a page would fetch. The artifact view is offline, so they would
 // not load; the result names them so the page can be made self-contained.
-// Each tag is read once, up to its ">", and every pattern moves forward
-// through the text, so the time stays linear in the page's length.
+// Read each tag once. Quoted values can include ">" or text that looks
+// like another attribute. An unclosed quote consumes the rest of the page.
 const SOURCE_TAGS = new Set(["script", "img", "iframe", "video", "audio", "source", "embed", "input", "track"]);
-const TAG = /<([a-z][a-z0-9-]*)([^>]*)/gi;
-const ADDRESS = String.raw`\s*=\s*(?:["']\s*)?((?:https?:)?\/\/[^"'\s>]+)`;
-const SOURCE_ATTRIBUTE = new RegExp(String.raw`\bsrc${ADDRESS}`, "i");
-const HREF_ATTRIBUTE = new RegExp(String.raw`\bhref${ADDRESS}`, "i");
+const ADDRESS = /^\s*((?:https?:)?\/\/[^"'\s>]+)/i;
 const STYLE_REFERENCES = [/url\(\s*(?:["']\s*)?((?:https?:)?\/\/[^"')\s]+)/gi, /@import\s+["']\s*((?:https?:)?\/\/[^"'\s]+)/gi];
 const MAX_REFERENCES = 50;
 
-export function externalReferences(html) {
-  const sources = [], links = [], styles = [];
-  for (const [, name, attributes] of html.matchAll(TAG)) {
-    const tag = name.toLowerCase();
-    if (SOURCE_TAGS.has(tag)) sources.push(SOURCE_ATTRIBUTE.exec(attributes)?.[1]);
-    else if (tag === "link") links.push(HREF_ATTRIBUTE.exec(attributes)?.[1]);
+function addReference(found, value) {
+  const address = ADDRESS.exec(value)?.[1];
+  if (address && found.size < MAX_REFERENCES) found.add(address.slice(0, 200));
+}
+
+// A candidate URL can itself contain commas (notably a data: image). A
+// trailing comma ends a bare URL, otherwise skip the density/width descriptor.
+function addImageSet(found, value) {
+  const urls = /[^,\s]\S*/g;
+  let match;
+  while (found.size < MAX_REFERENCES && (match = urls.exec(value))) {
+    let end = urls.lastIndex;
+    while (value[end - 1] === ",") end--;
+    addReference(found, value.slice(match.index, end));
+    if (end !== urls.lastIndex) continue;
+    const comma = value.indexOf(",", end);
+    if (comma < 0) break;
+    urls.lastIndex = comma + 1;
   }
-  for (const pattern of STYLE_REFERENCES) for (const match of html.matchAll(pattern)) styles.push(match[1]);
-  const found = new Set();
-  for (const address of [...sources, ...links, ...styles]) if (address && found.size < MAX_REFERENCES) found.add(address.slice(0, 200));
+}
+
+export function externalReferences(html) {
+  const found = new Set(), links = new Set();
+  const tags = /<([a-z][^\s/>]*)/gi;
+  const attributes = />|([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]*)))?/g;
+  let start;
+  while (found.size < MAX_REFERENCES && (start = tags.exec(html))) {
+    const tag = start[1].toLowerCase();
+    const source = SOURCE_TAGS.has(tag) ? "src" : tag === "link" ? "href" : null;
+    const responsive = tag === "img" || tag === "source" ? "srcset" : tag === "link" ? "imagesrcset" : null;
+    const targets = tag === "link" ? links : found;
+    let attribute, seenSource = false, seenSet = false;
+    attributes.lastIndex = tags.lastIndex;
+    while ((attribute = attributes.exec(html)) && attribute[0] !== ">") {
+      const name = attribute[1].toLowerCase();
+      const value = attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
+      if (!seenSource && name === source) { seenSource = true; addReference(targets, value); }
+      if (!seenSet && name === responsive) { seenSet = true; addImageSet(targets, value); }
+    }
+    if (!attribute) break;
+    tags.lastIndex = attributes.lastIndex;
+  }
+  for (const link of links) if (found.size < MAX_REFERENCES) found.add(link);
+  for (const pattern of STYLE_REFERENCES) for (const match of html.matchAll(pattern)) {
+    if (found.size >= MAX_REFERENCES) break;
+    addReference(found, match[1]);
+  }
   return [...found];
 }
 
@@ -194,15 +228,19 @@ function loadDeckImages(deck) {
   let total = 0;
   for (const given of deck.imagePaths) {
     const path = resolveAbsPath(given);
-    if (isPrivateConfigFile(path)) refuse(`${given}: Wingman private configuration is not exposed.`);
+    if (isPrivateConfigFile(path)) refuse(`${given}: Gizmo private configuration is not exposed.`);
     const stats = statOrNull(path);
     if (!stats?.isFile()) refuse(`Image not found: ${given}. Give the path of an existing PNG, JPEG or GIF file.`);
     if (stats.size > PPTX_LIMITS.imageBytes) refuse(`${given} is larger than ${Math.round(PPTX_LIMITS.imageBytes / 1024 / 1024)} MB. Use a smaller image.`);
-    total += stats.size;
+    // The same path is read once, but PowerPoint embeds one copy on every
+    // slide using it. Budget those copies before allocating any of them.
+    const copies = deck.slides.filter(slide => slide.image?.path === given).length;
+    total += stats.size * copies;
     if (total > PPTX_LIMITS.imagesTotalBytes) {
-      refuse(`The deck's images come to more than ${Math.round(PPTX_LIMITS.imagesTotalBytes / 1024 / 1024)} MB together. Use fewer or smaller images.`);
+      refuse(`The deck's images come to more than ${Math.round(PPTX_LIMITS.imagesTotalBytes / 1024 / 1024)} MB together, counting each use. Use fewer or smaller images.`);
     }
     const bytes = readFileSync(path);
+    if (bytes.length !== stats.size) refuse(`${given} changed while it was being read. Try again.`);
     const info = imageInfo(bytes);
     if (!info) refuse(`${given} is not a PNG, JPEG or GIF image.`);
     images.set(given, { bytes, ...info });
@@ -214,6 +252,10 @@ async function build(request, { signal }) {
   if (request.type === "html") return { bytes: Buffer.from(request.html, "utf8"), facts: {}, external: externalReferences(request.html) };
   if (request.type === "pdf") {
     const bytes = await printPdf(request.html, request.page, { signal });
+    // Require the same signature the preview expects before replacing a file.
+    if (!Buffer.isBuffer(bytes) || bytes.toString("latin1", 0, 5) !== "%PDF-") {
+      refuse("The printer did not return a PDF. Nothing was saved. Try printing again or save the page as HTML.");
+    }
     const pages = pdfPageCount(bytes);
     return { bytes, facts: pages ? { pages } : {}, external: externalReferences(request.html) };
   }
@@ -225,11 +267,13 @@ async function build(request, { signal }) {
 // Builds and writes the file. Resolves { path, bytes, replaced, facts,
 // external }; throws ArtifactRefusal when the request cannot be carried out
 // (nothing was written).
-export async function createArtifactFile(request, { signal } = {}) {
+export async function createArtifactFile(request, { signal, reviewArgs } = {}) {
   let target = resolveTarget(request);
+  const refusal = destinationRefusal(reviewArgs, target);
+  if (refusal) refuse(refusal);
   const built = await build(request, { signal });
   signal?.throwIfAborted();
-  target = writeNewFile(target, built.bytes);
+  target = await writeNewFile(target, built.bytes, signal);
   return { path: target.path, bytes: built.bytes.length, replaced: target.replaces, facts: built.facts, external: built.external };
 }
 
@@ -238,8 +282,8 @@ export function checkShowRequest(args = {}) {
   if (typeof args?.path !== "string" || !args.path.trim()) refuse("show_artifact needs the path of a file.");
   const path = resolveAbsPath(args.path.trim());
   const kind = artifactKindOf(path);
-  if (!kind) refuse(`Wingman shows ${ARTIFACT_TYPES.map((type) => ARTIFACT_KINDS[type].extension).join(", ")} files in its Files panel; ${basename(path)} is not one of them.`);
-  if (isPrivateConfigFile(path)) refuse("Wingman private configuration is not shown.");
+  if (!kind) refuse(`Gizmo shows ${ARTIFACT_TYPES.map((type) => ARTIFACT_KINDS[type].extension).join(", ")} files in its Files panel; ${basename(path)} is not one of them.`);
+  if (isPrivateConfigFile(path)) refuse("Gizmo private configuration is not shown.");
   const stats = statOrNull(path);
   if (!stats?.isFile()) refuse(`File not found: ${path}`);
   if (stats.size > MAX_VIEW_BYTES) refuse(`${basename(path)} is larger than ${Math.round(MAX_VIEW_BYTES / 1024 / 1024)} MB, too large to show.`);

@@ -1,31 +1,38 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { CloseButton } from './Icons.jsx';
+import { BotProfiles } from './BotAvatar.jsx';
+import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage } from './SectionPage.jsx';
 import { useAppShortcuts } from './app-shortcuts.js';
 import { ActivityDrawer } from './ActivityDrawer.jsx';
 import { BrowserPanel } from './BrowserPanel.jsx';
+import { ManagedNotice } from './ManagedNotice.jsx';
 import { FilesPanel } from './ArtifactPanel.jsx';
 import { EMPTY_BROWSER_VIEW, browserViewOf, bookmarksOf } from './browser-panel-view.js';
 import { Splash } from './Splash.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
+import { LoadError } from './LoadError.jsx';
 import { WorkspacePrompt } from './Dialogs.jsx';
 import { Tour } from './Tour.jsx';
 import { FirstRun } from './FirstRun.jsx';
 import { Announcer } from './Announcer.jsx';
-import { modeSettings } from './first-run-view.js';
 import { FallbackBar } from './UpdateBars.jsx';
 import { settingsMark } from './updates-view.js';
+import { createUpdateActions, updateControls } from './update-actions.js';
 import { saveRestartRestore, restoreToApply } from './restart-restore.js';
 import { startupNotice } from './whats-new-view.js';
 import { fullTour } from './tour-steps.js';
 import { WhatsNewContext } from './Welcome.jsx';
-import { useStableCallback, NavigationContext, PreferencesContext } from './ui.jsx';
+import { Button, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
 import { createStore, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
 import { storeReducer, useChatEvents, useSnapshots, useProblems, useOverview, useBots, useProviders } from './window-store.js';
 import { useWorkspaceLayout } from './workspace-layout.js';
 import { usePageRequests } from './page-requests.js';
 import { ChatActionsContext, useChatHandlers } from './chat-actions.js';
+import { waitingNow } from './waiting-now.js';
+import { reviewRunCount } from '../../run-outcome.js';
 import { uncleanExitDetail, uncleanExitHeadline } from './unclean-exit-view.js';
 
 // The window: the sidebar, the chat or a place in the main pane, the right
@@ -34,39 +41,44 @@ import { uncleanExitDetail, uncleanExitHeadline } from './unclean-exit-view.js';
 // is where is useWorkspaceLayout's (workspace-layout.js), what a page opens on
 // is usePageRequests' (page-requests.js), and what is done with chats is
 // useChatHandlers' (chat-actions.js); this puts them together.
-const api = window.wingman;
-const NO_ARTIFACTS = Object.freeze([]);
+const api = window.orion;
+const EMPTY_LIST = Object.freeze([]);
 
-// Wingman's browser: its page tabs and bookmarks, kept current by events
-// from the main process. onShow(requested) when Wingman opened a page
-// (requested: Wingman asks for the user); the window decides where it shows.
+// Restoring a window can change its size between rendering and
+// subscribing. Sample it at both points and again when the page returns.
+const windowWidth = () => window.innerWidth;
+function watchWidth(change) {
+  window.addEventListener('resize', change);
+  document.addEventListener('visibilitychange', change);
+  return () => {
+    window.removeEventListener('resize', change);
+    document.removeEventListener('visibilitychange', change);
+  };
+}
+
+// Gizmo's browser: its page tabs and bookmarks, kept current by events
+// from the main process. onShow(requested) when Gizmo opened a page
+// (requested: Gizmo asks for the user); the window decides where it shows.
 function useBrowserPanel(onShow) {
-  const [view, setView] = useState(EMPTY_BROWSER_VIEW);
-  // The pages saved for later, by the user in the panel or by Wingman.
-  const [bookmarks, setBookmarks] = useState([]);
-  const [focusAddress, setFocusAddress] = useState(0);
+  // A live change can arrive before either startup request finishes.
+  const { data: view, setData: setView } = useLoader(() => api.browser.state().then(browserViewOf));
+  const { data: bookmarks, setData: setBookmarks } = useLoader(() => api.browser.bookmarks().then(bookmarksOf));
   // A browser key pressed in a page ({ action, count }) and the latest find result.
   const [shortcut, setShortcut] = useState(null);
   const [findResult, setFindResult] = useState(null);
-  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
-    api.browser.state().then(state => setView(browserViewOf(state) ?? EMPTY_BROWSER_VIEW)).catch(() => { /* the panel stays empty */ });
-    api.browser.bookmarks().then(list => setBookmarks(bookmarksOf(list))).catch(() => { /* none are listed */ });
     const unsubscribe = api.chats.onEvent(event => {
       if (event?.type === 'browser-state') { const next = browserViewOf(event.view); if (next) setView(next); }
       else if (event?.type === 'browser-bookmarks') setBookmarks(bookmarksOf(event.bookmarks));
       else if (event?.type === 'browser-show') onShow(event.requested === true);
-      else if (event?.type === 'browser-focus-address') setFocusAddress(value => value + 1);
       else if (event?.type === 'browser-shortcut' && typeof event.action === 'string') setShortcut(value => ({ action: event.action, count: (value?.count ?? 0) + 1 }));
       else if (event?.type === 'browser-find' && typeof event.tab === 'string') {
         setFindResult({ tab: event.tab, active: Number(event.active) || 0, matches: Number(event.matches) || 0 });
       }
     });
-    const onResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => { unsubscribe(); window.removeEventListener('resize', onResize); };
+    return unsubscribe;
   }, []);
-  return { view, bookmarks, focusAddress, shortcut, findResult, windowWidth };
+  return { view: view ?? EMPTY_BROWSER_VIEW, bookmarks: bookmarks ?? EMPTY_LIST, shortcut, findResult };
 }
 
 // Once per launch, when the shown chat is ready and nothing waits on the
@@ -90,16 +102,13 @@ function useStartupNotice(ready, offerTour, showCard) {
 }
 
 // First-run setup (#755): the three screens take the window until setup is
-// done, unless the person chose Settings instead (guided: false). The
-// mode chosen on the last screen (Asks first or Works on its own) is saved
-// as the default for new chats, as Settings saves it.
+// done, unless the person chose Settings instead (guided: false).
 function useFirstRun({ store, handlers, navigate }) {
   const [guided, setGuided] = useState(true);
-  const finish = useCallback(async mode => {
-    await api.saveSettings(modeSettings(mode));
+  const finish = useCallback(async () => {
     await handlers.finishSetup();
   }, []);
-  const openSettings = useCallback(() => { setGuided(false); navigate('settings', 'models'); }, []);
+  const openSettings = useCallback(tab => { setGuided(false); navigate('settings', tab); }, []);
   const resumeGuided = useCallback(() => setGuided(true), []);
   return { shown: store.setupRequired && guided, finish, openSettings, resumeGuided };
 }
@@ -109,10 +118,10 @@ function useFirstRun({ store, handlers, navigate }) {
 function UncleanExitBar({ notice, onDetails, onDismiss }) {
   if (!notice) return null;
   const detail = uncleanExitDetail(notice);
-  return <div className="update-ready-bar is-notice" role="status" id="unclean-exit">
+  return <div className="update-ready-bar wrap-row is-notice" role="status" id="unclean-exit">
     <span><strong>{uncleanExitHeadline(notice)}</strong>{detail && ` ${detail}`}</span>
-    {notice.pack && <button type="button" className="outline-button small-button" onClick={onDetails}>Details</button>}
-    <button type="button" className="icon-button" onClick={onDismiss} aria-label="Close">×</button>
+    {notice.pack && <Button small onClick={onDetails}>Details</Button>}
+    <CloseButton onClick={onDismiss} />
   </div>;
 }
 
@@ -125,29 +134,13 @@ function useUncleanExitNotice(onDetails) {
   return { notice, dismiss, details };
 }
 
-// The window's own preferences (automatic Done, usage figures), read once
-// and replaced by what Settings saves.
-// The window's own preferences, and its text size (the zoom level, which
-// Ctrl+= and Ctrl+- also change): { level, percent, size }.
-function useWindowPreferences() {
-  const [preferences, setPreferences] = useState({ autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system' });
-  const [textSize, setTextSize] = useState(null);
-  useEffect(() => {
-    api.preferences().then(setPreferences, () => { /* the defaults stay */ });
-    api.textSize?.().then(setTextSize, () => { /* shown once it changes */ });
-  }, []);
-  const save = useCallback(changes => api.setPreferences(changes).then(view => { setPreferences(view); return view; }), []);
-  const chooseTextSize = useCallback(size => api.setTextSize(size).then(view => { setTextSize(view); return view; }), []);
-  return { preferences, save, textSize, setTextSize, chooseTextSize };
-}
-
-// "<title>" is Done and in History, with Undo (board M2).
+// Undo brings completed work back into the conversation.
 function DoneNotice({ notice, onUndo, onDismiss }) {
   if (!notice) return null;
   return <div className="toast done-toast" role="status">
-    <span>{notice.byWingman ? <>Wingman marked "{notice.title}" Done. It is in History.</> : <>"{notice.title}" is Done and in History.</>}</span>
-    <button id="done-undo" type="button" className="text-button small-button" onClick={onUndo}>Undo</button>
-    <button type="button" className="icon-button" onClick={onDismiss} aria-label="Dismiss">×</button>
+    <span>{notice.byOrion ? <>Gizmo marked "{notice.title}" Done.</> : <>"{notice.title}" is Done.</>}</span>
+    <Button id="done-undo" variant="text" small onClick={onUndo}>Undo</Button>
+    <CloseButton label="Dismiss" onClick={onDismiss} />
   </div>;
 }
 
@@ -169,34 +162,58 @@ export function App() {
   const browser = useBrowserPanel(requested => showBrowserRef.current(requested));
   const { toast, toastKind, setToast, dismissToast, report, shownRef } = useProblems(storeRef, dispatch);
   const refresh = store.scheduleVersion + store.runsFinished;
-  const overview = useOverview(refresh);
-  const { bots: sidebarBots, tasks: sidebarTasks, reloadBots } = useBots(refresh);
+  const { bots: sidebarBots, mainBot, reloadBots, directory, timetable } = useBots(refresh);
+  const { overview, reloadOverview } = useOverview(refresh, directory);
   // The chats, each with what its browser waits on the user for (#809): a
   // chat out of view whose page needs the user is marked Needs you; the
   // panel stays with the chat in view. A working chat whose tab the user
   // took over says Paused (#848).
   const list = useMemo(() => withBrowserWaits(store.list, browser.view.waiting, browser.view.paused), [store.list, browser.view.waiting, browser.view.paused]);
-  const layout = useWorkspaceLayout({ store, storeRef, dispatch, report, windowWidth: browser.windowWidth, featurePacks: overview?.featurePacks, list, bots: sidebarBots, shownRef });
+  const layout = useWorkspaceLayout({ store, storeRef, dispatch, report, windowWidth: useSyncExternalStore(watchWidth, windowWidth), list, bots: sidebarBots, shownRef });
   showBrowserRef.current = layout.followBrowser;
-  const { page, collapsed, solo } = layout;
-  const requests = usePageRequests({ page, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
+  const { page, collapsed, sidebarOverlay, solo } = layout;
+  // Deleting a bot or task updates the directory directly, even when no
+  // scheduler event fires. Keep its reports out of the sidebar count.
+  const reviewKey = JSON.stringify([store.scheduleVersion, page === 'review',
+    sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
+  const review = useLoader(() => api.review.list(), reviewKey);
+  const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
+  const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
   const { navigate } = requests;
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
   const summary = list.find(item => item.id === selectedId) ?? null;
-  const { providers, setProviders, loadProviders } = useProviders(report, chat?.model, refresh);
-  const handlers = useChatHandlers({ storeRef, dispatch, report, layout, pages: requests, reloadBots, setProviders });
-  const windowPreferences = useWindowPreferences();
+  const { providers, setProviders } = useProviders(report, chat?.model, refresh);
+  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders });
+  const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
+  const [tabRequest, setTabRequest] = useState(null);
+  const openWaiting = useStableCallback(row => {
+    if (!row.browser) return handlers.openWork(row.chatId);
+    layout.select(row.chatId);
+    layout.followBrowser(true);
+    if (row.tab) setTabRequest(row);
+  });
+  const atHome = page === 'chat' && !summary?.botId && chat?.entries.length === 0;
+  const unfinished = useMemo(() => atHome ? welcomeWork(list, directory.profiles, selectedId, waiting, handlers.savedDraft) : null,
+    [atHome, list, directory.profiles, selectedId, waiting, handlers.savedDraft]);
+  useEffect(() => {
+    if (!tabRequest) return;
+    const { chatId, tab } = tabRequest;
+    if (page !== 'chat' || selectedId !== chatId) { setTabRequest(null); return; }
+    if (browser.view.chatId !== chatId) return;
+    setTabRequest(null);
+    if (waiting.some(row => row.key === tabRequest.key) && browser.view.activeTabId !== tab) {
+      api.browser.activate(tab).catch(report);
+    }
+  }, [tabRequest, page, selectedId, browser.view, waiting]);
+  const openMain = useCallback(() => handlers.openBot(orion.id), []);
   // Models whose context window is not known, for Settings, AI model (#742); a
   // new list only when the models change.
   const windowsKey = unknownWindows(store.chats).map(item => `${item.providerId}\n${item.model}`).join('\n');
   const windowsUnknown = useMemo(() => unknownWindows(storeRef.current.chats), [windowsKey]);
-  // An update view a request returned, held like one main sent (the one
-  // copy: the update line and Settings, Updates both read store.updateStatus).
-  const receiveUpdateStatus = useCallback(view => dispatch({ type: 'events', events: [{ type: 'update-status', view }], now: Date.now() }), []);
 
-  useChatEvents(dispatch);
+  useChatEvents(dispatch, setToast);
   useSnapshots(store, dispatch);
   const start = useCallback(async () => {
     const { activeChatId, restore: handed } = await api.ready();
@@ -211,22 +228,22 @@ export function App() {
       if (restore.text) handlers.restoreUnsent(restore.chatId, restore.text);
     }
   }, []);
-  // Before Restart: what the next window brings back, returned for Restart
-  // to hand to main. The open chat's message box is on screen, or its draft
-  // was kept when it went away.
+  // Keep only the committed draft, without an invitation or dictation preview.
   const prepareRestart = useCallback(() => {
     const chatId = storeRef.current.selectedChatId;
-    const input = document.getElementById('input');
-    const text = input && typeof input.value === 'string' ? input.value : handlers.savedDraft(chatId)?.text ?? '';
+    const text = handlers.savedDraft(chatId)?.text ?? '';
     return saveRestartRestore({ chatId, text });
   }, []);
-  const sidebarUpdate = useMemo(() => ({ view: store.updateStatus, onStatus: receiveUpdateStatus, onError: report, onBeforeRestart: prepareRestart }), [store.updateStatus]);
+  const [pendingUpdate, setPendingUpdate] = useState(null);
+  const [updateActions] = useState(() => createUpdateActions(api, {
+    current: () => storeRef.current.updateStatus, beforeRestart: prepareRestart, onPending: setPendingUpdate, onError: report,
+    onStatus: view => dispatch({ type: 'events', events: [{ type: 'update-status', view }], now: Date.now() }),
+  }));
+  const update = useMemo(() => updateControls(store.updateStatus, pendingUpdate, updateActions), [store.updateStatus, pendingUpdate, updateActions]);
   useEffect(() => {
-    handlers.refreshSessions().catch(report);
-    loadProviders();
     start().catch(report).finally(() => setLaunched(true));
     // An update downloaded during an earlier run may already be ready.
-    api.updates.status().then(receiveUpdateStatus).catch(() => {});
+    updateActions.load().catch(() => {});
   }, []);
 
   // The tour runs over the chat page; finishing or skipping it records the
@@ -246,7 +263,7 @@ export function App() {
     card: whatsNewCard,
     onDismiss: () => { setWhatsNewCard(null); api.tour.markSeen().catch(() => { /* shown again next launch */ }); },
     onTour: () => { setWhatsNewCard(null); startTour(whatsNewCard.tour); },
-    onNotes: () => navigate('settings', 'updates'),
+    onNotes: () => navigate('settings', 'updates', 'release-notes'),
   } : null), [whatsNewCard]);
   // "Show me" takes the tour; "Not now" records it as seen, as finishing it does.
   const tourOffer = useMemo(() => (tourOffered ? {
@@ -255,39 +272,41 @@ export function App() {
   } : null), [tourOffered]);
   const firstRun = useFirstRun({ store, handlers, navigate });
 
-  const shownBot = summary?.botId ? sidebarBots?.find(bot => bot.id === summary.botId) ?? null : null;
-  // Keyboard shortcuts (src/desktop/shortcuts.js): Ctrl+Tab and Ctrl+1..9
-  // walk the sidebar's chats; Ctrl+W on a place goes back to the chat,
-  // otherwise it closes the panel.
-  const focusComposer = () => { layout.openPage('chat'); requestAnimationFrame(() => document.getElementById('input')?.focus()); };
+  const shownBot = botForSummary(summary, sidebarBots, directory.error);
+  const bothFailed = directory.error && timetable.error;
+  const failedView = directory.error ? directory : timetable;
+  // Shortcuts follow the bot roster, including when the sidebar is hidden.
   useAppShortcuts((id, index) => {
-    const goTo = chatId => { if (chatId) layout.select(chatId); };
     switch (id) {
-      case 'new-chat': handlers.newChat(); break;
-      case 'next-chat': goTo(layout.chatForKeys({ step: 1 })); break;
-      case 'previous-chat': goTo(layout.chatForKeys({ step: -1 })); break;
-      case 'chat-number': goTo(layout.chatForKeys({ index })); break;
+      case 'new-chat': handlers.newBot(); break;
+      case 'next-chat': case 'previous-chat': case 'chat-number': {
+        const target = botForShortcut(sidebarBots, shownBot?.id, id, index);
+        if (target) handlers.openBot(target);
+        break;
+      }
       case 'close-tab': layout.closeFront(); break;
-      case 'focus-composer': focusComposer(); break;
+      case 'focus-composer': layout.showChatInView(null); break;
       case 'stop': { const shown = storeRef.current.chats[storeRef.current.selectedChatId]; if (shown?.busy) handlers.chatActions.stop(shown.id); break; }
       case 'toggle-sidebar': layout.toggleSidebar(); break;
       case 'toggle-browser': layout.toggleBrowser(); break;
-      case 'history': requests.searchHistory(); break;
-      case 'settings': navigate('settings'); break;
+      case 'find-history': {
+        if (selectedId && !store.setupRequired) {
+          if (page === 'bot-history') document.getElementById('history-search')?.select();
+          else navigate('bot-history');
+        }
+        break;
+      }
+      case 'find-bot': layout.findBot(); break;
+      case 'settings': navigate('settings', undefined, 'search'); break;
       case 'shortcuts': requests.showHelp('shortcuts'); break;
       case 'zoom-in': case 'zoom-out': case 'zoom-reset':
-        api.zoom(id.slice(5)).then(view => { windowPreferences.setTextSize(view); setToast(`Text size ${view.percent}%`); }, report); break;
+        api.zoom(id.slice(5)).then(view => { requests.setTextSize(view); setToast(`Text size ${view.percent}%`); }, report); break;
       default: break;
     }
   });
-  // The conversations open in a chat, for History: session id -> { done, auto, byWingman }
-  // (done: the chat is Done; auto: it became Done by itself; byWingman:
-  // Wingman marked it Done).
-  const openSessionIds = useMemo(() => new Map(store.list.filter(item => item.sessionId)
-    .map(item => [item.sessionId, { done: item.settled === true, auto: item.settledAuto === true, byWingman: item.settledByModel === true }])), [store.list]);
-  // Wingman marked a chat Done: the notice offers Undo (#748).
-  useEffect(() => { if (store.doneByWingman) handlers.showDoneByWingman(store.doneByWingman); }, [store.doneByWingman]);
-  // Leaving the chat for a page (Settings, History, ...) counts as leaving it.
+  // Gizmo marked a chat Done: the notice offers Undo (#748).
+  useEffect(() => { if (store.doneByOrion) handlers.showDoneByOrion(store.doneByOrion); }, [store.doneByOrion]);
+  // Leaving the chat for a page (Settings, Usage, ...) counts as leaving it.
   useEffect(() => { api.chats.inView?.(page === 'chat')?.catch?.(() => {}); }, [page]);
   const activity = useMemo(() => {
     const own = (chat?.activity ?? []).filter(entry => chat?.reasoning || entry.role !== 'THINKING');
@@ -315,66 +334,88 @@ export function App() {
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
   const artifactCount = chat?.artifacts.length ?? 0;
   // The panel's head: one object per change, so the memoized panels keep still.
-  const panelHead = useMemo(() => ({ kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
-    onKind: switchPanel, onWide: toggleWide, onClose: closeBrowser, onChat: showChatInView }), [layout.panel.kind, layout.panel.wide, artifactCount, browserSolo, layout.canSplit]);
-  // "Ask Wingman" in the browser's suggestions: the text goes to the shown
+  const botId = summary?.botId ?? orion.id;
+  const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
+  const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
+  const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
+  const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
+    onKind: switchPanel, onWide: toggleWide, onClose: closeBrowser, onChat: showChatInView }), [botId, botName, ownBrowser, handlers.manageBot, layout.panel.kind, layout.panel.wide, artifactCount, browserSolo, layout.canSplit]);
+  // "Ask Gizmo" in the browser's suggestions: the text goes to the shown
   // chat's message box (nothing is sent), and the chat comes into view.
-  const askWingman = useStableCallback(text => { requests.compose(text); if (browserSolo) showChatInView(null); });
+  const askOrion = useStableCallback(text => {
+    requests.compose(text, { append: true });
+    if (browserSolo) showChatInView(null);
+  });
   // A request for approval is in a chat, which solo mode hides: the panel says so.
   const hiddenRequest = useMemo(() => (browserSolo ? awaitingUserNotice(list, selectedId, sidebarBots) : null), [browserSolo, list, selectedId, sidebarBots]);
+  // Solo hides the main pane. Keep notices in the workspace flow above
+  // native pages, which would cover an overlay.
+  const notice = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+  </div>;
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
   if (firstRun.shown) {
-    return <FirstRunWindow firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
+    return <FirstRunWindow key={store.setupRequest} firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
       launched={launched} version={store.updateStatus?.current?.version} onSplashGone={setSplashGone} />;
   }
-  return <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={windowPreferences.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
-    <div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
-    {page === 'chat' && chat && <a className="skip-link" href="#input" onClick={event => { event.preventDefault(); document.getElementById('input')?.focus(); }}>Skip to message box</a>}
+  const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
+    : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
+  return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
+    <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
+    <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
+    {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
+      onClick={event => { event.preventDefault(); showChatInView(null); }}>{skipText}</a>}
     <Announcer list={list} selectedChatId={selectedId} />
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
-    <Sidebar list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} tasks={sidebarTasks} botsView={requests.botsView} featurePacks={overview?.featurePacks}
-      collapsed={collapsed} onToggle={layout.toggleSidebar} onNewChat={handlers.newChat} onSelect={layout.select} onSearch={requests.searchHistory}
-      onRename={handlers.rename} onSettle={handlers.settle} onPin={handlers.pin} onNavigate={navigate}
-      onOpenBot={handlers.openBot} onRunBot={handlers.runBot} onManageBot={handlers.manageBot} onRunTask={handlers.runTask} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={sidebarUpdate} />
+    <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+      collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
+      onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
+      onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
     </ErrorBoundary>
-    {!collapsed && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
-    <div className="workspace">
+    {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
+    <div className="workspace" inert={sidebarOverlay}>
+      <ManagedNotice policy={overview?.policy} />
+      {browserSolo && notice}
+      {hiddenRequest && <div className="browser-waiting-bar" role="alert">
+        <span>{hiddenRequest.text}</span>
+        <Button variant="primary" small onClick={() => showChatInView(hiddenRequest.chatId)}>View request</Button>
+      </div>}
       <div className="workspace-body">
         <div className="main-pane">
-          {/* Solo hides this pane: the side pane shows the toast then (ToastBar). */}
-          {toast && !browserSolo && <div className="toast" role={toastKind === 'error' ? 'alert' : 'status'}><span>{toast}</span><button type="button" className="icon-button" onClick={dismissToast} aria-label="Dismiss">×</button></div>}
+          {!browserSolo && notice}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
-          <FallbackBar view={store.updateStatus} onError={report} onBeforeRestart={prepareRestart} />
+          <FallbackBar {...update} />
+          {(page === 'chat' || page === 'bots') && failedView.error &&
+            <LoadError request={bothFailed ? { ...directory, reload: reloadBots } : failedView}
+              label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {page === 'chat' && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} providers={providers} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
+              unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
-              composeRequest={requests.composeRequest} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0}
-              revealRequest={requests.revealRequest?.chatId === chat.id ? requests.revealRequest : null} /></ErrorBoundary>
+              composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
               {launched
-                ? <><p className="page-note">Pick a chat in the sidebar, or start a new one.</p>
-                  <button type="button" className="primary-button small-button" onClick={handlers.newChat}>New chat</button></>
-                : <p className="page-note">Starting Wingman…</p>}
+                ? <><p className="page-note">Choose a bot to get started.</p>
+                  <Button variant="primary" small onClick={openMain}>Open Gizmo</Button></>
+                : <p className="page-note">Starting Gizmo…</p>}
             </main>)}
           <ErrorBoundary area="page" resetKey={page}>
-          <SectionPage page={page} onBack={layout.back} refresh={refresh} featurePacks={overview?.featurePacks} sessions={store.sessions} openSessionIds={openSessionIds}
-            requests={requests} handlers={handlers} onError={report} onBotsChanged={reloadBots}
-            providers={providers} onProvidersChanged={setProviders} updateStatus={store.updateStatus} onUpdateStatus={receiveUpdateStatus} onStartTour={startTour} onBeforeRestart={prepareRestart}
-            preferences={windowPreferences.preferences} onPreferences={windowPreferences.save} unknownWindows={windowsUnknown}
-            textSize={windowPreferences.textSize} onTextSize={windowPreferences.chooseTextSize} />
+          <SectionPage review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
+            requests={requests} handlers={handlers} onError={report} directory={directory} timetable={timetable} list={list}
+            providers={providers} onProvidersChanged={setProviders} update={update} onStartTour={startTour}
+            unknownWindows={windowsUnknown} />
           </ErrorBoundary>
         </div>
-        {browserShown && <ErrorBoundary area="browser"><BrowserPanel view={browser.view} bookmarks={browser.bookmarks} head={panelHead} focusAddress={browser.focusAddress}
-          shortcut={browser.shortcut} findResult={browser.findResult}
-          waiting={hiddenRequest} onShowChat={showChatInView} toast={browserSolo ? toast : ''} onDismissToast={dismissToast} onAsk={askWingman} onError={report} /></ErrorBoundary>}
+        {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
+          revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}
         {filesShown && <ErrorBoundary key={chat ? `${chat.id}:${chat.conversation}` : 'none'} area="artifact"><FilesPanel chatId={chat?.id ?? null} conversation={chat?.conversation ?? 0}
-          artifact={layout.artifact} artifacts={chat?.artifacts ?? NO_ARTIFACTS} head={panelHead} onPick={pickArtifact}
-          onOpenLink={openArtifactLink} waiting={hiddenRequest} onShowChat={showChatInView} toast={browserSolo ? toast : ''} onDismissToast={dismissToast} onError={report} /></ErrorBoundary>}
+          artifact={layout.artifact} artifacts={chat?.artifacts ?? EMPTY_LIST} head={panelHead} onPick={pickArtifact}
+          onOpenLink={openArtifactLink} onError={report} /></ErrorBoundary>}
       </div>
     </div>
     <ErrorBoundary area="activity" overlay>
@@ -383,13 +424,14 @@ export function App() {
     </ErrorBoundary>
     <Splash ready={launched} version={store.updateStatus?.current?.version} onGone={() => setSplashGone(true)} />
     {handlers.workspacePrompt && <WorkspacePrompt onCancel={handlers.cancelWorkspacePrompt}
-      onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true, handlers.workspacePrompt.query)} />}
+      onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}
-  </div></WhatsNewContext.Provider></SidebarOpenerContext.Provider></ChatActionsContext.Provider></PreferencesContext.Provider></NavigationContext.Provider>;
+  </div></MinuteClock></WhatsNewContext.Provider></SidebarOpenerContext.Provider></ChatActionsContext.Provider></PreferencesContext.Provider></NavigationContext.Provider>
+  </BotProfiles>;
 }
 
 // The window while first-run setup is shown (#755): only its screens, with no
-// sidebar or chat behind them, and the splash while Wingman starts.
+// sidebar or chat behind them, and the splash while Gizmo starts.
 function FirstRunWindow({ firstRun, providers, onProvidersChanged, launched, version, onSplashGone }) {
   return <ErrorBoundary area="setup">
     <FirstRun providers={providers} onProvidersChanged={onProvidersChanged} onFinish={firstRun.finish} onUseSettings={firstRun.openSettings} />

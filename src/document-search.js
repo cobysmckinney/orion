@@ -12,6 +12,7 @@ const FOLDED = new Map([
   ["‘", "'"], ["’", "'"], ["‛", "'"], ["′", "'"],
   ["“", "\""], ["”", "\""], ["„", "\""], ["″", "\""],
   ["‐", "-"], ["‑", "-"], ["‒", "-"], ["–", "-"], ["—", "-"], ["―", "-"], ["−", "-"],
+  ["ς", "σ"], // The word-final form of sigma has the same uppercase letter.
   ["­", ""],
 ]);
 const SPACE = /\s/;
@@ -41,8 +42,9 @@ export function foldText(text) {
     const char = String.fromCodePoint(text.codePointAt(at));
     if (SPACE.test(char)) space(at);
     else {
-      inSpace = false;
       const replaced = FOLDED.get(char) ?? char.toLowerCase();
+      // A dropped soft hyphen doesn't separate two runs of whitespace.
+      if (replaced) inSpace = false;
       for (let index = 0; index < replaced.length; index++) map.push(at);
       folded += replaced;
     }
@@ -55,7 +57,7 @@ export function searchQuery(value) {
   if (typeof value !== "string" || !value.trim() || value.length > MAX_QUERY_CHARS) {
     throw new Error(`query must be 1 to ${MAX_QUERY_CHARS} characters of text.`);
   }
-  const folded = foldText(value.trim()).text;
+  const folded = foldText(value.trim()).text.trimEnd();
   if (!folded) throw new Error("query must contain text to find.");
   // The longest run of ASCII letters or digits: an item whose lower-cased
   // text lacks it cannot match, which skips folding most of a long document.
@@ -98,21 +100,24 @@ function mayHold(text, probe) {
   return (lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered).includes(probe);
 }
 
-// Original-text bounds of every occurrence of query in text.
+// Only the first occurrence needs its original-text bounds for the snippet.
 function occurrences(text, query) {
-  if (query.probe && !mayHold(text, query.probe)) return [];
+  if (query.probe && !mayHold(text, query.probe)) return null;
   const { text: folded, map } = foldText(text);
-  const found = [];
-  for (let at = folded.indexOf(query.folded); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) {
-    const end = at + query.folded.length;
-    found.push({ start: map[at], end: end < map.length ? map[end] : text.length });
-  }
-  return found;
+  const first = folded.indexOf(query.folded);
+  if (first < 0) return null;
+  const end = first + query.folded.length;
+  let count = 1;
+  for (let at = folded.indexOf(query.folded, end); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) count++;
+  return { count, start: map[first], end: map[end] ?? text.length };
 }
 
 function snippet(text, { start, end }) {
-  const from = Math.max(0, start - SNIPPET_CONTEXT);
-  const to = Math.min(text.length, end + SNIPPET_CONTEXT);
+  let from = Math.max(0, start - SNIPPET_CONTEXT);
+  let to = Math.min(text.length, end + SNIPPET_CONTEXT);
+  // Include both halves of a surrogate pair straddling either edge.
+  if (from && (text.charCodeAt(from) & 0xfc00) === 0xdc00) from--;
+  if (to < text.length && (text.charCodeAt(to - 1) & 0xfc00) === 0xd800) to++;
   return `${from > 0 ? "…" : ""}${text.slice(from, to).replace(/\s+/g, " ").trim()}${to < text.length ? "…" : ""}`;
 }
 
@@ -122,15 +127,25 @@ function snippet(text, { start, end }) {
 // read_document_excerpt.
 export function searchItems(parsed, query, { limit = DEFAULT_MATCHES, pageChars, check }) {
   const matches = [];
+  // Excel can reference the same shared string in thousands of cells. Keep
+  // one small summary per distinct value for this search only, bounded by
+  // the workbook cell limit. Each cell still counts and has its own location.
+  const workbookValues = new Map();
   let total = 0, used = 2, full = false;
   parsed.items.forEach((item, index) => {
     check();
+    let column = 0;
     for (const field of fields(item, parsed.header)) {
-      const found = occurrences(field.text, query);
-      if (!found.length) continue;
+      if (++column % 128 === 0) check();
+      let found = item.sheet === undefined ? undefined : workbookValues.get(field.text);
+      if (found === undefined) {
+        found = occurrences(field.text, query);
+        if (item.sheet !== undefined) workbookValues.set(field.text, found);
+      }
+      if (!found) continue;
       total++;
       if (full || matches.length >= limit) continue;
-      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.length, snippet: snippet(field.text, found[0]) };
+      const match = { start: index + 1, location: { ...location(item), ...field.where }, occurrences: found.count, snippet: snippet(field.text, found) };
       used += JSON.stringify(match).length + 1;
       if (used > pageChars) { full = true; continue; }
       matches.push(match);

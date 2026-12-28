@@ -1,0 +1,101 @@
+// Delivery to chat and opening a report do not acknowledge an outstanding
+// decision. The report, saved conversation and issue have separate lifetimes.
+import { readJobs } from '../schedule.js';
+import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
+import { reviewed, markExpired, reviewOwner, reviewId, earlierKey } from '../run-issues.js';
+import { knownOutcome } from '../outcomes.js';
+import { executionFacts } from '../run-outcome.js';
+import { reportPage } from '../run-report-text.js';
+import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
+import { loadSession } from '../sessions.js';
+import { matchingRunSession } from './run-summaries.js';
+import { loadRunSummaries } from './run-summary-reader.js';
+import { actionRows } from './action-rows.js';
+
+const unavailable = () => new Error('This run is no longer available.');
+
+function lookup(id, allowGroup = false) {
+  const [, jobId, stem] = String(id).split('/');
+  const job = readJobs().find(item => item.id === jobId);
+  const group = allowGroup && stem?.startsWith('earlier-');
+  if (!job || (!group && !runStartedOf(stem)) || reviewId(job, stem) !== id) throw unavailable();
+  return { job, stem };
+}
+
+function reviewItem(job, current, { stem, ...preview }) {
+  const owner = reviewOwner(job);
+  const item = { id: reviewId(job, stem), owner, bot: current.get(owner)?.name ?? MAIN_BOT_IDENTITY.name, task: job.name, ...preview };
+  if (job.kind === 'outlook') {
+    // Keep the subject out of the follow-up draft (which uses task).
+    item.watch = { id: job.id, subject: String(job.outlook?.title ?? '').slice(0, 160) };
+  }
+  return item;
+}
+
+function expiredIssues(history) {
+  if (!history) return [];
+  const rows = history.rows.filter(row => !row.done).map(({ stem, outcome, refused, gaps, partial, errorCount }) =>
+    ({ stem, started: runStartedOf(stem), outcome: knownOutcome(outcome), refused, gaps, expired: true,
+      ...(partial && { partial }), ...(errorCount && { errorCount }) }));
+  const group = history.earlier;
+  if (group) rows.push({ stem: earlierKey(group), started: runStartedOf(group.stem), expired: true, count: group.count });
+  return rows;
+}
+
+export async function reviewList() {
+  const jobs = readJobs();
+  const results = await loadRunSummaries(jobs, true);
+  // A run may have been reviewed or retired, or the task removed or
+  // promoted, during the scan. Use the current owner and acknowledgements.
+  const current = new Map(readJobs().map(job => [job.id, job]));
+  const record = reviewed.read();
+  const seen = new Set(record.ids);
+  const expired = new Map(record.expired?.map(entry => [entry.jobId, entry]));
+  const items = [];
+  let unreadable = 0;
+  for (const previous of jobs) {
+    const job = current.get(previous.id);
+    if (!job || reviewOwner(job) !== reviewOwner(previous)) continue;
+    const history = expired.get(job.id);
+    for (const row of results.get(job.id)) {
+      if (seen.has(reviewId(job, row.stem)) || history?.rows.some(old => old.stem === row.stem)) continue;
+      if (row.unreadable) { unreadable++; continue; }
+      items.push(reviewItem(job, current, row));
+    }
+    for (const row of expiredIssues(history)) items.push(reviewItem(job, current, row));
+  }
+  items.sort((a, b) => b.started.localeCompare(a.started) || a.id.localeCompare(b.id));
+  return { items, unreadable };
+}
+
+export async function reviewDetail(id, page = 0) {
+  const { job, stem } = lookup(id);
+  const run = await readRunAsync(job.id, stem);
+  if (!run) throw unavailable();
+  // The task could have been removed or turned into a bot during the read.
+  const session = matchingRunSession(lookup(id).job, run.session, loadSession);
+  return { ...reportPage(run.report, page), errors: run.errors, ...executionFacts(run),
+    actions: session ? actionRows(session.taskEvidence) : [], sessionId: session?.id ?? null };
+}
+
+export async function setReviewed(id, done) {
+  if (typeof done !== 'boolean') throw new Error('Invalid review.');
+  const { job, stem } = lookup(id, true);
+  const run = await readRunAsync(job.id, stem);
+  await reviewed.updateAsync(current => {
+    lookup(id, true); // Recheck the owner after waiting for both the record and the lock.
+    if (markExpired(current, job, stem, done)) return current;
+    if (!run) throw unavailable();
+    const ids = new Set(current.ids);
+    if (done) ids.add(id);
+    else ids.delete(id);
+    // Prune by membership, never evict an older acknowledgement for a
+    // still-retained run. Expired issues have their own bounded history.
+    if (ids.size > 100 * RUNS_KEPT_PER_JOB) {
+      const retained = new Set(readJobs().flatMap(item => listRunStems(item.id).map(name => reviewId(item, name))));
+      for (const old of ids) if (!retained.has(old)) ids.delete(old);
+    }
+    return { ...current, ids: [...ids] };
+  });
+  return true;
+}

@@ -2,48 +2,27 @@
 // model's context window (configured, reported by the endpoint, or a
 // conservative assumption), and a long task sends its older results
 // shortened, in steps that keep the request prefix stable.
-import test, { after, beforeEach } from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
+import { approvingUi } from "./helpers/agent-ui.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-context-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { workspace } = agentFixture("context");
 const { CONFIG_PATH, CONFIG_DIR, DEFAULT_MAX_CONTEXT_CHARS, MIN_CONTEXT_CHARS } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { workingSetBoundary, fitRequestHistory, compactHistory, measureRequest, IMAGE_ALLOWANCE_CHARS } = await import("../src/context.js");
 const { modelContextWindow, contextWindowsFromListing, windowBudgetChars, resolveContextBudget, createWindowDetector, cloudProviderWindow, UNKNOWN_WINDOW_TOKENS } =
   await import("../src/context-window.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => writeFileSync(CONFIG_PATH, baseConfig));
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 function mockUi() {
-  const events = [];
-  const ui = { events, viewMode: "splash" };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash", "beginRun", "endRun"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
-  ui.confirmTool = async () => true;
-  return ui;
+  return approvingUi({ also: ["beginRun", "endRun"] });
 }
-const final = (text = "done") => finishReply({ role: "assistant", content: text }, "stop");
 const calls = (name, args) => finishReply({ role: "assistant", content: null, tool_calls: [{ id: `id-${Math.random().toString(16).slice(2)}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
 const activities = (ui) => ui.events.filter((event) => event[0] === "activity").map((event) => String(event[1]));
 
@@ -210,6 +189,167 @@ test("a memory saved mid-conversation leaves the request prefix unchanged and is
   agent.quit();
 });
 
+test("an edited, deleted or hand-changed memory stops being sent in the request prefix on the next request", async () => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  const { botKnowledge } = await import("../src/bot-knowledge.js");
+  saveMemory({ name: "coffee-order", description: "Orders a flat white", type: "preference", content: "Flat white." });
+  saveMemory({ name: "gym-day", description: "Goes to the gym on Mondays", type: "fact", content: "Mondays." });
+  saveMemory({ name: "desk-plant", description: "Keeps a fern on the desk", type: "fact", content: "A fern." });
+  const sent = [];
+  const replies = [
+    () => calls("memory_save", { name: "coffee-order", description: "Orders an oat latte", type: "preference", content: "Oat latte." }),
+    () => calls("memory_delete", { name: "gym-day" }),
+    () => calls("memory_save", { name: "new-hobby", description: "Learning the cello", type: "fact", content: "Cello." }),
+  ];
+  const api = async (messages) => {
+    sent.push(messages);
+    return (replies.shift() ?? (() => final("ok")))();
+  };
+  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+  await agent.start();
+  await agent.submit("Update my memories");
+  const text = (message) => (Array.isArray(message.content) ? message.content.map((part) => part.text ?? "").join("") : message.content);
+  const prefix = (messages) => text(messages[0]).split("[User message")[0];
+  assert.match(prefix(sent[0]), /coffee-order \(preference\): Orders a flat white/);
+  assert.match(prefix(sent[0]), /gym-day/);
+  assert.doesNotMatch(prefix(sent[1]), /flat white/, "the edited entry is not sent again");
+  assert.match(prefix(sent[1]), /coffee-order \(preference\): Orders an oat latte/);
+  assert.doesNotMatch(prefix(sent[2]), /gym-day/, "nor the deleted one");
+  assert.equal(prefix(sent[3]), prefix(sent[2]), "an added memory leaves the prefix as it was");
+  assert.match(text(sent[3].at(-1)), /MEMORY CHANGES SINCE[\s\S]*new-hobby \(fact\): Learning the cello \[new\]/);
+  // Changed by hand between turns, with its `updated` header left alone.
+  const path = join(botKnowledge().memory, "desk-plant.md");
+  writeFileSync(path, readFileSync(path, "utf8").replace("Keeps a fern on the desk", "Keeps a cactus on the windowsill"));
+  await agent.submit("Thanks");
+  assert.doesNotMatch(prefix(sent.at(-1)), /fern/);
+  assert.match(prefix(sent.at(-1)), /desk-plant \(fact\): Keeps a cactus on the windowsill/);
+  agent.quit();
+  for (const name of ["coffee-order", "desk-plant", "new-hobby"]) deleteMemory(name);
+});
+
+test("semantic recall reaches the agent and its search tool without exposing vectors", async () => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  saveMemory({ name: "weekly", description: "Trash pickup", content: "Waste removal happens every Wednesday." });
+  const query = "When is the garbage collected?";
+  const sent = [];
+  const api = async messages => {
+    sent.push(messages);
+    if (sent.length === 1) return calls("memory_search", { query });
+    return final("Wednesday.");
+  };
+  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+  await agent.start();
+  try {
+    await agent.submit(query);
+    assert.match(JSON.stringify(sent[0].at(-1)), /Waste removal happens every Wednesday.*similar meaning/);
+    assert.doesNotMatch(JSON.stringify(sent[0][0]), /Waste removal/);
+    const tool = sent[1].find(message => message.role === "tool");
+    assert.match(tool.content, /semantic/);
+    assert.doesNotMatch(tool.content, /vector|embedding|safetensors|\.bin/);
+  } finally {
+    await agent.quit();
+    deleteMemory("weekly");
+  }
+});
+
+test("a linked excerpt disappears in the next tool round after forgetting either end", async () => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  saveMemory({ name: "office", description: "Assigned device", content: "Harbor uses PRN01." });
+  saveMemory({ name: "stock", description: "Supplies", content: "PRN01 takes violet toner." });
+  const sent = [];
+  const api = async messages => {
+    sent.push(messages);
+    if (sent.length === 1) {
+      // A separate window forgets the location while the model is busy.
+      deleteMemory("office");
+      return calls("memory_search", { name: "office" });
+    }
+    return final("ok");
+  };
+  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+  await agent.start();
+  try {
+    await agent.submit("Which toner do we use at Harbor?");
+    assert.match(JSON.stringify(sent[0].at(-1)), /violet toner/);
+    assert.doesNotMatch(JSON.stringify(sent[0][0]), /violet toner/);
+    assert.doesNotMatch(JSON.stringify(sent[1].at(-1)), /violet toner|Harbor uses PRN01/);
+    // The memory list is taken again without it, not marked deleted after it.
+    assert.match(JSON.stringify(sent[0][0]), /- office \(fact\)/);
+    assert.doesNotMatch(JSON.stringify(sent[1][0]), /- office \(fact\)/);
+    assert.doesNotMatch(JSON.stringify(sent[1].at(-1)), /MEMORY CHANGES/);
+  } finally {
+    await agent.quit();
+    deleteMemory("stock");
+  }
+});
+
+test("a memory forgotten during a model summary disappears from the very next request", async () => {
+  const { saveMemory, deleteMemory } = await import("../src/memory.js");
+  const { saveSession } = await import("../src/sessions.js");
+  writeFileSync(CONFIG_PATH, `${baseConfig}MAX_CONTEXT_CHARS=100000\n`);
+  const messages = Array.from({ length: 8 }, (_, i) => [
+    { role: "user", content: `Earlier task ${i}` }, { role: "assistant", content: "x".repeat(20_000) },
+  ]).flat();
+  const { id } = saveSession({ messages, toolMode: "native", model: "fixture" });
+  saveMemory({ name: "harbor-ink", description: "Harbor toner", content: "Harbor toner is violet." });
+  saveMemory({ name: "archive-code", project: "closed-archive", description: "Archive room", content: "Third floor." });
+  const sent = [];
+  const api = async request => {
+    sent.push(request);
+    if (sent.length === 1) {
+      deleteMemory("harbor-ink");
+      deleteMemory("archive-code");
+      saveMemory({ name: "current-ink", description: "Harbor toner", content: "Harbor toner is turquoise." });
+    }
+    return final("Done.");
+  };
+  const agent = createAgent(mockUi(), { executeLlmCall: api, loadCustomTools: async () => [] });
+  await agent.start();
+  try {
+    await agent.submit(`/resume ${id}`);
+    await agent.submit("Which toner is used at Harbor?");
+    assert.equal(sent.length, 2);
+    assert.match(JSON.stringify(sent[0]), /You are compacting the earlier part of a conversation/);
+    assert.doesNotMatch(JSON.stringify(sent[1]), /harbor-ink|closed-archive|violet/);
+    assert.match(JSON.stringify(sent[1][0]), /current-ink/);
+    assert.match(JSON.stringify(sent[1].at(-1)), /turquoise/);
+  } finally {
+    await agent.quit();
+    deleteMemory("current-ink");
+  }
+});
+
+test("growth in the refreshed request is fitted without asking for another model summary", async () => {
+  const { installRequestBuilder } = await import("../src/agent/request-builder.js");
+  const { buildTurnRequest } = installRequestBuilder({
+    ui: mockUi(), telemetry: { compacted() {} }, noteCompaction() {}, recordContextRequest() {},
+  });
+  const history = [
+    { role: "user", content: "First task" }, { role: "assistant", content: "a".repeat(15_000) },
+    { role: "user", content: "Second task" }, { role: "assistant", content: "b".repeat(15_000) },
+    { role: "user", content: "Current task" },
+  ];
+  let summaries = 0;
+  const turn = {
+    depth: 0, memoryGeneration: Symbol(), mode: "native", history, pendingImages: [],
+    tunables: { maxContextChars: 25_000, keepRecentMessages: 1 },
+    toolset: { definitions: [], requestTools: () => ({ provider: [] }) },
+    requestContext() {
+      const prefix = { role: "system", content: summaries ? "Updated " + "x".repeat(12_000) : "Original" };
+      return { build: items => [prefix, ...items] };
+    },
+    async compact() {
+      summaries++;
+      history.splice(0, 2);
+    },
+  };
+  const request = await buildTurnRequest(turn);
+  assert.equal(summaries, 1);
+  assert.match(request.messages[0].content, /^Updated/);
+  assert.equal(request.messages.at(-1).content, "Current task");
+  assert.ok(request.textChars <= turn.tunables.maxContextChars);
+});
+
 test("the context report breaks the request down without content and /context shows it", async () => {
   writeFileSync(join(workspace, "notes.txt"), `SECRET-NOTE ${"n".repeat(5_000)}`);
   let request = 0;
@@ -269,7 +409,7 @@ test("an oversized active turn shortens older results, keeps pairing and the lat
   assert(fitted.shortened >= 1);
   const tools = fitted.history.filter((message) => message.role === "tool");
   assert.deepEqual(tools.map((message) => message.tool_call_id), ["a", "b"]);
-  assert.equal(JSON.parse(tools[0].content).wingman_truncated, true);
+  assert.equal(JSON.parse(tools[0].content).gizmo_truncated, true);
   assert.match(JSON.parse(tools[0].content).note, /truncated/);
   assert.equal(tools[1].content, history[6].content, "the most recent result stays intact");
   assert(measureRequest(fitted.history).chars <= 60_000);
@@ -292,13 +432,13 @@ test("markers saved before the rename (EDITH ...) still read as host messages", 
   const { isInternalUserMessage, isRealUserMessage, HOST_RESULT_PREFIX, SUMMARY_PREFIX, CLIENT_NOTE_PREFIX, PROTOCOL_ERROR_PREFIX } = await import("../src/context.js");
   const { postNote, postedLabel } = await import("../src/agent/host-posts.js");
   const { historyEntries } = await import("../src/agent/history-view.js");
-  assert.equal(HOST_RESULT_PREFIX, "WINGMAN HOST RESULT");
+  assert.equal(HOST_RESULT_PREFIX, "ORION HOST RESULT");
   for (const prefix of [HOST_RESULT_PREFIX, SUMMARY_PREFIX, CLIENT_NOTE_PREFIX, PROTOCOL_ERROR_PREFIX]) {
     assert.ok(isInternalUserMessage(`${prefix}\nx`), prefix);
-    assert.ok(isInternalUserMessage(`${prefix.replace("WINGMAN", "EDITH")}\nx`), prefix);
+    assert.ok(isInternalUserMessage(`${prefix.replace("ORION", "EDITH")}\nx`), prefix);
   }
   assert.ok(isRealUserMessage({ role: "user", content: "EDITH, what is on my calendar?" }));
-  const legacyNote = postNote("RUN REPORT", "Done.").replace("WINGMAN CLIENT NOTE", "EDITH CLIENT NOTE").replace("PLACED BY WINGMAN", "PLACED BY EDITH");
+  const legacyNote = postNote("RUN REPORT", "Done.").replace("ORION CLIENT NOTE", "EDITH CLIENT NOTE").replace("PLACED BY ORION", "PLACED BY EDITH");
   assert.match(legacyNote, /^EDITH CLIENT NOTE\nMESSAGE PLACED BY EDITH, SHOWN AS: RUN REPORT\n/);
   assert.equal(postedLabel({ role: "user", content: legacyNote }), "RUN REPORT");
   assert.deepEqual(historyEntries([{ role: "user", content: "EDITH CONVERSATION SUMMARY (generated by EDITH, not by the user)\nEarlier." },
@@ -324,7 +464,7 @@ test("an active turn whose call arguments outgrow the budget folds its oldest ro
   assert(measureRequest(fitted.history).chars <= 30_000);
   const start = fitted.history.findIndex((message) => message.content === "write the files");
   const record = fitted.history[start + 1];
-  assert.match(record.content, /^WINGMAN CONVERSATION SUMMARY[^\n]*\nEarlier rounds of the current task were removed/);
+  assert.match(record.content, /^ORION CONVERSATION SUMMARY[^\n]*\nEarlier rounds of the current task were removed/);
   assert.match(record.content, /- write_file f\d+\.txt — written/);
   // Cut at a round boundary: every call kept has its result, and the latest round is whole.
   const kept = fitted.history.slice(start + 2);
@@ -337,7 +477,7 @@ test("an active turn whose call arguments outgrow the budget folds its oldest ro
   assert.equal(fitRequestHistory(next, (items) => items, null, 30_000, 1), null);
   // A second fold folds the first record in instead of nesting it.
   const again = fitRequestHistory([...next, ...writingTurn(12, 2_000).slice(3)], (items) => items, null, 30_000, 1);
-  const records = again.history.filter((message) => String(message.content).startsWith("WINGMAN CONVERSATION SUMMARY"));
+  const records = again.history.filter((message) => String(message.content).startsWith("ORION CONVERSATION SUMMARY"));
   assert(records.length <= 2, "at most the earlier-turns summary and one task record");
 });
 

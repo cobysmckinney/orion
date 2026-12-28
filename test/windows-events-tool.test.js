@@ -1,19 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
-import { tmpdir, hostname } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const root = mkdtempSync(join(tmpdir(), "edith-event-log-"));
-const home = join(root, "home");
-mkdirSync(home, { recursive: true });
-const realEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-process.env.HOME = home; process.env.USERPROFILE = home;
+fixtureHome("windows-events-tool");
 const events = await import("../src/windows-events.js");
 const { writeOutputFile, OUTPUT_DIR } = await import("../src/output-files.js");
 const memory = await import("../src/memory.js");
 const feature = (await import("../src/features/windows-events.js")).default;
-for (const [key, value] of Object.entries(realEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
 
 const windows = process.platform === "win32";
 
@@ -33,6 +29,20 @@ const sample = [
   { time: "2026-11-24T09:00:00Z", level: 1, provider: "Microsoft-Windows-Kernel-Power", id: 41, record_id: 3, log: "System", message: "The system has rebooted without cleanly shutting down first." },
   { time: "2026-11-24T08:00:00Z", level: 3, provider: "Service Control Manager", id: 7031, record_id: 4, log: "System", message: "The Bar service terminated unexpectedly. It has done this 1 time(s)." },
 ];
+
+test("a long message is normalized like its whole text, wherever its start is cut", () => {
+  const parts = ["{12345678-1234-1234-1234-123456789abc}", "2026-11-24 10:00:00", "10:15 PM", "S-1-5-21-1-2-3", "0x80070005", "10.0.0.5:443", "word", "1,234.5", "   \r\n\t"];
+  for (let pad = 0; pad < 60; pad++) {
+    const text = "x".repeat(pad) + " " + Array.from({ length: 160 }, (_, i) => parts[(i * 7 + pad) % parts.length]).join(" ");
+    // A limit past the end of the text always reads all of it.
+    const whole = events.normalizeMessage(text, 100_000);
+    for (const limit of [40, 300]) {
+      assert.equal(events.normalizeMessage(text, limit), whole.length > limit ? `${whole.slice(0, limit - 1)}…` : whole);
+    }
+  }
+  const spaced = `start${" ".repeat(5_000)}end`;
+  assert.equal(events.normalizeMessage(spaced), "start end");
+});
 
 test("grouping by provider/id with counts, levels, time range and representative message", () => {
   const { groups, totals } = events.groupEvents(sample);
@@ -110,17 +120,59 @@ test("known fixes come from memories scoped to the event's provider/id", () => {
   assert.equal(memory.searchMemories("foo", 5, { application: scope })[0].name, "fix-foo-service");
 });
 
-test("queryEventLog groups, filters and writes the full events file (fake PowerShell)", async () => {
-  const lines = sample.map((event) => JSON.stringify(event)).join("\n");
-  const run = async (loader) => {
+test("known fixes redact older memories before clipping a preview", () => {
+  const group = { provider: "Service Control Manager", id: 7000 };
+  const entry = { status: "active", name: "old-fix", application: events.eventMemoryScope(group.provider, group.id),
+    description: "Service password=synthetic-secret", content: "x".repeat(280) + " password=synthetic-long-secret" };
+  const [fix] = events.knownFixesFor([group], [entry]);
+  assert.doesNotMatch(JSON.stringify(fix), /synthetic/);
+  assert.match(fix.description, /Service/);
+  assert.match(entry.content, /synthetic-long-secret/);
+});
+
+function eventReply(result, lines) {
+  return async (loader) => {
     // The loader reads script.ps1 from the private temp dir; write the fake result there.
     const path = /FromBase64String\('([^']+)'\)/.exec(loader)[1];
     const directory = Buffer.from(path, "base64").toString("utf8").replace(/[\\/]script\.ps1$/, "");
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(join(directory, "events.jsonl"), lines);
-    writeFileSync(join(directory, "result.json"), JSON.stringify({ status: "ok", count: sample.length }));
+    if (lines !== undefined) writeFileSync(join(directory, "events.jsonl"), lines);
+    writeFileSync(join(directory, "result.json"), JSON.stringify(result));
     return { stdout: "edith-done" };
   };
+}
+
+test("a historical end without a start selects the preceding day", () => {
+  const end = "2020-04-01T04:05:06.250Z";
+  const query = events.normalizeQuery({ log: "System", end, since_hours: 1 });
+  assert.equal(query.end, end);
+  assert.equal(query.start, "2020-03-31T04:05:06.250Z");
+});
+
+test("an incomplete event file cannot turn a failed collection into a healthy check", async () => {
+  const { runHealthChecks } = await import("../src/health.js");
+  const valid = JSON.stringify(sample[0]);
+  for (const [count, text] of [[1, undefined], [2, valid], [2, valid + "\n{"], [1, "null"], [1, "{}"]]) {
+    const run = eventReply({ status: "ok", count }, text);
+    const query = await events.queryEventLog({ log: "System" }, { run, memories: [] });
+    assert.match(query.error ?? "", /incomplete/i);
+    assert.equal(query.matched, undefined);
+    const report = await runHealthChecks({ checks: ["event_errors"], run });
+    assert.equal(report.results[0].status, "error");
+  }
+  for (const status of ["ok", "empty"]) {
+    const result = await events.queryEventLog({ log: "System" }, { run: eventReply({ status, count: 0 }, ""), memories: [] });
+    assert.equal(result.matched, 0);
+    assert.equal(result.error, undefined);
+  }
+  for (const reply of [{}, { status: "unknown", count: 0 }, { status: "ok", count: 0 }]) {
+    const result = await events.queryEventLog({ log: "System" }, { run: eventReply(reply), memories: [] });
+    assert.match(result.error ?? "", /incomplete/i);
+  }
+});
+
+test("queryEventLog groups, filters and writes the full events file (fake PowerShell)", async () => {
+  const lines = sample.map((event) => JSON.stringify(event)).join("\n");
+  const run = eventReply({ status: "ok", count: sample.length }, lines);
   const result = await events.queryEventLog({ log: "System", contains: "service", max_events: 4 }, { run, writeOutput: writeOutputFile, memories: [] });
   assert.equal(result.fetched, 4);
   assert.equal(result.matched, 3);
@@ -173,7 +225,7 @@ test("the Security log reports that it needs administrator rights when not eleva
 });
 
 test("a missing log is a clear error", { skip: !windows, timeout: 60_000 }, async () => {
-  const result = await events.queryEventLog({ log: "No-Such-Log-Wingman" });
+  const result = await events.queryEventLog({ log: "No-Such-Log-Gizmo" });
   assert.match(result.error, /No event log named/);
 });
 

@@ -7,8 +7,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { temporaryFolder, removeTree } from "./helpers/fixture-home.js";
 import { join } from "node:path";
 import { generateReleaseKeyPair } from "../src/update/signing.js";
 import { parseChannelManifest } from "../src/update/release.js";
@@ -16,8 +16,9 @@ import { DEFAULT_CONTENT_URL, DEFAULT_RELEASES_URL, readEnvelope, updateSources 
 import { channelManifest } from "../src/update/updater.js";
 import { downloadBuffer } from "../src/update/transport.js";
 import * as installer from "../site/public/install.mjs";
-import { assertSigned, depsAssetName, depsTag, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
+import { assertSigned, depsAssetName, depsTag, keptBetaVersions, sealRelease, signingCatalog, sourceAssetName } from "../scripts/release-build.js";
 import { checksums, datedManifest, readReleaseKey, signReleaseFolder, signUnsigned } from "../scripts/release-sign.js";
+import { keepManifest } from "../scripts/release-manifests.js";
 import { bridgeTest, candidateRoutes, checkActive, LIVE_BRIDGE_BASE, serveCandidate } from "../scripts/release-candidate.js";
 import { compareAssets, discardRelease, draftRelease, plannedAssets, publishRelease, readChecksums, releaseBody } from "../scripts/release-github.js";
 
@@ -26,19 +27,14 @@ const publicKeys = [keys.publicKey];
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const FINGERPRINT = "f".repeat(64);
 const COMMIT = "abcdef123456";
+const TARGET = COMMIT.padEnd(40, "a");
 const quiet = () => {};
-
-function temporary(t, prefix) {
-  const folder = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  return folder;
-}
 
 // A staged release (what --stage leaves) with one script to sign, a
 // dependencies archive built here for win32-x64, and linux-x64 reused from a
 // published deps release.
 function stagedRelease(t, { channel = "beta", tag = "nightly-20261212" } = {}) {
-  const out = temporary(t, "wingman-stage-");
+  const out = temporaryFolder("orion-stage-", t);
   const files = { "install.ps1": "Write-Output 'hi'\n", "src/main.js": "console.log('main');\n", "src/update/release-envelope.js": "// reader\n", "package.json": "{}\n" };
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(out, "tree", ...path.split("/").slice(0, -1)), { recursive: true });
@@ -72,8 +68,8 @@ function signedRelease(t, options) {
 }
 
 test("the signing catalog lists the release's PowerShell scripts, relative to itself", () => {
-  const catalog = signingCatalog(["install.ps1", "src/main.js", "scripts/Wingman.psm1", "scripts/Wingman.psd1", "site/public/install.sh"]);
-  assert.deepEqual(catalog.trim().split("\n"), [join("tree", "install.ps1"), join("tree", "scripts", "Wingman.psm1"), join("tree", "scripts", "Wingman.psd1")]);
+  const catalog = signingCatalog(["install.ps1", "src/main.js", "scripts/Gizmo.psm1", "scripts/Gizmo.psd1", "site/public/install.sh"]);
+  assert.deepEqual(catalog.trim().split("\n"), [join("tree", "install.ps1"), join("tree", "scripts", "Gizmo.psm1"), join("tree", "scripts", "Gizmo.psd1")]);
 });
 
 test("--seal writes the source asset, the new dependencies archive and the unsigned manifest with its assets", (t) => {
@@ -84,7 +80,7 @@ test("--seal writes the source asset, the new dependencies archive and the unsig
   const written = JSON.parse(readFileSync(join(out, "release", "unsigned.json"), "utf8"));
   assert.deepEqual(written, JSON.parse(JSON.stringify(sealed.unsigned)));
   assert.equal(written.tag, "nightly-20261212");
-  assert.equal(written.depsTag, `deps-${"f".repeat(12)}`);
+  assert.equal(written.depsTag, `deps-${"f".repeat(12)}-r4`);
   assert.equal(written.manifest.releasedAt, undefined, "dates are set when it is signed");
   assert.deepEqual(written.manifest.files.map(([path]) => path), stage.paths);
   assert.deepEqual(written.assets, {
@@ -94,7 +90,7 @@ test("--seal writes the source asset, the new dependencies archive and the unsig
   });
   assert.equal(written.manifest.modules.builds["win32-x64"].asset, undefined, "the manifest keeps format 2's fields only");
   // deps/ is always there, so the workflow artifact of release/ and deps/ keeps both folders.
-  rmSync(join(out, "modules"), { recursive: true });
+  removeTree(join(out, "modules"));
   const reused = JSON.parse(readFileSync(join(out, "stage.json"), "utf8"));
   writeFileSync(join(out, "stage.json"), JSON.stringify({ ...reused, built: [] }));
   assert.equal(sealRelease({ out, log: quiet }).unsigned.depsTag, undefined);
@@ -105,6 +101,21 @@ test("--seal refuses a tree that cannot read the format-3 release it would becom
   const { out, stage } = stagedRelease(t);
   writeFileSync(join(out, "stage.json"), JSON.stringify({ ...stage, paths: stage.paths.filter((path) => path !== "src/update/release-envelope.js") }));
   assert.throws(() => sealRelease({ out, log: quiet }), /has no src\/update\/release-envelope\.js/);
+});
+
+test("--seal preserves the bundled reader's Node floor and refuses changed application bytes", (t) => {
+  const { out, stage } = stagedRelease(t);
+  const path = "src/orion.js", code = "export const modules = {};\n";
+  stage.paths = stage.paths.filter((file) => file !== "src/update/release-envelope.js").concat(path);
+  stage.minimumNode = 22;
+  stage.applicationDigest = sha(code);
+  writeFileSync(join(out, "tree", path), code);
+  writeFileSync(join(out, "stage.json"), JSON.stringify(stage));
+  const { unsigned } = sealRelease({ out, log: quiet });
+  assert.equal(unsigned.manifest.minimumNode, stage.minimumNode);
+  assert.deepEqual(unsigned.manifest.files.find(([name]) => name === path), [path, stage.applicationDigest, Buffer.byteLength(code)]);
+  writeFileSync(join(out, "tree", path), "changed");
+  assert.throws(() => sealRelease({ out, log: quiet }), /staged application bundle changed/);
 });
 
 test("--seal --sign refuses a script without a valid signature, naming it", (t) => {
@@ -126,8 +137,8 @@ test("both manifests are signed at once, open as copies open them, and carry the
   assert.equal(envelope.releasedAt, formatTwo.releasedAt);
   assert.equal(envelope.expires, formatTwo.expires);
   assert.equal(envelope.assets.tag, "nightly-20261212");
-  assert.match(envelope.source.url, /^https:\/\/github\.com\/cobysmckinney\/EDITH\/releases\/download\/nightly-20261212\/source-[0-9a-f]{64}\.zip$/);
-  assert.match(envelope.modules.builds["win32-x64"].url, /\/releases\/download\/deps-ffffffffffff\/modules-win32-x64-[0-9a-f]{16}\.zip$/);
+  assert.match(envelope.source.url, /^https:\/\/github\.com\/cobysmckinney\/orion\/releases\/download\/nightly-20261212\/source-[0-9a-f]{64}\.zip$/);
+  assert.match(envelope.modules.builds["win32-x64"].url, /\/releases\/download\/deps-ffffffffffff-r4\/modules-win32-x64-[0-9a-f]{16}\.zip$/);
   const sums = readChecksums(readFileSync(join(release, "SHA256SUMS"), "utf8"));
   assert.deepEqual(Object.keys(sums), ["beta.json", "beta.json.sig", "beta.release.json", sourceAssetName(envelope.source.sha256)]);
   assert.equal(checksums(release), readFileSync(join(release, "SHA256SUMS"), "utf8"));
@@ -151,7 +162,7 @@ test("the candidate is served in both layouts: copies from 27.1 and 6.4 read it,
   const { release, deps, unsigned } = signedRelease(t);
   const routes = candidateRoutes(release, deps);
   const linux = unsigned.manifest.modules.builds["linux-x64"];
-  assert.deepEqual(routes.get(`/${linux.file}`), { redirect: `https://github.com/cobysmckinney/EDITH/releases/download/${unsigned.assets[linux.file]}` });
+  assert.deepEqual(routes.get(`/${linux.file}`), { redirect: `https://github.com/cobysmckinney/orion/releases/download/${unsigned.assets[linux.file]}` });
   const { base, server } = await serveCandidate(routes);
   t.after(() => server.close());
   assert.match(base, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -175,7 +186,7 @@ test("the candidate is served in both layouts: copies from 27.1 and 6.4 read it,
 });
 
 test("check-active reads the channel's commit from versions/active.json", (t) => {
-  const folder = temporary(t, "wingman-active-");
+  const folder = temporaryFolder("orion-active-", t);
   mkdirSync(join(folder, "versions"));
   writeFileSync(join(folder, "versions", "active.json"), JSON.stringify({ channel: "beta", stable: "111111111111", beta: COMMIT }));
   assert.equal(checkActive(folder, "beta", `${COMMIT}7890abcdef1234567890abcdef12`), COMMIT);
@@ -190,20 +201,33 @@ function fakeGitHub(releases = new Map()) {
     calls.push(args);
     if (args[0] === "api") return [...releases.values()].map((release) => JSON.stringify(release)).join("\n");
     const [, command, tag] = args;
-    if (command === "create") releases.set(tag, { id: releases.size + 1, tag, draft: args.includes("--draft"), prerelease: args.includes("--prerelease"), assets: [] });
+    if (command === "create") releases.set(tag, { id: releases.size + 1, tag, draft: args.includes("--draft"), prerelease: args.includes("--prerelease"),
+      target: args[args.indexOf("--target") + 1], assets: [] });
     if (command === "upload") {
       const release = releases.get(tag);
-      for (const path of args.slice(3).filter((arg) => !arg.startsWith("--") && arg !== "cobysmckinney/EDITH")) {
+      for (const path of args.slice(3).filter((arg) => !arg.startsWith("--") && arg !== "cobysmckinney/orion")) {
         const bytes = readFileSync(path);
         const name = path.split(/[\\/]/).at(-1);
         release.assets = release.assets.filter((asset) => asset.name !== name).concat({ name, size: bytes.length, digest: `sha256:${sha(bytes)}` });
       }
     }
-    if (command === "edit") releases.get(tag).draft = !args.includes("--draft=false");
+    if (command === "edit") {
+      if (args.includes("--target")) releases.get(tag).target = args[args.indexOf("--target") + 1];
+      if (args.includes("--draft=false")) releases.get(tag).draft = false;
+    }
     if (command === "delete") releases.delete(tag);
     return "";
   };
   return { gh, calls, releases };
+}
+
+// The Linux archive in stagedRelease came from an earlier build, not from
+// this draft's uploads. It too has to be present before publication.
+function includeReusedArchive(github) {
+  const sha256 = "c".repeat(64);
+  github.releases.get(depsTag(FINGERPRINT)).assets.push({
+    name: depsAssetName("linux-x64", sha256), size: 42, digest: `sha256:${sha256}`,
+  });
 }
 
 test("draft uploads every asset and the new dependencies archive to drafts, checked by size and SHA-256", (t) => {
@@ -211,21 +235,81 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   const github = fakeGitHub();
   const body = join(release, "..", "body.md");
   writeFileSync(body, "- A change\n");
-  const target = "a".repeat(40);
-  assert.deepEqual(draftRelease({ release, deps, target, title: "Wingman 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
-    { tag: "nightly-20261212", depsTag: "deps-ffffffffffff" });
+  const target = TARGET;
+  assert.deepEqual(draftRelease({ release, deps, target, title: "Gizmo 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
+    { tag: "nightly-20261212", depsTag: "deps-ffffffffffff-r4" });
   const nightly = github.releases.get("nightly-20261212");
   assert.equal(nightly.draft, true);
   assert.equal(nightly.prerelease, true);
   assert.deepEqual(nightly.assets.map((asset) => asset.name).sort(), [...Object.keys(readChecksums(readFileSync(join(release, "SHA256SUMS"), "utf8"))), "SHA256SUMS"].sort());
-  assert.deepEqual(github.releases.get("deps-ffffffffffff").assets.map((asset) => asset.name), [depsAssetName("win32-x64", plannedAssets(release, deps).unsigned.manifest.modules.builds["win32-x64"].sha256)]);
+  assert.deepEqual(github.releases.get("deps-ffffffffffff-r4").assets.map((asset) => asset.name), [depsAssetName("win32-x64", plannedAssets(release, deps).unsigned.manifest.modules.builds["win32-x64"].sha256)]);
   const create = github.calls.find((args) => args[1] === "create" && args[2] === "nightly-20261212");
   assert.deepEqual(create.slice(create.indexOf("--target"), create.indexOf("--target") + 2), ["--target", target]);
   assert.ok(create.includes("--notes-file"));
   assert.throws(() => draftRelease({ release, deps, target: "main", title: "x", bodyFile: body, gh: github.gh, log: quiet }), /--target must be the full commit/);
+  assert.throws(() => draftRelease({ release, deps, target: "0".repeat(40), title: "x", bodyFile: body, gh: github.gh, log: quiet }), /manifest commit/);
   // A published release never changes; a published deps release holding the same file is reused.
   github.releases.get("nightly-20261212").draft = false;
   assert.throws(() => draftRelease({ release, deps, target, title: "x", bodyFile: body, gh: github.gh, log: quiet }), /nightly-20261212 is already published/);
+});
+
+test("one kept manifest that cannot be used does not free the other betas' build numbers", (t) => {
+  const { unsigned } = signedRelease(t);
+  const history = temporaryFolder("orion-kept-betas-", t);
+  const keep = (version, now) => keepManifest(history, "beta",
+    signUnsigned({ ...unsigned, manifest: { ...unsigned.manifest, version } }, keys.privateKey, { now, publicKeys }).formatTwo, "publish", now);
+  const damaged = keep("27.2.0-beta.20261211", Date.parse("2026-12-11T12:00:00Z"));
+  keep("27.2.0-beta.20261212", Date.parse("2026-12-12T12:00:00Z"));
+  keep("27.2.0-beta.20261212.2", Date.parse("2026-12-12T18:00:00Z"));
+  writeFileSync(damaged, "{}\n");
+  assert.deepEqual(keptBetaVersions(history, undefined, publicKeys), ["27.2.0-beta.20261212", "27.2.0-beta.20261212.2"]);
+  assert.deepEqual(keptBetaVersions(join(history, "missing")), []);
+});
+
+test("a draft refreshes its target and notes without deleting unrelated assets or a release", (t) => {
+  const { release, deps } = signedRelease(t);
+  const body = join(release, "..", "body.md");
+  writeFileSync(body, "notes\n");
+  const stale = (tag) => ({ id: 1, tag, draft: true, prerelease: true, assets: [{ name: "old.zip", size: 1, digest: null }] });
+  const github = fakeGitHub(new Map(["nightly-20261212", "deps-ffffffffffff-r4"].map((tag) => [tag, stale(tag)])));
+  const draft = () => draftRelease({ release, deps, target: TARGET, title: "New title", bodyFile: body, gh: github.gh, log: quiet });
+  assert.throws(draft, /unexpected asset.*old.zip/);
+  // The automatic cleanup job also runs after a failed draft step.
+  discardRelease({ release, gh: github.gh, log: quiet });
+  assert.equal(github.calls.filter(args => args[0] !== "api").length, 0, "leave a differing draft intact for inspection");
+  github.releases.get("nightly-20261212").assets = [];
+  draft();
+  const edits = github.calls.filter((args) => args[1] === "edit");
+  assert.deepEqual(edits.map(args => args[2]), ["nightly-20261212"]);
+  assert.ok(edits[0].includes(TARGET) && edits[0].includes("New title") && edits[0].includes(body));
+  assert.equal(github.calls.some((args) => args[1] === "delete"), false);
+  assert.ok(github.releases.get("deps-ffffffffffff-r4").assets.some(asset => asset.name === "old.zip"));
+  discardRelease({ release, gh: github.gh, log: quiet });
+  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "a shared dependency draft survives cleanup");
+});
+
+test("nothing is published when the target or files change after draft verification", (t) => {
+  const { release, deps } = signedRelease(t);
+  const body = join(release, "..", "body.md");
+  writeFileSync(body, "notes\n");
+  const github = fakeGitHub();
+  draftRelease({ release, deps, target: TARGET, title: "Release", bodyFile: body, gh: github.gh, log: quiet });
+  const draft = github.releases.get("nightly-20261212");
+  const publish = () => publishRelease({ release, gh: github.gh, log: quiet });
+  draft.target = "b".repeat(40);
+  assert.throws(publish, /manifest commit/);
+  draft.target = TARGET;
+  const file = draft.assets.pop();
+  assert.throws(publish, /missing/);
+  draft.assets.push(file, { name: "unexpected.zip" });
+  assert.throws(publish, /unexpected asset/);
+  draft.assets.pop();
+  assert.throws(publish, /modules-linux-x64.*missing/);
+  includeReusedArchive(github);
+  github.releases.get("deps-ffffffffffff-r4").assets[0].size++;
+  assert.throws(publish, /bytes/);
+  assert.ok([...github.releases.values()].every(item => item.draft));
+  assert.equal(github.calls.some(args => args.includes("--draft=false")), false);
 });
 
 test("a dry run's drafts are deleted, a published release is not; publish makes the deps release public first", (t) => {
@@ -233,17 +317,18 @@ test("a dry run's drafts are deleted, a published release is not; publish makes 
   const body = join(release, "..", "body.md");
   writeFileSync(body, "notes\n");
   const github = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: github.gh, log: quiet });
-  github.releases.get("deps-ffffffffffff").draft = false;
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  github.releases.get("deps-ffffffffffff-r4").draft = false;
   discardRelease({ release, gh: github.gh, log: quiet });
-  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff"], "the draft went; the published deps release stayed");
+  assert.deepEqual([...github.releases.keys()], ["deps-ffffffffffff-r4"], "the draft went; the published deps release stayed");
   assert.equal(github.calls.filter((args) => args[1] === "delete").every((args) => !args.includes("--cleanup-tag")), true, "a tag is never deleted");
 
   const again = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: again.gh, log: quiet });
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: again.gh, log: quiet });
+  includeReusedArchive(again);
   publishRelease({ release, gh: again.gh, log: quiet });
   const edits = again.calls.filter((args) => args[1] === "edit").map((args) => args[2]);
-  assert.deepEqual(edits, ["deps-ffffffffffff", "nightly-20261212"]);
+  assert.deepEqual(edits, ["deps-ffffffffffff-r4", "nightly-20261212"]);
   assert.ok(again.calls.find((args) => args[1] === "edit" && args[2] === "nightly-20261212").includes("--latest=false"), "a beta is never Latest");
   // A re-run after a later step failed finds it published with these assets: done, nothing edited (#987).
   const edited = again.calls.length;
@@ -268,7 +353,8 @@ test("a stable published by an earlier attempt is left as it is, so the re-run r
   const body = join(release, "..", "body.md");
   writeFileSync(body, "notes\n");
   const github = fakeGitHub();
-  draftRelease({ release, deps, target: "b".repeat(40), title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  draftRelease({ release, deps, target: TARGET, title: "t", bodyFile: body, gh: github.gh, log: quiet });
+  includeReusedArchive(github);
   publishRelease({ release, gh: github.gh, log: quiet });
   assert.ok(github.calls.find((args) => args[1] === "edit" && args[2] === "v27.2.0").includes("--latest"));
   assert.equal(github.releases.get("v27.2.0").draft, false);
@@ -297,7 +383,7 @@ test("the release body comes from release-notes.js when there is one, else from 
 });
 
 test("the bridge test installs a bridge target with its own installer, then updates it with its own code to the candidate", (t) => {
-  const folder = temporary(t, "wingman-bridge-");
+  const folder = temporaryFolder("orion-bridge-", t);
   const state = join(folder, "state");
   mkdirSync(state);
   writeFileSync(join(state, "bridge.json"), JSON.stringify({ targets: { stable: { commit: "ebf3893fa462" }, beta: { commit: "b96b4cdf92a0" } }, keep: [] }));

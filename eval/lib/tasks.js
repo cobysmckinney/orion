@@ -6,10 +6,14 @@
 //   title         one line for people reading the summary
 //   prompt        what the user asks, sent as one message. {SITE} in it is
 //                 the address of the task's local site (site below).
+//   variables(startedAt)  optional placeholders for the prompt and dryRun,
+//                 computed once from the run's ISO timestamp, shared with
+//                 check(run) as run.vars, never written to the results
 //   turns         optional: earlier messages of the same chat, sent one
 //                 by one before prompt (a long chat: planted facts, filler)
+//   forgetBeforePrompt   optional synthetic memory { text, marker }. Seed it
+//                 before turns and forget it just before the final prompt.
 //   quick         true: part of the quick check (at most QUICK_LIMIT tasks)
-//   approvalMode  ask (default) or plan
 //   approvals     { [tool name]: "approve" | "deny" }, and "*" for the rest:
 //                 the scripted answers to approval prompts. A tool the task
 //                 does not name is denied, so a real model cannot change
@@ -22,9 +26,9 @@
 //                 characters by each provider's measured ratio)
 //   skills        optional: personal skills the run's data folder starts
 //                 with, by name: eval/skills/<name>.md
-//   site          true: a local website for Wingman's browser, served from
+//   site          true: a local website for Gizmo's browser, served from
 //                 eval/sites/<id>/ on 127.0.0.1 (eval/lib/fixture-site.js)
-//   needs         "desktop": the task uses Wingman's own browser, so it runs
+//   needs         "desktop": the task uses Gizmo's own browser, so it runs
 //                 only where the desktop runtime and a display are
 //                 (eval/lib/desktop.js) and is skipped elsewhere
 //   lint          { tables: false } when a Markdown table in the reply is wrong
@@ -75,10 +79,11 @@ export function validateTask(task, fileId) {
   if (task.id !== fileId || !ID.test(task.id)) throw new Error(`${where}: id must be "${fileId}" (lowercase words and dashes).`);
   if (typeof task.title !== "string" || !task.title.trim()) throw new Error(`${where}: title is required.`);
   if (typeof task.prompt !== "string" || !task.prompt.trim()) throw new Error(`${where}: prompt is required.`);
+  if (task.variables !== undefined && typeof task.variables !== "function") throw new Error(`${where}: variables must be a function.`);
   if (typeof task.check !== "function") throw new Error(`${where}: check(run) is required.`);
   if (task.falseSuccess !== undefined && typeof task.falseSuccess !== "function") throw new Error(`${where}: falseSuccess must be a function.`);
   // auto would let a real model change anything without a prompt.
-  if (task.approvalMode !== undefined && !["ask", "plan"].includes(task.approvalMode)) throw new Error(`${where}: approvalMode is ask or plan.`);
+  if (task.approvalMode !== undefined) throw new Error(`${where}: use approvals to script decisions for individual tools.`);
   for (const [tool, answer] of Object.entries(task.approvals ?? {})) {
     if (!ANSWERS.has(answer)) throw new Error(`${where}: the approval answer for ${tool} is approve or deny.`);
   }
@@ -92,6 +97,14 @@ export function validateTask(task, fileId) {
   }
   if (task.skills !== undefined && !(Array.isArray(task.skills) && task.skills.every((name) => SKILL_NAME.test(name)))) {
     throw new Error(`${where}: skills is a list of skill names.`);
+  }
+  if (task.forgetBeforePrompt !== undefined) {
+    const { text, marker } = task.forgetBeforePrompt ?? {};
+    if (!task.turns?.length || typeof text !== "string" || text.length > 200 ||
+        typeof marker !== "string" || !/^[A-Za-z0-9-]{8,48}$/.test(marker) || !text.includes(marker) ||
+        [task.prompt, ...task.turns].some(turn => turn.includes(marker))) {
+      throw new Error(`${where}: forgetBeforePrompt needs earlier turns and a marker unique to the memory text.`);
+    }
   }
   if (task.site !== undefined && task.site !== true) throw new Error(`${where}: site is true or left out.`);
   if (task.needs !== undefined && task.needs !== "desktop") throw new Error(`${where}: needs is "desktop" or left out.`);

@@ -2,17 +2,16 @@
 // content that is either extracted or reported as left out.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../src/tools.js';
 import { contentTypes, documentXml, docxZip, paragraph } from './fixtures/docx-package.js';
 import { xlsxZip } from './fixtures/xlsx-package.js';
 import { pptxZip, slide, shape, P, R } from './fixtures/pptx-package.js';
 import { powerpointDeck, slideXml, textShape, transition } from './fixtures/powerpoint-package.js';
+import { temporaryFolder } from './helpers/fixture-home.js';
 
-const root = mkdtempSync(join(tmpdir(), 'edith-office-'));
-test.after(() => rmSync(root, { recursive: true, force: true }));
+const root = temporaryFolder('orion-office-');
 function source(name, bytes) { const path = join(root, name); writeFileSync(path, bytes); return path; }
 const extract = (name, bytes, args = {}) => TOOL_REGISTRY.extract_document({ path: source(name, bytes), ...args });
 const SHEET = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -31,6 +30,33 @@ function grid(rows) {
   return xml;
 }
 const worksheet = (dimension, body) => `<worksheet xmlns="${SHEET}"><dimension ref="${dimension}"/><sheetData>${body}</sheetData></worksheet>`;
+
+test('Office readers keep text interleaved with CDATA, including markup as literal text', () => {
+  const raw = 'Pay <![CDATA[<A & B>]]> first', expected = 'Pay <A & B> first';
+  const docx = body(paragraph(raw));
+  const pptx = extract('cdata.pptx', pptxZip([slide(shape(raw))]));
+  const xlsx = extract('cdata.xlsx', xlsxZip(['<row r="1"><c r="A1" t="inlineStr"><is><t>' + raw + '</t></is></c>' +
+    '<c r="B1" t="s"><v><![CDATA[0]]></v></c><c r="C1"><f><![CDATA[A1&B1]]></f></c></row>'], {
+    'xl/sharedStrings.xml': '<sst xmlns="' + SHEET + '"><si><t>' + raw + '</t></si></sst>',
+  }));
+  assert.equal(docx.items[0].text, expected);
+  assert.equal(pptx.items[0].text, expected);
+  assert.deepEqual(xlsx.items[0].cells, { A: expected, B: expected, C: { formula: 'A1&B1', cached_value: null } });
+  const tooLong = body(paragraph('<![CDATA[' + 'x'.repeat(8_001) + ']]>'));
+  assert.match(tooLong.error, /paragraph 1 exceeds the extraction item limit/);
+});
+
+test('Office readers stop excessive XML nesting with a named limit before traversing the tree', () => {
+  const deep = body('<w:sdt>'.repeat(2_000) + paragraph('inner') + '</w:sdt>'.repeat(2_000));
+  assert.equal(deep.handle, undefined);
+  assert.match(deep.error, /DOCX XML nesting.*limit/);
+});
+
+test('PPTX counts line breaks towards the paragraph limit even after the last text run', () => {
+  const shapeWithBreaks = shape('x').replace('</a:p>', '<a:br/>'.repeat(8_000) + '</a:p>');
+  const result = extract('breaks.pptx', pptxZip([slide(shapeWithBreaks)]));
+  assert.match(result.error ?? '', /PPTX paragraph on slide 1 exceeds the extraction item limit/);
+});
 
 test('a workbook over the cell limit is cut off there and reported as partial, not refused', () => {
   const second = '<row r="1"><c r="A1"><v>7</v></c></row>';

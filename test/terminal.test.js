@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { removeTreeSync } from "../src/core/remove-tree.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { createReplUI } from "../src/repl.js";
+import { runTerminalSession } from "../src/cli.js";
 import { restoreOnExit, createRowCache, screenText, terminalRows } from "../src/terminal-screen.js";
 import { terminalText } from "../src/ui-helpers.js";
 
@@ -27,6 +29,10 @@ function fakeHost() {
   host.exit = (code) => { host.exits.push(code); };
   return host;
 }
+
+// Both Gizmo and Node's readline check TERM. The fake terminal has cursor
+// keys and supports erasing a line even when the test runner has neither.
+process.env.TERM = "xterm-256color";
 
 // A fake terminal. `tty: false` is piped input; `rows` enables the screen.
 function terminal({ tty = true, rows } = {}) {
@@ -53,12 +59,12 @@ const READ_TIME_MS = 1_000;
 
 // --- #119: what may answer an approval ------------------------------------
 
+const scoped = { allowAlways: true, alwaysScope: "writes in the current folder" };
 const APPROVALS = {
   "a tool approval": [{ name: "write_file", args: { path: "a.txt" } }, {}],
   "a risky command": [{ name: "run_shell", args: { command: "rm -rf build" },
     risk: { findings: [{ kind: "delete", label: "Deletes files", detail: "rm -rf build" }] } }, {}],
-  "a plan": [{ name: "propose_plan", args: { steps: 2 }, approval_text: "1. Delete the old build\n2. Rebuild", plan: true }, { plan: true }],
-  "an approval that offers always": [{ name: "write_file", args: { path: "a.txt" } }, { allowAlways: true }],
+  "an approval that offers always": [{ name: "write_file", args: { path: "a.txt" } }, scoped],
 };
 
 for (const [kind, [tool, options]] of Object.entries(APPROVALS)) {
@@ -88,7 +94,7 @@ test("an approval is answered by y or a typed after it appeared", async () => {
     t.clock.time += READ_TIME_MS;
     t.stdin.write("y\r");
     assert.equal(await once, true);
-    const always = t.ui.confirmTool({ name: "write_file", args: {} }, { allowAlways: true });
+    const always = t.ui.confirmTool({ name: "write_file", args: {} }, scoped);
     await turn();
     t.clock.time += READ_TIME_MS;
     t.stdin.write("a\r");
@@ -138,10 +144,11 @@ test("a lone y typed ahead without Enter cannot approve when Enter follows the p
 test("y in the first moment after an approval appears is asked again; n denies at once", async () => {
   const t = terminal();
   try {
-    const approval = t.ui.confirmTool({ name: "write_file", args: {} }, { allowAlways: true });
+    const approval = t.ui.confirmTool({ name: "write_file", args: {} }, scoped);
     await turn();
     t.clock.time += 599;
     t.stdin.write("y\r");
+    t.clock.time += READ_TIME_MS; // A slow event loop must not make an early answer count.
     assert.equal(await waiting(approval), true, "a key already on its way down does not approve");
     t.stdin.write("a\r");
     assert.equal(await waiting(approval), true, "the delay starts again with each asking");
@@ -154,6 +161,63 @@ test("y in the first moment after an approval appears is asked again; n denies a
     await turn();
     t.stdin.write("n\r");
     assert.equal(await denied, false);
+  } finally { t.ui.close(); }
+});
+
+test("time spent waiting behind another prompt does not arm an approval", async () => {
+  const t = terminal();
+  try {
+    const hidden = t.ui.ask("Password", true);
+    const approval = t.ui.confirmTool({ name: "write_file", args: {} }, scoped);
+    t.clock.time += READ_TIME_MS;
+    t.stdin.write("fixture\ra\r");
+    assert.equal(await hidden, "fixture");
+    assert.equal(await waiting(approval), true);
+    assert.match(t.text(), /too soon/i);
+    t.clock.time += READ_TIME_MS;
+    t.stdin.write("y\r");
+    assert.equal(await approval, true);
+  } finally { t.ui.close(); }
+});
+
+test("keyboard input queued for a task cannot select a setting, model or endpoint", async () => {
+  const t = terminal();
+  try {
+    t.stdin.write("1\r");
+    const setting = t.ui.pickSetting([{ key: "x", label: "X" }]);
+    t.stdin.write("\r");
+    assert.equal(await setting, null);
+    const model = t.ui.pickModel(["first", "second"], 2);
+    t.stdin.write("2\r");
+    assert.equal(await model, "second");
+    const endpoint = t.ui.ask("Endpoint", false, { initial: "default" });
+    t.stdin.write("\r");
+    assert.equal(await endpoint, "default");
+    assert.equal(await t.ui.readLine(), "1");
+  } finally { t.ui.close(); }
+});
+
+test("a model number must be among the choices shown, including in a pipe", async () => {
+  const t = terminal({ tty: false });
+  try {
+    const models = Array.from({ length: 51 }, (_, index) => String(index + 1));
+    t.stdin.end("51\n50\n");
+    await turn();
+    assert.equal(await t.ui.pickModel(models, models.length), null);
+    assert.equal(await t.ui.pickModel(models, models.length), "50");
+  } finally { t.ui.close(); }
+});
+
+test("the A key cannot save an unstated rule or make a one-time approval permanent", async () => {
+  const t = terminal();
+  try {
+    for (const [tool, options] of [[{}, { allowAlways: true }], [{ reviewRequired: true }, scoped], [{ elevated: true }, scoped]]) {
+      const approval = t.ui.confirmTool({ name: "write_file", args: {}, ...tool }, options);
+      t.clock.time += READ_TIME_MS;
+      t.stdin.write("a\r");
+      assert.equal(await approval, false);
+    }
+    assert.doesNotMatch(t.text(), /a=always/);
   } finally { t.ui.close(); }
 });
 
@@ -216,6 +280,69 @@ test("a secret prompt cancelled by its signal leaves nothing typed behind", asyn
   } finally { t.ui.close(); }
 });
 
+test("closing a hidden prompt discards its paste, undo history and cut text", async () => {
+  for (const stop of ["cancel", "abort", "submit"]) {
+    const t = terminal();
+    try {
+      const abort = new AbortController();
+      const hidden = t.ui.readLine("Password", { secret: true, signal: abort.signal });
+      t.stdin.write("cut-fixture\x15\x1b[200~paste-fixture\ntail-fixture\x1b[201~");
+      if (stop === "cancel") t.ui.cancelModal();
+      if (stop === "abort") abort.abort();
+      if (stop === "submit") t.stdin.write("\r");
+      assert.equal(await hidden, stop === "submit" ? "paste-fixture\ntail-fixture" : null);
+      const next = t.ui.readLine();
+      t.stdin.write("\x1f\x19next\r"); // undo, yank, then type
+      assert.equal(await next, "next", stop);
+      assert.doesNotMatch(t.text(), /fixture/);
+    } finally { t.ui.close(); }
+  }
+});
+
+test("cancelling during a paste discards the remainder up to paste-end", async () => {
+  const t = terminal();
+  try {
+    const hidden = t.ui.readLine("Password", { secret: true });
+    t.stdin.write("\x1b[200~start-fixture\npartial-fixture");
+    t.ui.cancelModal();
+    assert.equal(await hidden, null);
+    const next = t.ui.readLine();
+    t.stdin.write("tail-fixture\nlast-fixture\x1b[201~next\r");
+    assert.equal(await next, "next");
+    assert.doesNotMatch(t.text(), /fixture/);
+  } finally { t.ui.close(); }
+});
+
+test("a hidden prompt waits its turn and keeps the ordinary input history", async () => {
+  const t = terminal();
+  try {
+    const first = t.ui.readLine();
+    t.stdin.write("draft");
+    const secret = t.ui.readLine("Password", { secret: true });
+    t.stdin.write("\r/stop\r");
+    assert.equal(await first, "draft");
+    assert.equal(await secret, "/stop");
+    const next = t.ui.readLine();
+    t.stdin.write("\x1b[A\r");
+    assert.equal(await next, "draft");
+    assert.doesNotMatch(t.text(), /\/stop/);
+  } finally { t.ui.close(); }
+});
+
+test("cancelling a hidden prompt clears a partial piped line and preserves later input", async () => {
+  const t = terminal({ tty: false });
+  try {
+    const hidden = t.ui.readLine("Password", { secret: true });
+    t.stdin.write("partial-fixture");
+    t.ui.cancelModal();
+    assert.equal(await hidden, null);
+    t.stdin.write("next\nfollowing\n");
+    assert.equal(await t.ui.readLine(), "next");
+    assert.equal(await t.ui.readLine(), "following");
+    assert.equal(t.ui.pendingInput(), 0);
+  } finally { t.ui.close(); }
+});
+
 test("piped input still answers prompts in order, with no delay", async () => {
   const t = terminal({ tty: false });
   try {
@@ -227,6 +354,61 @@ test("piped input still answers prompts in order, with no delay", async () => {
 });
 
 // --- #197: the shell gets its screen back however the process ends ---------
+
+test("a disconnected keyboard asks Gizmo to stop, while a finished pipe still drains", async () => {
+  for (const tty of [true, false]) for (const event of ["end", "close"]) {
+    const { ui, stdin, host } = terminal({ tty });
+    let exits = 0;
+    ui.onExit = () => { exits++; };
+    try {
+      ui.setState("Working", true);
+      stdin.write(tty ? "queued\r" : "queued\nnext task\n");
+      const pending = ui.askUser({ question: "Which?" });
+      if (event === "end") stdin.end();
+      else stdin.destroy();
+      await turn();
+      assert.equal(ui.closed, true);
+      assert.equal(exits, tty ? 1 : 0);
+      assert.equal(await pending, tty ? null : "queued");
+      if (!tty) assert.equal(await ui.readLine(), "next task");
+      assert.deepEqual(host.eventNames(), []);
+      assert.equal(stdin.listenerCount("close"), 0);
+    } finally { ui.close(); }
+  }
+});
+
+test("the terminal's shutdown deadline covers a request that ignores cancellation", async ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const errors = mock.method(console, "error", () => {});
+  for (const [ending, stuck] of [["Ctrl+C", true], ["SIGTERM", true], ["SIGHUP", false]]) {
+    const { ui, stdin, host } = terminal();
+    const running = Promise.withResolvers(), finish = Promise.withResolvers();
+    const agent = {
+      async start() {},
+      async submit() { ui.setState("Working", true); running.resolve(); await finish.promise; },
+      async quit() { ui.close(); },
+    };
+    ui.onCancel = () => ui.setState("Stopping", true);
+    const session = runTerminalSession({ ui, agent, stdin, host, scheduler: { stop() {} }, stopBackground() {} });
+    stdin.write("task\r");
+    await running.promise;
+    try {
+      if (ending === "Ctrl+C") stdin.write("\x03\x03");
+      else host.emit(ending);
+      assert.equal(ui.closed, true);
+      mock.timers.tick(4_999);
+      assert.deepEqual(host.exits, []);
+      if (stuck) {
+        mock.timers.tick(1);
+        assert.deepEqual(host.exits, [0]);
+      }
+    } finally { finish.resolve(); await session; }
+    mock.timers.tick(5_000);
+    assert.deepEqual(host.exits, stuck ? [0] : [], "nothing left to fire after a clean exit");
+    assert.deepEqual(host.eventNames(), []);
+  }
+  assert.equal(errors.mock.callCount(), 2);
+});
 
 test("the exit hook restores once on exit and is removed by an orderly close", () => {
   const host = fakeHost();
@@ -358,7 +540,7 @@ function runFixture(ending, { signal } = {}) {
     });
     child.on("error", reject);
     child.on("close", (code, killedBy) => {
-      rmSync(home, { recursive: true, force: true });
+      removeTreeSync(home, { maxRetries: 5 });
       resolve({ code, killedBy, stdout, stderr });
     });
   });
@@ -419,7 +601,7 @@ test("a signal the program handles shuts down its own way and restores once", po
   assert.equal(run.killedBy, null);
 });
 
-test("terminal output strips untrusted escape controls but keeps Wingman colors", () => {
+test("terminal output strips untrusted escape controls but keeps Gizmo colors", () => {
   const input = "hello\x1b]0;malicious title\x07\x1b[2J\x1b[31mred\x1b[0m\x1b[999m";
   assert.equal(terminalText(input), "hellored".replace("red", "\x1b[31mred\x1b[0m"));
 });

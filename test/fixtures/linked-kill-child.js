@@ -1,15 +1,19 @@
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { useFixtureHome } from '../../scripts/fixture-environment.js';
+
 const [phase, root, recoveryId, mode] = process.argv.slice(2);
 const home = join(root, 'home'), workspace = join(root, 'workspace');
 mkdirSync(home, { recursive: true }); mkdirSync(workspace, { recursive: true });
-process.env.HOME = home; process.env.USERPROFILE = home; process.chdir(workspace);
+useFixtureHome(home);
+process.chdir(workspace);
 Object.assign(process.env, { API_URL: 'https://fixture.invalid/v1', API_KEY: 'fixture-only', MODEL: 'fixture', TOOL_MODE: mode });
-const { CONFIG_PATH, CONFIG_DIR } = await import('../../src/constants.js');
+const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import('../../src/constants.js');
 const { createAgent } = await import('../../src/agent.js');
 const { finishReply } = await import('../../src/api.js');
 mkdirSync(CONFIG_DIR, { recursive: true });
-writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-only\nMODEL=fixture\nTOOL_MODE=${mode}\nCONFIRM_TOOLS=1\nMAX_TOOL_ROUNDS=5\n`);
+writeFileSync(CONFIG_PATH, `API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-only\nMODEL=fixture\nTOOL_MODE=${mode}\nMAX_TOOL_ROUNDS=5\n`);
+writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: 'edit_file', decision: 'ask' }] }));
 const source = join(workspace, 'source.csv'), output = join(workspace, 'output.txt');
 if (phase === 'hang') writeFileSync(source, `id,destination\na,${output}\n`);
 const base = { path: source, id_column: 'id', method_version: 'v1', parameters: '{"output_path_column":"destination"}' };
@@ -32,7 +36,12 @@ const api = async () => {
 };
 agent = createAgent(ui, { executeLlmCall: api });
 await agent.start();
-if (phase === 'hang') await agent.submit('Write linked output');
+if (phase === 'hang') {
+  // A pending approval promise alone doesn't keep Node alive. Hold the IPC
+  // channel until the parent kills us, or exit if the parent itself dies.
+  process.once('disconnect', () => process.exit(1));
+  await agent.submit('Write linked output');
+}
 else {
   await agent.submit(`/resume ${recoveryId}`);
   const before = agent.sessionSnapshot();

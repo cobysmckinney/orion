@@ -1,19 +1,19 @@
 // Feature module: write_document saves a Word (.docx) or Excel (.xlsx) file
-// that Wingman builds itself (src/documents/), so a report or a sheet reaches
+// that Gizmo builds itself (src/documents/), so a report or a sheet reaches
 // the user as the file they would forward, without Office or a script.
 //
 // It follows the same rules as edit_file: the destination must not be one of
-// Wingman's protected paths (also through a link), an existing file is
+// Gizmo's protected paths (also through a link), an existing file is
 // replaced only with overwrite: true, a hard-linked file never, and the call
-// follows the chat's approval mode, with the destination and an outline of
+// follows the approval rules, with the destination and an outline of
 // the document in the approval. Before anything is written, the document is
 // read back with the strict readers extract_document uses; a file they would
 // refuse or read differently is never saved.
 import { lstatSync, readFileSync, existsSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { resolveAbsPath, describeProtection } from "../paths.js";
-import { atomicWriteFile, fileRevision } from "../file-writes.js";
-import { replaceableFile, writeFailureMessage } from "../file-destination.js";
+import { fileRevision } from "../file-writes.js";
+import { destinationRefusal, rememberDestination, replaceableFile, writeDocumentBytes, writeFailureMessage } from "../file-destination.js";
 import { parseDocx } from "../docx-extraction.js";
 import { MAX_ITEMS, MAX_ITEM_CHARS } from "../ooxml-package.js";
 import { parseXlsx } from "../xlsx-extraction.js";
@@ -22,6 +22,7 @@ import { buildXlsx, normalizeSheets, expectedCells } from "../documents/xlsx-wri
 import { runsText } from "../documents/markdown.js";
 import { unsupportedCharacter } from "../documents/xml.js";
 import { offerArtifact } from "../artifacts/store.js";
+import { previewResult } from "../artifacts/host.js";
 
 const TOOL = "write_document";
 const FORMATS = { ".docx": "docx", ".xlsx": "xlsx" };
@@ -88,7 +89,7 @@ function xlsxOutline(sheets, cellCount) {
   return lines.join("\n");
 }
 
-const NOT_READ_BACK = "Wingman's own reader did not read the document back as it was written, so nothing was saved. This is a fault in Wingman; " +
+const NOT_READ_BACK = "Gizmo's own reader did not read the document back as it was written, so nothing was saved. This is a fault in Gizmo; " +
   "simplify the content (plain paragraphs and tables) and try again.";
 
 function readBackDocx(bytes, texts, check) {
@@ -156,8 +157,12 @@ function preflight(args = {}) {
   catch (error) { return { blocked: true, message: `Not executed: ${error.message}`, errors: [], diagnostic: "write_document_refused" }; }
 }
 
+const destination = ({ path, existing }) => existing ?? { writePath: path, previous: null };
+
 function approvalDetail(args = {}) {
+  rememberDestination(args, null);
   const { path, format, existing, outline } = plan(args);
+  rememberDestination(args, destination({ path, existing }));
   return { approval_text: `Save ${FORMAT_NAMES[format]} to ${path}${existing ? " (replaces the existing file)" : ""}.\n\n${outline}`,
     effect: saveEffect(path, format, existing) };
 }
@@ -167,7 +172,7 @@ function saveEffect(path, format, existing) {
   const name = `"${basename(path)}"`;
   return existing
     ? { kind: "save_document", what: `Replace ${name} with ${FORMAT_NAMES[format]}`, where: dirname(path),
-      undo: "Not by Wingman: the file's previous content is replaced", undoable: "no" }
+      undo: "Not by Gizmo: the file's previous content is replaced", undoable: "no" }
     : { kind: "save_document", what: `Create ${FORMAT_NAMES[format]}, ${name}`, where: dirname(path), undo: "Can be undone: delete the file", undoable: "yes" };
 }
 
@@ -176,12 +181,14 @@ function writeFailure(error, path, replacing) {
     busy: `Could not replace ${path}: it may be open in Word or Excel. Ask the user to close it, then try again.` });
 }
 
-function writeDocument(args = {}, context = {}) {
+async function writeDocument(args = {}, context = {}) {
   let planned;
   try { planned = plan(args); } catch (error) { return { path: args.path, error: error.message }; }
   // The call is being carried out: its document is not kept after it.
   forgetContent();
   const { path, format, existing, bytes } = planned;
+  const refusal = destinationRefusal(args, destination(planned));
+  if (refusal) return { path, error: refusal, not_executed: true };
   const deadline = Date.now() + READ_BACK_MS;
   const check = () => {
     if (context.signal?.aborted) throw new Error("Cancelled before the document was saved.");
@@ -190,8 +197,11 @@ function writeDocument(args = {}, context = {}) {
   let readBack;
   try { readBack = planned.readBack(check); check(); } catch (error) { return { path, error: error.message, not_executed: true }; }
   const target = existing?.writePath ?? path;
-  try { atomicWriteFile(target, bytes, existing?.previous ?? null); }
-  catch (error) { return { path, error: writeFailure(error, path, Boolean(existing)) }; }
+  try { await writeDocumentBytes(target, bytes, existing?.previous ?? null, context.signal); }
+  catch (error) {
+    if (context.signal?.aborted) throw error;
+    return { path, error: writeFailure(error, path, Boolean(existing)) };
+  }
   const sha256 = fileRevision(bytes);
   let onDisk = "";
   try { onDisk = fileRevision(readFileSync(target)); } catch { /* reported below */ }
@@ -199,10 +209,11 @@ function writeDocument(args = {}, context = {}) {
     return { path, error: "The document was written, but the file on disk is not what was written. Check it with extract_document.", outcome_unknown: true };
   }
   // A workbook opens beside the chat, in the desktop app's Artifacts panel.
-  const shown = offerArtifact(context.featureStates, { path: target, bytes: bytes.length }) && typeof context.ui?.artifact === "function";
+  const offered = offerArtifact(context.featureStates, { path: target, bytes: bytes.length });
+  const { note, ...preview } = offered ? await previewResult(offered.preview, offered, context) : {};
   return { action: existing ? "document_replaced" : "document_created", path, format, bytes_written: bytes.length, sha256,
-    read_back: { ...readBack, same_text: true }, ...(shown ? { shown_to_user: true } : {}),
-    note: "Wingman's own reader read the file back with the same text. Formatting was not checked in Word or Excel." };
+    read_back: { ...readBack, same_text: true }, ...preview,
+    note: "Gizmo's own reader read the file back with the same text. Formatting was not checked in Word or Excel." + (note ? ` ${note}` : "") };
 }
 
 const definition = {

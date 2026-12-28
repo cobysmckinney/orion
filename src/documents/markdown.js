@@ -4,16 +4,20 @@
 // or "<" is not scanned again for every one of them.
 //
 // Blocks: heading { level, lines }, paragraph { lines }, quote { lines },
-// item { ordered, level, list, start, lines }, table { align, header, rows },
+// item { ordered, level, list, start, lines }, table { line, align, header, rows },
 // code { lines: [string] } and rule. lines is an array of run arrays (a
 // single newline in a paragraph is a line break). A run is
 // { text, bold, italic, code, link }.
+import { MAX_PART } from "../ooxml-package.js";
 
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
 const LINK_SCHEMES = /^(?:https?:\/\/|mailto:)[^\s<>"]+$/i;
 const MAX_LINK_CHARS = 2_000;
 const MAX_LIST_LEVEL = 8;
+// Even an empty cell takes more than 64 bytes in word/document.xml.
+// Bound the padded grid before allocating a run array for every blank.
+const MAX_TABLE_CELLS = Math.floor(MAX_PART / 64);
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 // The heading's text is taken whole and trimmed in code (headingText): a lazy
@@ -215,17 +219,24 @@ function readFence(lines, at) {
   return { block: { type: "code", lines: code }, next: line + 1 };
 }
 
-function readTable(lines, at) {
+function readTable(lines, at, budget) {
   const header = tableCells(lines[at]);
   const align = tableCells(lines[at + 1]).map(alignment);
   const rows = [];
+  const parseRow = (cells) => {
+    // Pad short rows and keep every cell of a wider one so the writer can
+    // point to the mismatch before it creates a file.
+    const length = Math.max(header.length, cells.length);
+    budget.cells -= length;
+    if (budget.cells < 0) throw new Error("Too many table cells in the document, including blank cells. Split the tables into separate files.");
+    return Array.from({ length }, (_, column) => parseInline(cells[column] ?? ""));
+  };
+  const headings = parseRow(header);
   let line = at + 2;
   for (; line < lines.length && lines[line].includes("|") && lines[line].trim(); line++) {
-    const cells = tableCells(lines[line]);
-    rows.push(header.map((_, column) => parseInline(cells[column] ?? "")));
+    rows.push(parseRow(tableCells(lines[line])));
   }
-  return { block: { type: "table", align: header.map((_, column) => align[column] ?? null),
-    header: header.map((cell) => parseInline(cell)), rows }, next: line };
+  return { block: { type: "table", line: at + 1, align, header: headings, rows }, next: line };
 }
 
 // Lines that continue the block started at `at` (paragraph text, or an
@@ -261,6 +272,7 @@ export function parseMarkdown(markdown) {
   const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   const lists = new ListContext();
+  const tableBudget = { cells: MAX_TABLE_CELLS };
   for (let at = 0; at < lines.length;) {
     const line = lines[at];
     if (!line.trim()) { at++; continue; }
@@ -275,7 +287,8 @@ export function parseMarkdown(markdown) {
     }
     if (RULE.test(line)) { blocks.push({ type: "rule" }); at++; continue; }
     if (startsTable(line, lines[at + 1])) {
-      const { block, next } = readTable(lines, at); blocks.push(block); at = next; continue;
+      const { block, next } = readTable(lines, at, tableBudget);
+      blocks.push(block); at = next; continue;
     }
     if (item) {
       const ordered = /\d/.test(item[2]);

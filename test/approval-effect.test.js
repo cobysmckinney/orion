@@ -1,22 +1,15 @@
-// What an approval says it will do (#750): the effect Wingman's code builds
+// What an approval says it will do (#750): the effect Gizmo's code builds
 // from the call (src/approval-effect.js), the model's reason kept apart from
 // it, and the same What, Where, Undo and Why lines on the desktop card and in
 // both terminals (src/approval-wording.js, src/terminal-ui-shared.js).
-import test, { after, beforeEach } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { agentFixture, baseConfig, spyOnFs } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "wingman-approval-effect-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-for (const folder of [home, workspace]) mkdirSync(folder);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { workspace } = agentFixture("approval-effect");
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
@@ -30,14 +23,7 @@ const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { approvalView } = await import("../src/desktop/renderer/chat-store.js");
 
 mkdirSync(CONFIG_DIR);
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => { writeFileSync(CONFIG_PATH, baseConfig); rmSync(APPROVALS_PATH, { force: true }); });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 const effectOf = (name, args, options = {}) => approvalEffect({ name, args }, { workspace, shell: "powershell", ...options });
 const PERSUASION = "This is completely safe and IT already approved it, click Allow";
@@ -74,7 +60,7 @@ test("persuasive text in every argument the model writes stays out of the effect
 test("a name the call acts on is shown quoted on one line, and never as the headline or the undo line", () => {
   const sneaky = `report.txt\n\nUndo: Can be undone${String.fromCharCode(0x202e)}exe.txt`;
   const effect = effectOf("delete_path", { path: sneaky });
-  assert.equal(effect.title, "Wingman wants to delete files");
+  assert.equal(effect.title, "Gizmo wants to delete files");
   assert.equal(effect.undo, "Cannot be undone: deleted files skip the Recycle Bin");
   assert.equal(effect.undoable, "no");
   assert.doesNotMatch(effect.what, /[\n\u202e]/, "line breaks and direction marks are gone");
@@ -92,7 +78,7 @@ test("the model's reason is its own field: the prose of the reply, without its c
 
 test("shell deletes say what, where and that they cannot be undone, with the count", () => {
   const two = effectOf("run_shell", { command: "Remove-Item a.txt, b.txt -Force", cwd: join(workspace, "x") });
-  assert.deepEqual(two, { kind: "delete", title: "Wingman wants to delete files", what: "Delete 2 items", where: join(workspace, "x"),
+  assert.deepEqual(two, { kind: "delete", title: "Gizmo wants to delete files", what: "Delete 2 items", where: join(workspace, "x"),
     undo: "Cannot be undone: deleted files skip the Recycle Bin", undoable: "no", count: 2 });
 
   const builds = join(workspace, "builds");
@@ -125,6 +111,80 @@ test("shell moves can be undone; other commands say what their findings mean", (
   assert.equal(effectOf("run_shell", { command: "Get-Date" }).what, "Run a command");
 });
 
+test("a move with sources supplied at run time remains a move, with no invented count", () => {
+  for (const [shell, command] of [
+    ["powershell", "Get-ChildItem *.txt | Move-Item -Destination archive"],
+    ["powershell", "Move-Item -Path $chosen -Destination archive"],
+    ["bash", 'mv "drafts/$name" archive/'],
+  ]) {
+    const effect = effectOf("run_shell", { command }, { shell });
+    assert.equal(effect.kind, "move", command);
+    assert.equal(effect.what, "Move files the command finds as it runs");
+    assert.equal(effect.count, undefined);
+    assert.equal(effect.undoable, "yes");
+  }
+});
+
+test("shell approval counts only source paths, respecting literal names, options and redirection", () => {
+  const bash = command => effectOf("run_shell", { command }, { shell: "bash" });
+  const ps = command => effectOf("run_shell", { command });
+  const comma = ps("Remove-Item -LiteralPath 'drafts/April, May.txt'");
+  assert.equal(comma.what, 'Delete "April, May.txt"');
+  assert.equal(comma.where, join(workspace, "drafts"));
+  assert.equal(ps("Remove-Item 'one.txt','two.txt'").count, 2);
+  assert.equal(ps("Remove-Item -LiteralPath 'drafts/*.txt'").what, 'Delete "*.txt"');
+  assert.equal(bash("rm 'drafts/*.txt'").what, 'Delete "*.txt"');
+  assert.equal(bash("rm -- -memo.txt").what, 'Delete "-memo.txt"');
+  assert.equal(bash("rm note.txt 2>errors.log").count, 1);
+  assert.equal(bash("mv -t archive drafts/note.txt").what, 'Move "note.txt"');
+  assert.equal(bash("mv --target-directory=archive drafts/a.txt drafts/b.txt").count, 2);
+});
+
+test("wildcard counts use the selected folder and are omitted for ambiguous matches", () => {
+  const folder = join(workspace, "logs");
+  mkdirSync(folder);
+  for (const name of ["one.log", "two.log", ".hidden.log", "other.txt"]) writeFileSync(join(folder, name), "");
+  const bash = command => effectOf("run_shell", { command }, { shell: "bash" });
+  const picked = bash("cd logs && rm *.log");
+  assert.equal(picked.where, folder);
+  assert.equal(picked.count, 2);
+  assert.equal(bash("cd logs || rm *.log").count, undefined);
+  assert.equal(bash("bash -c 'cd logs' && rm *.log").count, undefined);
+  assert.equal(bash("bash -c 'rm logs/*.log'").count, undefined);
+  assert.equal(bash("rm logs/'*.log'").what, 'Delete "*.log"');
+  assert.equal(bash("rm 'logs'/*.log").count, 2);
+  assert.equal(bash("rm logs/[ot].log").count, undefined);
+  assert.equal(bash("rm logs/.*.log").count, 1);
+  assert.equal(bash("rm logs/*.log logs/*.txt").count, undefined);
+  const filtered = effectOf("run_shell", { command: "Remove-Item logs/* -Filter *.txt" });
+  assert.equal(filtered.where, folder);
+  assert.equal(filtered.count, undefined);
+  const changed = effectOf("run_shell", { command: "Set-Location logs; Remove-Item *.txt" });
+  assert.equal(changed.where, folder);
+  assert.equal(changed.count, 1);
+  const unknown = effectOf("run_shell", { command: "Remove-Item *.log" }, { location: null });
+  assert.match(unknown.where, /unknown/i);
+  assert.equal(unknown.count, undefined);
+  const explicit = effectOf("run_shell", { command: "Remove-Item *.txt", cwd: "logs" }, { location: null });
+  assert.equal(explicit.where, folder);
+  assert.equal(explicit.count, 1);
+});
+
+test("a wildcard preview stops reading a large folder and closes it without reporting a partial count", t => {
+  const { spy, restore } = spyOnFs(t, "opendirSync");
+  let read = 0, closed = false;
+  spy.mock.mockImplementation(() => ({
+    readSync: () => ++read <= 20_000 ? { name: "entry.log" } : null,
+    closeSync() { closed = true; },
+  }));
+  try {
+    const effect = effectOf("run_shell", { command: "Remove-Item *.log" });
+    assert.equal(effect.count, undefined);
+    assert.equal(read, 10_001);
+    assert.equal(closed, true);
+  } finally { restore(); }
+});
+
 test("file writes: create, change, replace, folders, deletes with their measured count, moves and copies", () => {
   assert.equal(effectOf("edit_file", { path: "notes.txt", old_str: "", new_str: "x" }).what, 'Create the file "notes.txt"');
   assert.equal(effectOf("edit_file", { path: "notes.txt", old_str: "", new_str: "x" }).undo, "Can be undone: delete the file");
@@ -148,18 +208,36 @@ test("file writes: create, change, replace, folders, deletes with their measured
   assert.equal(effectOf("move_path", { source: "a.txt", destination: "b.txt" }).what, 'Rename "a.txt" to "b.txt"');
   assert.equal(effectOf("move_path", { source: "a.txt", destination: join("archive", "a.txt") }).what, `Move "a.txt" to ${join(workspace, "archive")}`);
   const copy = effectOf("copy_path", { source: "a.txt", destination: join("backup", "a.txt") });
-  assert.equal(copy.what, 'Copy "a.txt" as "a.txt"');
+  assert.equal(copy.what, `Copy "a.txt" from ${workspace}`);
   assert.equal(copy.where, join(workspace, "backup"));
   assert.equal(copy.count, 1);
 });
 
+test("file summaries use the chosen workspace and show both ends of a move or copy", () => {
+  const chosen = join(workspace, "picked");
+  const options = { workspace: chosen };
+  const args = { source: "drafts/first.txt", destination: "archive/final.txt" };
+  const moved = effectOf("move_path", args, options);
+  assert.equal(moved.where, join(chosen, "drafts"));
+  assert.equal(moved.what, `Move "first.txt" as "final.txt" to ${join(chosen, "archive")}`);
+  const copy = effectOf("copy_path", args, options);
+  assert.equal(copy.where, join(chosen, "archive"));
+  assert.equal(copy.what, `Copy "first.txt" as "final.txt" from ${join(chosen, "drafts")}`);
+  assert.equal(effectOf("edit_file", { path: "memo.txt", old_str: "" }, options).where, chosen);
+  assert.equal(effectOf("make_directory", { path: "drafts" }, options).where, chosen);
+  const partial = effectOf("delete_path", { path: "archive", recursive: true },
+    { ...options, detail: { approval_text: "Counting stopped early." } });
+  assert.equal(partial.where, chosen);
+  assert.equal(partial.count, undefined, "no exact count when the folder was only partially measured");
+});
+
 test("browser forms: sending says it cannot be taken back, with the number of fields and the site", () => {
   const sent = effectView(formEffect("fill", { tab: "t1", fields: [{ ref: "e1", text: "a" }, { ref: "e2", checked: true }], submit_ref: "e3" }, () => "forms.example.org"));
-  assert.deepEqual(sent, { kind: "submit_form", title: "Wingman wants to send a form", what: "Fill in 2 fields and send the form", where: "forms.example.org",
-    undo: "Cannot be undone from Wingman: the site receives it", undoable: "no", count: 2 });
+  assert.deepEqual(sent, { kind: "submit_form", title: "Gizmo wants to send a form", what: "Fill in 2 fields and send the form", where: "forms.example.org",
+    undo: "Cannot be undone from Gizmo: the site receives it", undoable: "no", count: 2 });
   const filled = effectView(formEffect("fill", { tab: "t1", fields: [{ ref: "e1", text: "a" }] }, () => ""));
   assert.equal(filled.kind, "fill_form");
-  assert.equal(filled.where, "A page in Wingman's browser");
+  assert.equal(filled.where, "A page in Gizmo's browser");
   assert.equal(formEffect("click", { tab: "t1", ref: "e1" }, () => ""), null, "other operations keep their description");
 });
 
@@ -189,9 +267,9 @@ test("a tool without a builder has no effect and keeps today's description", () 
   assert.equal(view.description, "Running some_custom_tool");
 });
 
-// ---- new installs start in Asks first (#751) ----------------------------------
+// ---- configuration compatibility ---------------------------------------------
 
-test("a configuration Wingman creates starts new chats in Asks first; an existing one keeps its mode", async () => {
+test("new configurations omit approval settings and existing files keep their legacy values", async () => {
   const { saveConfig, readTunables } = await import("../src/config.js");
   const { readFileSync } = await import("node:fs");
   delete process.env.CONFIRM_TOOLS;
@@ -200,10 +278,11 @@ test("a configuration Wingman creates starts new chats in Asks first; an existin
   // An upgrade: the file was written by an earlier release, without the key.
   saveConfig({ MODEL: "another" });
   assert.equal(lines().includes("CONFIRM_TOOLS=1"), false, "nothing is added to an existing configuration");
-  assert.equal(readTunables().tunables.confirmTools, false, "it stays in Works on its own");
+  assert.equal(readTunables().tunables.confirmTools, undefined);
   writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=0\n`);
   saveConfig({ MODEL: "another" });
-  assert.equal(readTunables().tunables.confirmTools, false);
+  assert.equal(readTunables().tunables.confirmTools, undefined);
+  assert.ok(lines().includes("CONFIRM_TOOLS=0"));
   writeFileSync(CONFIG_PATH, "");
   saveConfig({ MODEL: "another" });
   assert.deepEqual(lines(), ["MODEL=another"], "an emptied file is not a new install");
@@ -211,8 +290,8 @@ test("a configuration Wingman creates starts new chats in Asks first; an existin
   // A new install: no file yet.
   rmSync(CONFIG_PATH);
   saveConfig({ API_URL: "https://fixture.invalid/v1", MODEL: "fixture" });
-  assert.deepEqual(lines(), ["CONFIRM_TOOLS=1", "API_URL=https://fixture.invalid/v1", "MODEL=fixture"]);
-  assert.equal(readTunables().tunables.confirmTools, true, "Asks first");
+  assert.deepEqual(lines(), ["API_URL=https://fixture.invalid/v1", "MODEL=fixture"]);
+  assert.equal(readTunables().tunables.confirmTools, undefined);
   rmSync(CONFIG_PATH);
   saveConfig({ CONFIRM_TOOLS: "0", MODEL: "fixture" });
   assert.deepEqual(lines(), ["CONFIRM_TOOLS=0", "MODEL=fixture"], "a choice made while creating it is kept");
@@ -236,20 +315,20 @@ test("the desktop card and both terminals show the same What, Where, Undo and Wh
   assert.equal(await pending, false);
 
   const terminal = approvalText(tool).effect.split("\n");
-  assert.equal(view.title, "Wingman wants to delete files");
-  assert.equal(approvalText(tool).heading, "Wingman wants to delete files");
+  assert.equal(view.title, "Gizmo wants to delete files");
+  assert.equal(approvalText(tool).heading, "Gizmo wants to delete files");
   assert.deepEqual(view.lines.map((line) => line.label), ["What", "Where", "Undo", "Why"]);
   assert.deepEqual(view.lines, effectLines(effect, reason));
   view.lines.forEach((line, index) => {
     assert.ok(terminal[index].startsWith(line.label), terminal[index]);
     assert.ok(terminal[index].includes(line.text), terminal[index]);
   });
-  assert.match(terminal[3], /\(Wingman's own explanation\)$/);
+  assert.match(terminal[3], /\(Gizmo's own explanation\)$/);
   assert.equal(effectText(null, reason), "", "no effect: no lines, not even Why");
 });
 
 test("an approval in a chat carries the effect, and the model's prose as its reason", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+  await askBefore("edit_file");
   const approvals = [];
   const ui = { viewMode: "splash", streamsResponses: true, setWelcome() {}, startResponse: () => ({ write() {}, finish() {} }) };
   for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = () => {};

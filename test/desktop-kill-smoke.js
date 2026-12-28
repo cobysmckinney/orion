@@ -5,7 +5,7 @@
 // provider, gives it a long task, and kills the whole Electron process tree
 // while the task's shell command runs, as a crash or a power cut would.
 // Then it starts the app again twice:
-//   check  exactly one "Wingman closed unexpectedly" notice and one
+//   check  exactly one "Gizmo closed unexpectedly" notice and one
 //          previous_run_unclean pack; the command pending at the kill shows
 //          its outcome as unknown; Details opens the pack; a renderer
 //          process.crash() leaves a dump in <data>/crashes; a clean quit.
@@ -13,7 +13,8 @@
 // Never touches the user's own data folder or credentials.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { removeTreeSync } from '../src/core/remove-tree.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,8 +24,11 @@ import { windowsSystemTool } from '../src/windows-system.js';
 
 const DRIVER = fileURLToPath(new URL('./desktop-kill-driver.js', import.meta.url));
 const PHASE_TIMEOUT_MS = 150_000;
-// Long enough that the kill always comes while it runs.
-const LONG_COMMAND = process.platform === 'win32' ? 'Start-Sleep -Seconds 300' : 'sleep 300';
+// On POSIX run_shell has a separate process group. A single long sleep
+// would survive the simulated crash, holding Electron's pipes for minutes.
+// Give it the lifetime of this fixture, with a limit if the harness dies.
+const LONG_COMMAND = process.platform === 'win32' ? 'Start-Sleep -Seconds 300'
+  : 'while [ -d "$ORION_KILL_FIXTURE" ] && [ "$SECONDS" -lt 300 ]; do sleep 0.2; done';
 const LONG_TASK = 'Run the long task';
 
 const sse = (response, ...chunks) => {
@@ -81,15 +85,21 @@ function startPhase(executable, phase, env) {
   };
   createInterface({ input: child.stdout }).on('line', take);
   createInterface({ input: child.stderr }).on('line', line => { output.push(line); if (output.length > 200) output.shift(); });
-  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
-  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(`The ${phase} phase timed out.\n${output.join('\n')}`)), PHASE_TIMEOUT_MS).unref());
+  const exited = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try { killTree(child.pid); } catch { /* keep the timeout as the failure */ }
+      reject(new Error(`The ${phase} phase timed out.\n${output.join('\n')}`));
+    }, PHASE_TIMEOUT_MS).unref();
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+  });
   return {
     child, messages, output: () => output.join('\n'),
-    wait: type => Promise.race([timeout, new Promise(resolve => {
+    wait: type => Promise.race([new Promise(resolve => {
       const seen = messages.find(message => message.type === type);
       if (seen) resolve(seen); else waiters.push({ type, resolve });
     }), exited.then(({ code }) => { throw new Error(`The ${phase} phase ended (exit ${code}) before "${type}".\n${output.join('\n')}`); })]),
-    exited: Promise.race([timeout, exited]),
+    exited,
   };
 }
 
@@ -108,7 +118,7 @@ const launchRecord = dataDir => JSON.parse(readFileSync(join(dataDir, 'run', 'de
 
 async function runKillSmoke() {
   const executable = await resolveElectronExecutable({ report: createProgressReporter() });
-  const fixture = mkdtempSync(join(tmpdir(), 'wingman-kill-smoke-'));
+  const fixture = mkdtempSync(join(tmpdir(), 'orion-kill-smoke-'));
   const dataDir = join(fixture, '.edith');
   const server = createServer((request, response) => {
     let body = '';
@@ -118,8 +128,8 @@ async function runKillSmoke() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(join(dataDir, 'config'), `API_URL=http://127.0.0.1:${server.address().port}/v1\nAPI_KEY=smoke-fixture\nMODEL=fixture\nTOOL_MODE=native\n`);
-  const env = { ...process.env, WINGMAN_KILL_FIXTURE: fixture };
-  for (const key of ['ELECTRON_RUN_AS_NODE', 'WINGMAN_HOME', 'API_URL', 'API_KEY', 'MODEL', 'NODE_TEST_CONTEXT', 'EDITH_LOG']) delete env[key];
+  const env = { ...process.env, ORION_KILL_FIXTURE: fixture, HOME: fixture, USERPROFILE: fixture };
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'ORION_HOME', 'WINGMAN_HOME', 'API_URL', 'API_KEY', 'MODEL', 'NODE_TEST_CONTEXT', 'EDITH_LOG']) delete env[key];
   try {
     // A long task, killed while its command runs.
     const work = startPhase(executable, 'work', env);
@@ -141,7 +151,7 @@ async function runKillSmoke() {
   } finally {
     server.closeAllConnections();
     server.close();
-    try { rmSync(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Windows may still hold a file */ }
+    try { removeTreeSync(fixture, { maxRetries: 10, retryDelay: 200 }); } catch { /* Windows may still hold a file */ }
   }
 }
 

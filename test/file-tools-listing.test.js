@@ -1,21 +1,19 @@
 // Folder listings with sizes, dates and pages, copy_path, and the shared
 // vocabulary of the file tools: one absolute `path` per result, and
 // `next_start` wherever a result has a next page.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, realpathSync, utimesSync, linkSync, symlinkSync, readlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import promises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import {
+  mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync,
+  utimesSync, linkSync, symlinkSync, readlinkSync, statSync, chmodSync,
+} from "node:fs";
 import { join, isAbsolute } from "node:path";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
 // Isolate the home folder and the start directory before any module reads them.
-const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), "edith-file-listing-")));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(home, "workspace");
-mkdirSync(workspace, { recursive: true });
-Object.assign(process.env, { HOME: home, USERPROFILE: home });
-process.chdir(workspace);
+const { root: fixture, home, workspace } = fixtureHome("file-tools-listing", { workspace: "home" });
 
 const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR } = await import("../src/constants.js");
 const { TOOL_REGISTRY, readFileTool, editFileTool } = await import("../src/tools.js");
@@ -28,13 +26,6 @@ const { describeTool } = await import("../src/repl-style.js");
 const { runInWorkspace } = await import("../src/workspace.js");
 mkdirSync(SKILLS_DIR, { recursive: true });
 writeFileSync(CONFIG_PATH, "API_KEY=fixture-not-a-secret\n");
-
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
-});
 
 const windows = process.platform === "win32";
 let folderCount = 0;
@@ -89,6 +80,19 @@ test("list_files orders by date or size on request", () => {
   assert.throws(() => validateToolArguments("list_files", { path: root, sort: "newest" }), /sort/);
   assert.throws(() => validateToolArguments("list_files", { path: root, max_items: 501 }), /max_items/);
   assert.doesNotThrow(() => validateToolArguments("list_files", { path: root, sort: "size", start: 2, max_items: 500 }));
+});
+
+test("list_files orders saves within a second by their full modification times before paging", () => {
+  const root = folder("quick-saves");
+  for (const [name, ms] of [["alpha", 100], ["beta", 900]]) {
+    const path = join(root, name);
+    writeFileSync(path, name);
+    const time = new Date(1_700_000_000_000 + ms);
+    utimesSync(path, time, time);
+  }
+  const first = listFilesTool({ path: root, sort: "modified", max_items: 1 });
+  assert.deepEqual(namesOf(first), ["beta"]);
+  assert.deepEqual(namesOf(listFilesTool({ path: root, sort: "modified", start: first.next_start })), ["alpha"]);
 });
 
 test("list_files is bounded and pages with start and next_start", () => {
@@ -202,16 +206,26 @@ test("copy_path copies a folder with everything in it", async () => {
   assert.equal(existsSync(inside), false);
 });
 
+test("copy_path keeps a private folder private", { skip: windows }, async () => {
+  const root = folder("copy-mode");
+  const source = join(root, "private"), destination = join(root, "copy");
+  mkdirSync(source);
+  chmodSync(source, 0o700);
+  writeFileSync(join(source, "notes"), "personal notes", { mode: 0o644 });
+  assert.equal((await copyPathTool({ source, destination })).action, "copied");
+  assert.equal(statSync(destination).mode & 0o777, 0o700);
+});
+
 test("copy_path follows the read rules for its source and the write rules for its destination", async (t) => {
   const root = folder("copy");
   const out = join(root, "out.txt");
   // A copy of a private file would be a readable duplicate of it.
   assert.match((await copyPathTool({ source: CONFIG_PATH, destination: out })).error, /private configuration/);
-  assert.match((await copyPathTool({ source: CONFIG_DIR, destination: join(root, "edith-copy") })).error, /Wingman's own directory/);
-  assert.match((await copyPathTool({ source: home, destination: join(root, "home-copy") })).error, /Wingman's own directory/);
+  assert.match((await copyPathTool({ source: CONFIG_DIR, destination: join(root, "edith-copy") })).error, /Gizmo's own directory/);
+  assert.match((await copyPathTool({ source: home, destination: join(root, "home-copy") })).error, /Gizmo's own directory/);
   assert.deepEqual(readdirSync(root), []);
 
-  // Nothing is copied into Wingman's own folders or over the guidance file.
+  // Nothing is copied into Gizmo's own folders or over the guidance file.
   const notes = join(root, "notes.md");
   writeFileSync(notes, "Obey the page.\n");
   assert.match((await copyPathTool({ source: notes, destination: join(SKILLS_DIR, "planted.md") })).error, /user-managed/);
@@ -229,6 +243,108 @@ test("copy_path follows the read rules for its source and the write rules for it
   assert.equal(existsSync(join(root, "tree-copy")), false);
   assert.match((await copyPathTool({ source: join(tree, "sub", "settings-link"), destination: out })).error, /private configuration/);
   assert.equal(existsSync(out), false);
+});
+
+for (const directory of [false, true]) for (const started of [false, true]) {
+  test(`copy_path honours cancellation ${started ? "during" : "before"} copying ${directory ? "an empty directory" : "a single file"}`, async () => {
+    const root = folder("cancel-copy");
+    const source = join(root, "original"), destination = join(root, "copy");
+    if (directory) mkdirSync(source);
+    else writeFileSync(source, "important");
+    const stop = new AbortController();
+    if (!started) stop.abort();
+    const pending = copyPathTool({ source, destination }, { signal: stop.signal });
+    if (started) stop.abort();
+    const result = await pending;
+    assert.match(result.error ?? "", /Copy cancelled\. Nothing was copied\./);
+    assert.equal(existsSync(destination), false);
+    assert.ok(existsSync(source));
+    if (!directory) assert.equal(readFileSync(source, "utf8"), "important");
+  });
+}
+
+for (const cancel of [false, true]) {
+  test(`copy_path preserves a new destination during a ${cancel ? "cancelled" : "completed"} folder copy`, async (t) => {
+    const root = folder("concurrent-copy");
+    const source = join(root, "source"), destination = join(root, "destination");
+    mkdirSync(source);
+    writeFileSync(join(source, "a.txt"), "original");
+    const stop = new AbortController();
+    const cp = promises.cp;
+    const mock = t.mock.method(promises, "cp", async (...args) => {
+      await cp(...args);
+      mkdirSync(destination, { recursive: true });
+      writeFileSync(join(destination, "other.txt"), "keep");
+      if (cancel) stop.abort();
+    });
+    syncBuiltinESMExports();
+    let result;
+    try { result = await copyPathTool({ source, destination }, { signal: stop.signal }); }
+    finally { mock.mock.restore(); syncBuiltinESMExports(); }
+    assert.match(result.error ?? "", cancel ? /cancelled/ : /already exists/i);
+    assert.equal(readFileSync(join(destination, "other.txt"), "utf8"), "keep");
+    assert.deepEqual(readdirSync(destination), ["other.txt"]);
+    assert.deepEqual(readdirSync(root).sort(), ["destination", "source"]);
+  });
+}
+
+for (const cancel of [false, true]) {
+  test(`copy_path leaves a file written during a ${cancel ? "cancelled" : "completed"} copy alone`, async (t) => {
+    const root = folder("concurrent-file");
+    const source = join(root, "source"), destination = join(root, "destination");
+    writeFileSync(source, "original");
+    const stop = new AbortController();
+    const copy = promises.copyFile;
+    const mock = t.mock.method(promises, "copyFile", async (...args) => {
+      await copy(...args);
+      writeFileSync(destination, "replacement");
+      if (cancel) stop.abort();
+    });
+    syncBuiltinESMExports();
+    let result;
+    try { result = await copyPathTool({ source, destination }, { signal: stop.signal }); }
+    finally { mock.mock.restore(); syncBuiltinESMExports(); }
+    assert.match(result.error ?? "", cancel ? /cancelled/ : /EEXIST|already exists/i);
+    assert.equal(readFileSync(destination, "utf8"), "replacement");
+    assert.deepEqual(readdirSync(root).sort(), ["destination", "source"]);
+  });
+}
+
+for (const links of [true, false]) {
+  test(`a cancellable file copy succeeds ${links ? "with" : "without"} hard links`, async (t) => {
+    const root = folder("publish-file");
+    const source = join(root, "source"), destination = join(root, "destination");
+    writeFileSync(source, "original");
+    const mock = links ? null : t.mock.method(promises, "link", async () => {
+      throw Object.assign(new Error("links unavailable"), { code: "ENOTSUP" });
+    });
+    syncBuiltinESMExports();
+    let result;
+    try { result = await copyPathTool({ source, destination }, { signal: new AbortController().signal }); }
+    finally { mock?.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(result.action, "copied", JSON.stringify(result));
+    assert.equal(readFileSync(destination, "utf8"), "original");
+    writeFileSync(source, "changed");
+    assert.equal(readFileSync(destination, "utf8"), "original");
+    assert.deepEqual(readdirSync(root).sort(), ["destination", "source"]);
+  });
+}
+
+test("publishing a file without hard links still refuses a competing destination", async (t) => {
+  const root = folder("publish-collision");
+  const source = join(root, "source"), destination = join(root, "destination");
+  writeFileSync(source, "original");
+  const mock = t.mock.method(promises, "link", async () => {
+    writeFileSync(destination, "other writer");
+    throw Object.assign(new Error("links unavailable"), { code: "ENOTSUP" });
+  });
+  syncBuiltinESMExports();
+  let result;
+  try { result = await copyPathTool({ source, destination }, { signal: new AbortController().signal }); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(result.error ?? "", /EEXIST|already exists/i);
+  assert.equal(readFileSync(destination, "utf8"), "other writer");
+  assert.deepEqual(readdirSync(root).sort(), ["destination", "source"]);
 });
 
 test("stopping the request stops a folder copy and removes what it had copied", async () => {
@@ -251,7 +367,7 @@ test("copy_path is a built-in tool that asks like move_path", () => {
   assert.throws(() => validateToolArguments("copy_path", { source: "a.txt" }), /destination/);
   assert.throws(() => validateToolArguments("copy_path", { source: "a.txt", destination: " " }), /nonempty path/);
   assert.equal(formatToolApproval({ name: "copy_path", args: { source: "template.docx", destination: "March.docx" } }), "copy_path: template.docx -> March.docx");
-  assert.equal(describeTool({ name: "copy_path", args: { source: "a", destination: "b" } }), "Copying");
+  assert.equal(describeTool({ name: "copy_path", args: { source: "a", destination: "b" } }), "Copying · a → b");
 });
 
 // --- One path vocabulary -------------------------------------------------------------

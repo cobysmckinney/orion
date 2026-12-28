@@ -1,5 +1,5 @@
 // Every method of the desktop bridge, declared once (#772). The tables
-// (./<domain>.js) give each method's path on window.wingman, its channel and
+// (./<domain>.js) give each method's path on window.orion, its channel and
 // the checks on its arguments; from them scripts/build-ipc.js writes
 // src/desktop/preload.cjs and the method tables in src/desktop/PROTOCOL.md,
 // and main.js's handle() checks every call with the same declaration
@@ -26,7 +26,7 @@ export const IPC_METHODS = Object.freeze(Object.values(IPC_DOMAINS).flat());
 // PROTOCOL.md's method tables: each one's result column (null: none).
 export const PROTOCOL_TABLES = Object.freeze({
   chats: 'Returns', history: 'Returns', browser: 'Resolves to', artifacts: 'Resolves to', subagents: 'Resolves to',
-  scripts: 'Resolves to', changes: 'Resolves to', updates: null, tour: 'Resolves to', 'unclean-exit': 'Resolves to',
+  updates: null, tour: 'Resolves to', 'unclean-exit': 'Resolves to',
   connections: 'Resolves to', dictation: 'Resolves to', learning: 'Returns',
 });
 

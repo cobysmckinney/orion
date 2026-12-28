@@ -1,4 +1,4 @@
-// Subagent settings from the desktop app: whether Wingman may delegate at all,
+// Subagent settings from the desktop app: whether Gizmo may delegate at all,
 // and per subagent (built in or personal) whether it is offered, which model
 // it uses and its budget. Kept in ~/.edith/subagents/settings.json, beside
 // the personal subagent files; a missing or broken file means the defaults.
@@ -6,6 +6,7 @@
 // Pure data, like profiles.js: the engine applies them when it reloads its
 // extensions (src/agent/settings.js), so a change takes effect on the next
 // model round without a restart.
+import { ENVISION_MODELS } from "../provider-presets.js";
 import { join } from "node:path";
 import { SUBAGENTS_DIR } from "../constants.js";
 import { isRecord as record } from "../is-record.js";
@@ -37,7 +38,7 @@ function normalizeOverride(name, value) {
     if (!value.enabled) override.enabled = false;
   }
   if (value.model !== undefined && value.model !== null && value.model !== "") {
-    if (typeof value.model !== "string" || !MODEL_PATTERN.test(value.model.trim())) throw new Error(`The model for ${name} must be a model ID without spaces (at most 120 characters).`);
+    if (typeof value.model !== "string" || (!ENVISION_MODELS.includes(value.model.trim()) && !MODEL_PATTERN.test(value.model.trim()))) throw new Error(`The model for ${name} must be a model ID without spaces (at most 120 characters).`);
     override.model = value.model.trim();
   }
   const rounds = wholeNumber(value.maxRounds, `Replies for ${name}`, MAX_SUBAGENT_ROUNDS);
@@ -108,7 +109,7 @@ export async function updateSubagentSettingsAsync(change, directory = SUBAGENTS_
   });
 }
 
-// The profiles Wingman may delegate to: every profile with its overrides
+// The profiles Gizmo may delegate to: every profile with its overrides
 // applied, minus the ones switched off. None when delegation is off.
 export function applySubagentSettings(profiles, settings = DEFAULT_SUBAGENT_SETTINGS) {
   if (settings.enabled === false) return [];

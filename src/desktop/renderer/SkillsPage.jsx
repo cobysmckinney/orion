@@ -1,79 +1,75 @@
-import React, { memo, useState } from 'react';
-import { Icon } from './Icons.jsx';
+import React, { memo, useContext, useState } from 'react';
+import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
-import { PageHeader, Empty, ExpandableRow, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
+import { EditorDialog, useSubmission } from './EditorForm.jsx';
+import { LoadError } from './LoadError.jsx';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, filterSkills, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
-const api = window.wingman;
+const api = window.orion;
 
 // A text editor for skill Markdown with Save and Cancel. onSave resolves when
 // the text was saved; main checks it and its refusal is shown here.
 function SkillTextEditor({ initial, label, saveLabel, note, onSave, onCancel }) {
   const [draft, setDraft] = useState(initial);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const save = () => {
-    setSaving(true);
-    onSave(draft).catch(problem => { setError(problem?.message || String(problem)); setSaving(false); });
-  };
-  return <div className="skill-editor">
-    <textarea rows={16} value={draft} aria-label={label} spellCheck={false} onChange={event => { setDraft(event.target.value); setError(''); }} />
+  const { run: save, saving, error, setError } = useSubmission(() => onSave(draft));
+  return <div className="skill-editor" aria-busy={saving}>
+    <textarea rows={16} value={draft} aria-label={label} disabled={saving} spellCheck={false} onChange={event => { setDraft(event.target.value); setError(''); }} />
     <p className="page-note">{draft.length.toLocaleString()} characters. {note}</p>
-    {error && <p className="form-error" role="alert">{error}</p>}
+    <FormError>{error}</FormError>
     <div className="row-actions">
-      <button type="button" className="outline-button small-button" onClick={onCancel}>Cancel</button>
-      <button type="button" className="primary-button small-button" disabled={saving || !draft.trim() || draft === initial} onClick={save}>{saveLabel}</button>
+      <Button small disabled={saving} onClick={onCancel}>Cancel</Button>
+      <Button variant="primary" small disabled={saving || !draft.trim() || draft === initial} onClick={save}>{saveLabel}</Button>
     </div>
   </div>;
 }
 
 // Opens a personal skill's Markdown and saves the edit as its next version.
-function SkillEditor({ name, onSaved, onCancel }) {
-  const { data, error } = useLoader(() => api.learning.source(name), 0, name);
-  if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading…</p>;
+function SkillEditor({ botId, name, onSaved, onCancel }) {
+  const source = useLoader(() => api.learning.source(botId, name), 0, name);
+  const data = source.data;
+  if (!data) return <LoadError request={source} label="this skill" loading />;
   return <SkillTextEditor initial={data.text} label={`Edit the skill ${name}`} saveLabel="Save as new version"
-    note="Saving keeps the current version in History, and Undo brings it back."
-    onSave={text => api.learning.edit(name, text, data.version).then(onSaved)} onCancel={onCancel} />;
+    note="Saving keeps the current version in Versions, and Undo brings it back."
+    onSave={text => api.learning.edit(botId, name, text, data.version, data.revision).then(onSaved)} onCancel={onCancel} />;
 }
 
 // Versions of a learned skill, each with a plain-text diff against the one
 // it replaced, and a button to bring an earlier version back.
-function History({ name, refresh, onChanged, onError }) {
-  const { data, error } = useLoader(() => api.learning.history(name), refresh, name);
+function History({ botId, name, refresh, onChanged, onError }) {
+  const history = useLoader(() => api.learning.history(botId, name), refresh, name);
   const [shown, setShown] = useState(null);
-  if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading history…</p>;
-  const restore = version => api.learning.restore(name, version).then(onChanged).catch(onError);
+  const { run: restore, saving } = useSubmission(version => api.learning.restore(botId, name, version).then(onChanged), onError);
+  if (!history.data || history.error) return <LoadError request={history} label="skill history" loading />;
   return <div className="skill-history">
-    {data.map(entry => <div key={entry.version} className="history-version">
+    {history.data.map(entry => <div key={entry.version} className="history-version">
       <div className="row-actions">
-        <button type="button" className="text-button small-button" aria-expanded={shown === entry.version}
+        <Button variant="text" small aria-expanded={shown === entry.version}
           onClick={() => setShown(value => (value === entry.version ? null : entry.version))}>
           Version {entry.version}{entry.current ? ' (current)' : ''}{entry.updated ? ` · ${new Date(entry.updated).toLocaleString()}` : ''}
-        </button>
-        {!entry.current && <button type="button" className="outline-button small-button" onClick={() => restore(entry.version)}>Restore</button>}
+        </Button>
+        {!entry.current && <Button small disabled={saving} onClick={() => restore(entry.version)}>Restore</Button>}
       </div>
       {shown === entry.version && <LineDiff diff={entry.diff} label={`Changes in version ${entry.version}`} />}
     </div>)}
   </div>;
 }
 
-function SkillRow({ skill, onUse, onChanged, onError }) {
+function SkillRow({ botId, skill, onUse, onChanged, onError }) {
   const [history, setHistory] = useState(false);
   const [editing, setEditing] = useState(false);
   const saved = () => { setEditing(false); onChanged(); };
   const badge = skillBadge(skill);
   const stats = skillStatsText(skill);
   const source = skillSourceText(skill);
-  const undo = () => api.learning.undo(skill.name).then(onChanged).catch(onError);
-  const archive = () => api.learning.archive(skill.name).then(onChanged).catch(onError);
+  const undo = () => api.learning.undo(botId, skill.name, skill.learned.version).then(onChanged).catch(onError);
+  const archive = () => api.learning.archive(botId, skill.name, skill.learned.version).then(onChanged).catch(onError);
   // The title and summary are for people (#753); the id is what /skills run
   // and the model use, shown when the title does not already say it.
   const id = skillIdText(skill);
   return <ExpandableRow data-skill-name={skill.name}
-    title={<><span>{skillTitle(skill)}</span>{id && <code className="skill-id">{id}</code>}{badge && <span className={`tag ${badge.tone}`}>{badge.label}</span>}</>}
+    title={<><span>{skillTitle(skill)}</span>{id && <code className="skill-id truncate caption">{id}</code>}{badge && <span className={skill.builtIn ? 'sr-only' : `tag ${badge.tone}`}>{badge.label}</span>}</>}
     sub={<>
       <div className="row-sub">{skillSummaryText(skill)}</div>
       {stats && <div className="row-sub skill-stats">{stats}</div>}
@@ -81,25 +77,27 @@ function SkillRow({ skill, onUse, onChanged, onError }) {
     </>}>
     {skill.example && <p className="page-note">For example: {skill.example}</p>}
     {editing
-      ? <SkillEditor name={skill.name} onSaved={saved} onCancel={() => setEditing(false)} />
+      ? <SkillEditor botId={botId} name={skill.name} onSaved={saved} onCancel={() => setEditing(false)} />
       : <div className="report"><Markdown text={skill.content} /></div>}
     <div className="row-actions">
-      <button type="button" className="primary-button small-button" onClick={() => onUse(skill)}>Use in chat</button>
-      {canEditSkill(skill) && !editing && <button type="button" className="outline-button small-button" onClick={() => setEditing(true)}>Edit</button>}
-      {skill.learned && <button type="button" className="outline-button small-button" aria-expanded={history} onClick={() => setHistory(value => !value)}>History</button>}
-      {skill.learned && skill.learned.version > 0 && <button type="button" className="text-button small-button" onClick={undo}>Undo last change</button>}
-      {skill.learned?.origin === 'learned' && <button type="button" className="text-button small-button" onClick={archive}>Archive</button>}
+      <Button variant="primary" small onClick={() => onUse(skill)}>Use skill</Button>
+      {canEditSkill(skill) && !editing && <Button small onClick={() => setEditing(true)}>Edit</Button>}
+      {skill.learned && <Button small aria-expanded={history} onClick={() => setHistory(value => !value)}>Versions</Button>}
+      {skill.learned && skill.learned.version > 0 && <Button variant="text" small onClick={undo}>Undo last change</Button>}
+      {skill.learned?.origin === 'learned' && <Button variant="text" small onClick={archive}>Archive</Button>}
     </div>
-    {history && <History name={skill.name} refresh={skill.learned?.version} onChanged={onChanged} onError={onError} />}
+    {history && <History botId={botId} name={skill.name} refresh={skill.learned?.version} onChanged={onChanged} onError={onError} />}
   </ExpandableRow>;
 }
 
 // A queued suggestion. An update or merge shows the lines it adds and removes
 // against the current skill; a suggested skill can be edited before approval.
 function Suggestion({ item, onDecide, onError }) {
-  const [editing, setEditing] = useState(false);
+  // Keep the revision the editor opened, even if the list reloads while
+  // the user is correcting the suggested procedure.
+  const [editing, setEditing] = useState(null);
   const changes = suggestionChanges(item);
-  const decide = decision => onDecide(item.id, decision).catch(onError);
+  const decide = decision => onDecide(item, decision).catch(onError);
   return <ExpandableRow
     title={<><span>{item.name}</span><span className="tag tag-brass">{item.kind === 'skill' ? (item.mode === 'update' ? 'Update' : 'New skill') : item.kind}</span></>}
     sub={<>
@@ -107,13 +105,13 @@ function Suggestion({ item, onDecide, onError }) {
       {item.reason && <div className="row-sub">{item.reason}</div>}
     </>}
     footer={editing
-      ? <SkillTextEditor initial={item.preview} label={`Edit the suggestion for ${item.name}`} saveLabel="Approve edited"
+      ? <SkillTextEditor initial={editing.preview} label={`Edit the suggestion for ${item.name}`} saveLabel="Approve edited"
         note="Your text is saved instead of the suggested one."
-        onSave={text => onDecide(item.id, 'approve', text)} onCancel={() => setEditing(false)} />
+        onSave={text => onDecide(editing, 'approve', text)} onCancel={() => setEditing(null)} />
       : <div className="row-actions">
-        <button type="button" className="primary-button small-button" onClick={() => decide('approve')}>Approve</button>
-        {item.editable && <button type="button" className="outline-button small-button" onClick={() => setEditing(true)}>Edit, then approve</button>}
-        <button type="button" className="text-button small-button" onClick={() => decide('reject')}>Reject</button>
+        <Button variant="primary" small onClick={() => decide('approve')}>Approve</Button>
+        {item.editable && <Button small onClick={() => setEditing(item)}>Edit, then approve</Button>}
+        <Button variant="text" small onClick={() => decide('reject')}>Reject</Button>
       </div>}>
     {!editing && changes.text && (changes.isDiff
       ? <>
@@ -124,64 +122,117 @@ function Suggestion({ item, onDecide, onError }) {
   </ExpandableRow>;
 }
 
-// The learning mode is set in one place, Settings, Learning details (#753, #756): here it is
+// The learning mode is set in one place, Settings, Behavior (#753, #756): here it is
 // named, with a link there.
 function LearningMode({ mode }) {
   return <p className="page-note learning-mode">
-    Learning from your work: <strong>{LEARNING_MODE_LABELS[mode] ?? mode}</strong>. After multi-step tasks Wingman reviews what it did and keeps what is reusable.
-    Change it in <SettingsLink tab="learning" />.
+    Learning from your work · <strong>{LEARNING_MODE_LABELS[mode] ?? mode}</strong> · <SettingsLink tab="behavior" anchor="learning" />
   </p>;
 }
 
 // Learning's suggestions waiting for a decision, and the archived skills.
-function Learning({ view, onChanged, onError }) {
+function Learning({ botId, view, onChanged, onError }) {
   // Resolves when the decision was applied; the caller shows a refusal.
-  const decide = (id, decision, text = null) => api.learning.decide(id, decision, text).then(onChanged);
-  const unarchive = name => api.learning.unarchive(name).then(onChanged).catch(onError);
+  const decide = async (item, decision, text = null) => {
+    const result = await api.learning.decide(botId, item.id, decision, text, item.revision);
+    onChanged();
+    if (result.warning) onError(new Error(result.warning));
+  };
+  const unarchive = name => api.learning.unarchive(botId, name).then(onChanged).catch(onError);
   if (!view.suggestions.length && !view.archived.length) return null;
   return <>
     <h2 className="section-title">Learning</h2>
     {view.suggestions.length > 0 && <div className="rows">{view.suggestions.map(item => <Suggestion key={item.id} item={item} onDecide={decide} onError={onError} />)}</div>}
-    {view.archived.length > 0 && <details className="archived-skills">
+    {view.archived.length > 0 && <details className="archived-skills subtext">
       <summary>Archived skills ({view.archived.length})</summary>
-      <div className="rows">{view.archived.map(item => <div className="rule-row" key={item.name}>
+      <div className="rows">{view.archived.map(item => <div className="rule-row hstack" key={item.name}>
         <div className="row-main"><strong>{item.name}</strong> <span className="row-sub">{item.description}</span></div>
-        <button type="button" className="text-button small-button" onClick={() => unarchive(item.name)}>Restore</button>
+        <Button variant="text" small onClick={() => unarchive(item.name)}>Restore</Button>
       </div>)}</div>
     </details>}
   </>;
 }
 
-// Files in the skills folder that Wingman left out, each with the reason. The
+// Files in the skills folder that Gizmo left out, each with the reason. The
 // names and reasons are shown as text.
 function SkippedFiles({ files }) {
   if (!files.length) return null;
   return <div role="status" aria-label="Skipped files">
-    <p className="page-note">Skipped files: Wingman could not load {files.length === 1 ? 'this file' : 'these files'} from your skills folder.</p>
+    <p className="page-note">Skipped files: Gizmo could not load {files.length === 1 ? 'this file' : 'these files'} from your skills folder.</p>
     <dl className="row-facts">{files.map(({ file, reason }) => <React.Fragment key={file}><dt>{file}</dt><dd>{reason}</dd></React.Fragment>)}</dl>
   </div>;
 }
 
-export const SkillsPage = memo(function SkillsPage({ refresh, onError, onCompose }) {
+// Open only on request. Show the exact Markdown main will save as plain text.
+function PstackDialog({ botId, onClose, onChanged }) {
+  const catalog = useLoader(() => api.learning.pstackCatalog());
+  const [review, setReview] = useState(null);
+  const { run, saving, error } = useSubmission(async name => {
+    if (name) {
+      setReview(null);
+      setReview(await api.learning.pstackPreview(botId, name));
+    } else {
+      await api.learning.pstackInstall(botId, review.id);
+      onChanged();
+      onClose();
+    }
+  });
+  return <EditorDialog className="task-dialog" label="Add a pstack skill" onCancel={onClose}>
+    <div className="skill-editor" aria-busy={saving}>
+      <h2>Add a pstack skill</h2>
+      <p className="page-note">Review the Markdown from Cursor’s public pstack repository on GitHub. Only this bot gets the skill. Start it by name. Scripts, plugins and linked files are not installed.</p>
+      <LoadError request={catalog} label="pstack skills" loading />
+      {catalog.data && <select aria-label="pstack skill" disabled={saving} defaultValue="" onChange={event => run(event.target.value)}>
+        <option value="" disabled>Choose a skill…</option>
+        {catalog.data.map(name => <option key={name}>{name}</option>)}
+      </select>}
+      {review && <>
+        <p className="page-note">{review.name}</p>
+        <textarea readOnly rows={12} value={review.content} aria-label="Skill instructions" />
+        <FormError>{review.problem}</FormError>
+      </>}
+      <FormError>{error}</FormError>
+      <div className="row-actions">
+        <Button small disabled={saving} onClick={onClose}>Cancel</Button>
+        <Button small variant="primary" disabled={saving || !review || Boolean(review.problem)} onClick={() => run()}>
+          {saving ? 'Working…' : 'Add to this bot'}
+        </Button>
+      </div>
+    </div>
+  </EditorDialog>;
+}
+
+export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, onCompose, onChanged, embedded }) {
+  const navigate = useContext(NavigationContext);
+  const [pstack, setPstack] = useState(false);
   const [version, setVersion] = useState(0);
-  const { data, error } = useLoader(api.skills, `${refresh}:${version}`);
-  const { data: learning } = useLoader(api.learning.view, `${refresh}:${version}`);
+  const revision = `${refresh}:${version}`;
+  const skills = useLoader(() => api.skills(botId), revision, botId);
+  const lessons = useLoader(() => api.learning.view(botId), revision, botId);
+  const data = skills.data;
+  const learning = lessons.data;
   const [query, setQuery] = useState('');
-  const changed = () => setVersion(value => value + 1);
+  const changed = () => { setVersion(value => value + 1); onChanged?.(); };
   const searching = Boolean(query.trim());
   const shown = filterSkills(data, query);
   const personal = shown.filter(skill => !skill.builtIn);
   const builtIn = shown.filter(skill => skill.builtIn);
-  const use = skill => onCompose(`/skills run ${skill.name} `);
-  return <main className="page" aria-label="Skills">
-    <PageHeader title="Skills" description="Step-by-step workflows Wingman follows. It picks a matching one on its own, or you can start one here.">
-      <button className="outline-button" onClick={() => api.openFolder('skills').catch(onError)}><Icon name="folder" size={15} /> Open folder</button>
-      <button className="outline-button" title="Point Wingman at a folder of SOPs, a document or a web page and it saves a skill for each procedure" onClick={() => onCompose('/learn ')}><Icon name="layers" size={15} /> Learn from documents</button>
-      <button className="primary-button" onClick={() => onCompose('/author-skill ')}><Icon name="plus" size={16} /> Teach a new skill</button>
+  const compose = text => onCompose(botId ?? MAIN_BOT, text);
+  const use = skill => compose(`/skills run ${skill.name} `);
+  return <LibraryPanel label="Skills" embedded={embedded}>
+    <PageHeader description="Ask for a skill by name or let the bot choose one that fits the task.">
+      <Button icon="apps" iconSize={15} onClick={() => navigate('apps', botId ?? MAIN_BOT)}> Optional skills</Button>
+      <Button icon="download" iconSize={15} onClick={() => setPstack(true)}> Add from pstack</Button>
+      <Button icon="folder" iconSize={15} onClick={() => api.openFolder('skills', botId).catch(onError)}> Open folder</Button>
+      <Button icon="layers" iconSize={15} title="Point Gizmo at a folder of SOPs, a document or a web page and it saves a skill for each procedure"
+        onClick={() => compose('/learn ')}> Learn from documents</Button>
+      <Button variant="primary" icon="plus" iconSize={16} onClick={() => compose('/author-skill ')}> Teach a new skill</Button>
     </PageHeader>
+    {pstack && <PstackDialog botId={botId} onChanged={changed} onClose={() => setPstack(false)} />}
     {learning && <LearningMode mode={learning.mode} />}
-    {error && <p className="load-error">{error}</p>}
-    {learning && <Learning view={learning} onChanged={changed} onError={onError} />}
+    <LoadError request={skills} label="skills" />
+    <LoadError request={lessons} label="suggestions" />
+    {learning && <Learning botId={botId} view={learning} onChanged={changed} onError={onError} />}
     {data?.length > 0 && <div className="page-toolbar">
       <SearchField value={query} onChange={setQuery} placeholder="Search skills" label="Search skills" />
     </div>}
@@ -190,12 +241,12 @@ export const SkillsPage = memo(function SkillsPage({ refresh, onError, onCompose
       <h2 className="section-title">Yours</h2>
       <SkippedFiles files={skippedSkillFiles(learning)} />
       {personal.length
-        ? <div className="rows">{personal.map(skill => <SkillRow key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
-        : <Empty title="No skills of your own yet">Teach one by describing a task you repeat, have Wingman learn your SOPs from a folder or a web page, or let it learn from your work. Either way the steps are written down for next time.</Empty>}
+        ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+        : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
     </>}
     {data && (!searching || builtIn.length > 0) && <>
       <h2 className="section-title">Built in</h2>
-      <div className="rows">{builtIn.map(skill => <SkillRow key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+      <div className="rows">{builtIn.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
     </>}
-  </main>;
+  </LibraryPanel>;
 });

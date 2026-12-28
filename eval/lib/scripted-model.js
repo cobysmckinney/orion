@@ -1,14 +1,14 @@
 // The scripted model behind `npm run eval -- --dry-run`: a local
 // OpenAI-compatible server (chat completions with streaming, and /models)
 // that plays a task's dryRun rounds, like site/demo/record.js does for the
-// website. Wingman reaches it through its own openai SDK client; the server
+// website. Gizmo reaches it through its own openai SDK client; the server
 // counts requests that did not, so the harness can prove it added no second
 // HTTP client (eval/run.js fails the run when any did).
 //
 // Usage it reports is derived from the request: prompt tokens are the
 // request body's length / 4, and each round "reads" the previous round's
 // prompt from the cache and "writes" the rest. So a dry run's token counts
-// move when the prompt Wingman builds grows or shrinks, without a provider.
+// move when the prompt Gizmo builds grows or shrinks, without a provider.
 import { createServer } from "node:http";
 
 export const SCRIPTED_MODEL = "scripted-eval-model";
@@ -81,6 +81,13 @@ export async function startScriptedModel(task, vars = {}) {
       let messages = [];
       try { messages = JSON.parse(body).messages ?? []; } catch { /* answered as a background call */ }
       const { round, step } = scriptedRound(task, messages, vars);
+      // Only the two booleans leave this request. A correct scripted answer
+      // alone cannot establish that the engine dropped a cached description.
+      if (task.forgetBeforePrompt) {
+        const present = body.includes(task.forgetBeforePrompt.marker);
+        if (step === null && !stats.rounds) stats.seedSeen ||= present;
+        if (step !== null) stats.staleSeen ||= present;
+      }
       const prompt = Math.ceil(body.length / 4);
       let usage = { prompt_tokens: prompt, completion_tokens: Math.ceil(JSON.stringify(round).length / 4) };
       if (step !== null) {

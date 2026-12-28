@@ -1,15 +1,7 @@
 // What the two terminal interfaces (the Ink TUI in src/tui/controller.js and
 // the readline REPL in src/repl.js) say and decide the same way: the
 // approval wait and wording, the lines a finished tool or run leaves, the
-// commands that act while a task runs, ask_user's answer, and the external
-// editor that AGENTS.md is edited in. Each interface only draws them.
-import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { extname, join } from "node:path";
-import { tmpdir } from "node:os";
-import { randomUUID } from "node:crypto";
-import { workspaceAgentsPath } from "./paths.js";
-import { windowsSystemTool } from "./windows-system.js";
+// commands that act while a task runs and answers to ask_user.
 import { APPROVALS_PATH } from "./constants.js";
 import { terminalText } from "./ui-helpers.js";
 import { compactLine, describeTool, elapsedLabel } from "./repl-style.js";
@@ -28,7 +20,7 @@ export const APPROVAL_ARM_DELAY_MS = 600;
 export const TOO_SOON_TEXT = "That came too soon after the request appeared to count. Answer again.";
 
 // Activity lines that show even with the activity log off.
-const WARNING_ACTIVITY = /^(?:Configuration warning|Context window unknown|Guidance warning|Recovery .*failed|Retry |Bridge protocol error|MAX_TOOL_ROUNDS ignored)/i;
+const WARNING_ACTIVITY = /^(?:Configuration warning|Context window unknown|Recovery .*failed|Retry |Bridge protocol error|MAX_TOOL_ROUNDS ignored)/i;
 
 export function isWarningActivity(text) {
   return WARNING_ACTIVITY.test(String(text ?? ""));
@@ -38,9 +30,11 @@ export function isWarningActivity(text) {
 // the next prompt: "stop", "steer" (/update, /task, /btw, passed to the
 // agent), "activity", "thinking" or "status"; null for anything else.
 export function busyCommand(line) {
-  const command = String(line ?? "").trim();
+  const input = String(line ?? "").trim();
+  if (!input.startsWith("/")) return null;
+  const command = input.toLowerCase();
   if (command === "/stop") return "stop";
-  if (/^\/(?:update|task|btw)(?:\s|$)/i.test(command)) return "steer";
+  if (/^\/(?:update|task|btw)(?:\s|$)/.test(command)) return "steer";
   if (command === "/activity") return "activity";
   if (command === "/thinking") return "thinking";
   if (command === "/status") return "status";
@@ -65,9 +59,9 @@ export function runDetails(run, elapsedMs, usageText = "") {
 }
 
 // The two lines /status shows.
-export function statusText({ phase, run, elapsedMs, toolMode, guidanceEnabled }) {
+export function statusText({ phase, run, elapsedMs, toolMode }) {
   const progress = run ? ` · ${elapsedLabel(elapsedMs)} · ${run.steps} actions` : "";
-  return `  ${phase}${progress}\n  ${process.env.MODEL || "No model"} · ${toolMode} tools · guidance ${guidanceEnabled ? "on" : "off"}`;
+  return `  ${phase}${progress}\n  ${process.env.MODEL || "No model"} · ${toolMode} tools`;
 }
 
 // What a finished tool leaves in the conversation. error: the text of an
@@ -86,19 +80,28 @@ export function toolFinishedOutput(tool, result, nested, { activityVisible = fal
   return { failed, error, lines };
 }
 
+export function showToolOutput({ error, lines }, { run, ui, out, color }) {
+  if (run) run.steps++;
+  if (error) {
+    if (run) run.errors++;
+    ui.message("ERROR", error);
+  }
+  for (const { text, tone } of lines) out(color[tone](text));
+}
+
 // The wording of a tool approval. always: whether "always" is offered;
 // alwaysText: what it saves ("skips this prompt ..."); unavailableText: why
 // it is not offered. With an effect (src/approval-wording.js) the heading is
 // its title, and effect holds the What, Where, Undo and Why lines as the
 // desktop card shows them; without one, the request's own text says it all.
-export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUnavailable } = {}) {
+export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUnavailable, elevated: admin } = {}) {
   const risky = Boolean(tool?.risk?.findings?.length);
-  const elevated = tool?.elevated === true;
+  const elevated = admin === true || tool?.elevated === true;
   const view = effectView(tool?.effect);
   const heading = view ? `${elevated ? "[ADMIN] " : ""}${view.title}${elevated ? " as Administrator" : ""}${risky ? " (RISKY)" : ""}`
     : elevated ? `[ADMIN] Approve ${risky ? "RISKY " : ""}command as Administrator?`
       : risky ? "Approve RISKY local operation?" : "Approve local operation?";
-  const always = Boolean(allowAlways && typeof alwaysScope === "string" && alwaysScope);
+  const always = !elevated && tool?.reviewRequired !== true && allowAlways === true && typeof alwaysScope === "string" && Boolean(alwaysScope.trim());
   return {
     risky, elevated, heading, always, effect: effectText(tool?.effect, tool?.reason),
     privileges: elevated ? "Runs as Administrator (elevated, UAC); not a sandbox." : "Runs with your privileges; not a sandbox.",
@@ -111,7 +114,7 @@ export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUna
 //   What   Delete "old" and everything in it
 //   Where  C:\Users\alex
 //   Undo   Cannot be undone: deleted files skip the Recycle Bin
-//   Why    "You asked to clear it out." (Wingman's own explanation)
+//   Why    "You asked to clear it out." (Gizmo's own explanation)
 // "" without an effect.
 export function effectText(effect, reason) {
   const lines = effectLines(effect, reason);
@@ -159,83 +162,78 @@ export function credentialPrompt({ host, address } = {}, clean = terminalText) {
   };
 }
 
-// ---- external editor ------------------------------------------------------
+// Only the visible question owns the editor. A queued prompt that is
+// cancelled never opens, discards a draft or changes how input is echoed.
+// Keyboard input typed ahead stays queued during fresh prompts. Piped
+// input is always consumed in order, including after EOF.
+export function terminalLines({ typed = true, closed, show, finish, replay, now = Date.now }) {
+  const lines = [];
+  const waiters = [];
 
-// Resolves $EDITOR (then $VISUAL) into a program and its arguments, so values
-// such as "code --wait" work. Words split on whitespace; double quotes keep a
-// path with spaces together. No shell is involved.
-export function editorCommand(env = process.env, platform = process.platform) {
-  const value = (env.EDITOR || env.VISUAL || "").trim();
-  const words = [...value.matchAll(/"([^"]*)"|(\S+)/g)].map((match) => match[1] ?? match[2]);
-  if (!words.length) return { command: platform === "win32" ? "notepad" : "vi", args: [] };
-  return { command: words[0], args: words.slice(1) };
-}
+  // Count only time the prompt owned the keyboard, excluding its wait
+  // in the queue and any delay before the caller resumes after an answer.
+  function present(waiter) {
+    show(waiter);
+    if (waiter.onElapsed) waiter.shownAt = now();
+  }
 
-// The program and arguments that start an editor. Windows cannot start a
-// .cmd or .bat file (VS Code's `code` is code.cmd) without cmd.exe, so one is
-// run through cmd.exe with every word quoted. Inside quotes cmd.exe treats
-// & | < > ^ as text; only " and % stay special, so a word holding either is
-// refused rather than escaped.
-export function editorSpawn(command, args, platform = process.platform, env = process.env) {
-  const script = platform === "win32" ? windowsBatchFile(command, env) : null;
-  if (!script) return { file: command, args, options: {} };
-  const words = [script, ...args];
-  const unsafe = words.find((word) => /["%\r\n\0]/.test(word));
-  if (unsafe !== undefined) throw new Error(`Cannot pass ${JSON.stringify(unsafe)} to a .cmd or .bat editor safely. Set EDITOR to an .exe instead.`);
-  const line = words.map((word) => `"${word}"`).join(" ");
-  return { file: windowsSystemTool("cmd.exe"), args: ["/d", "/v:off", "/s", "/c", `"${line}"`], options: { windowsVerbatimArguments: true } };
-}
-
-// Runs the editor `editorCommand` names on `path` and waits for it to close.
-// Throws when it cannot start or exits with an error.
-export function runEditor(path, { command, args } = editorCommand()) {
-  const launch = editorSpawn(command, [...args, path]);
-  const result = spawnSync(launch.file, launch.args, { stdio: "inherit", ...launch.options });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`Editor exited with status ${result.status}.`);
-}
-
-// The .cmd or .bat file that `command` names, looked up the way Windows
-// does (PATH and PATHEXT), or null when it is not one.
-function windowsBatchFile(command, env) {
-  const named = extname(command);
-  const extensions = named ? [""] : (env.PATHEXT || env.Pathext || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  const folders = /[\\/]/.test(command) ? [""] : [process.cwd(), ...(env.PATH || env.Path || "").split(";").filter(Boolean)];
-  for (const folder of folders) {
-    for (const extension of extensions) {
-      const candidate = folder ? join(folder, command + extension) : command + extension;
-      if (!existsSync(candidate)) continue;
-      return /^\.(?:cmd|bat)$/i.test(extname(candidate)) ? candidate : null;
+  function deliver(waiter, value) {
+    const index = waiters.indexOf(waiter);
+    if (index < 0) return;
+    waiters.splice(index, 1);
+    waiter.signal?.removeEventListener("abort", waiter.abort);
+    if (index === 0) {
+      waiter.onElapsed?.(waiter.shownAt === undefined ? 0 : now() - waiter.shownAt);
+      finish(waiter, value);
+      if (waiters.length) present(waiters[0]);
     }
+    waiter.resolve(value);
   }
-  return null;
+
+  function readLine(prompt, { signal, secret = false, commands = prompt === undefined, fresh = false, onElapsed } = {}) {
+    if (signal?.aborted) return Promise.resolve(null);
+    fresh = fresh || secret;
+    if ((!fresh || !typed) && lines.length) {
+      const line = lines.shift();
+      replay?.(line);
+      return Promise.resolve(line);
+    }
+    if (closed()) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const waiter = { prompt, secret, commands: commands && !secret, fresh, signal, resolve, onElapsed };
+      waiter.abort = () => deliver(waiter, null);
+      signal?.addEventListener("abort", waiter.abort, { once: true });
+      waiters.push(waiter);
+      if (waiters.length === 1) present(waiter);
+    });
+  }
+
+  return {
+    lines, readLine,
+    get current() { return waiters[0]; },
+    answer(value) { if (waiters.length) deliver(waiters[0], value); },
+    cancelAll() { while (waiters.length) waiters.at(-1).abort(); },
+  };
 }
 
-// editGuidance for both interfaces: there is no in-terminal editor, so
-// AGENTS.md goes to $EDITOR (notepad on Windows) in a temp file and what
-// comes back changed is saved. out(text) reports a problem, info(text) says
-// which editor opens, and suspend(callback) runs the editor with the
-// terminal released.
-export async function editGuidanceExternally(text, save, { out, info = out, suspend = async (callback) => callback() }) {
-  const tmp = join(tmpdir(), `wingman-agents-${process.pid}-${randomUUID()}.md`);
-  try { writeFileSync(tmp, text, "utf8"); } catch (err) {
-    out(`Could not stage AGENTS.md for editing: ${err.message}\nEdit ${workspaceAgentsPath()} directly instead.`);
-    return null;
-  }
-  const editor = editorCommand();
-  info(`Opening ${workspaceAgentsPath()} in ${editor.command}. Save and close the editor, or close without saving to discard.`);
-  let edited = null;
-  try {
-    // runEditor starts a .cmd or .bat editor (VS Code's code.cmd) through cmd.exe.
-    await suspend(() => runEditor(tmp, editor));
-    const value = readFileSync(tmp, "utf8");
-    edited = value === text ? null : value;
-  } catch (err) {
-    out(`Could not launch editor: ${err.message}`);
-  } finally { rmSync(tmp, { force: true }); }
-  if (edited === null) return null;
-  try { return save(edited); } catch (err) {
-    out(`Save failed: ${err.message}`);
-    return null;
-  }
+// A password never appears in a default label.
+export function terminalPrompts({ read, announce, clean = terminalText }) {
+  return {
+    async ask(label, secret = false, { initial, cancelMessage } = {}) {
+      const hint = !secret && typeof initial === "string" && initial ? ` [default: ${initial}]` : "";
+      const prompt = String(label).endsWith(hint) ? clean(label) : clean(label) + clean(hint);
+      const answer = await read(prompt, { secret, fresh: true });
+      if (answer === null) throw new Error(cancelMessage || "Cancelled.");
+      return answer || initial || "";
+    },
+
+    async requestCredential({ host, address, signal } = {}) {
+      if (signal?.aborted) return null;
+      announce(credentialPrompt({ host, address }, clean));
+      const username = await read("User name (DOMAIN\\user)", { signal, fresh: true, commands: false });
+      if (!username?.trim() || signal?.aborted) return null;
+      const password = await read("Password", { signal, fresh: true, secret: true });
+      return password && !signal?.aborted ? { username: username.trim(), password } : null;
+    },
+  };
 }

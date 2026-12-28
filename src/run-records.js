@@ -1,19 +1,24 @@
 // The record of each unattended run (a scheduled task's, a bot's, a direct
 // job's such as a health check). Every run leaves two files in
 // ~/.edith/schedule-runs/<job id>/, named after the time the run started:
-//   <started>.json  the record as data, which Wingman reads back;
+//   <started>.json  the record as data, which Gizmo reads back;
 //   <started>.md    the same record for people to read (the README and
 //                   Settings point at this folder).
 // Runs recorded by earlier versions have only the .md; they are read from it
 // (parseLegacyRunRecord), so no migration is needed. This module is the one
 // writer and the one reader of run records, and removes them with their job.
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, existsSync, lstatSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { removeTreeSync } from "./core/remove-tree.js";
+import { writeWholeFile } from "./core/store.js";
 import { join } from "node:path";
 import { SCHEDULE_RUNS_DIR } from "./constants.js";
 import { JOB_APPROVAL_MODES, refusedStepsLine } from "./approval-wording.js";
+import { archiveIssue, forgetIssues } from "./run-issues.js";
+import { executionFacts, needsReview } from "./run-outcome.js";
+import { reportExcerpt, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
 
-export const RUNS_KEPT_PER_JOB = 50;
+export { RUNS_KEPT_PER_JOB };
 const RECORD_FORMAT = 1;
 const MAX_ERRORS = 20;
 const ERROR_CHARS = 1_000;
@@ -40,12 +45,16 @@ export function runStartedOf(stem) {
 export function listRunStems(id) {
   if (!validJobId(id)) return [];
   let names;
-  try { names = readdirSync(runsDirectory(id)); } catch { return []; }
+  try { names = readdirSync(runsDirectory(id)); } catch { summaries.delete(id); return []; }
   const stems = new Set();
   for (const name of names) {
     const match = RECORD_FILE.exec(name);
-    if (match) stems.add(match[1]);
+    // A file saved alongside the reports must not suppress recovery of
+    // a failed run or count towards the retention limit.
+    if (match && STARTED_STEM.test(match[1])) stems.add(match[1]);
   }
+  const cached = summaries.get(id);
+  if (cached) for (const stem of cached.keys()) if (!stems.has(stem)) cached.delete(stem);
   return [...stems].sort().reverse();
 }
 
@@ -72,7 +81,7 @@ function coverageOf(value) {
   return { partial: Boolean(value.partial), gaps: count(value.gaps), artifacts: count(value.artifacts), changes: count(value.changes) };
 }
 
-// A run as Wingman uses it: { started, finished, outcome, session, workspace,
+// A run as Gizmo uses it: { started, finished, outcome, session, workspace,
 // evidence, coverage, approval?, report, errors }. report is the run's reply
 // ('' when it gave none); errors is the list the host recorded; session the
 // saved conversation's id or null.
@@ -85,29 +94,116 @@ function runView(fields) {
     outcome: text(fields.outcome, 40)?.trim() || "Unknown",
     session: session && session !== "not saved" ? session : null,
     workspace: text(fields.workspace), evidence: text(fields.evidence),
+    ...executionFacts(fields),
     coverage: coverageOf(fields.coverage), ...(approval ? { approval } : {}),
     report: report === NO_REPLY ? "" : report,
     errors: errorList(fields.errors),
   };
 }
 
-function readJsonRecord(path) {
-  const value = JSON.parse(readFileSync(path, "utf8"));
+function parseJsonRecord(source) {
+  const value = JSON.parse(source);
   if (!value || typeof value !== "object" || typeof value.outcome !== "string") return null;
   return runView({ ...value, session: value.sessionId, report: value.reply });
 }
 
 // One run record, or null when it cannot be read. stem: from listRunStems.
-export function readRun(id, stem) {
+export function readRun(id, stem, { requireRecord = false, onReadError, beforeMarkdown } = {}) {
   if (!validJobId(id) || typeof stem !== "string" || stem.includes("/") || stem.includes("\\")) return null;
   const base = join(runsDirectory(id), stem);
   let run = null;
-  try { run = readJsonRecord(`${base}.json`); } catch { /* written before .json, or damaged: the .md has it */ }
+  try { run = parseJsonRecord(readFileSync(`${base}.json`, "utf8")); }
+  catch (error) {
+    // Missing or malformed JSON has a stable Markdown fallback. A sharing
+    // violation is transient, so do not cache the fallback in that case.
+    if (error.code && error.code !== "ENOENT") onReadError?.();
+  }
   if (!run) {
-    try { run = parseLegacyRunRecord(readFileSync(`${base}.md`, "utf8")); } catch { return null; }
+    beforeMarkdown?.();
+    try { run = parseLegacyRunRecord(readFileSync(`${base}.md`, "utf8"), { requireRecord }); } catch { return null; }
+    if (!run) return null;
   }
   // The name is the run's identity (bots' reported runs, seen results).
   return { ...run, started: runStartedOf(stem) ?? run.started };
+}
+
+export function summarizeRun(id, stem, run, reportLimit = 2_000) {
+  const excerpt = reportExcerpt(run.report, reportLimit);
+  return { started: run.started, finished: run.finished, outcome: run.outcome, session: run.session,
+    ...executionFacts(run),
+    ...excerpt, ...(excerpt.truncated && { reportKey: `${id}/${stem}` }), errors: run.errors,
+    ...(run.approval && { approval: run.approval }), ...(run.coverage && { coverage: run.coverage }) };
+}
+
+// Only bounded excerpts, in memory. The worker shares them between Schedule,
+// Bots and Review. Never trust a job's last_run_at or a directory timestamp:
+// another process (including an old version) can replace or edit either file.
+const summaries = new Map();
+const MAX_CACHED_JOBS = 100;
+
+function fileVersion(file) {
+  try {
+    const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return s ? [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":") : "-";
+  } catch { return null; } // A transient failure must not stick.
+}
+
+function rememberSummary(id, stem, key, summary, markdown) {
+  if (!key || (!markdown && key === "-")) return;
+  let cached = summaries.get(id);
+  if (!cached) {
+    cached = new Map();
+    summaries.set(id, cached);
+    if (summaries.size > MAX_CACHED_JOBS) summaries.delete(summaries.keys().next().value);
+  }
+  // An overfull directory (e.g. a delayed prune) must not evict the
+  // newest entries on every scan, which visits the oldest last.
+  if (cached.size >= RUNS_KEPT_PER_JOB && !cached.has(stem)) {
+    const oldest = [...cached.keys()].reduce((a, b) => a < b ? a : b);
+    if (stem < oldest) return;
+    cached.delete(oldest);
+  }
+  // A substring can retain the entire report. Copy just the small view.
+  cached.set(stem, { key, markdown, summary: structuredClone(summary) });
+}
+
+export function executionSummary(id, stem) {
+  if (!validJobId(id) || !runStartedOf(stem)) return null;
+  const base = join(runsDirectory(id), stem);
+  // The JSON is authoritative. A change to its human-readable copy
+  // matters only when the summary actually came from that copy.
+  let key = fileVersion(base + ".json");
+  const cached = summaries.get(id)?.get(stem);
+  if (cached && key === cached.key && (!cached.markdown || cached.markdown === fileVersion(base + ".md"))) return cached.summary;
+  summaries.get(id)?.delete(stem);
+  let markdown;
+  const run = readRun(id, stem, {
+    requireRecord: true,
+    onReadError: () => { key = null; },
+    beforeMarkdown: () => { markdown = fileVersion(base + ".md"); },
+  });
+  if (!run) return null;
+  const summary = summarizeRun(id, stem, run);
+  if (key && key === fileVersion(base + ".json") &&
+      (markdown === undefined || (markdown && markdown !== "-" && markdown === fileVersion(base + ".md")))) {
+    rememberSummary(id, stem, key, summary, markdown);
+  }
+  return summary;
+}
+
+// Review can cover the full retained history of many jobs. Keep file reads
+// off the desktop thread, with the same legacy fallback and identity as readRun.
+export async function readRunAsync(id, stem) {
+  const started = runStartedOf(stem);
+  if (!validJobId(id) || !started) return null;
+  const base = join(runsDirectory(id), stem);
+  let run;
+  try { run = parseJsonRecord(await readFile(base + ".json", "utf8")); } catch { /* legacy or damaged */ }
+  if (!run) {
+    try { run = parseLegacyRunRecord(await readFile(base + ".md", "utf8"), { requireRecord: true }); } catch { return null; }
+    if (!run) return null;
+  }
+  return { ...run, started };
 }
 
 // The newest runs of a job, newest first. An unreadable record is skipped.
@@ -123,11 +219,24 @@ export function lastRun(id) {
 // later, or null. A job has one run at a time and each record is named after
 // the time its run began, so such a record is that run's.
 export function runRecordSince(id, started) {
-  const from = runStem(started);
-  const stem = listRunStems(id).find((name) => name >= from);
+  return recordedResultSince(id, started)?.runRecord ?? null;
+}
+
+// A child can finish writing its report before the scheduler receives the
+// result. Recover only a readable outcome, never an earlier run or a stray
+// file dated in the future after a clock correction.
+export function recordedResultSince(id, started) {
+  const began = Date.parse(started);
+  if (!Number.isFinite(began)) return null;
+  const from = runStem(new Date(began).toISOString());
+  const through = runStem(new Date(Math.max(Date.now(), began)).toISOString());
+  const stem = listRunStems(id).find((name) => name >= from && name <= through);
   if (!stem) return null;
+  const run = readRun(id, stem);
+  if (!run || run.outcome === "Unknown" || run.outcome === "running" || !Number.isFinite(Date.parse(run.started))) return null;
   const base = join(runsDirectory(id), stem);
-  return existsSync(`${base}.md`) ? `${base}.md` : `${base}.json`;
+  const runRecord = existsSync(`${base}.md`) ? `${base}.md` : `${base}.json`;
+  return { outcome: run.outcome, sessionId: run.session, runRecord };
 }
 
 // --- Records written before the .json (Markdown only) ------------------------
@@ -184,15 +293,36 @@ function reportAndErrors(record) {
   return { header, report: body.trim(), errors: bulletList(section) };
 }
 
+// The Markdown copy stores a sentence. Recognize the writer's own wording
+// for both modes so a damaged JSON copy cannot hide steps awaiting approval.
+function legacyApproval(line) {
+  const refused = Number(/^(\d+) steps? /.exec(line)?.[1]);
+  if (!Number.isSafeInteger(refused) || refused <= 0) return null;
+  for (const mode of JOB_APPROVAL_MODES) {
+    if (refusedStepsLine({ mode, refused }) === line) return { mode, refused };
+  }
+  return null;
+}
+
 // A run record as earlier versions wrote it (Markdown only). Header fields
 // are read from the header alone, so a reply that contains "- Outcome: ..."
 // cannot change them.
-export function parseLegacyRunRecord(markdown) {
-  const { header, report, errors } = reportAndErrors(String(markdown ?? ""));
+export function parseLegacyRunRecord(markdown, { requireRecord = false } = {}) {
+  const source = String(markdown ?? "");
+  const normalized = source.includes(REPORT_HEADING) ? source : source.replace(/\r\n/g, "\n");
+  const { header, report, errors } = reportAndErrors(normalized);
   const field = (label) => new RegExp(`^- ${label}: (.*)$`, "m").exec(header)?.[1]?.trim() ?? null;
+  // Review counts unreadable files separately. Older views still display
+  // whatever can be recovered from a hand-edited or partial record.
+  const outcome = field("Outcome");
+  if (requireRecord && (!outcome || !normalized.includes(REPORT_HEADING))) return null;
   const coverage = COVERAGE.exec(field("Subagent coverage") ?? "");
+  const actions = /^(\d+) attempted, (\d+) verified$/.exec(field("Actions") ?? "");
   return runView({
-    started: field("Started"), finished: field("Finished"), outcome: field("Outcome"), session: field("Session"),
+    started: field("Started"), finished: field("Finished"), outcome, session: field("Session"),
+    approval: legacyApproval(field("Approval")),
+    provider: field("Model provider"),
+    actionCounts: actions && { attempted: Number(actions[1]), verified: Number(actions[2]) },
     workspace: field("Workspace"), evidence: field("Evidence"),
     coverage: coverage ? { partial: coverage[1] === "partial", gaps: Number(coverage[2]), artifacts: Number(coverage[3]), changes: Number(coverage[4]) } : null,
     report, errors,
@@ -208,20 +338,32 @@ function runMarkdown(job, record, reply) {
     `- Started: ${record.started}`, `- Finished: ${record.finished}`, `- Outcome: ${record.outcome}`,
     `- Session: ${record.sessionId ?? "not saved"}`, `- Workspace: ${record.workspace}`,
     `- Evidence: ${record.evidence}`,
+    ...(record.provider ? [`- Model provider: ${record.provider}`] : []),
+    ...(record.actionCounts ? [`- Actions: ${record.actionCounts.attempted} attempted, ${record.actionCounts.verified} verified`] : []),
     ...(refusedStepsLine(record.approval) ? [`- Approval: ${refusedStepsLine(record.approval)}`] : []),
     ...(coverage ? [`- Subagent coverage: ${coverage.partial ? "partial" : "complete"}; gaps ${coverage.gaps}; sources ${coverage.artifacts}; changes ${coverage.changes} (private session refs; tool results only)`] : []),
-    // Lets a reader of the Markdown alone (an older Wingman) find where the reply ends.
+    // Lets a reader of the Markdown alone (an older Gizmo) find where the reply ends.
     reportLengthLine(reply), "",
     "## Report", "", reply,
     ...(record.errors.length ? ["", "## Errors", "", ...record.errors.map((error) => `- ${error}`)] : []), "",
   ].join("\n");
 }
 
-function pruneOldRuns(id) {
+function pruneOldRuns(job) {
+  const { id } = job;
   const directory = runsDirectory(id);
   for (const stem of listRunStems(id).slice(RUNS_KEPT_PER_JOB)) {
+    // A corrupt report still represents an unchecked run. Keep that fact
+    // instead of treating an unreadable outcome as a success.
+    const run = executionSummary(id, stem) ?? { outcome: "Unknown" };
+    if (needsReview(run)) {
+      // Save the marker first. If another writer has the lock, leave this
+      // report readable and retry the prune on the next run.
+      try { archiveIssue(job, stem, run); } catch { continue; }
+    }
     rmSync(join(directory, `${stem}.json`), { force: true });
     rmSync(join(directory, `${stem}.md`), { force: true });
+    summaries.get(id)?.delete(stem);
   }
 }
 
@@ -229,7 +371,10 @@ function pruneOldRuns(id) {
 // lists the runs of a job that is gone. An id that cannot be a job's names
 // no folder, so nothing is deleted for it.
 export function removeRunRecords(id) {
-  if (validJobId(id)) removeTreeSync(runsDirectory(id));
+  if (!validJobId(id)) return;
+  removeTreeSync(runsDirectory(id));
+  summaries.delete(id);
+  forgetIssues(id);
 }
 
 // Writes the record of a run and returns the path of its Markdown. record:
@@ -238,17 +383,23 @@ export function removeRunRecords(id) {
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
   const directory = runsDirectory(job.id);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
   const base = join(directory, runStem(record.started));
   const full = {
     started: record.started, finished: record.finished, outcome: record.outcome, sessionId: record.sessionId ?? null,
+    ...executionFacts(record),
     workspace: record.workspace ?? process.cwd(), evidence: record.evidence ?? "unavailable", coverage: record.coverage ?? null,
     ...(approvalOf(record.approval) ? { approval: approvalOf(record.approval) } : {}),
     errors: (record.errors ?? []).map(String),
   };
   const reply = String(record.reply ?? "");
-  writeFileSync(`${base}.json`, `${JSON.stringify({ format: RECORD_FORMAT, job: { id: job.id, name: job.name }, ...full, reply }, null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(`${base}.md`, runMarkdown(job, full, reply || NO_REPLY), { mode: 0o600 });
-  pruneOldRuns(job.id);
+  // Each file is written beside and renamed into place: a bot's chat reads
+  // the newest record while another process writes it (unreportedRuns,
+  // src/bots.js), and a cut file would be reported as a run with no report.
+  writeWholeFile(`${base}.json`, `${JSON.stringify({ format: RECORD_FORMAT, job: { id: job.id, name: job.name }, ...full, reply }, null, 2)}\n`);
+  writeWholeFile(`${base}.md`, runMarkdown(job, full, reply || NO_REPLY));
+  pruneOldRuns(job);
+  const stem = runStem(record.started);
+  const run = runView({ ...full, report: reply, session: full.sessionId });
+  rememberSummary(job.id, stem, fileVersion(base + ".json"), summarizeRun(job.id, stem, run));
   return `${base}.md`;
 }

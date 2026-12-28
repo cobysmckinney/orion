@@ -1,21 +1,13 @@
 // Live output of running steps: the bounded tail, the per-step throttle,
 // the desktop UI event, the replay buffer, the renderer store and the shell
 // and ssh producers. The output is for the user's view only.
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { fixtureHome } from "./helpers/fixture-home.js";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-step-progress-"));
-const originalHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-process.env.HOME = fixture; process.env.USERPROFILE = fixture;
-after(() => {
-  Object.assign(process.env, originalHome);
-  rmSync(fixture, { recursive: true, force: true });
-});
+const { home: fixture } = fixtureHome("step-progress");
 
 const { appendTail, cleanProgressText, createProgressThrottle, LIVE_TAIL_CHARS, LIVE_TAIL_LINES, PROGRESS_INTERVAL_MS } = await import("../src/desktop/step-progress.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
@@ -113,6 +105,24 @@ test("desktop UI: step-progress names the running step and stops at its finish",
   ui.close();
 });
 
+test("a stopped run or a reset drops buffered and late output from unfinished steps", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const end of [ui => ui.endRun("Stopped"), ui => ui.reset()]) {
+    const events = [];
+    const ui = createDesktopUI(event => events.push(event));
+    const tool = { name: "run_shell", args: { command: "build" } };
+    ui.beginRun();
+    ui.toolStarted(tool);
+    ui.toolProgress(tool, "first");
+    ui.toolProgress(tool, "buffered");
+    end(ui);
+    t.mock.timers.tick(PROGRESS_INTERVAL_MS * 2);
+    ui.toolProgress(tool, "late");
+    assert.deepEqual(events.filter(event => event.type === "step-progress").map(event => event.text), ["first"]);
+    ui.close();
+  }
+});
+
 test("headless runs and the dispatcher's callback accept progress without effect", () => {
   const headless = createHeadlessUI();
   assert.doesNotThrow(() => headless.toolProgress({ name: "run_shell" }, "text"));
@@ -176,6 +186,42 @@ function fakeChild() {
   return child;
 }
 
+test("run_shell does not kill a finished shell while waiting for the last output", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = fakeChild();
+  const calls = [];
+  const controller = new AbortController();
+  const promise = runShellTool({ command: "Write-Output example", timeout_ms: 200, cwd: fixture }, { signal: controller.signal },
+    { platform: "win32", spawn: exe => { calls.push(exe); return calls.length === 1 ? child : new EventEmitter(); } });
+  child.emit("exit", 0, null);
+  t.mock.timers.tick(300);
+  controller.abort();
+  child.stdout.write("last line");
+  child.emit("close", 0, null);
+  const result = await promise;
+  assert.equal(calls.length, 1);
+  assert.equal(result.error, undefined);
+  assert.equal(result.stdout, "last line");
+});
+
+test("run_shell closes inherited output pipes when a cancelled process never exits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = fakeChild();
+  const killer = new EventEmitter();
+  const controller = new AbortController();
+  const promise = runShellTool({ command: "Write-Output example", cwd: fixture }, { signal: controller.signal },
+    { platform: "win32", spawn: exe => exe.endsWith("taskkill.exe") ? killer : child });
+  child.stdout.write("before cancellation");
+  controller.abort();
+  killer.emit("close", 0);
+  t.mock.timers.tick(5_000);
+  const result = await promise;
+  assert.equal(result.cancelled, true);
+  assert.equal(result.stdout, "before cancellation");
+  assert.equal(child.stdout.destroyed, true);
+  assert.equal(child.stderr.destroyed, true);
+});
+
 test("run_shell streams stdout and stderr to onOutput and keeps the result unchanged", async () => {
   const child = fakeChild();
   const live = [];
@@ -210,6 +256,24 @@ test("a failing onOutput never affects the command, and CLIXML stderr stays out 
   forward("stderr", "<S S=\"Error\">boom</S></Objs>");
   assert.deepEqual(seen, ["visible\n"]);
   assert.doesNotThrow(() => liveShellOutput(undefined)("stdout", "x"));
+});
+
+test("live stderr keeps native messages around PowerShell metadata at every chunk boundary", () => {
+  const input = 'first\n#< CLIXML\r\nsecond\n<Objs Version="1"><S S="Error">hidden</S></Objs>third\n<Objs></Objs>last#';
+  for (let split = 0; split <= input.length; split++) {
+    const seen = [];
+    const forward = liveShellOutput(text => seen.push(text));
+    forward("stderr", input.slice(0, split));
+    forward("stderr", input.slice(split));
+    forward.flush?.();
+    assert.equal(seen.join(""), "first\nsecond\nthird\nlast#", `boundary ${split}`);
+  }
+  const seen = [];
+  const forward = liveShellOutput(text => seen.push(text));
+  for (const char of '#< CLIXML\n<Objs>hidden') forward("stderr", char);
+  forward("stdout", "ordinary output");
+  forward("stderr", "</Objs>ready");
+  assert.equal(seen.join(""), "ordinary outputready");
 });
 
 test("run_remote streams ssh output with a host prefix when several hosts run", async () => {

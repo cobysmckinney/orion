@@ -1,11 +1,11 @@
 // The admin pack's one PowerShell reply format (src/powershell-reply.js).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REPLY_MARK, psReplyStatement, readReply, hasReply } from "../src/powershell-reply.js";
+import { REPLY_MARK, psReplyStatement, readReply } from "../src/powershell-reply.js";
 import { powerShellHost } from "../src/windows-system.js";
 import { spawnPowerShellSync } from "./powershells.js";
 
-// The PowerShell Wingman starts here (CI's fallback step runs this file with
+// The PowerShell Gizmo starts here (CI's fallback step runs this file with
 // PowerShell 7 hidden, so Windows PowerShell 5.1 is covered too).
 const host = powerShellHost();
 const unavailable = process.platform !== "win32" ? "Windows only" : !host.installed && `no ${host.label}`;
@@ -19,9 +19,8 @@ test("the last reply line wins, and only a line that starts with the mark counts
     "",
   ].join("\r\n");
   assert.deepEqual(readReply(stdout), { value: { ok: true, result: [1, 2] } });
-  assert.equal(hasReply(stdout), true);
   assert.deepEqual(readReply("no reply here\n"), { missing: true });
-  assert.equal(hasReply(`text ${REPLY_MARK}{}`), false);
+  assert.deepEqual(readReply(`text ${REPLY_MARK}{}`), { missing: true });
   assert.deepEqual(readReply(`${REPLY_MARK}{"ok":tr`), { unreadable: '{"ok":tr' });
   assert.deepEqual(readReply(undefined), { missing: true });
 });

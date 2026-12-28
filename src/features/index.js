@@ -11,8 +11,10 @@
 //                desktop app). Checked once, when the process starts.
 //   definitions: tool definitions ({ type: "function", function: {...} }), optional.
 //                Host-only fields beside `function` (never sent to the model):
-//                alwaysConfirm: true  every call asks the user, whatever CONFIRM_TOOLS
-//                                     or allow rules say; refused when unattended.
+//                optionalSkills: offer only for bots with one of the named
+//                                bundled workflows enabled.
+//                alwaysConfirm: true  every call asks, even with an allow rule.
+//                                     Refused when unattended.
 //                elevated: true       the approval prompt says it runs as Administrator.
 //                                     A subagent's call is refused (an assessment that
 //                                     returns elevated: true marks one call the same way).
@@ -22,8 +24,8 @@
 //                                     of those or nothing, for a tool whose operations
 //                                     differ (the browser's bookmark never asks).
 //                approvalDetail(args, context) → { approval_text, risk? } | null: the
-//                                     text an approval shows for this call (the change
-//                                     record behind an id); null keeps the usual text.
+//                                     text an approval shows for this call. Return null
+//                                     to keep the usual text.
 //                formatApproval(request, color) → text: the approval text, built from
 //                                     the request the dispatcher asks with ({ name, args,
 //                                     risk, targets, details }: preflight details and
@@ -36,17 +38,22 @@
 //                                     and shown like one.
 //                shellCommand: "remote" the `command` argument runs on other hosts:
 //                                     Always allow saves that exact command, on any host.
-//                subagents: false     subagents never get the tool (it changes Wingman
-//                                     itself: its configuration, hosts, scripts, bots).
+//                subagents: false     subagents never get the tool (it changes Gizmo
+//                                     itself: its configuration, hosts, bots).
 //                effect: (args) => "read-only" | "mutating" computes one call's effect
 //                from its arguments (a tool with looking and acting operations);
 //                such a tool is not listed in readOnly.
+//                readOnlyView(definition) narrows a mixed tool's schema
+//                and optionally its effect in a host-enforced read-only run.
+//                inspectionKey(args) → string: optional resource identity for
+//                retrying an interrupted write. A read must return the same
+//                key to count as an inspection. Only a digest survives.
 //                evidence: false keeps a tool's calls out of the task record: they are
-//                Wingman's own validated bookkeeping, not an effect of the task (a bot's
+//                Gizmo's own validated bookkeeping, not an effect of the task (a bot's
 //                notebook), so they never leave a task with an unverified action.
 //   readOnly:   names of its tools that never change anything (may run in parallel)
 //   handlers:    { toolName: (args, context) => result } where context has
-//                { signal, state, featureStates, agentId, ui, headless, prompt, holdDeadline, subagent, chatId };
+//                { signal, state, featureStates, agentId, ui, headless, allows, prompt, holdDeadline, subagent, chatId };
 //                state is this chat's feature state, featureStates every
 //                feature's state, ui the chat's UI (for secure prompts),
 //                headless() is true in scheduled runs, subagent is true when
@@ -76,8 +83,10 @@
 //                undefined: the workspace, as for every other tool. null: the
 //                tool has a current directory but it is not known; relative
 //                paths then count as outside the workspace.
-//   context():   optional { title, text } block for the model context, read
-//                once per turn (empty text is left out)
+//   context({ headless, allows }): optional { title, text } block for the
+//                model, read once per turn. For discovery, headless()
+//                identifies unattended runs and allows(name, args) checks
+//                host exclusions. Dispatch independently checks each call.
 //   guidance:    one line for the model's WORKFLOW FOCUS list, optional
 //   group:       { id, title, summary }, optional. Puts the feature's tools in an
 //                on-demand tool group (src/toolsets.js): requests leave them
@@ -102,9 +111,11 @@
 //                ended, optional (may be async). An unattended run awaits it, for a
 //                bounded time, before its agent quits (settleFeatureStates); a chat
 //                that closes does not wait, and disposeState cancels the work.
-//   turnNotes(state, turn):    { title: text } added to WINGMAN TURN CONTEXT, optional;
+//   turnNotes(state, turn):    { title: text } added to GIZMO TURN CONTEXT, optional;
 //                turn is { userText, skills } (the current message, the chat's skills).
 //                Turn notes go at the end of the request, never in its cached prefix.
+//   memoryNotes(state, turn):  like turnNotes, with { userText, memories }.
+//                Runs again when saved memories change during the turn.
 //   parameters:  { toolName: { property: schema } }, optional. Extra optional
 //                parameters for another tool's definition (the batch
 //                ledger's batch_link on edit_file, browser, graph_request);
@@ -133,6 +144,8 @@
 //                the frame's task evidence.
 //   session:     per-task state saved with sessions and recovery checkpoints,
 //                optional: { field, validate, save, restore }.
+//                Declare field, validate and keepNewest in session-fields.js
+//                so session readers can use them without loading the tools.
 //     field:     top-level session field name, e.g. "taskBatch"
 //     validate(value, { taskId }) → normalized value; throws when invalid.
 //                Only called for a present (non-null) value; taskId is the
@@ -141,6 +154,8 @@
 //     restore(state, value, { taskId }): on resume, recovery and a new task
 //                (value is then undefined). Keep the value only when it
 //                belongs to taskId.
+//     userMessage(state, { taskId, userText }): optional. Apply task restrictions
+//                on new messages, including continuations and in-turn updates.
 //     keepNewest(value) → boolean, optional: true keeps the newest recovery
 //                record carrying this value out of recovery pruning (a bot's
 //                chat reopens its last conversation, however old).
@@ -155,7 +170,7 @@
 //                hook above restored its state before the view was cleared.
 //   webRoute:    { tool, label, group }, optional. Declares the feature's tool
 //                as where websites that need a sign-in or interaction go in
-//                this process (Wingman's browser in the desktop app). The
+//                this process (Gizmo's browser in the desktop app). The
 //                always-sent prompt and web_fetch then name it; without
 //                one they say such pages cannot be read (src/web-routing.js).
 // Handler and hook contexts carry taskId: the active task's id, or null.
@@ -181,6 +196,8 @@
 //                fields for the run's result), keep(result) returns the
 //                bounded fields stored on the job entry, evidence is the run
 //                record's evidence line and label names the job in errors.
+//                A successful check with quiet: true updates the job
+//                without creating a report or notification.
 //                A job's options (validated by the feature before it calls
 //                addJob) are stored under the kind's own name: job[kind].
 //                Only its name and schedule can be edited.
@@ -194,7 +211,7 @@
 //                it, summary(result, args) one line, detail(result, args) the
 //                expanded plain text. Plain text only, never HTML.
 //   background(): optional. Periodic work that belongs to no chat (Microsoft
-//                365 keeps its sign-in fresh). The long-lived Wingman processes
+//                365 keeps its sign-in fresh). The long-lived Gizmo processes
 //                (desktop, terminal, scheduler daemon) call it once after
 //                startup through startFeatureBackground; a job's child
 //                process never does. Returns a function that stops the work.
@@ -216,6 +233,8 @@ import msgraph from "./msgraph.js";
 import skillEdit from "./skill-edit.js";
 import documents from "./documents.js";
 import artifacts from "./artifacts.js";
+import apps from "./apps.js";
+import optionalSkills from "./optional-skills.js";
 import { loadWindowsAdminPack } from "./windows-admin.js";
 import { declareInteractiveWebRoute } from "../web-routing.js";
 import { declareToolPresentations } from "../tool-presentation.js";
@@ -228,8 +247,8 @@ const admin = await loadWindowsAdminPack();
 // Order is the tool definition order in requests; keep it stable. batchLedger
 // is first: its "batch" group keeps its place at the top of the catalog.
 // New features go last, so the tools before them keep their place.
-const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, admin.changes, learning,
-  admin.scripts, admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts].filter(Boolean);
+const ALL_FEATURES = [batchLedger, shellSession, admin.scriptCheck, admin.health, admin.windowsEvents, learning,
+  admin.elevation, admin.remoteHosts, bots, browser, msgraph, skillEdit, documents, artifacts, apps, optionalSkills].filter(Boolean);
 
 // Whether a feature declaration supports a platform (see `platforms` above).
 export function supportsPlatform(feature, platform = process.platform) {
@@ -343,28 +362,19 @@ export function createFeatureStates(agentId, { ui } = {}) {
   return states;
 }
 
-export async function disposeFeatureStates(states = {}) {
-  await Promise.allSettled(FEATURES.map((feature) =>
-    Promise.resolve().then(() => feature.disposeState?.(states[feature.name]))));
+// Start each hook independently. A synchronous failure in one feature must
+// not prevent the others from releasing their resources.
+function runStateHooks(hook, states = {}) {
+  return Promise.allSettled(FEATURES.map(feature =>
+    Promise.resolve().then(() => feature[hook]?.(states[feature.name]))));
 }
 
-// Resolves once every feature's background work for these states has ended.
-export async function settleFeatureStates(states = {}) {
-  await Promise.allSettled(FEATURES.map((feature) =>
-    Promise.resolve().then(() => feature.settle?.(states[feature.name]))));
-}
+export async function disposeFeatureStates(states) { await runStateHooks("disposeState", states); }
+export async function settleFeatureStates(states) { await runStateHooks("settle", states); }
+export async function resetFeatureStates(states) { await runStateHooks("resetState", states); }
 
-export async function resetFeatureStates(states = {}) {
-  await Promise.allSettled(FEATURES.map((feature) =>
-    Promise.resolve().then(() => feature.resetState?.(states[feature.name]))));
-}
-
-// Tells every feature that the chat's working folder changed. Not awaited by
-// callers: a feature's cleanup must not delay or fail the change.
-export function notifyWorkspaceChanged(states = {}) {
-  return Promise.allSettled(FEATURES.map((feature) =>
-    Promise.resolve().then(() => feature.workspaceChanged?.(states[feature.name]))));
-}
+// Changing a bot's folder need not wait for the previous workspace's cleanup.
+export function notifyWorkspaceChanged(states) { return runStateHooks("workspaceChanged", states); }
 
 // Tells every feature that a saved conversation is back on screen. A
 // feature's failure never affects the resume.
@@ -382,13 +392,16 @@ export function notifyRequestFinished(states = {}, agentId, event) {
   }
 }
 
-export function featureTurnNotes(states = {}, turn = {}) {
+function collectNotes(hook, states, turn) {
   const notes = {};
   for (const feature of FEATURES) {
-    try { Object.assign(notes, feature.turnNotes?.(states[feature.name], turn) ?? {}); } catch { /* best effort */ }
+    try { Object.assign(notes, feature[hook]?.(states[feature.name], turn) ?? {}); } catch { /* best effort */ }
   }
   return notes;
 }
+
+export const featureTurnNotes = (states = {}, turn = {}) => collectNotes("turnNotes", states, turn);
+export const featureMemoryNotes = (states, turn) => collectNotes("memoryNotes", states, turn);
 
 // On-demand tool group ids the features need loaded for this chat's turns.
 export function featureRequiredGroups(states = {}, turn = {}, features = FEATURES) {
@@ -402,11 +415,11 @@ export function featureRequiredGroups(states = {}, turn = {}, features = FEATURE
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
 // prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;
@@ -429,7 +442,7 @@ export function withFeatureParameters(definitions) {
 // belong to those features' dispatch hooks. The same object when it has none,
 // and the same copy every time for one call's args: preflight, assess and
 // handler must see one object, because what a call was approved against
-// (script_run's script hash, change_*'s elevation) is keyed by it.
+// (such as a remote host's identity) is keyed by it.
 const ownArgsCopies = new WeakMap();
 export function ownToolArgs(name, args) {
   if (!args || typeof args !== "object") return args;
@@ -486,16 +499,7 @@ export function notifyFeatureEvidence(states = {}, evidence, context = {}) {
 
 const sessionFeatures = () => FEATURES.filter((feature) => feature.session);
 
-// The features' validated session fields from an untrusted payload
-// ({ field: value | null }); throws when a present value is invalid.
-export function validateFeatureSessionFields(payload = {}, taskId) {
-  const fields = {};
-  for (const { session } of sessionFeatures()) {
-    const value = payload[session.field];
-    fields[session.field] = value == null ? null : session.validate(value, { taskId });
-  }
-  return fields;
-}
+export { validateFeatureSessionFields, pickFeatureSessionFields, featureSessionKeepFields, featureSessionKeepKey } from "./session-fields.js";
 
 // The features' session fields of one agent ({ field: value | null }).
 export function featureSessionFields(states = {}) {
@@ -504,32 +508,13 @@ export function featureSessionFields(states = {}) {
   return fields;
 }
 
-// The features' fields copied from a loaded session, as they were saved.
-export function pickFeatureSessionFields(saved = {}) {
-  const fields = {};
-  for (const { session } of sessionFeatures()) fields[session.field] = saved[session.field];
-  return fields;
-}
-
-// The session fields featureSessionKeepKey reads: a listing carries them.
-export function featureSessionKeepFields() {
-  return sessionFeatures().filter(({ session }) => typeof session.keepNewest === "function").map(({ session }) => session.field);
-}
-
-// A key for a saved session whose newest recovery record must be kept (see
-// `keepNewest` above), or null. saved: a session or its listed metadata.
-export function featureSessionKeepKey(saved = {}) {
-  for (const { session } of sessionFeatures()) {
-    const value = saved[session.field];
-    if (value == null || typeof session.keepNewest !== "function") continue;
-    try { if (session.keepNewest(value)) return `${session.field}:${JSON.stringify(value)}`; } catch { /* not kept */ }
-  }
-  return null;
-}
-
 // Restores (or, with no saved fields, clears) each feature's per-task state.
 export function restoreFeatureSessionFields(states = {}, saved = {}, taskId) {
   for (const feature of sessionFeatures()) feature.session.restore(states[feature.name], saved[feature.session.field], { taskId });
+}
+
+export function applyFeatureMessage(states, taskId, userText) {
+  for (const feature of sessionFeatures()) feature.session.userMessage?.(states[feature.name], { taskId, userText });
 }
 
 // The feature preflight for a tool call, or null when no feature has one.
@@ -593,12 +578,12 @@ export function featureObservationKey(name, args, result) {
 }
 
 // Context blocks from features ({ TITLE: text }), skipping empty ones.
-export function featureContextCategories() {
+export function featureContextCategories(access = {}) {
   const categories = {};
   for (const feature of FEATURES) {
     if (typeof feature.context !== "function") continue;
     try {
-      const block = feature.context();
+      const block = feature.context(access);
       if (block?.title && String(block.text ?? "").trim()) categories[block.title] = block.text;
     } catch { /* context blocks are optional */ }
   }

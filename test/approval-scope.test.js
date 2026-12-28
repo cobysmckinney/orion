@@ -3,27 +3,22 @@
 // it saves for file changes, dated notes, how rules read and move in
 // Settings, Rules, and the overwrite diff and delete size shown on file
 // change approvals (src/file-change-preview.js).
-import test, { after, beforeEach } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, existsSync } from "node:fs";
+import { agentFixture, baseConfig } from "./helpers/fixture-home.js";
+import { recordingUi } from "./helpers/agent-ui.js";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-approval-scope-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
+const { root: fixture, home, workspace } = agentFixture("approval-scope");
 const elsewhere = join(fixture, "elsewhere");
-for (const folder of [home, workspace, elsewhere]) mkdirSync(folder);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+mkdirSync(elsewhere);
 const { CONFIG_PATH, CONFIG_DIR, APPROVALS_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { finishReply } = await import("../src/api.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { canonicalPath } = await import("../src/paths.js");
 const {
   decideApproval, parseRules, alwaysAllowOffer, addApprovalRule, loadApprovalRules, readApprovalRules, moveApprovalRule, removeApprovalRule, exactCommandText, ruleId, ruleNote, declareCommandTools,
@@ -40,14 +35,7 @@ const { createReplUI } = await import("../src/repl.js");
 const data = await import("../src/desktop/data.js");
 
 mkdirSync(CONFIG_DIR);
-const baseConfig = "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n";
 beforeEach(() => { writeFileSync(CONFIG_PATH, baseConfig); rmSync(APPROVALS_PATH, { force: true }); });
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
 const canonical = (path) => canonicalPath(path).replace(/\\/g, "/");
 const NOW = new Date(2026, 10, 27, 9, 30);
@@ -86,6 +74,18 @@ test("a shell command whose folder is not known is offered no rule, with the rea
   assert.deepEqual(offer({ name: "run_shell", args: { command: "npm test" } }, { folder: null }), { unavailable: "the folder this command runs in is not known." });
 });
 
+test("the shell folder shown by Always allow is the one it saves, even after a location change", () => {
+  const tool = { name: "run_shell", args: { command: "npm test" } };
+  const changed = offer(tool, { location: elsewhere });
+  assert.equal(changed.scope, `this exact command when it runs in ${elsewhere}`);
+  assert.equal(changed.rule.cwd, canonical(elsewhere));
+  assert.equal(decide(tool, compile(changed.rule)).decision, "ask");
+  assert.equal(offer(tool, { folder: canonical(elsewhere) }).scope, `this exact command when it runs in ${canonical(elsewhere)}`);
+  assert.match(offer(tool, { location: null }).unavailable, /not known/);
+  const explicit = offer({ ...tool, args: { ...tool.args, cwd: "sub" } }, { location: null });
+  assert.equal(explicit.rule.cwd, canonical(join(workspace, "sub")));
+});
+
 // --- folder rules for file changes (#246) ---------------------------------------
 
 test("Always allow on a file change inside the chat's folder saves a rule for the folder; outside, for that path", () => {
@@ -103,7 +103,7 @@ test("Always allow on a file change inside the chat's folder saves a rule for th
   const move = offer({ name: "move_path", args: { source: join(workspace, "a.txt"), destination: join(workspace, "b", "a.txt") } });
   assert.equal(move.rule.path, `${canonical(workspace)}/**`);
   assert.match(offer({ name: "move_path", args: { source: join(workspace, "a.txt"), destination: join(elsewhere, "a.txt") } }).unavailable,
-    /outside this chat's folder/);
+    /outside the working folder/);
 });
 
 test("a folder rule covers edits in the folder and below it; edits outside it still ask", () => {
@@ -115,6 +115,23 @@ test("a folder rule covers edits in the folder and below it; edits outside it st
   assert.equal(decide({ name: "delete_path", args: { path: join(workspace, "a.txt") } }, rules).decision, "ask", "the rule is for edit_file only");
 });
 
+test("the chosen folder is used for relative paths in offers and rule matching", () => {
+  const tool = edit("notes.txt");
+  const saved = offer(tool, { workspace: elsewhere });
+  assert.equal(saved.rule.path, `${canonical(elsewhere)}/**`);
+  assert.equal(saved.scope, `edits to any file in ${elsewhere} and its subfolders`);
+  const rules = compile(saved.rule);
+  assert.equal(decideApproval(tool, { workspace: elsewhere, confirmTools: true, rules }).decision, "allow");
+  assert.equal(decide(tool, rules).decision, "ask");
+  assert.equal(offer(tool, { workspace: home }).scope, `edits to ${join(home, "notes.txt")} only`);
+});
+
+test("an exact path that would become a wildcard is not offered as a saved choice", { skip: process.platform === "win32" }, () => {
+  for (const name of ["plan?.txt", "plan*.txt"]) {
+    assert.match(offer(edit(join(elsewhere, name))).unavailable, /wildcard/);
+  }
+});
+
 test("a chat whose folder is the home folder or a drive root gets a rule for the one path, not the whole folder", () => {
   const atHome = offer(edit(join(home, "notes.md")), { workspace: home });
   assert.equal(atHome.rule.path, canonical(join(home, "notes.md")));
@@ -122,8 +139,8 @@ test("a chat whose folder is the home folder or a drive root gets a rule for the
   assert.equal(offer(edit(join(workspace, "notes.md")), { workspace: root }).rule.path, canonical(join(workspace, "notes.md")));
 });
 
-test("saving the same rule again replaces it, whatever its note says", () => {
-  addApprovalRule({ tool: "edit_file", path: "/x/**", decision: "allow", note: "From an approval, 2026-11-01" });
+test("saving the same rule again replaces it regardless of its note or field order", () => {
+  addApprovalRule({ tool: "edit_file", decision: "allow", path: "/x/**", note: "From an approval, 2026-11-01" });
   addApprovalRule({ tool: "web_fetch", decision: "allow" });
   addApprovalRule({ tool: "edit_file", path: "/x/**", decision: "allow", note: "From an approval, 2026-11-27" });
   const { rules } = readApprovalRules();
@@ -134,20 +151,15 @@ test("saving the same rule again replaces it, whatever its note says", () => {
 // --- the approval run, desktop card and terminal (#252) -------------------------
 
 function mockUi(answer) {
-  const events = [];
-  const ui = { events, approvals: [], viewMode: "splash", streamsResponses: true, setWelcome() {}, startResponse: () => ({ write() {}, finish() {} }) };
-  for (const name of ["setMeta", "setState", "focusInput", "activity", "follow", "append", "cancelModal", "notice", "close", "showSplash"]) ui[name] = (...args) => { events.push([name, ...args]); };
-  ui.message = (...args) => { events.push(["message", ...args]); return {}; };
-  ui.enterConversation = () => { ui.viewMode = "conversation"; };
-  ui.reset = () => { ui.viewMode = "splash"; };
-  ui.confirmTool = async (tool, options) => { ui.approvals.push({ tool, options }); return answer; };
+  const ui = recordingUi({
+    approvals: [], streamsResponses: true, setWelcome() {},
+    startResponse: () => ({ write() {}, finish() {} }),
+  });
+  ui.confirmTool = async (tool, options) => {
+    ui.approvals.push({ tool, options });
+    return typeof answer === "function" ? answer(tool) : answer;
+  };
   return ui;
-}
-const callsWith = (name, args) => finishReply({ role: "assistant", content: null, tool_calls: [{ id: "id-0", type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
-const final = () => finishReply({ role: "assistant", content: "done" }, "stop");
-function scripted(...replies) {
-  let count = 0;
-  return async () => replies[Math.min(count++, replies.length - 1)];
 }
 async function runTool(name, args, answer = false) {
   const ui = mockUi(answer);
@@ -159,8 +171,58 @@ async function runTool(name, args, answer = false) {
   return { ui, result: results[0] };
 }
 
-test("Always allow on an edit in Ask mode states the folder scope, saves that rule, and later edits outside the folder ask", async () => {
-  writeFileSync(CONFIG_PATH, `${baseConfig}CONFIRM_TOOLS=1\n`);
+test("a failed prompt or a late Always allow after cancellation does not save a choice", async t => {
+  await askBefore("make_directory");
+  const before = readFileSync(APPROVALS_PATH, "utf8");
+  for (const scenario of ["failed", "cancelled"]) {
+    const ui = mockUi(() => {
+      if (scenario === "failed") throw new Error("Could not display approval");
+      agent.cancel();
+      return "always";
+    });
+    const agent = createAgent(ui, { executeLlmCall: scripted(callsWith("make_directory", { path: scenario }), final()), loadCustomTools: async () => [] });
+    t.after(() => agent.quit());
+    await agent.start();
+    await agent.submit("Make a folder");
+    assert.equal(ui.approvals.length, 1);
+    assert.ok(!ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
+    assert.equal(existsSync(join(workspace, scenario)), false);
+    assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
+  }
+});
+
+test("an action refused after approval does not leave a folder-wide Always allow rule", async () => {
+  await askBefore("delete_path");
+  const before = readFileSync(APPROVALS_PATH, "utf8");
+  const path = join(workspace, "changing.txt");
+  writeFileSync(path, "before");
+  const { ui, result } = await runTool("delete_path", { path }, () => {
+    writeFileSync(path, "changed during approval");
+    return "always";
+  });
+  assert.equal(ui.approvals[0].options.allowAlways, true);
+  assert.equal(result.not_executed, true);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
+  assert.equal(readFileSync(path, "utf8"), "changed during approval");
+  assert.equal(readFileSync(APPROVALS_PATH, "utf8"), before);
+  assert.equal((await runTool("delete_path", { path })).result.denied, true);
+});
+
+test("a new block rule while the prompt is open supersedes Always allow", async () => {
+  await askBefore("make_directory");
+  const path = join(workspace, "blocked-during-approval");
+  const { result, ui } = await runTool("make_directory", { path }, () => {
+    addApprovalRule({ decision: "deny", tool: "make_directory" });
+    return "always";
+  });
+  assert.equal(result.not_executed, true);
+  assert.ok(ui.events.some(([kind, , text]) => kind === "message" && /didn't save.*Always allow/.test(text)));
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(loadApprovalRules().rules.map(rule => rule.decision), ["deny", "ask"]);
+});
+
+test("Always allow on an edit with an ask rule states the folder scope, saves that rule, and later edits outside the folder ask", async () => {
+  await askBefore("edit_file");
   const first = await runTool("edit_file", { path: "first.txt", old_str: "", new_str: "one" }, "always");
   assert.equal(first.ui.approvals.length, 1);
   const { options } = first.ui.approvals[0];
@@ -258,7 +320,7 @@ test("the Permissions view lists ids, exact commands and the known tool names", 
   writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "run_shell", command: "^npm test$", decision: "allow" }, { tool: "run_shell", command: "^git", decision: "ask" }] }));
   const view = data.permissionsView();
   assert.deepEqual(view.details, [{ id: ruleId(view.rules[0]), exactCommand: "npm test" }, { id: ruleId(view.rules[1]), exactCommand: null }]);
-  assert.ok(view.tools.includes("edit_file") && view.tools.includes("propose_plan") && view.tools.includes("delegate_task"));
+  assert.ok(view.tools.includes("edit_file") && !view.tools.includes("propose_plan") && view.tools.includes("delegate_task"));
   mkdirSync(join(CONFIG_DIR, "tools"), { recursive: true });
   writeFileSync(join(CONFIG_DIR, "tools", "my_tool.mjs"), "export default {};");
   assert.ok(data.permissionsView().tools.includes("my_tool"));
@@ -320,7 +382,8 @@ test("removing a rule from a list that is out of date is refused, not applied to
 test("the Permissions page no longer claims that the first matching rule wins for every rule", () => {
   const page = readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /The first matching rule wins/);
-  assert.match(page, /Block rules stop a call wherever they are in the list/);
+  assert.match(page, /Block rules always win\. Otherwise, the first matching rule applies\./);
+  assert.match(page, /How rules work/);
   assert.match(page, /movePermission/);
 });
 
@@ -339,7 +402,7 @@ test("an overwrite approval shows the lines removed and added against the curren
   assert.equal(overwriteApprovalDetail({ path, old_str: "two", new_str: "2" }), null, "an exact edit already shows its old and new text");
   assert.equal(overwriteApprovalDetail({ path, old_str: "", new_str: "x" }), null, "no overwrite flag");
   assert.equal(overwriteApprovalDetail({ path: join(workspace, "missing.txt"), old_str: "", new_str: "x", overwrite: true }), null);
-  assert.equal(overwriteApprovalDetail({ path: CONFIG_PATH, old_str: "", new_str: "x", overwrite: true }), null, "Wingman's private configuration is never shown");
+  assert.equal(overwriteApprovalDetail({ path: CONFIG_PATH, old_str: "", new_str: "x", overwrite: true }), null, "Gizmo's private configuration is never shown");
   const big = join(workspace, "big.txt");
   writeFileSync(big, "x\n".repeat(1_100_000));
   assert.equal(overwriteApprovalDetail({ path: big, old_str: "", new_str: "x", overwrite: true }), null, "too large to compare");
@@ -363,6 +426,63 @@ test("the edit_file and delete_path definitions supply these details through app
   const definition = (name) => TOOL_DEFINITIONS.find((entry) => entry.function.name === name);
   assert.equal(definition("edit_file").approvalDetail, overwriteApprovalDetail);
   assert.equal(definition("delete_path").approvalDetail, deleteApprovalDetail);
+});
+
+for (const when of ["before", "during"]) {
+  test(`delete reports that the file was gone ${when} approval`, async () => {
+    await askBefore("delete_path");
+    const path = join(workspace, `gone-${when}.txt`);
+    if (when === "during") writeFileSync(path, "before");
+    const { result, ui } = await runTool("delete_path", { path }, () => {
+      if (when === "during") rmSync(path);
+      return true;
+    });
+    assert.equal(ui.approvals.length, 1);
+    assert.equal(result.exists, false);
+    assert.match(result.error, /ENOENT/);
+  });
+}
+
+for (const change of ["edited file", "new file", "nested change", "replacement folder"]) {
+  test(`a delete approval does not cover a later ${change}`, async () => {
+    await askBefore("delete_path");
+    const path = join(workspace, change);
+    const recursive = change === "nested change" || change === "replacement folder";
+    const file = recursive ? join(path, "nested", "note.txt") : path;
+    if (recursive) mkdirSync(join(path, "nested"), { recursive: true });
+    if (change !== "new file") writeFileSync(file, "before");
+    const { result, ui } = await runTool("delete_path", { path, recursive }, () => {
+      if (change === "replacement folder") {
+        renameSync(path, `${path}-old`);
+        mkdirSync(join(path, "nested"), { recursive: true });
+      }
+      writeFileSync(file, change === "nested change" ? "edited" : "after review");
+      if (change === "nested change") utimesSync(file, 1_600_000_000, 1_600_000_000);
+      return true;
+    });
+    assert.equal(ui.approvals.length, 1);
+    assert.equal(result.not_executed, true);
+    assert.match(result.error, /changed.*approval/);
+    assert.equal(readFileSync(file, "utf8"), change === "nested change" ? "edited" : "after review");
+    const retried = await runTool("delete_path", { path, recursive }, true);
+    assert.equal(retried.result.action, recursive ? "directory_deleted" : "file_deleted", retried.result.error);
+    assert.equal(existsSync(path), false);
+  });
+}
+
+test("a delete review counts a folder link without tracking or removing its contents", async () => {
+  await askBefore("delete_path");
+  const path = join(workspace, "delete-with-link");
+  const keep = join(elsewhere, "keep.txt");
+  mkdirSync(path);
+  symlinkSync(elsewhere, join(path, "shared"), "junction");
+  const { result, ui } = await runTool("delete_path", { path, recursive: true }, () => {
+    writeFileSync(keep, "new outside");
+    return true;
+  });
+  assert.match(ui.approvals[0].tool.approval_text, /1 link/);
+  assert.equal(result.action, "directory_deleted", result.error);
+  assert.equal(readFileSync(keep, "utf8"), "new outside");
 });
 
 test("a recursive delete approval says how many files and how much data it removes", () => {

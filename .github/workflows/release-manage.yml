@@ -125,6 +125,7 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
+      queue: max
     env:
       ACTION: ${{ needs.plan.outputs.action }}
       DRY_RUN: ${{ needs.plan.outputs.dry_run }}
@@ -165,7 +166,7 @@ jobs:
         run: |
           case "$ACTION" in
             renew) node scripts/release-state.js renew --state release/state --within 45 ;;
-            pause|rollback) node scripts/release-state.js "$ACTION" --state release/state --channel "$CHANNEL" --tree "$TREE" ${TO:+--to "$TO"} $FORCE ;;
+            pause|rollback) node scripts/release-state.js "$ACTION" --state release/state --channel "$CHANNEL" --tree "$TREE" ${TO:+--to "$TO"} ${FORCE:+"$FORCE"} ;;
             bridge-target) node scripts/release-state.js bridge-target --state release/state \
                              --manifest "$RUNNER_TEMP/bridge/stable.json" --signature "$RUNNER_TEMP/bridge/stable.json.sig" ;;
           esac
@@ -175,7 +176,7 @@ jobs:
         run: |
           cd release/state
           if [ -z "$(git status --porcelain)" ]; then echo "Nothing changed."; exit 0; fi
-          git config user.name "wingman-release"
+          git config user.name "orion-release"
           git config user.email "wingman-release@users.noreply.github.com"
           git add -A
           git commit -m "$ACTION ${CHANNEL} ${TAG}"

@@ -1,38 +1,23 @@
-// Chats that keep working after their window closes (or Wingman restarts into
+// Chats that keep working after their window closes (or Gizmo restarts into
 // an update), and a newer window that shows them and opens each one when it
 // is done. Two chat managers stand in for the two processes: real agents,
 // mock model clients, separate background registries.
-import test, { after } from "node:test";
+import { askBefore } from "./helpers/approval-rules.js";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const fixture = mkdtempSync(join(tmpdir(), "edith-background-"));
-const originalCwd = process.cwd();
-const originalEnv = { ...process.env };
-const home = join(fixture, "home");
-const workspace = join(fixture, "workspace");
-mkdirSync(home); mkdirSync(workspace);
-process.env.HOME = home; process.env.USERPROFILE = home;
-process.chdir(workspace);
-for (const [key, value] of Object.entries({ API_URL: "https://fixture.invalid/v1", API_KEY: "fixture-not-a-secret", MODEL: "fixture", TOOL_MODE: "native" })) process.env[key] = value;
+const { root: fixture } = agentFixture("background");
 const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
+const { final } = await import("./helpers/model-replies.js");
 const { createChatManager, createChatListStore, BACKGROUND_PHASE } = await import("../src/desktop/chats.js");
 const { createBackgroundRegistry } = await import("../src/desktop/background.js");
 mkdirSync(CONFIG_DIR);
 writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n");
-after(() => {
-  process.chdir(originalCwd);
-  for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
-  Object.assign(process.env, originalEnv);
-  rmSync(fixture, { recursive: true, force: true });
-});
 
-const final = (text) => finishReply({ role: "assistant", content: text }, "stop");
-function deferred() { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; }
 function abortable(promise, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
@@ -48,10 +33,10 @@ async function until(condition, label = "condition") {
 
 let run = 0;
 // One "process": a chat manager with its own registry identity (pid).
-async function processWith(reply, { pid, alive, directory, listPath, tools = [], onRun, now }) {
+async function processWith(reply, { pid, alive, directory, listPath, tools = [], onRun, now, store = createChatListStore(listPath) }) {
   const events = [];
   const manager = createChatManager({
-    createAgent, send: (event) => events.push(event), store: createChatListStore(listPath), backgroundPollMs: 20, onRun, now,
+    createAgent, send: (event) => events.push(event), store, backgroundPollMs: 20, onRun, now,
     background: createBackgroundRegistry({ directory, pid, startedAt: Date.now(), alive }),
     agentDependencies: { executeLlmCall: (messages, _onText, signal) => reply(messages, signal), loadCustomTools: async () => tools },
   });
@@ -68,9 +53,65 @@ function setup() {
 const summaryOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id);
 const conversationText = (manager, id) => JSON.stringify(manager.get(id).agent.conversation);
 
+async function backgroundResult({ active = false } = {}) {
+  const env = setup();
+  const store = createChatListStore(env.listPath);
+  const id = "chat-000000000041", other = "chat-000000000042";
+  store.save({ activeChatId: active ? id : other, chats: [{ id, sessionId: null }, { id: other }] });
+  const owner = createBackgroundRegistry({ ...env, pid: 1001, startedAt: Date.now() });
+  const { saveSession } = await import("../src/sessions.js");
+  const result = saveSession({ messages: [{ role: "user", content: "background result" }], model: "fixture", toolMode: "native" });
+  const publish = done => owner.publish([{ id, done, sessionId: done ? result.id : null }]);
+  const listed = () => store.load().chats.find(chat => chat.id === id).sessionId;
+  return { env, store, id, owner, result, publish, listed };
+}
+
+test("startup records a finished background chat before removing its owner's result", async (t) => {
+  const { env, result, publish, listed } = await backgroundResult();
+  publish(true);
+  env.live.delete(1001);
+  const fresh = await processWith(async () => final("ok"), { ...env, pid: 1002 });
+  t.after(() => fresh.manager.quitAll());
+  assert.equal(listed(), result.id);
+  assert.equal(existsSync(join(env.directory, "1001.json")), false);
+});
+
+test("an unsaved handoff survives until the open-chat list can be written", async (t) => {
+  const { env, store, result, publish, listed } = await backgroundResult();
+  publish(true);
+  env.live.delete(1001);
+  let blocked = true;
+  const flaky = { load: store.load, save(data) { if (blocked) throw new Error("disk full"); store.save(data); } };
+  const fresh = await processWith(async () => final("ok"), { ...env, pid: 1002, store: flaky });
+  t.after(() => fresh.manager.quitAll());
+  const file = join(env.directory, "1001.json");
+  assert.equal(existsSync(file), true);
+  blocked = false;
+  await until(() => !existsSync(file), "handoff retry");
+  assert.equal(listed(), result.id);
+});
+
+test("the list keeps the result while the new window is still resuming a background chat", async (t) => {
+  const { env, id, owner, result, publish, listed } = await backgroundResult({ active: true });
+  publish(false);
+  const fresh = await processWith(async () => final("ok"), { ...env, pid: 1002 });
+  const agent = fresh.manager.get(id).agent, submit = agent.submit, gate = Promise.withResolvers();
+  t.after(async () => { gate.resolve(); await fresh.manager.quitAll(); });
+  let restoring = false;
+  agent.submit = async (...args) => { restoring = true; await gate.promise; return submit(...args); };
+  publish(true);
+  await until(() => restoring, "new window to start resuming");
+  assert.equal(listed(), result.id);
+  assert.deepEqual(owner.takenChats(), [id]);
+  fresh.manager.create({ activate: false });
+  assert.equal(listed(), result.id, "a concurrent save must not forget the chat being restored");
+  gate.resolve();
+  await until(() => conversationText(fresh.manager, id).includes("background result"), "result to load");
+});
+
 test("closing the window keeps a working chat going; the next window opens it when it is done", async () => {
   const env = setup();
-  const gate = deferred();
+  const gate = Promise.withResolvers();
   const reply = async (messages, signal) => {
     if (userSaid(messages, "long task")) { await abortable(gate.promise, signal); return final("long task finished"); }
     return final("ok");
@@ -175,11 +216,12 @@ test("a later window does not apply a background result an earlier window alread
 
 test("a background task that needs an approval stops instead of waiting for a window", async () => {
   const env = setup();
-  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\nCONFIRM_TOOLS=1\n");
+  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-not-a-secret\nMODEL=fixture\nTOOL_MODE=native\n");
+  await askBefore("fixture_write");
   const ran = [];
   const tool = { name: "fixture_write", execute: () => { ran.push(1); return { ok: true }; },
     definition: { type: "function", function: { name: "fixture_write", description: "Fixture operation", parameters: { type: "object", properties: {}, additionalProperties: false } } } };
-  const gate = deferred();
+  const gate = Promise.withResolvers();
   const reply = async (messages, signal) => {
     if (messages.some((message) => message.role === "tool")) return final("finished");
     if (userSaid(messages, "write it")) {
@@ -244,3 +286,4 @@ function readFileSyncSafe(path) {
   return readFileSyncImpl(path, "utf8");
 }
 import { readFileSync as readFileSyncImpl } from "node:fs";
+import { agentFixture } from "./helpers/fixture-home.js";

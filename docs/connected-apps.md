@@ -1,0 +1,88 @@
+# Connected apps
+
+Open **Apps & skills → Apps** and search by name or task. Select a row to see the sign-in method and available operations. Choose **In use** to find your connected accounts. You can also use **Settings → Accounts**.
+
+- [Microsoft 365](microsoft-365.md) uses Microsoft sign-in. Review the permissions before connecting. It can also make changes with the applicable approvals.
+- [GitHub](guide/getting-started.md#connect-github) uses your installed GitHub CLI and its accounts.
+- Google Workspace and the token-based apps below have read-only tools. Select the Google services you want or expand **What Gizmo can read** for a token-based app. Some services issue tokens that allow more than Gizmo uses. Choose the narrowest permissions that cover your task.
+
+Any bot can request data from a connected app in chat. The results can be sent to the model service handling the request and kept with the conversation. Use the account controls for credentials. Never paste tokens, client files or passwords into chat.
+
+## Google Workspace
+
+1. In a Google Cloud project, enable the APIs for the services you need. Configure the consent screen. If the app is in testing, include the account you plan to use as a test user.
+2. [Create an OAuth client](https://developers.google.com/workspace/guides/create-credentials) of type **Desktop app** and download its JSON file. Your organization may need to approve access.
+3. Open **Settings → Accounts → Google Workspace**. Select one or more of Gmail, Calendar, Drive, Docs, Sheets, Slides and Tasks. Drive searches file names and metadata. Select the corresponding document app to read the contents.
+4. Click **Choose client file and sign in**, select the downloaded JSON and finish consent in your browser. Check the account and allowed services shown in Gizmo. To change accounts or permissions, disconnect and sign in again.
+
+Try “Which messages about tomorrow’s meetings still need my reply? Link each message and event.” For a [daily brief](bots-and-schedules.md#set-up-a-daily-brief), select Gmail and Calendar and allow scheduled reads.
+
+## Token-based apps
+
+Open an app to see the permissions and a link to that service’s setup instructions. Paste the credential into **Access token**, then choose **Check and connect**. Paste the token alone, without a header or authorization prefix. Gizmo checks access before saving it. If your organization controls app access, use an approved token.
+
+| App | Examples of what you can ask for |
+| --- | --- |
+| Airtable | List bases and tables or preview records. |
+| Asana | Find a project and check its tasks. |
+| Better Stack Uptime | Review incidents and a monitor’s availability over the past seven days. Use a team Incidents API token. |
+| Bitbucket Cloud | List workspaces and repositories. |
+| Box | Browse folders and inspect file details. |
+| Calendly | Check upcoming events and booking links. |
+| ClickUp | Find open tasks and read their details. |
+| Cloudflare | Check a known zone or review Pages deployments for an account. Choose Zone Read or Pages Read for the relevant resources. |
+| Contentful | Inspect spaces, entries and media in the master environment on the US endpoint. Use a Content Management API token with read access. |
+| DatoCMS | Review models, records and uploads in the primary environment. Use a project token with a read-only role. |
+| DigitalOcean | Check an App Platform deployment. Grant `app:read` and the required region, size and action read scopes. |
+| Dropbox | Find files and inspect their metadata. |
+| Figma | Inspect files and comments for a design. |
+| GitLab.com | Look up projects, issues and merge requests. |
+| HubSpot | Find contacts and deals. |
+| Linear | Look up issues and check their status. |
+| Miro | Find a board and read its items. |
+| monday.com | Review boards and items. |
+| Netlify | Check the last publish time and deployment history for a site. Use an expiring personal access token. |
+| Notion | Find pages shared with the connection and read their content. |
+| PagerDuty | Review service health and incident urgency with a read-only general access REST API key for a US account. |
+| Raindrop.io | Search bookmarks by topic or collection. |
+| Readwise Reader | Check saved documents, tags and reading progress. The Readwise access token also permits changes. |
+| Render | Inspect service regions, suspension and deploy status. Use a workspace key with read access to services and deployments. |
+| Sentry | Compare issue frequency and severity for a cloud organization. Use an internal integration with `org:read` and `event:read`. |
+| Slack | Catch up on a public channel that the Slack bot has joined. |
+| Storyblok | Look up stories and components in EU spaces. Grant Management API read access for the selected spaces and content. |
+| Superhuman Docs (Coda) | Inspect selected docs, pages, tables and columns with a read-only API token. |
+| [Tanium ARAD](#tanium-arad) | Review a known patch deployment or saved report through Tanium Gateway. |
+| Todoist | Review active tasks, including overdue work. |
+| Toggl Track | Check recent time entries or a running timer. |
+| Typeform | Inspect forms and questions with workspace and form read access on `api.typeform.com`. |
+| Vercel | Check deployment status or paused traffic. Scope an expiring token to the project or team. |
+| Webflow | List sites and pages. |
+| Workflowy | Read outlines, shortcuts and to-dos. Create a separate API key. The key also permits changes. |
+| Zeplin | Check screen details, project colors and type styles with a personal token. Leave admin rights off. |
+
+If the check fails, verify the token type and permissions shown in the app’s setup. Some services require you to share a page, base or channel with the app separately. For an expired token, disconnect and connect with a new one.
+
+## Tanium ARAD
+
+This connection requires [Tanium Gateway](https://docs.tanium.com/en/user-guides/shared-services-and-extensions/tanium-gateway/2026h1/overview). Check with the owner of your installation that external Gateway access and sharing the requested results with your model provider are permitted. If your organization exposes a different API, leave the connection off.
+
+1. Ask the administrator for the approved API hostname and an API token with only the necessary read permissions. Keep both out of chat.
+2. In **Apps & skills → Tanium ARAD**, enter the **Tanium API host** and **API key**. Use the full DNS hostname or its HTTPS URL ending in `/plugin/products/gateway/graphql`. Cloud hosts use the API address ending in `-api.cloud.tanium.com`. Gizmo requires a trusted HTTPS connection on the standard port.
+3. Verify the address before choosing **Check and connect**. The key goes to that host. Gizmo checks the current user through Gateway, without following redirects or trying other endpoints. If verification fails, check the API address, certificate trust, token and Gateway access with the administrator.
+4. **Remember on this computer** and **Allow scheduled reads** both start off. If enabled, secure storage keeps the key and host together. To change the destination, disconnect and set up a new connection.
+
+The sign-in check verifies identity. The server checks module access when you request data. With Patch Deployment read access, ask about the status, restart setting or maintenance window for a specific numeric deployment ID. With Reporting access, supply a saved report UUID to check its definition dates or summarize its status columns. Only use identifiers approved for the conversation.
+
+Gizmo requests up to 25 grouped rows and checks whether Gateway reports more groups. It counts recognized status and restart values locally. Missing, multiple and unfamiliar values go into **other**. Unrecognized columns, device names and raw rows stay out of the result. If the summary is truncated, the counts describe only that sample. Report rows may include the same device more than once. A report’s modification date records a definition change. Check the observation time separately.
+
+The connector has no commands to deploy patches, restart computers, run custom queries or change the environment. The [Windows skills](skills-and-subagents.md#optional-skills) can also work from redacted information you provide without a Tanium account.
+
+## Storage and scheduled access
+
+**Remember on this computer** saves sign-in data using Windows account encryption, macOS Keychain or the Linux desktop keyring. Leave it off for a connection that lasts only until the current Gizmo process exits. If secure storage is unavailable, only a temporary connection is offered. Reconnect apps after moving to another computer. A Gizmo data export leaves these credentials behind even when you include model keys.
+
+Scheduled reads start off for Google Workspace and the token-based apps. For an unattended task, remember the account and turn on **Allow scheduled reads** for that app. This permits scheduled tasks across your bots to use its read operations. Turn it off to keep using the account only in chat. A locked or unavailable keyring may prevent a scheduled check.
+
+Use **Check now** to test access. If Google refreshed your sign-in while the keyring was locked, unlock it and choose **Check now** to finish removing the old credential.
+
+**Disconnect** removes the sign-in from Gizmo on this computer, including any credentials left from an interrupted refresh. Revoke the token or grant in the service as well to end its validity there. If deletion fails, Gizmo disables the connection. Unlock the keyring and choose **Retry disconnect**. Previous messages and reports keep their contents.

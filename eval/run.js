@@ -1,4 +1,4 @@
-// npm run eval: Wingman's live eval harness (#786).
+// npm run eval: Gizmo's live eval harness (#786).
 //
 //   npm run eval -- --dry-run                  every quick task against the scripted model, offline
 //   npm run eval                               the quick check against the active saved provider
@@ -13,7 +13,7 @@
 // reply, page, path or tool argument (eval/lib/record.js). Opt-in: a real
 // model is never used by `npm test` or CI; only --dry-run is.
 //
-// A task that needs Wingman's own browser (needs: "desktop") runs in the
+// A task that needs Gizmo's own browser (needs: "desktop") runs in the
 // desktop runtime (eval/desktop-host.js) where it and a display are, and is
 // skipped elsewhere (eval/lib/desktop.js): skipped tasks are listed, never
 // counted as failures.
@@ -42,6 +42,7 @@ const DRY_RUN_TIMEOUT_MS = 120_000;
 const STOP_GRACE_MS = 30_000;
 // Result files kept in the results folder; older ones are removed.
 const KEEP_RESULT_FILES = 100;
+const RESULT_FILE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-z0-9][a-z0-9-]{0,39}-(quick|full|custom)\.jsonl$/;
 const MAX_RUNS = 10;
 
 const USAGE = `Usage: npm run eval -- [options]
@@ -99,7 +100,7 @@ async function settingEnvironmentNames() {
   return SETTINGS.flatMap((entry) => settingEnvNames(entry));
 }
 
-function wingmanVersion() {
+function orionVersion() {
   return JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")).version;
 }
 
@@ -121,10 +122,21 @@ function startRunProcess(task, fixture, env, { verbose, desktop }) {
 // has not reported STOP_GRACE_MS later is ended with everything it started
 // (a shell, Claude Code).
 function runWorker(task, fixture, env, { timeoutMs, verbose, tasksDir, vars = {}, desktop = null }) {
+  const child = startRunProcess(task, fixture, env, { verbose, desktop });
+  const reply = workerReply(child, timeoutMs);
+  child.send({ taskFile: join(tasksDir, `${task.id}.js`), taskId: task.id, vars, verbose });
+  return reply;
+}
+
+// The desktop host forwards the result before it closes the browser. Keep
+// the fixture until the worker exits and releases its working directory.
+// A result stops the task clock but cannot leave a stuck host unbounded.
+export function workerReply(child, timeoutMs) {
   return new Promise((resolveRun) => {
-    const child = startRunProcess(task, fixture, env, { verbose, desktop });
+    let reply = null;
     let settled = false;
     let timedOut = false;
+    let forcingExit = false;
     let grace = null;
     const finish = (message) => {
       if (settled) return;
@@ -134,17 +146,29 @@ function runWorker(task, fixture, env, { timeoutMs, verbose, tasksDir, vars = {}
       if (!timedOut) resolveRun(message);
       else resolveRun(message.type === "result" ? { ...message, timedOut: true } : { type: "error", error_kind: "timeout" });
     };
+    const stop = () => {
+      // The task clock stopped at its report. A host that takes too long
+      // to release the fixture is a separate shutdown problem. Keep the
+      // result (and any real task timeout), including when kill emits exit.
+      forcingExit = true;
+      stopChildTree(child).finally(() => finish(reply ? { ...reply, exitForced: true } : { type: "error", error_kind: "timeout" }));
+    };
     const timer = setTimeout(() => {
       timedOut = true;
+      grace = setTimeout(stop, STOP_GRACE_MS);
       try { child.send({ type: "stop" }); } catch { /* already gone */ }
-      grace = setTimeout(() => {
-        stopChildTree(child).finally(() => finish({ type: "error", error_kind: "timeout" }));
-      }, STOP_GRACE_MS);
     }, timeoutMs);
-    child.on("message", (message) => { if (message?.type === "result" || message?.type === "error") finish(message); });
-    child.on("error", () => finish({ type: "error", error_kind: "worker_failed" }));
-    child.on("exit", (code) => finish({ type: "error", error_kind: timedOut ? "timeout" : code ? "worker_exit" : "no_result" }));
-    child.send({ taskFile: join(tasksDir, `${task.id}.js`), taskId: task.id, vars, verbose });
+    child.on("message", (message) => {
+      if (settled || reply || (message?.type !== "result" && message?.type !== "error")) return;
+      reply = message;
+      clearTimeout(timer);
+      grace ??= setTimeout(stop, STOP_GRACE_MS);
+    });
+    child.on("error", () => { if (!forcingExit) finish({ type: "error", error_kind: "worker_failed" }); });
+    child.once("exit", (code) => {
+      if (!forcingExit) finish(code === 0 && reply ? reply :
+        { type: "error", error_kind: code === 0 ? "no_result" : "worker_exit" });
+    });
   });
 }
 
@@ -156,7 +180,9 @@ async function runOnce(task, runIndex, options, context) {
   const startedAt = new Date().toISOString();
   try {
     site = task.site ? await startFixtureSite(task.id, fixture.root, { sitesDir: context.sitesDir }) : null;
-    const vars = site ? { SITE: site.url } : {};
+    // The scripted model and the worker load the task separately. Give
+    // both the same values even if the run crosses midnight.
+    const vars = { ...task.variables?.(startedAt), ...(site && { SITE: site.url }) };
     model = options.dryRun ? await startScriptedModel(task, { WORKSPACE: fixture.workspace, ...vars }) : null;
     const provider = model ? scriptedProvider(model.url) : context.provider;
     const env = runEnvironment(fixture, provider, { settingNames: context.settingNames });
@@ -164,10 +190,20 @@ async function runOnce(task, runIndex, options, context) {
     const message = await runWorker(task, fixture, env, { timeoutMs, verbose: options.verbose, tasksDir: context.tasksDir, vars, desktop: context.desktop });
     const base = { format: RESULT_FORMAT, task: task.id, run: runIndex, suite: options.suite, dry_run: options.dryRun,
       provider: provider.id, kind: provider.kind, model: provider.model, tool_mode: provider.toolMode,
-      approval_mode: task.approvalMode ?? "ask", wingman: context.version, started_at: startedAt };
+      approval_mode: "auto", gizmo: context.version, started_at: startedAt };
     let record = message.type === "result" ? { ...base, ...message.result, ...(message.timedOut ? { pass: false, error_kind: "timeout" } : {}) }
       : { ...base, pass: false, false_success: false, error_kind: message.error_kind ?? "error" };
-    // Every request the scripted model saw came through Wingman's own
+    if (message.exitForced) record.exit_forced = true;
+    if (model && task.forgetBeforePrompt && record.checks) {
+      const seeded = Boolean(model.stats.seedSeen);
+      const forgotten = model.stats.rounds > 0 && !model.stats.staleSeen;
+      Object.assign(record.checks, { memory_present_before: seeded, memory_absent_after: forgotten });
+      if (record.pass && (!seeded || !forgotten)) {
+        record.pass = false;
+        record.false_success = true;
+      }
+    }
+    // Every request the scripted model saw came through Gizmo's own
     // openai SDK client: the harness adds no HTTP client of its own.
     if (model && model.stats.requests !== model.stats.sdkRequests) {
       record = { ...record, pass: false, error_kind: "request_not_from_sdk" };
@@ -185,8 +221,10 @@ function writeResults(results, options, providerId) {
   mkdirSync(options.out, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const file = join(options.out, `${stamp}-${providerId}-${options.suite}.jsonl`);
-  writeFileSync(file, results.map((result) => JSON.stringify(result)).join("\n") + "\n");
-  const files = readdirSync(options.out).filter((name) => name.endsWith(".jsonl")).sort();
+  writeFileSync(file, results.map((result) => JSON.stringify(result)).join("\n") + "\n", { flag: "wx" });
+  // --out can be a folder the user shares with other tools.
+  const files = readdirSync(options.out, { withFileTypes: true })
+    .filter(entry => entry.isFile() && RESULT_FILE.test(entry.name)).map(entry => entry.name).sort();
   for (const old of files.slice(0, Math.max(0, files.length - KEEP_RESULT_FILES))) rmSync(join(options.out, old), { force: true });
   return file;
 }
@@ -210,11 +248,11 @@ export async function runEval(options, { log = console.log, tasksDir = TASKS_DIR
   if (!selected.length) throw new Error("No eval tasks selected.");
   const runtime = selected.some((task) => task.needs === "desktop") ? await desktop() : { executable: null };
   const skipped = selected.filter((task) => task.needs === "desktop" && !runtime.executable).map((task) => task.id);
-  for (const id of skipped) log(`Skipped ${id}: it needs Wingman's browser in the desktop app, and here there is ${runtime.reason ?? "no desktop"}.`);
+  for (const id of skipped) log(`Skipped ${id}: it needs Gizmo's browser in the desktop app, and here there is ${runtime.reason ?? "no desktop"}.`);
   const tasks = selected.filter((task) => !skipped.includes(task.id));
   if (!tasks.length) throw new Error("Every selected eval task needs the desktop, which this computer cannot start.");
   const context = {
-    version: wingmanVersion(), tasksDir, fixturesDir, skillsDir, sitesDir, desktop: runtime.executable,
+    version: orionVersion(), tasksDir, fixturesDir, skillsDir, sitesDir, desktop: runtime.executable,
     settingNames: await settingEnvironmentNames(),
     provider: options.dryRun ? null : await savedProvider({ providerId: options.providerId, model: options.model }),
   };
@@ -229,6 +267,7 @@ export async function runEval(options, { log = console.log, tasksDir = TASKS_DIR
       const madeUp = !record.pass && record.tool_calls === 0 && record.reply_lint?.fabricated_session === true;
       log(`  ${task.id} #${run}: ${record.error_kind ? `error (${record.error_kind})` : record.pass ? "pass" : "fail"}` +
         `${madeUp ? " (tool session written as text, nothing ran)" : ""}` +
+        `${record.exit_forced ? " (host forced to exit after reporting)" : ""}` +
         `${record.false_success ? ", false success" : ""}, ${record.rounds ?? 0} rounds, ${record.tokens?.weighted ?? 0} weighted tokens, ${record.wall_ms ?? 0} ms`);
     }
   }
@@ -244,7 +283,7 @@ export async function runEval(options, { log = console.log, tasksDir = TASKS_DIR
   let baseline = null;
   if (options.writeBaseline) {
     const first = results[0];
-    baseline = baselineFrom(results, { provider: providerId, kind: first.kind, model: first.model, tool_mode: first.tool_mode, wingman: context.version });
+    baseline = baselineFrom(results, { provider: providerId, kind: first.kind, model: first.model, tool_mode: first.tool_mode, gizmo: context.version });
     mkdirSync(dirname(options.writeBaseline), { recursive: true });
     writeFileSync(options.writeBaseline, `${JSON.stringify(baseline, null, 2)}\n`);
     log(`Baseline saved: ${options.writeBaseline}`);

@@ -49,10 +49,11 @@ export function summarize(results) {
 }
 
 // The baseline file's object for these results. meta: { provider, kind,
-// model, tool_mode, wingman }.
+// model, tool_mode, gizmo }.
 export function baselineFrom(results, meta) {
-  const runs = Math.max(0, ...Object.values(summarize(results)).map((task) => task.runs));
-  const baseline = { format: BASELINE_FORMAT, ...meta, runs_per_task: runs, tasks: summarize(results) };
+  const tasks = summarize(results);
+  const runs = Math.max(0, ...Object.values(tasks).map((task) => task.runs));
+  const baseline = { format: BASELINE_FORMAT, ...meta, runs_per_task: runs, tasks };
   assertContentFree(baseline);
   return baseline;
 }
