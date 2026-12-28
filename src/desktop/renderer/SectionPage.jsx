@@ -94,6 +94,7 @@ export function SectionPage(props) {
         <h1>{title}</h1>
         <CloseButton id="place-back" label="Back to bot" title="Close (Esc)" onClick={onBack} />
       </header>
+      {props.notices}
       {content}
     </div>
   </EditorDialog>;

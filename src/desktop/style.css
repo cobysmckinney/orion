@@ -746,6 +746,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 @container chat-column (min-width: 540px) {
   .composer-tools:not(:has([data-long],.folder-chip,.recording)) {
     flex-wrap: nowrap;
+    reading-flow: flex-visual;
     & > .tool-menu-root { order: -1; }
     & #input { flex: 1; width: 0; padding-inline: 5px; }
     & .composer-actions { flex: 0 1 auto; max-width: 42%; }
@@ -874,6 +875,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .toast, .browser-toast-bar, .browser-waiting-bar { display: flex; align-items: center; gap: 10px; font-size: var(--t-ui); background: var(--raised); color: var(--ink); overflow-wrap: anywhere; }
 .toast[role=alert], .browser-toast-bar[role=alert] { background: var(--danger-tint); color: var(--danger); }
 .toast { flex: none; align-self: center; max-width: min(560px, 100% - 24px); max-height: 25%; overflow: auto; margin: 6px 0; padding: 6px 8px 6px 14px; border-radius: 10px; }
+dialog .toast { max-height: 20dvh; }
 .toast.done-toast { background: var(--ink); color: var(--ground); }
 .toast.done-toast .text-button { color: var(--ground); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .toast.done-toast .icon-button { color: var(--ground); }

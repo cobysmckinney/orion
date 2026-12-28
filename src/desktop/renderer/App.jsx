@@ -352,13 +352,27 @@ export function App() {
     requests.compose(text, { append: true });
     if (browserSolo) showChatInView(null);
   });
-  // A request for approval is in a chat, which solo mode hides: the panel says so.
-  const hiddenRequest = useMemo(() => (browserSolo ? awaitingUserNotice(list, selectedId, sidebarBots) : null), [browserSolo, list, selectedId, sidebarBots]);
-  // Solo hides the main pane. Keep notices in the workspace flow above
-  // native pages, which would cover an overlay.
-  const notice = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
-    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
-  </div>;
+  // A modal makes the underlying chat inert. Keep notices and a route to
+  // waiting requests inside it, or above a full-width native panel.
+  const detailsDialog = detail.open && detail.modal;
+  const covered = dialog || detailsDialog;
+  const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
+    [browserSolo, covered, list, selectedId, sidebarBots]);
+  const notices = (toast || hiddenRequest) && <>
+    {toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+      <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+    </div>}
+    {hiddenRequest && <div className="browser-waiting-bar" role="alert">
+      <span>{hiddenRequest.text}</span>
+      <Button variant="primary" small onClick={event => {
+        // Let the dialog restore its opener before the chat schedules
+        // focus on the request. Opening the request never answers it.
+        event.currentTarget.closest('dialog')?.close();
+        if (detailsDialog) detail.toggle();
+        showChatInView(hiddenRequest.chatId);
+      }}>View request</Button>
+    </div>}
+  </>;
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
@@ -386,14 +400,10 @@ export function App() {
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
       <ManagedNotice policy={overview?.policy} />
-      {browserSolo && notice}
-      {hiddenRequest && <div className="browser-waiting-bar" role="alert">
-        <span>{hiddenRequest.text}</span>
-        <Button variant="primary" small onClick={() => showChatInView(hiddenRequest.chatId)}>View request</Button>
-      </div>}
+      {!covered && browserSolo && notices}
       <div className="workspace-body">
         <div className="main-pane">
-          {!browserSolo && notice}
+          {!covered && !browserSolo && notices}
           {!toast && <DoneNotice notice={handlers.doneNotice} onUndo={handlers.undoDone} onDismiss={handlers.dismissDone} />}
           <FallbackBar {...update} />
           {(page === 'chat' || page === 'bots') && failedView.error &&
@@ -404,7 +414,7 @@ export function App() {
             ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
-              detailsOpen={detail.open} onDetails={detail.toggle} covered={dialog || (detail.open && detail.modal)}
+              detailsOpen={detail.open} onDetails={detail.toggle} covered={covered}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
@@ -414,14 +424,15 @@ export function App() {
                 : <p className="page-note">Starting Gizmo…</p>}
             </main>)}
           <ErrorBoundary area="page" resetKey={page}>
-          <SectionPage review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
+          <SectionPage notices={dialog && notices} review={{ ...review, waiting, openWaiting }} chatId={selectedId} page={page} onBack={layout.back} refresh={refresh} onLibraryChanged={reloadOverview}
             requests={requests} handlers={handlers} onError={report} directory={directory} timetable={timetable} list={list}
             providers={providers} onProvidersChanged={setProviders} update={update} onStartTour={startTour}
             unknownWindows={windowsUnknown} />
           </ErrorBoundary>
         </div>
         {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
-          <BotPanel key={profile.id} bot={profile} modal={detail.modal} onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
+          <BotPanel key={profile.id} bot={profile} modal={detail.modal} notices={detailsDialog && notices}
+            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
         </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}

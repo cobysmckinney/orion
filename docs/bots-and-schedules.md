@@ -8,7 +8,7 @@
 2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
 3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**.
 
-Closing the creation dialog with **×** or Escape keeps the draft in this window. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
+Closing the creation dialog with **×** or Escape keeps the draft in this window. If a bot needs your approval, choose **View request** to check it without losing your draft. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
 
 The **Briefing** template works on demand. Select **Set up a daily brief** to schedule a separate [Daily brief](#set-up-a-daily-brief) task. Choose Microsoft 365 or Google Workspace and check the next local run before you save.
 

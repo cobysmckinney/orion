@@ -265,6 +265,11 @@ async function checkBotPanel() {
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
   await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
+  await js("document.getElementById('attach').focus()");
+  await press('Tab');
+  await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
+  await press('Tab');
+  await until("document.activeElement.id === 'invite-bot'", 'Tab moves on to Invite a bot');
   await click('#mode-chip');
   await until("!!document.getElementById('settings-permissions')", 'Review rules opens the Rules settings');
   await shortcut('j');
@@ -1487,6 +1492,22 @@ async function run() {
   await until("!!document.getElementById('prompt')", 'the approval');
   await check('approval', { keys: false, approval: true });
   await keyboard('approval');
+  await click('#new-bot');
+  await until("document.activeElement.matches('.creation-dialog input')", 'create a bot while a request waits');
+  await window.webContents.insertText('Draft bot');
+  await click('.creation-dialog [aria-label=Yellow]');
+  await click('.creation-dialog .browser-waiting-bar button');
+  await until("document.activeElement.id === 'prompt'", 'View request focuses the approval without answering it');
+  await click('#new-bot');
+  await until("document.querySelector('.creation-dialog input')?.value === 'Draft bot' && !!document.querySelector('.creation-dialog [aria-label=Yellow][aria-pressed=true]')",
+    'viewing the request preserves the unfinished name and color');
+  await click('.creation-dialog .editor-actions .text-button');
+  await click('#nav-apps');
+  await js("a11yDemo.deliver({ type: 'transfer-closing' })");
+  await click('.directory-dialog .toast [aria-label=Dismiss]');
+  await until("!document.querySelector('.toast')", 'notices can be dismissed inside the directory');
+  await click('.directory-dialog .browser-waiting-bar button');
+  await until("document.activeElement.id === 'prompt'", 'the app directory returns to the unanswered request');
   await click('#nav-review');
   await until("!!document.querySelector('.review-wait button')", 'the pending approval appears in Needs review');
   await check('waiting now', { keys: false });

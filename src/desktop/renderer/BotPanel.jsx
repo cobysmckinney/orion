@@ -90,7 +90,7 @@ function BotLibrary({ bot, onManage }) {
 
 // The roster already contains this bot's schedules. Opening the panel
 // never reads another bot's notebook or marks a report as seen.
-export const BotPanel = memo(function BotPanel({ bot, modal, onClose, onTask, onSchedule }) {
+export const BotPanel = memo(function BotPanel({ bot, modal, notices, onClose, onTask, onSchedule }) {
   const [tab, setTab] = useState('Activity');
   const manage = section => onTask(bot.id, section);
   const name = bot.qualifiedName ?? bot.name;
@@ -104,6 +104,7 @@ export const BotPanel = memo(function BotPanel({ bot, modal, onClose, onTask, on
       <IconButton icon="settings" size={20} label={'Settings for ' + name} onClick={() => manage('profile')} />
       <CloseButton label="Close bot details" onClick={close} />
     </div>
+    {notices}
     <button className="bot-portrait" type="button" onClick={() => manage('appearance')} title="Change appearance" aria-label={'Change appearance for ' + name}>
       <BotAvatar id={bot.id} size={68} state="idle" />
     </button>

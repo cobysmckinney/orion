@@ -469,8 +469,8 @@ test("every prompt card takes focus by the typing rule, never straight to its fi
 test("a chat hidden behind an artifact that waits on the user is named there, and showing it uncovers it", async () => {
   const app = await rendererSource("App.jsx");
   // The shared row must be visible even if the main pane is hidden or a panel fails.
-  const notices = app.slice(app.indexOf('<div className="workspace"'), app.indexOf('<div className="workspace-body">'));
-  assert.match(app, /browserSolo \? awaitingUserNotice\(list, selectedId, sidebarBots\) : null/);
+  const notices = app.slice(app.indexOf('const notices ='), app.indexOf('const waitingCount ='));
+  assert.match(app, /browserSolo \|\| covered \? awaitingUserNotice\(list, selectedId, sidebarBots\) : null/);
   assert.match(notices, /\{hiddenRequest && <div className="browser-waiting-bar" role="alert">/);
   assert.match(notices, /\{hiddenRequest.text\}[\s\S]*?showChatInView\(hiddenRequest.chatId\)/);
   // Showing the chat brings it into view, and the panel that had the whole place goes beside it.
@@ -598,8 +598,10 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
   assert.match(app, /toast && <div className=\{browserSolo \? 'browser-toast-bar' : 'toast'\} role=\{toastKind === 'error' \? 'alert' : 'status'\}>/);
   assert.match(app, /<span>\{toast\}<\/span><CloseButton label="Dismiss" onClick=\{dismissToast\}/);
   // The native page covers overlays, so solo notices must precede the panel.
-  assert.match(app, /<div className="workspace" inert=\{sidebarOverlay\}>[\s\S]*?\{browserSolo && notice\}[\s\S]*?<div className="workspace-body">/);
-  assert.match(app, /<div className="main-pane">\s*\{!browserSolo && notice\}/);
+  assert.match(app, /<div className="workspace" inert=\{sidebarOverlay\}>[\s\S]*?\{!covered && browserSolo && notices\}[\s\S]*?<div className="workspace-body">/);
+  assert.match(app, /<div className="main-pane">\s*\{!covered && !browserSolo && notices\}/);
+  assert.match(app, /<SectionPage notices=\{dialog && notices\}/);
+  assert.match(app, /<BotPanel [^\n]*notices=\{detailsDialog && notices\}/);
   assert.match(css, /\.browser-toast-bar \{ flex: none; /, "a row above the panel");
 });
 
