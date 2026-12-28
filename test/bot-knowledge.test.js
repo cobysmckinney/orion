@@ -373,7 +373,7 @@ test("moving to another computer carries the same bot ids, workflows, memories a
   const chosen = { main: { shape: 4, color: 2 }, [profile.id]: { shape: { ...shapeSettings(1), width: 115 }, color: "#47bd57" } };
   const prefs = createPreferences();
   await prefs.ensure();
-  await prefs.set({ botLooks: chosen, animateBots: false });
+  await prefs.set({ botLooks: chosen, animateBots: false, pinnedBots: [profile.id, "main"] });
   saveMemory(memory("Original"));
   withBotKnowledge(profile.id, () => {
     saveMemory(memory("Research"));
@@ -396,5 +396,6 @@ test("moving to another computer carries the same bot ids, workflows, memories a
   assert.match(read(library, "learning", "suggestions.json"), /Pending/);
   const restored = createPreferences({ path: join(target, basename(PREFERENCES_PATH)) }).read();
   assert.deepEqual(restored.botLooks, chosen);
+  assert.deepEqual(restored.pinnedBots, [profile.id, "main"]);
   assert.equal(restored.animateBots, false);
 });

@@ -7,7 +7,8 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { LogoMark } from './Logo.jsx';
 import { BRAND } from './brand.js';
 import { relativeTime } from './chat-store.js';
-import { orion, findBots, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
+import { orion, findBots, sidebarRoster, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
+import { MAX_PINNED_BOTS } from './bot-pins.js';
 import { SearchField, whenLabel, useMinute, useChange, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { PLACES, FOOT_PLACES } from './nav-view.js';
 import { withShortcut } from '../shortcuts.js';
@@ -36,12 +37,23 @@ export function SidebarOpener() {
 
 // There is one destination per bot, regardless of how many saved sessions
 // date from before the roster.
-const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, onManage, otherWork, onOpenWork }) {
+const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, onTogglePin, selected, onOpen, onManage, otherWork, onOpenWork }) {
   const main = bot.id === MAIN_BOT;
   const now = useMinute();
   const { root, trigger, open, setOpen, act } = useMenu();
   const menu = useRef(null);
   const position = useRef(null);
+  const moving = useRef(false);
+  // A move can hide the Options button or leave focus outside the scroll
+  // area. Follow only a move the user requested, never a profile refresh.
+  useLayoutEffect(() => {
+    if (!moving.current) return;
+    moving.current = false;
+    const row = root.current;
+    row.querySelector('.chat-open').focus({ preventScroll: true });
+    if (tile) row.closest('.sidebar-scroll').scrollTop = 0;
+    else row.scrollIntoView({ block: 'nearest', container: 'nearest' });
+  }, [pinned, tile]);
   const showMenu = event => {
     event.preventDefault();
     // Escape returns to the control that opened the menu, including the
@@ -72,22 +84,25 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, 
   const { tone, sub, state, draft: unsent } = presence;
   const age = chat?.sessionId || chat?.customTitle ? relativeTime(chat.lastActivity, now) : '';
   const extra = otherWork?.length ?? 0;
-  const label = botRowLabel(bot, chat, presence, age) + (extra ? ` · ${extra} more in Options` : '');
+  const label = botRowLabel(bot, chat, presence, age, pinned) + (extra ? ` · ${extra} more in Options` : '');
+  const full = !pinned && pinsFull;
   return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}
-    data-tile={tile || undefined} data-draft={unsent || undefined}>
+    data-tile={tile || undefined} data-pinned={pinned || undefined} data-draft={unsent || undefined}>
     <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined}
       onClick={() => onOpen(bot.id)} onKeyDown={event => {
         if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) showMenu(event);
       }} title={label}>
       <BotAvatar id={bot.id} size={tile ? 62 : 40} state={state} />
       {main && tile && <span className="main-star" aria-hidden="true"><Icon name="star" size={12} /></span>}
+      {pinned && !tile && <span className="bot-pin"><Icon name="pin" size={14} /></span>}
       <span className="chat-text vstack">
         <span className="roster-name hstack"><span className="chat-title">{bot.name}</span>{' '}
           <BotBadge bot={bot} />{' '}
           {extra > 0 && <span className="chat-badge" aria-label={`${extra} more in Options`}>+{extra}</span>}</span>{' '}
         {sub && <span className="chat-sub">{unsent && <b>Draft · </b>}{sub}</span>}
         {tone === 'working' && sub !== 'Working' && sub !== 'Running' && <span className="sr-only"> Working</span>}
-        {chat?.kept && <span className="sr-only"> Pinned</span>}
+        {pinned && <span className="sr-only"> Pinned bot</span>}
+        {chat?.kept && <span className="sr-only"> Pinned conversation</span>}
       </span>
     </button>
     <span className="chat-actions">
@@ -106,6 +121,15 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, selected, onOpen, 
       ].map(([section, icon, text], index) => <MenuItem key={section} autoFocus={!index} onClick={act(() => onManage(bot.id, section))}>
         <Icon name={icon} size={16} />{text}
       </MenuItem>)}
+      <div className="header-menu-sep" role="separator" />
+      <MenuItem disabled={!onTogglePin} aria-disabled={full || undefined} onClick={full ? undefined : act(() => {
+        moving.current = true;
+        onTogglePin(bot.id);
+      })}>
+        <Icon name="pin" size={16} /><span>{pinned ? 'Unpin bot' : 'Pin bot'}
+          {full && <small>All three spots are full. Unpin a bot first.</small>}
+        </span>
+      </MenuItem>
       {extra > 0 && <div className="header-menu-sep" role="separator" />}
       {otherWork?.map(item => <MenuItem key={item.id} data-work-id={item.id} onClick={act(() => onOpenWork(item.id))}>
         <Icon name="chat" size={16} /><span>{item.label}<small>{item.title}</small></span>
@@ -127,7 +151,7 @@ function PlaceRow({ id, label, icon, page, onNavigate, count, dot = '', domId = 
 
 // Search opens the first matching bot on Enter.
 export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
-  onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
+  pinnedBots, onPreferences, onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
   const hide = useRef(null);
   const search = useRef(null);
   const scroll = useRef(null);
@@ -147,9 +171,13 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   const primary = main ?? mainConversation(list, bots, selectedChatId);
   const otherWork = useMemo(() => otherBotWork(list, bots, primary, savedDraft), [list, bots, primary, savedDraft]);
   const placeProps = { page, onNavigate };
-  const entries = findBots(mainBot, bots, rail ? '' : query);
-  // Keep the same order and one focus stop per bot in every layout.
-  const tiles = !rail && !query && entries.length > 1;
+  const { entries: ordered, pins } = useMemo(() => sidebarRoster(mainBot, bots, pinnedBots), [mainBot, bots, pinnedBots]);
+  const entries = !rail && query ? findBots(mainBot, bots, query) : ordered;
+  const tiles = !rail && !query && pins.length > 0;
+  const togglePin = React.useCallback(id => {
+    const next = pins.includes(id) ? pins.filter(pin => pin !== id) : [...pins, id];
+    onPreferences({ pinnedBots: next });
+  }, [pins, onPreferences]);
   useLayoutEffect(() => {
     if (collapsed) return;
     if (query) scroll.current.scrollTop = 0;
@@ -192,12 +220,15 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
     <div ref={scroll} className="sidebar-scroll">
       <nav className="bots-group" aria-label="Bots">
         {query && <span className="sr-only" role="status">{entries.length === 1 ? 'One matching bot' : `${entries.length} matching bots`}</span>}
+        {tiles && <div className="pinned-heading inline-row subtext"><Icon name="pin" size={15} />Pinned</div>}
         <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>{entries.map((bot, index) => {
           const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
           const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
+          const pinned = pins.includes(bot.id);
           return <React.Fragment key={bot.id}>
-            {tiles && index === 3 && <li className="roster-heading subtext" role="presentation">More bots</li>}
-            <BotRow bot={bot} chat={chat} selected={selected} tile={tiles && index < 3}
+            {tiles && index === pins.length && <li className="roster-heading subtext" aria-hidden="true">More bots</li>}
+            <BotRow bot={bot} chat={chat} selected={selected} tile={tiles && pinned} pinned={pinned}
+              pinsFull={pins.length >= MAX_PINNED_BOTS} onTogglePin={onPreferences ? togglePin : null}
               draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
               otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />
           </React.Fragment>;

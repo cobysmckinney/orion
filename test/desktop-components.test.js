@@ -333,6 +333,25 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.doesNotMatch(onUsage, /class="chat-open" aria-current="page"/);
 });
 
+test("only pinned bots get tiles, and compact mode keeps their order and labels", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
+  const plain = markup(Sidebar, props);
+  assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
+  assert.match(plain, /Pinned conversation/);
+  const pinnedBots = [bots[2].id, "main"];
+  const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const pinned = markup(Sidebar, { ...props, pinnedBots });
+  assert.deepEqual(rowIds(pinned), [...pinnedBots, bots[0].id, bots[1].id]);
+  assert.equal((pinned.match(/data-tile=/g) ?? []).length, 2);
+  assert.match(pinned, /Pinned<[^]*Ledger, Pinned bot[^]*Gizmo, Main bot, Pinned bot[^]*More bots[^]*Scout/);
+  const compact = markup(Sidebar, { ...props, pinnedBots, compact: true });
+  assert.deepEqual(rowIds(compact), rowIds(pinned));
+  assert.doesNotMatch(compact, /data-tile|More bots/);
+  assert.equal((compact.match(/data-pinned=/g) ?? []).length, 2);
+  assert.match(compact, /Ledger, Pinned bot/);
+});
+
 test("the welcome screen and roster use the same current task results even when overview is older", async () => {
   const { Welcome } = await import("../src/desktop/renderer/Welcome.jsx");
   const home = newResults => {

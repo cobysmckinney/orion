@@ -217,23 +217,39 @@ async function checkBotMenuKeys() {
   const row = botRow('main');
   const menu = botMenu('main');
   const items = `document.querySelectorAll('${menu} [role=menuitem]')`;
+  const focusVisible = () => js(`(() => {
+    const { x, y, width, height } = document.activeElement.getBoundingClientRect();
+    return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer,Pin bot') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
     await until(`document.activeElement === ${items}[${index}]`, `${key} focuses ${actions[index]}`);
-    const visible = await js(`(() => {
-      const { x, y, width, height } = document.activeElement.getBoundingClientRect();
-      return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-    })()`);
-    if (!visible) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
+    if (!await focusVisible()) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
   }
   await press('Escape', 27);
   await until(`document.activeElement.matches('${row} .chat-open[aria-expanded=false]') && !document.querySelector('${menu}')`,
     'Escape returns focus to the bot without closing the sidebar');
+  // The last bot moves out of the scrolled list and back again. Its menu
+  // must stay usable from the keyboard without switching conversations.
+  const last = await js("document.querySelector('#bots-list .bot-item:last-child').dataset.botId");
+  await js(`document.querySelector('${botRow(last)} .chat-open').focus()`);
+  for (const label of ['Pin bot', 'Unpin bot']) {
+    await press('F10', 121, 8);
+    await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
+    await press('End', 35);
+    await until(`document.activeElement.textContent.trim() === '${label}'`, `End reaches ${label}`);
+    await press(' ', 32);
+    const tile = label === 'Pin bot' ? '[data-tile]' : ':not([data-tile])';
+    await until(`document.activeElement.matches('${botRow(last)}${tile} .chat-open')`, `${label} follows the moved bot`);
+    if (!await focusVisible()) failures.push(`${label} left the focused bot off screen`);
+    if (label === 'Pin bot') await check('pinned bot at 200%', { keys: false });
+  }
+  await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 
 // A centered composer has much less space below it at large text sizes.

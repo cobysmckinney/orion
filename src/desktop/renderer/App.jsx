@@ -182,6 +182,7 @@ export function App() {
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
   const { navigate } = requests;
+  const { pinnedBots } = requests.displayed.preferences;
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
@@ -284,7 +285,7 @@ export function App() {
     switch (id) {
       case 'new-chat': handlers.newBot(); break;
       case 'next-chat': case 'previous-chat': case 'chat-number': {
-        const target = botForShortcut(sidebarBots, shownBot?.id, id, index);
+        const target = botForShortcut(sidebarBots, shownBot?.id, id, index, pinnedBots);
         if (target) handlers.openBot(target);
         break;
       }
@@ -394,6 +395,7 @@ export function App() {
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
     <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+      pinnedBots={pinnedBots} onPreferences={requests.loads.appearance.data && sidebarBots && !directory.error ? requests.savePreferences : null}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />

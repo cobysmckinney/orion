@@ -12,7 +12,7 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, pinnedBots: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -76,6 +76,24 @@ test("the theme is System, Light or Dark, kept in this file that 6.4 does not re
   for (const bad of ["Dark", "blue", "", null, 1]) assert.throws(() => checkPreferenceChanges({ theme: bad }), /Choose System, Light or Dark/);
   assert.equal(preferencesView({ theme: "purple" }).theme, "system", "an unknown value reads as System");
   assert.deepEqual([...THEMES], ["system", "light", "dark"]);
+});
+
+test("sidebar pins keep their order across launches, reject invalid edits and clear explicitly", async () => {
+  const data = dataFolder();
+  const prefs = createPreferences(data);
+  await prefs.ensure();
+  const pinnedBots = ["ab123456", "main", "deadbeef"];
+  await prefs.set({ pinnedBots });
+  assert.deepEqual((await createPreferences(data).ensure()).pinnedBots, pinnedBots);
+  for (const bad of [null, "main", {}, ["chat-1"], [{}], ["main", "main"], [...pinnedBots, "12345678"]]) {
+    await assert.rejects(prefs.set({ pinnedBots: bad, showUsage: true }), /different bots/);
+  }
+  assert.deepEqual(prefs.read(), { ...defaults, pinnedBots });
+  const damaged = { pinnedBots: ["bad", pinnedBots[0], pinnedBots[0], {}, "main", "deadbeef", "12345678"] };
+  assert.deepEqual(preferencesView(damaged).pinnedBots, pinnedBots);
+  assert.deepEqual(portablePreferences(JSON.stringify(damaged)), { pinnedBots });
+  await prefs.set({ pinnedBots: [] });
+  assert.deepEqual(createPreferences(data).read().pinnedBots, []);
 });
 
 const looks = { main: { shape: 2, color: 0 }, ab123456: { shape: { ...shapeSettings(3), tilt: 25 }, color: "#aabbcc" } };

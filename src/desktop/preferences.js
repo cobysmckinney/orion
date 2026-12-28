@@ -19,6 +19,7 @@
 //                 desktop-zoom.json, which Ctrl+= and Ctrl+- also change.
 //   botLooks      preset or custom avatars, keyed by bot id or "main"
 //   animateBots   avatar motion (the system's reduced motion still wins)
+//   pinnedBots    bot ids in sidebar pin order
 //
 // The file is written whole on the first start that has none, so an install
 // that is new then stays new; fields it does not know are kept on save.
@@ -27,6 +28,7 @@ import { join } from "node:path";
 import { defineStore, jsonObjectParser } from "../core/store.js";
 import { CONFIG_DIR, CONFIG_PATH, USAGE_PATH, SESSION_DIR, PROVIDERS_PATH } from "../constants.js";
 import { botLooks } from "./renderer/bot-appearance.js";
+import { botPins } from "./renderer/bot-pins.js";
 
 export const PREFERENCES_PATH = join(CONFIG_DIR, "desktop-preferences.json");
 // The choices Settings, Behavior offers for automatic Done, in days.
@@ -37,7 +39,7 @@ export const THEMES = Object.freeze(["system", "light", "dark"]);
 // Every preference the file holds. None is a secret, so the file goes into
 // the data export as it is (src/data-transfer.js); test/data-transfer.test.js
 // fails when a name here looks like one.
-export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots"]);
+export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "pinnedBots"]);
 
 const parsePreferences = jsonObjectParser("Not a preferences file.");
 const preferencesStore = (path) => defineStore({ name: "desktop-preferences", path, parse: parsePreferences });
@@ -47,6 +49,7 @@ const preferencesStore = (path) => defineStore({ name: "desktop-preferences", pa
 function portableCopy(value) {
   const copy = { ...value };
   if (Object.hasOwn(value, "botLooks")) copy.botLooks = botLooks(value.botLooks);
+  if (Object.hasOwn(value, "pinnedBots")) copy.pinnedBots = botPins(value.pinnedBots);
   if (typeof copy.animateBots !== "boolean") delete copy.animateBots;
   return copy;
 }
@@ -77,6 +80,7 @@ export function preferencesView(saved = {}, { fresh = true } = {}) {
   // null lets the window migrate its old localStorage choices once. An
   // explicit empty map or false always wins, including after an import.
   return { autoDoneDays: days, showUsage, modelDone, theme,
+    pinnedBots: botPins(saved.pinnedBots),
     botLooks: saved.botLooks == null ? null : botLooks(saved.botLooks),
     animateBots: typeof saved.animateBots === "boolean" ? saved.animateBots : null };
 }
@@ -100,6 +104,8 @@ export function checkPreferenceChanges(changes) {
       checked.theme = value;
     } else if (key === "botLooks") {
       checked.botLooks = botLooks(value, { strict: true });
+    } else if (key === "pinnedBots") {
+      checked.pinnedBots = botPins(value, { strict: true });
     } else if (key === "animateBots") {
       if (typeof value !== "boolean") throw new Error("Invalid avatar motion setting.");
       checked.animateBots = value;

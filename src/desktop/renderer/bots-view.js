@@ -291,9 +291,22 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   return [...work.values(), ...other.sort((a, b) => a.rank - b.rank || b.at - a.at)].slice(0, 3);
 }
 
+// The tiles and shortcuts share this order. A removed bot leaves its
+// spot free. Never write the filtered list back during a directory load.
+export function sidebarRoster(main, bots, pinnedBots = []) {
+  const remaining = new Map([main, ...(bots ?? [])].map(bot => [bot.id, bot]));
+  const pinned = [];
+  for (const id of pinnedBots) {
+    if (!remaining.has(id)) continue;
+    pinned.push(remaining.get(id));
+    remaining.delete(id);
+  }
+  return { entries: [...pinned, ...remaining.values()], pins: pinned.map(bot => bot.id) };
+}
+
 // There is one stop per bot, independent of how many chats are open.
-export function botForShortcut(bots, selected = MAIN_BOT, action, index) {
-  const ids = [MAIN_BOT, ...(bots ?? []).map(bot => bot.id)];
+export function botForShortcut(bots, selected = MAIN_BOT, action, index, pinnedBots) {
+  const ids = sidebarRoster(MAIN_BOT_IDENTITY, bots, pinnedBots).entries.map(bot => bot.id);
   if (action === 'chat-number') return ids[index] ?? null;
   const step = action === 'previous-chat' ? -1 : 1;
   return ids[(Math.max(0, ids.indexOf(selected)) + step + ids.length) % ids.length];
@@ -336,10 +349,10 @@ export function botPresence(bot, chat, when, draft) {
 
 // Name the status as well as the current step. The icon-only sidebar
 // exposes the same information, including drafts and pins.
-export function botRowLabel(bot, chat, presence, age) {
+export function botRowLabel(bot, chat, presence, age, pinned) {
   const { draft, sub, tone } = presence;
-  return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', age, draft && 'Draft', sub,
-    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned'].filter(Boolean).join(', ');
+  return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', pinned && 'Pinned bot', age, draft && 'Draft', sub,
+    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned conversation'].filter(Boolean).join(', ');
 }
 
 // Follow the saved instructions so renaming a bot keeps its suggestions,

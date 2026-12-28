@@ -3488,6 +3488,8 @@ try {
   await checkBotProfile(formBot.id);
   await checkBotBoard();
   await closeBotConversation();
+  await botOptions(formBot.id, 'Pin bot');
+  await until(`!!document.querySelector('#bots-list [data-bot-id="${formBot.id}"][data-tile]')`);
   await botOptions(formBot.id, 'Bot settings');
   await clickBot('.bot-editor .delete-profile');
   await until("!!document.getElementById('delete-bot-browser')");
@@ -3504,6 +3506,7 @@ try {
   assert.ok(existsSync(formBot.workspace));
   assert.equal(await js(`window.orion.schedule().then(view => view.jobs.some(job => job.botId === "${formBot.id}"))`), false);
   await until(`!document.querySelector('#bots-list [data-bot-id="${formBot.id}"]')`);
+  assert.equal(await js("document.querySelectorAll('#bots-list [data-tile]').length"), 0, 'deleting the only pin leaves no tiles');
   await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
   const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');
   assert.equal(madeBot.kind, 'bot');
@@ -3847,7 +3850,36 @@ try {
   await key({ key: '1', code: 'Digit1', ctrlKey: true });
   await until(`${selectedBot('main')} && ${selectedIs(shownChat)} && !!document.getElementById('conversation')`);
   await shot('no-tab-strip');
+  // Pinning from search must not replace its matches or open a chat. A
+  // deleted pin does not take up space, and new activity cannot reorder pins.
+  const tiles = "[...document.querySelectorAll('#bots-list [data-tile]')].map(row => row.dataset.botId)";
+  await fill('#sidebar-search', 'Price watch');
+  await until("document.querySelectorAll('#bots-list .bot-item').length === 1");
+  await botOptions('b1b1b1b1', 'Pin bot');
+  await until("!!document.querySelector('#bots-list [data-pinned]:not([data-tile])')");
+  await fill('#sidebar-search', '');
+  await until(`${tiles}.join() === 'b1b1b1b1'`);
+  await botOptions('main', 'Pin bot');
+  await botOptions('b0b0b0b0', 'Pin bot');
+  const pinned = 'b1b1b1b1,main,b0b0b0b0';
+  await until(`window.orion.preferences().then(view => view.pinnedBots.join() === '${pinned}')`);
+  assert.equal(await selectedChat(), shownChat);
+  await botOptions('f1f1f1f1');
+  assert.match(await js("document.querySelector('.header-menu.bot-options [aria-disabled=true]')?.textContent"), /Unpin a bot first/);
+  await key({ key: 'Escape' }, 'document.activeElement');
+  await until("!document.querySelector('.header-menu.bot-options')");
+  await key({ key: '1', code: 'Digit1', ctrlKey: true });
+  await until(selectedBot('b1b1b1b1'));
+  await key({ key: 'Tab', code: 'Tab', ctrlKey: true });
+  await until(`${selectedBot('main')} && ${selectedIs(shownChat)}`);
+  await shot('pinned-bots');
   await checkUpdateLineRestart(shownChat);
+  await until(`${tiles}.join() === '${pinned}'`);
+  await botOptions('main', 'Unpin bot');
+  await until(`${tiles}.join() === 'b1b1b1b1,b0b0b0b0'`);
+  await botOptions('b1b1b1b1', 'Unpin bot');
+  await botOptions('b0b0b0b0', 'Unpin bot');
+  await until(`!${tiles}.length && !document.querySelector('.roster-heading')`);
   // A narrow sidebar is temporary. It starts closed and should never
   // overwrite the user's wide-window choice.
   window.setSize(520, 650);
