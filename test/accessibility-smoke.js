@@ -1167,6 +1167,31 @@ async function checkBotLibraries(id, name) {
   } finally { await js(`${owners}.restore()`); }
 }
 
+// The schedule can update before deletion finishes cleaning up the bot's files.
+async function checkBotRemovalRefresh(id) {
+  await botAction(id, 'Bot settings');
+  await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
+  await botAction(id, 'Delete');
+  await js("a11yDemo.holdRequests('profile')");
+  try {
+    await click('.delete-bot [type=submit]');
+    await until(`a11yDemo.calls.last === '${id}'`, 'removing the selected bot');
+    await js(`(async () => {
+      const saved = orion.bots.view, view = await saved();
+      const updated = { ...view, bots: view.bots.filter(bot => bot.id !== '${id}') };
+      orion.bots.view = async () => { orion.bots.view = saved; return updated; };
+      a11yDemo.finishRemoval = () => a11yDemo.calls[0](updated);
+      a11yDemo.deliver({ type: 'schedule-changed' });
+    })()`);
+    await until(`!document.querySelector('${botRow(id)}')`, 'the sidebar updates before the reply');
+    assert.ok(await js("!!document.querySelector('dialog[open] .delete-bot[aria-busy=true]')"), 'the review stays open until the reply');
+    await js("a11yDemo.finishRemoval()");
+    await until("!document.querySelector('dialog[open], .bots-page') && !!document.querySelector('[data-bot-id=main].selected')",
+      'the completed deletion leaves the removed bot’s settings');
+  } finally { await js("a11yDemo.calls.restore(); delete a11yDemo.finishRemoval; a11yDemo.deliver({ type: 'schedule-changed' })"); }
+  await until(`!!document.querySelector('${botRow(id)}')`, 'restore the example bot');
+}
+
 async function checkBotProfiles() {
   await click('#new-bot');
   await until("!!document.querySelector('.bot-editor input')", 'the profile loads');
@@ -1291,6 +1316,7 @@ async function checkBotProfiles() {
   await check('daily brief schedule', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]')", 'close brief editor');
+  await checkBotRemovalRefresh(id);
 }
 
 async function selectOption(id, value) {

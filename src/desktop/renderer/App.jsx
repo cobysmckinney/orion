@@ -27,7 +27,7 @@ import { saveRestartRestore, restoreToApply } from './restart-restore.js';
 import { startupNotice } from './whats-new-view.js';
 import { fullTour } from './tour-steps.js';
 import { WhatsNewContext } from './Welcome.jsx';
-import { Button, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
+import { Button, useLatest, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
 import { createStore, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
 import { storeReducer, useChatEvents, useSnapshots, useProblems, useOverview, useBots, useProviders } from './window-store.js';
 import { useWorkspaceLayout } from './workspace-layout.js';
@@ -378,13 +378,15 @@ export function App() {
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
-  const editing = ['bots', 'skills', 'memory', 'apps'].includes(page) && botEditorTarget(requests.botFocus, directory.entries);
-  const botDeleted = useStableCallback(id => {
-    if (handlers.removingBot !== id) return;
+  const editor = ['bots', 'skills', 'memory', 'apps'].includes(page) ? requests.botFocus : null;
+  const currentEditor = useLatest(editor);
+  const editing = botEditorTarget(editor, directory.entries);
+  const botDeleted = id => {
     handlers.cancelBotRemoval();
-    // The host already closes this bot's chat. Only leave an editor for the deleted bot.
-    if (editing === id) openMain();
-  });
+    // The host closes the chat. Only leave the deleted bot's original editor,
+    // whose task may already have disappeared from the directory.
+    if (editing === id && editor === currentEditor.current) openMain();
+  };
   if (firstRun.shown) {
     return <FirstRunWindow key={store.setupRequest} firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
       launched={launched} version={store.updateStatus?.current?.version} onSplashGone={setSplashGone} />;
