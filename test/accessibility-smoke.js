@@ -614,10 +614,15 @@ async function checkDictation() {
   await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
   await until(`!!${devices}`, 'dictation controls in General');
-  await js(`${mic}.devices = Promise.withResolvers();
-    ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'test', label: 'Desk microphone' }]);
-    navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
-  await until(`${devices}?.textContent.includes('Desk microphone')`, 'the microphone list refreshes');
+  // The default has the same value even when the system changes its name.
+  for (const name of ['Desk microphone', 'Headset']) {
+    await js(`${mic}.devices = Promise.withResolvers();
+      ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'default', label: 'Default - ${name}' },
+        { kind: 'audioinput', deviceId: 'test', label: '${name}' }]);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
+    await until(`${devices}?.options[1]?.textContent === '${name}'`, 'the microphone list refreshes');
+    assert.equal(await js(`${devices}.querySelector('selectedcontent').textContent`), `System default (${name})`);
+  }
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
@@ -1367,6 +1372,11 @@ async function checkBotProfiles() {
     field.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await until("!!document.querySelector('.watch-fields .schedule-preview')", 'check time and maximum checks');
+  assert.ok(await js(`(() => {
+    const field = document.querySelector('.watch-fields select');
+    const title = field.querySelector('selectedcontent').textContent;
+    return title === field.selectedOptions[0].textContent && !title.includes(' · ');
+  })()`), 'the chosen Outlook thread shows only its subject');
   await check('Outlook reply watch', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns to the watch shortcut');

@@ -139,7 +139,7 @@
     "src/desktop/renderer/tour-layout.js": "62bd8bd511cf5fd603036b5144fe3ee27d151f80322abbede46480eff38e96a1",
     "src/desktop/renderer/tour-steps.js": "f24f1832c04c0f35e4761d5b059828b31aa28f9f9cbe78d678612d5d507634c9",
     "src/desktop/renderer/turns.js": "3919d026b701d0becfb0b65362797d9b35365241532076541471634fbfb98c20",
-    "src/desktop/renderer/ui.jsx": "2a79b73ff291ff1c4548a159ce553d544b9f6c8da39b08ced162113eadae81c1",
+    "src/desktop/renderer/ui.jsx": "bcf445cd3c2c84ef47d701e790dc9c46e9fe00bd133a6d30ed3a1a845065fad8",
     "src/desktop/renderer/unclean-exit-view.js": "26b23cee1da6485f9cde891c0a5a5329b3d0264cb9913be8de87f946a6aceb04",
     "src/desktop/renderer/update-actions.js": "fc06d1d1a39cad75b7e982fc0388e6137c0a8b2e226632d7616e6b6f1f547aff",
     "src/desktop/renderer/updates-view.js": "ea73cb2c85638f4f778adae013bb0cf35352933bfc186dc2b4bc25e3d18a15ff",
@@ -181,7 +181,7 @@
   },
   "outputs": {
     "assets/index.css": "923bde2cbe2430d26b2c54d877273e4ad4170f1a5a0ec5933dde95dfbf795a99",
-    "assets/index.js": "2bb48edd804819530beb853db3e54901a068fe36b3fcf4feb31522b586fbf13e",
+    "assets/index.js": "f937fb0b1b291ad8aacbee55662e1412a3e02714d4b709f002479e626a8cc16d",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

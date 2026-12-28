@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
 import { copyText } from './clipboard.js';
 import { settingsPointer } from './settings-tabs.js';
@@ -248,11 +248,25 @@ export function SettingRow({ label, description, children, setting, id }) {
 // The browser mirrors the selected option into the button. Only that label
 // truncates, so long model and device names leave room for the chevron.
 export function Select({ children, ...props }) {
+  const label = useRef(null);
+  useLayoutEffect(() => {
+    // selectedcontent is a snapshot. A microphone name or Outlook subject can
+    // change without a new selection. Refresh the copy without firing change.
+    if (typeof HTMLSelectedContentElement === 'undefined') return;
+    const select = label.current.closest('select');
+    const option = select.selectedOptions[0];
+    if (!option) return;
+    const copy = label.current.childNodes;
+    const source = option.childNodes;
+    if (copy.length !== source.length || [...source].some((node, i) => !node.isEqualNode(copy[i]))) {
+      select.selectedIndex = option.index;
+    }
+  }, [children]);
   return <select {...props} onKeyDown={event => {
     // Let the open list handle Escape before the surrounding editor does.
     if (event.key === 'Escape' && event.target.tagName === 'OPTION') event.stopPropagation();
   }}>
-    <button type="button" tabIndex={-1} inert><selectedcontent /><Icon name="chevron" size={16} /></button>
+    <button type="button" tabIndex={-1} inert><selectedcontent ref={label} /><Icon name="chevron" size={16} /></button>
     {children}
   </select>;
 }
