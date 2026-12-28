@@ -156,6 +156,16 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
     else scroll.current.querySelector('.selected')?.scrollIntoView({ block: 'nearest', container: 'nearest' });
   }, [selectedChatId, page, query, collapsed, rail, entries.length]);
   const clear = () => setQuery('');
+  // Blurring an empty search brings the logo back and moves the button
+  // out from under the pointer before the click lands.
+  const keepSearchFocus = event => {
+    if (event.button === 0 && document.activeElement === search.current) event.preventDefault();
+  };
+  const toggleCompact = event => {
+    event.currentTarget.focus();
+    clear();
+    onCompact(!compact);
+  };
   const openBot = React.useCallback(id => { setQuery(''); onOpenBot(id); }, [onOpenBot]);
   useChange(selectedChatId, clear);
   useChange(page, clear);
@@ -183,8 +193,10 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
     <div className="sidebar-top hstack">
       {!rail && <span className="brand inline-row"><LogoMark size={30} />{BRAND}</span>}
       {overlay
-        ? <CloseButton ref={closeButton} label="Close sidebar" title={tip('Close sidebar', 'toggle-sidebar')} onClick={onToggle} />
-        : <IconButton icon="panel" size={18} label={rail ? 'Expand bot list' : 'Compact bot list'} onClick={() => { clear(); onCompact(!compact); }} />}
+        ? <CloseButton ref={closeButton} label="Close sidebar" title={tip('Close sidebar', 'toggle-sidebar')}
+            onMouseDown={keepSearchFocus} onClick={onToggle} />
+        : <IconButton icon="panel" size={18} label={rail ? 'Expand bot list' : 'Compact bot list'}
+            onMouseDown={keepSearchFocus} onClick={toggleCompact} />}
       {!rail && <SearchField id="sidebar-search" inputRef={search} value={query} placeholder="Find a bot" label="Find a bot"
         title={tip('Find a bot', 'find-bot')} aria-controls="bots-list" onChange={setQuery} />}
       <IconButton id="new-bot" icon="plus" size={20} label="New bot" title={tip('New bot', 'new-chat')}

@@ -78,7 +78,7 @@
     "src/desktop/renderer/SectionPage.jsx": "2719321e4015a3a851c3f3906982bea62ed3a9f116ee65b5632de1c1c7f3aa91",
     "src/desktop/renderer/SettingsPanel.jsx": "c3a19facb6380d19f4a522eb9ee56344247d5025b8b6e86b15986f0f8aa220b2",
     "src/desktop/renderer/SidePanel.jsx": "67346620f3e6326d3bb30a24ee9d372afa8a2c683da3750251d09b89fe34fd6c",
-    "src/desktop/renderer/Sidebar.jsx": "82a11724fc0c4f6b9f5f4e719ad4b2bc6bf8fa29183f213cad28b78fda245934",
+    "src/desktop/renderer/Sidebar.jsx": "cff672036a0a31d619bbe698b3fee33c07efc1feb824bed87b0127b916f74a86",
     "src/desktop/renderer/SkillsPage.jsx": "1807d463e93768cc78021cb0eb64947237acf396302f841afdeb89661a8755b3",
     "src/desktop/renderer/Splash.jsx": "e8379eaa8558a2edfab2d3c22ad06fb7e13ac5b2e5413b00bdb95e02c86d1e27",
     "src/desktop/renderer/SubagentsSettings.jsx": "1ef69af563a26f8e949300369106f79c57309eded96b44f3d143a55dcaa5e720",
@@ -187,9 +187,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
+    "assets/index-1582vmk8.js": "c36d54b68189c863a19a4b5f9b17bdcbd7f8df73f4f3d64daed67d92dee1b56f",
     "assets/index-2tSDYYEw.css": "701fae588948b8936dc96407bdeea817e043cad6067ba75a6854b92c6e8a6c9f",
-    "assets/index-Cn0ypbuc.js": "8951b9026c98bc0402cb9e496fd87423634a5e79dc93f6c658959e6b3eab3802",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "1c00c0e0827552ec12708cbf65e42e8ea054c55debc6d100f45aa48f712f2d12"
+    "index.html": "afe8c840ac0bd3356ff72dbd0c3d1edcc98ba19708c4a304bf515dba47154b53"
   }
 }
