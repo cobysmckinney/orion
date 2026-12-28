@@ -80,6 +80,17 @@ test("results hold no message, reply, page, path or tool-argument text", { timeo
   assert.throws(() => assertContentFree({ checks: ["a"] }), /list/);
 });
 
+test("--compare accepts both shipped baselines but rejects free text in old version fields", () => {
+  for (const provider of ["scripted", "claude"]) {
+    const baseline = readBaseline(readFileSync(join(EVAL_DIR, "baselines", provider + ".json"), "utf8"));
+    assert.equal(baseline.kind, provider);
+    assert.ok(baseline.tasks["file-question"].runs > 0);
+  }
+  for (const key of ["orion", "wingman", "gizmo"]) {
+    assert.throws(() => assertContentFree({ [key]: "private message" }), /may not hold text/);
+  }
+});
+
 test("--compare prints per-task deltas and the spread across runs", { timeout: 300_000 }, async () => {
   const { results } = await sampleDryRun();
   const baseline = readBaseline(readFileSync(join(scratch, "baseline.json"), "utf8"));

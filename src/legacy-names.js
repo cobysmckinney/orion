@@ -115,6 +115,8 @@ export const PREVIOUS_INSTALL = /* @__PURE__ */ Object.freeze({
 // across the display-name change. The private desktop IPC, browser and
 // artifact schemes, package paths, update infrastructure and release asset
 // names are technical identifiers. They are independent of the UI title.
+// Saved eval baselines use "orion" or "wingman" for the release number.
+// eval/lib/record.js accepts both, and eval/run.js now writes "gizmo".
 export const BEFORE_GIZMO = Object.freeze({
   productName: "Orion",
   schedulerEntry: "Orion scheduler",

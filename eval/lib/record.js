@@ -21,7 +21,8 @@ const RELEASE = /^\d+\.\d+\.\d+(-[a-z0-9.]+)?$/;
 const STRING_FIELDS = Object.freeze({
   task: ID, provider: /^[a-z0-9][a-z0-9-]{0,39}$/, kind: /^(api|claude|codex|scripted)$/, model: /^[A-Za-z0-9][A-Za-z0-9._:/@+[\]-]{0,199}$/,
   tool_mode: /^(bridge|native)$/, outcome: /^[A-Za-z ]{1,40}$/, error_kind: NAME, started_at: /^\d{4}-\d\d-\d\dT[\d:.]+Z$/,
-  suite: /^(quick|full|custom)$/, gizmo: RELEASE, wingman: RELEASE, approval_mode: /^(ask|auto|plan)$/,
+  suite: /^(quick|full|custom)$/, approval_mode: /^(ask|auto|plan)$/,
+  gizmo: RELEASE, orion: RELEASE, wingman: RELEASE,
 });
 
 const finite = (value) => (Number.isFinite(value) ? value : 0);

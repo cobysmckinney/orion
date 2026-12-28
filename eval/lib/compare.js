@@ -49,7 +49,7 @@ export function summarize(results) {
 }
 
 // The baseline file's object for these results. meta: { provider, kind,
-// model, tool_mode, orion }.
+// model, tool_mode, gizmo }.
 export function baselineFrom(results, meta) {
   const tasks = summarize(results);
   const runs = Math.max(0, ...Object.values(tasks).map((task) => task.runs));
