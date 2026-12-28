@@ -1,6 +1,6 @@
 {
   "name": "gizmo",
-  "version": "27.2.0-beta",
+  "version": "27.3.0-beta",
   "description": "Gizmo: a general-purpose personal and workflow agent",
   "main": "src/main.js",
   "scripts": {
