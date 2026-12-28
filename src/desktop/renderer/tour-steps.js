@@ -56,7 +56,7 @@ export const TOUR_STEPS = [
   { id: 'usage-pause', since: '5.0.0', newsOnly: true, title: 'Pauses on usage limits',
     body: 'When every provider is out of quota, a task pauses and continues by itself after the limit resets, instead of failing.' },
   { id: 'context', since: '5.1.0', newsOnly: true, area: 'chat', target: '#chat-menu-toggle', title: 'Fewer tokens for long work',
-    body: 'Gizmo shortens older results to keep longer tasks within the model’s limits. Open Activity and diagnostics in the bot menu or type /context to see how much space is left.' },
+    body: 'Gizmo shortens older results to keep longer tasks within the model’s limits. Open Activity and diagnostics in the conversation menu or type /context to see how much space is left.' },
   { id: 'live-output', since: '5.2.0', newsOnly: true, area: 'chat', target: '#conversation', title: 'See commands as they run',
     body: 'A running step now shows its output as it arrives. Expand it to follow along; when the step ends, its result takes the place of the live output.' },
   { id: 'dictation', since: '5.4.0', newsOnly: true, area: 'chat', target: '#dictate', title: 'Dictate instead of typing',

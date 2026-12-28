@@ -2830,7 +2830,7 @@ try {
     await until("document.getElementById('input') && document.body.textContent.includes('Send or clear it before drafting a review')");
     assert.equal(await js("document.getElementById('input').value"), 'Keep this unsent supplier question.');
     await shot('review-existing-draft');
-    await chooseInMenu('bot-tasks');
+    await botOptions('b0b0b0b0', 'Scheduled tasks');
     await click('#new-task');
     await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
     await shot('schedule-preview');
@@ -2929,6 +2929,12 @@ try {
     await until("!document.querySelector('.header-rename')");
     assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', end);
   }
+
+  await chooseInMenu('delete-chat');
+  await until("document.activeElement?.closest('.delete-chat-prompt') && document.activeElement.textContent === 'Cancel'");
+  await key({ key: 'Escape' }, 'document.activeElement');
+  await until("!document.querySelector('.delete-chat-prompt')");
+  assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'cancelling deletion returns focus to the chat menu button');
 
   // Pinned work survives a fresh chat and can be recalled through the bot.
   await chooseInMenu('keep-conversation');
@@ -3519,7 +3525,9 @@ try {
   await until("document.querySelector('.landing .bot-mission')?.textContent.includes('supplier portal')");
   assert.equal(await js(botRows), beforeOpen, "opening a specialist keeps one row per bot");
   assert.equal(await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0]').classList.contains('selected')"), true);
-  await openMenuFor('bot-tasks');
+  await openMenuFor('activity-toggle');
+  assert.equal(await js("document.activeElement.id"), 'activity-toggle', 'an empty specialist chat focuses diagnostics');
+  assert.equal(await js("!!document.getElementById('copy-conversation')"), false);
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.equal((await js("window.orion.chats.list()")).chats.filter(chat => chat.botId === 'b0b0b0b0').length, 1);
@@ -3725,7 +3733,7 @@ try {
   await until(`${finished}?.textContent.includes('Done')`);
   await js(`${finished}.click()`);
   await until("!!document.querySelector('.done-banner')");
-  await openMenuFor('manage-bot');
+  await openMenuFor('copy-conversation');
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);

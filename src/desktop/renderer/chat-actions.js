@@ -55,8 +55,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return () => clearTimeout(timer);
   }, [doneNotice]);
   // Done (settled true) saves the conversation and Gizmo shows a new
-  // chat, which the main process picks; false brings it back. From the
-  // sidebar's menu and the chat's header.
+  // chat, which the main process picks; false brings it back.
   const settle = useCallback((chatId, settled) => {
     const summary = storeRef.current.list.find(item => item.id === chatId);
     api.chats.settle(chatId, settled)
@@ -83,7 +82,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const deleteChat = useCallback(chatId => {
     return api.chats.delete(chatId).catch(error => report(error, chatId));
   }, []);
-  // From the sidebar and from a bot's chat.
+  // End a specialist's session without deleting its messages.
   const closeChat = useCallback(chatId => {
     api.chats.close(chatId).catch(error => report(error, chatId));
   }, []);
@@ -245,7 +244,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     attach: pages.requestAttach,
     navigate, report, restoreUnsent, useModel: switchModel, openRun,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
-    runBot, manageBot, closeChat, newBot,
+    runBot, manageBot, closeChat,
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
     draftSkill: (botId, text) => {
       const { selectedChatId: chatId, chats, list } = storeRef.current;

@@ -58,7 +58,7 @@ Deleting the specialist stops its work and removes its scheduled tasks, notebook
 
 ## Scheduled tasks
 
-Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also choose **⋯ → Scheduled tasks** above the bot’s messages. Older standalone tasks appear under Gizmo.
+Right-click the bot that should do the work and choose **Scheduled tasks → New task**. Give it a name, instructions and timing. You can also select the bot’s name above its messages and use **+** beside **Scheduled tasks** on the **Activity** tab. Older standalone tasks appear under Gizmo.
 
 To repeat something you already asked, point to the completed reply or move keyboard focus to its controls. Open **Reply actions → Repeat on a schedule**. Check the bot, edit the original request and pick a time. Chat history, files, invitations and approvals stay in the chat. Replace references like “this spreadsheet” with details the bot can use each time. The editor flags likely missing context and asks you to confirm it. Review **Account, approvals and timing** before saving. **Cancel** discards the draft. Saving schedules the first run for the previewed time.
 
@@ -126,7 +126,7 @@ After a task finishes, Gizmo sends a notification with the outcome and up to 200
 
 ## Working with a specialist
 
-You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. To run a specialist’s instructions on demand, open the **⋯** menu above its messages and choose **Run instructions now**, ask Gizmo to start it, or enter `/schedule run <id>`.
+You can ask Gizmo, “Make a bot that checks the supplier portal every weekday at 9 and lists new orders.” Agree on the instructions and timing. Once the specialist has its own instructions, choose **⋯ → Run instructions now** in the chat header to run them in the background. You can also ask Gizmo to start it or enter `/schedule run <id>`.
 
 ### Mission and notebook
 

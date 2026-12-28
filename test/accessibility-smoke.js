@@ -348,7 +348,7 @@ async function checkNewChat() {
     for (const [button, popup, target, selection] of [
       ['#attach', '.attach-menu', '#attach-files'],
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
-      ['#chat-menu-toggle', '.header-menu', '#copy-conversation'],
+      ['#chat-menu-toggle', '.header-menu', '#activity-toggle'],
     ]) {
       await js(`document.querySelector('${button}').focus()`);
       await press(' ', 32);

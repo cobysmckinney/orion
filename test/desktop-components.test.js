@@ -15,6 +15,9 @@ const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
 const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
+const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
+const { DEFAULT_MISSION } = await import("../src/desktop/renderer/bot-editor.js");
+const { PreferencesContext } = await import("../src/desktop/renderer/ui.jsx");
 const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
@@ -331,6 +334,49 @@ test("the sidebar offers only bots, with live status, task results and access to
   const onUsage = markup(Sidebar, { ...props, list, page: "usage" });
   assert.match(onUsage, /<button type="button" id="nav-usage" class="place-row" aria-current="page"/);
   assert.doesNotMatch(onUsage, /class="chat-open" aria-current="page"/);
+});
+
+function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...props } = {}) {
+  return markup(PreferencesContext.Provider, { value: { showUsage }, children: React.createElement(ConversationActions,
+    { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
+}
+
+test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
+  const empty = conversationMenu({ groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
+  assert.match(empty, /Activity and diagnostics/);
+  assert.equal(empty.match(/<button /g).length, 1);
+  assert.doesNotMatch(empty, /separator/);
+  const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
+  const unsaved = conversationMenu({ groups });
+  assert.match(unsaved, /Copy messages/);
+  assert.doesNotMatch(unsaved, /Mark done|keep-conversation/);
+  const summary = { sessionId: "saved" };
+  const sessionUsage = "1,200 tokens";
+  const saved = conversationMenu({ summary, groups, sessionUsage });
+  assert.deepEqual([...saved.matchAll(/<button [^>]*id="([^"]+)"/g)].map(match => match[1]),
+    ["copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
+  assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
+  assert.match(saved, /Delete conversation…/);
+  const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
+  assert.match(pinned, /aria-checked="true"[^]*Unpin/);
+  assert.doesNotMatch(pinned, /Mark done/);
+  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  const busy = conversationMenu({ summary, groups, busy: true });
+  assert.doesNotMatch(busy, /Mark done/);
+  for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
+});
+
+test("specialists keep their messages and only offer a background run for actual instructions", () => {
+  const specialist = (bot, busy = false) => conversationMenu({ bot, busy, summary: { sessionId: "saved" },
+    groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
+  const bot = { id: "scout", mission: "Check the portal." };
+  const menu = specialist(bot);
+  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
+  assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
+  assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
 });
 
 test("the welcome screen and roster use the same current task results even when overview is older", async () => {
