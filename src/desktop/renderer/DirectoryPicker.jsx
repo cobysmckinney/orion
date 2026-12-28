@@ -16,16 +16,17 @@ export function DirectoryPicker({ kind, label, current, options, disabled, onCho
   const { open, setOpen, root, trigger, act } = useMenu();
   useEffect(() => {
     if (!open) return;
-    const page = root.current.closest('.apps-page');
-    const initialScrollTop = page.scrollTop;
-    const dismiss = () => {
-      // Scrolling the trigger into view can queue a scroll event before the menu opens.
-      if (page.scrollTop === initialScrollTop) return;
+    const page = root.current.closest('.page');
+    const top = trigger.current.getBoundingClientRect().top;
+    const dismiss = event => {
+      // Settings can scroll inside its own panel. Ignore scrolling the menu
+      // itself and events queued before the trigger was brought into view.
+      if (!event.target.contains(root.current) || trigger.current.getBoundingClientRect().top === top) return;
       if (root.current?.contains(document.activeElement)) trigger.current.focus({ preventScroll: true });
       setOpen(false);
     };
-    page.addEventListener('scroll', dismiss);
-    return () => page.removeEventListener('scroll', dismiss);
+    page.addEventListener('scroll', dismiss, true);
+    return () => page.removeEventListener('scroll', dismiss, true);
   }, [open]);
 
   return <div ref={root} className={`directory-picker ${kind}-picker`}>

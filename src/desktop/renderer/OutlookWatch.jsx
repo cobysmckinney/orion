@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { WATCH_MINUTES, watchTiming } from '../../outlook-watch.js';
 import { MAIN_BOT } from './bot-appearance.js';
 import { EditorDialog, EditorForm } from './EditorForm.jsx';
-import { Field, Button, SearchField, SettingsLink, useLoader, useMinute } from './ui.jsx';
+import { Field, Button, SearchField, SettingsLink, useLoader, useMinute, Select } from './ui.jsx';
 import { Markdown } from './Markdown.jsx';
 import { formatDate } from './date-format.js';
 
@@ -58,21 +58,21 @@ export function OutlookWatch({ owner, onSave, onCancel, context, scheduler }) {
         {threads.error ? <p role="alert">{threads.error} <SettingsLink tab="connections" /></p> : !threads.data ? <p role="status">Checking Outlook…</p> :
           !threads.data.rows.length ? <p role="status">No conversations found. Try another subject.</p> :
           <Field label="Conversation" hint={selected && `${selected.title.length > 40 ? selected.title + ' · ' : ''}${selected.from} · ${when(Date.parse(selected.received))}`}>
-            <select required value={choice} onChange={event => setChoice(event.target.value)}>
+            <Select required value={choice} onChange={event => setChoice(event.target.value)}>
               <option value="">Choose a thread…</option>
               {threads.data.rows.map(row => <option key={row.choice} value={row.choice}>
                 {row.choice === choice ? row.title : `${row.title} · ${row.from} · ${when(Date.parse(row.received))}`}
               </option>)}
-            </select>
+            </Select>
           </Field>}
         {selected && <>
           <div className="when-fields">
-            <Field label="Notify me"><select value={mode} onChange={event => setMode(event.target.value)}>
+            <Field label="Notify me"><Select value={mode} onChange={event => setMode(event.target.value)}>
               <option value="reply">Reply received</option><option value="deadline">Still waiting at deadline</option>
-            </select></Field>
-            <Field label="Check every"><select value={minutes} onChange={event => setMinutes(Number(event.target.value))}>
+            </Select></Field>
+            <Field label="Check every"><Select value={minutes} onChange={event => setMinutes(Number(event.target.value))}>
               {WATCH_MINUTES.map(value => <option key={value} value={value}>{intervalName(value)}</option>)}
-            </select></Field>
+            </Select></Field>
           </div>
           <Field label="Deadline (local time)"><input type="datetime-local" required value={until} onChange={event => setUntil(event.target.value)} /></Field>
           <div className="schedule-preview" aria-live="polite">

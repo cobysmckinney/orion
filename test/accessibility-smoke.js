@@ -847,6 +847,52 @@ async function checkRejectedMessages(select, original, other) {
   }
 }
 
+// Two dropdowns inside Escape-to-close containers. Browsing a list must not
+// change a value, close the parent or submit the bookmark editor.
+async function checkBookmarkPickers() {
+  const filter = "document.querySelector('.browser-bookmark-filter')";
+  await js(`${filter}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${filter}?.matches(':open') && document.activeElement === ${filter}.selectedOptions[0]`, 'open the bookmark filter on the current choice');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until(`document.activeElement === ${filter} && ${filter}.value === 'all'`, 'Escape leaves the library open and the filter unchanged');
+  await press('ArrowDown', 40);
+  await press('End', 35);
+  await press('Enter', 13);
+  await until(`${filter}?.querySelector('selectedcontent').textContent === 'Team 9'
+    && document.querySelectorAll('.browser-bookmark').length === 1`, 'the chosen folder filters the list and appears in the button');
+  await press('ArrowDown', 40);
+  await press('Home', 36);
+  await press('Enter', 13);
+  await until("document.querySelectorAll('.browser-bookmark').length === 10", 'restore all folders');
+
+  const field = "document.querySelector('#browser-bookmark-editor input[aria-label=Folder]')";
+  const list = "document.getElementById('browser-bookmark-folders')";
+  await click('[data-bookmark-id=b1] .browser-bookmark-edit');
+  await until(`!!${field}`, 'edit the first bookmark');
+  await js(`${field}.focus()`);
+  await press('ArrowUp', 38);
+  await until(`${list}?.querySelector('[aria-selected=true]')?.textContent === 'Team 0'
+    && document.getElementById(${field}.getAttribute('aria-activedescendant'))?.textContent === 'Team 9'`, 'browse folders without replacing the draft');
+  await check('bookmark folder suggestions', { keys: false });
+  await press('Escape', 27);
+  await until(`!${list} && document.activeElement === ${field} && ${field}.value === 'Team 0'`, 'dismiss only the suggestions');
+  await press('ArrowUp', 38);
+  await press('Enter', 13);
+  await until(`!${list} && ${field}?.value === 'Team 9'`, 'Enter picks a folder without saving the bookmark');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('7');
+  await until(`${list}?.textContent === 'Team 7'`, 'typing narrows the suggestions');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('Tea');
+  await until(`${list}?.children.length === 10`, 'show the full list of matches');
+  await press('Tab');
+  await until(`!${list} && ${field}?.value === 'Tea' && document.activeElement.matches('#browser-bookmark-editor .wide input')`, 'Tab keeps a new folder name and moves to the note');
+  await press('Escape', 27);
+  await until("!document.getElementById('browser-bookmark-editor')", 'cancel the bookmark edit');
+}
+
 async function checkBrowserBookmarks() {
   const toggle = "document.getElementById('browser-toggle').click()";
   const address = "document.activeElement.id === 'browser-address'";
@@ -858,6 +904,7 @@ async function checkBrowserBookmarks() {
   await js("document.getElementById('browser-library-toggle').click()");
   await until(`${rows} === 10 && !document.getElementById('browser-address')`, 'the whole collection with a single search field');
   await check('browser bookmarks', { required: ['#browser-library-page', 'select.browser-bookmark-filter'] });
+  await checkBookmarkPickers();
   await js("document.querySelector('#browser-library input').focus()");
   await window.webContents.insertText('Supplier 9');
   await until(`${rows} === 1 && document.querySelector('.browser-bookmark').dataset.bookmarkId === 'b10'`, 'search past recent bookmarks');
@@ -1232,6 +1279,11 @@ async function checkBotProfiles() {
   await until("document.activeElement.matches('.custom-shape')", 'Tab skips the rest of the shape grid');
   await press(' ', 32);
   await until("document.activeElement.matches('.look-controls select')", 'custom shape starts on its base');
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.look-controls option:checked') && !!document.activeElement.querySelector('.bot-avatar')", 'preview the current base shape in the dropdown');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until("document.activeElement.matches('.look-controls select:not(:open)')", 'Escape closes the shape list and keeps the dialog open');
   await press('Tab');
   await press('ArrowLeft', 37);
   await until("document.activeElement.matches('input[aria-label=Width]') && document.activeElement.value === '99'", 'fine adjustment by keyboard');

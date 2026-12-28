@@ -1483,7 +1483,7 @@ try {
     // name, a folder (one level) and the note Gizmo reads (#847).
     await until("!!document.getElementById('browser-bookmark-editor')");
     assert.equal(await js("document.querySelector('#browser-bookmark-editor input').value"), 'Smoke portal');
-    await fill('#browser-bookmark-editor input[list]', 'Suppliers');
+    await fill('#browser-bookmark-editor input[aria-label=Folder]', 'Suppliers');
     await shot('browser-bookmark-editor');
     await js("document.getElementById('browser-bookmark-editor').requestSubmit()");
     await until("!document.getElementById('browser-bookmark-editor')");

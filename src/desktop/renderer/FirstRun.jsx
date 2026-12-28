@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { LogoMark } from './Logo.jsx';
 import { inputsFor, useSubmission } from './EditorForm.jsx';
-import { Button, FormError, CopyButton, Field } from './ui.jsx';
+import { Button, FormError, CopyButton, Field, Select } from './ui.jsx';
 import { CheckResult, ModelPicker, ClaudeCodeNote, ProviderAddress, useModelQuery, useProviderCheck } from './ProvidersSettings.jsx';
 import { presetModel, findPreset, hasResource, isOtherService, otherService, serviceMenuValue, OTHER_PRESET, editConnection } from '../../provider-presets.js';
 import {
@@ -46,15 +46,15 @@ function WelcomeScreen({ onNext, onImport }) {
 function FirstRunService({ service, hint, onChoose }) {
   return <>
     <Field label="AI service" hint={hint}>
-      <select id="first-run-service" value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
+      <Select id="first-run-service" value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
         {FIRST_RUN_SERVICES.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select>
+      </Select>
     </Field>
     {isOtherService(service) && <Field label="API format">
-      <select id="first-run-format" value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
+      <Select id="first-run-format" value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
         <option value="openai">OpenAI-compatible (chat completions)</option>
         <option value="google">Google-compatible (Gemini API)</option>
-      </select>
+      </Select>
     </Field>}
   </>;
 }
@@ -143,9 +143,9 @@ function ConnectScreen({ initial, claudeCode, savedId, onSaved, onConnected, onL
       </div>
       <div className="field first-run-model"><label htmlFor="first-run-model">Model</label>
         {preset?.models ? <>
-          <select id="first-run-model" {...connection('model')}>
+          <Select id="first-run-model" {...connection('model')}>
             {preset.models.map(model => <option key={model}>{model}</option>)}
-          </select>
+          </Select>
           <small>Text only. Tools use the text bridge. Test sends “Reply with OK” to this model.</small>
         </> : <>
         <ModelPicker id="first-run-model" models={models} value={values.model} querying={checking}

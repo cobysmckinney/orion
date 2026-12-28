@@ -245,12 +245,24 @@ export function SettingRow({ label, description, children, setting, id }) {
   </div>;
 }
 
+// The browser mirrors the selected option into the button. Only that label
+// truncates, so long model and device names leave room for the chevron.
+export function Select({ children, ...props }) {
+  return <select {...props} onKeyDown={event => {
+    // Let the open list handle Escape before the surrounding editor does.
+    if (event.key === 'Escape' && event.target.tagName === 'OPTION') event.stopPropagation();
+  }}>
+    <button type="button" tabIndex={-1} inert><selectedcontent /><Icon name="chevron" size={16} /></button>
+    {children}
+  </select>;
+}
+
 // Match the visible and accessible names. A native select supplies a string.
 export function SettingSelect({ id, label, value, onChange, choices, children, ...row }) {
   return <SettingRow label={label} {...row}>
-    <select id={id} value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
+    <Select id={id} value={value} onChange={event => onChange(event.target.value)} aria-label={label}>
       {choices ? choices.map(([key, name]) => <option key={key} value={key}>{name}</option>) : children}
-    </select>
+    </Select>
   </SettingRow>;
 }
 

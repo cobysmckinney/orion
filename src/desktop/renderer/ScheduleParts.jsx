@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { Briefing } from './Briefing.jsx';
 import { RunReport } from './RunReport.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
-import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink } from './ui.jsx';
+import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
 import { schedulerNotice, DAYS,
@@ -25,7 +25,7 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
   return <>
     <div className="when-fields">
       <Field label="When to run">
-        <select {...input('kind')}>
+        <Select {...input('kind')}>
           {allowManual && <option value="manual">On demand</option>}
           <option value="weekdays">Weekdays</option>
           <option value="daily">Every day</option>
@@ -33,19 +33,19 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
           <option value="interval">Repeat at an interval</option>
           <option value="once">Once</option>
           <option value="cron">Custom (cron)</option>
-        </select>
+        </Select>
       </Field>
       {needsTime && <Field label="Time">
         <input type="time" {...input('time')} required />
       </Field>}
       {kind === 'weekly' && <Field label="Day">
-        <select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>
+        <Select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select>
       </Field>}
       {kind === 'interval' && <Field label="Every">
         <div className="model-row">
           <input type="number" min={unit === 'm' ? MIN_INTERVAL_MINUTES : 1}
             max={MAX_INTERVAL_DAYS * MINUTES_PER_UNIT.d / MINUTES_PER_UNIT[unit]} required {...input('every')} />
-          <select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></select>
+          <Select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></Select>
         </div>
       </Field>}
       {kind === 'once' && <Field label="Date and time">

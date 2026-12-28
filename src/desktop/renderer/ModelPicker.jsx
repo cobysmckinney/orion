@@ -24,7 +24,7 @@ function ProviderModels({ provider, current, loaded, query, onChoose, onLoad }) 
       {models.map(model => {
         const selected = current.provider === provider.id && current.model === model;
         return <button key={model} type="button" role="option" aria-selected={selected} className="model-option hstack" onClick={() => onChoose(provider.id, model)}>
-          <span>{model}</span>{selected && <span className="model-check" aria-hidden="true">✓</span>}
+          <span>{model}</span>{selected && <Icon name="check" size={18} />}
         </button>;
       })}
       {offerTyped && <button type="button" className="model-option hstack model-typed" onClick={() => onChoose(provider.id, typed)}>

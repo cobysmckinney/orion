@@ -3,7 +3,7 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Markdown } from './Markdown.jsx';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
-import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff } from './ui.jsx';
+import { Button, FormError, LibraryPanel, PageHeader, Empty, ExpandableRow, NavigationContext, SearchField, SettingsLink, useLoader, LineDiff, Select } from './ui.jsx';
 import { skillBadge, skillStatsText, skillSourceText, canEditSkill, suggestionChanges, filterSkills, skippedSkillFiles, LEARNING_MODE_LABELS,
   skillTitle, skillIdText, skillSummaryText } from './learning-view.js';
 
@@ -182,10 +182,10 @@ function PstackDialog({ botId, onClose, onChanged }) {
       <h2>Add a pstack skill</h2>
       <p className="page-note">Review the Markdown from Cursor’s public pstack repository on GitHub. Only this bot gets the skill. Start it by name. Scripts, plugins and linked files are not installed.</p>
       <LoadError request={catalog} label="pstack skills" loading />
-      {catalog.data && <select aria-label="pstack skill" disabled={saving} defaultValue="" onChange={event => run(event.target.value)}>
+      {catalog.data && <Select aria-label="pstack skill" disabled={saving} defaultValue="" onChange={event => run(event.target.value)}>
         <option value="" disabled>Choose a skill…</option>
         {catalog.data.map(name => <option key={name}>{name}</option>)}
-      </select>}
+      </Select>}
       {review && <>
         <p className="page-note">{review.name}</p>
         <textarea readOnly rows={12} value={review.content} aria-label="Skill instructions" />

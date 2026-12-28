@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll } from './ui.jsx';
+import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll, Select } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
 import { AppMark } from './AppMarks.jsx';
@@ -53,10 +53,10 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
     </div>
     {tanium && <>
       <label className="app-secret">Tanium API
-        <select value={taniumApi} onChange={event => onTaniumApi(event.target.value)}>
+        <Select value={taniumApi} onChange={event => onTaniumApi(event.target.value)}>
           <option value="gateway">Tanium Gateway (GraphQL)</option>
           <option value="server">Tanium Server (REST)</option>
-        </select>
+        </Select>
         <small>{taniumApi === 'server'
           ? 'Summarize an existing question by ID without Gateway. Patch deployments and saved reports require Gateway.'
           : 'Read patch deployments and saved reports. If your site has no Gateway, choose Tanium Server (REST).'}</small>
@@ -169,13 +169,13 @@ const categoryIcons = {
   Product: 'agents', Productivity: 'clock', Projects: 'pin', Windows: 'monitor', Writing: 'pencil',
 };
 
-function CategoryPicker({ categories, connected, filter, onChoose }) {
+function CategoryPicker({ categories, connected, browse, appCount, filter, onChoose }) {
   const options = [
-    { id: '', name: 'All categories', icon: 'layers' },
-    { id: 'connected', name: `In use (${connected})`, icon: 'pulse' },
+    { id: '', name: browse ? 'All categories' : `All apps (${appCount})`, icon: 'layers' },
+    { id: 'connected', name: `${browse ? 'In use' : 'Connected'} (${connected})`, icon: 'pulse' },
     ...categories.map(name => ({ id: name, name, icon: categoryIcons[name] ?? 'folder' })),
   ];
-  return <DirectoryPicker kind="category" label="Filter directory" current={options.find(item => item.id === filter)}
+  return <DirectoryPicker kind="category" label={browse ? 'Filter directory' : 'Filter apps'} current={options.find(item => item.id === filter)}
     options={options} onChoose={onChoose} renderOption={item => <>
       <Icon name={item.icon} size={17} /><span>{item.name}</span>
     </>} />;
@@ -233,12 +233,8 @@ export function AppDirectory({ nativeApps, onError, library }) {
   return <div id="settings-apps" className="app-directory">
     <div className="app-search wrap-row">
       <SearchField inputRef={searchField} value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />
-      {library ? <CategoryPicker categories={categories} connected={connected} filter={filter} onChoose={filterBy} />
-        : <select aria-label="Filter apps" value={filter} onChange={event => filterBy(event.target.value)}>
-            <option value="">All apps ({apps.length})</option>
-            <option value="connected">Connected ({connected})</option>
-            {categories.map(category => <option key={category}>{category}</option>)}
-          </select>}
+      <CategoryPicker categories={categories} connected={connected} browse={browse} appCount={apps.length}
+        filter={filter} onChoose={filterBy} />
     </div>
     {library && <div role="group" aria-label="Browse" className="directory-tabs wrap-row">
       {[['', 'All'], ['apps', 'Apps'], ['skills', 'Skills']].map(([id, label]) =>

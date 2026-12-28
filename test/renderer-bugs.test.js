@@ -409,6 +409,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   // A prompt appears. Typing in a field that still works: focus stays there.
   assert.equal(policy.promptFocus({ active: field("INPUT", { type: "url" }), lastKeyAt: NOW - 50, now: NOW }), "stay");
   assert.equal(policy.promptFocus({ active: field("TEXTAREA"), lastKeyAt: 0, now: NOW }), "stay");
+  assert.equal(policy.promptFocus({ active: field("OPTION"), lastKeyAt: 0, now: NOW }), "stay", "browsing a dropdown");
   // The message box was just disabled under the user's hands: the card gets
   // focus, where Space and Enter answer nothing.
   assert.equal(policy.promptFocus({ active: field("TEXTAREA", { disabled: true }), lastKeyAt: NOW - 200, now: NOW }), "card");
@@ -435,6 +436,7 @@ test("Gizmo does not take keyboard focus from someone who is typing", async () =
   assert.equal(policy.mayTakeFocus(field("BODY")), true);
   assert.equal(policy.mayTakeFocus(composer, { ownField: composer }), true);
   assert.equal(policy.mayTakeFocus(field("INPUT", { type: "text" })), false, "a chat being renamed, the address bar");
+  assert.equal(policy.mayTakeFocus(field("OPTION")), false, "an open dropdown");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: (selector) => (selector.includes("dialog") ? {} : null) }), false, "the tour card");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: (selector) => (selector.includes("menu") ? {} : null) }), false, "an open chat menu");
   assert.equal(policy.mayTakeFocus({ tagName: "BUTTON", closest: selector => selector.includes("dialog[open]") ? {} : null }), false, "a bot editor dialog");

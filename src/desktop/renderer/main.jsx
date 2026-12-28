@@ -4,6 +4,7 @@ import { App } from './App.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { reportRendererError } from './error-report.js';
 import '../style.css';
+import './pickers.css';
 import './review.css';
 import './history.css';
 import './schedule-preview.css';
