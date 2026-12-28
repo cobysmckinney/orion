@@ -502,6 +502,7 @@ try {
   assert.equal(expectedUncaught, 'seen');
   assert.equal(await js('1 + 1'), 2, 'the window still answers after an uncaught error');
   const key = (init, target = 'window') => js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  const toggleSidebar = () => key({ key: 'b', [process.platform === 'darwin' ? 'metaKey' : 'ctrlKey']: true });
   const fill = (selector, value) => js(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
@@ -3154,7 +3155,7 @@ try {
   await until("document.activeElement.matches('.settings-compact') && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   await fill('.settings-compact', 'general');
   await until("!!document.querySelector('#settings-panel-general [data-setting=ON_CLOSE]')");
-  await clickBot('.sidebar-top [aria-label="Hide sidebar"]');
+  await toggleSidebar();
   window.setSize(...settingsSize);
   await until("!!document.getElementById('settings-tab-general')?.offsetWidth");
   await shot('settings');
@@ -3875,12 +3876,12 @@ try {
   assert.equal(await hittable('.header-menu.bot-options [role=menuitem]'), true, 'the bot menu clears the list');
   await key({ key: 'Escape' }, "document.activeElement");
   await until("!document.querySelector('.header-menu.bot-options') && document.activeElement.matches('.chat-actions button')");
-  await js("document.querySelector('.sidebar-top [aria-label=\"Hide sidebar\"]').click()");
+  await clickBot('.sidebar-top [aria-label="Close sidebar"]');
   await until("getComputedStyle(document.querySelector('#sidebar')).display === 'none'");
   assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);
   window.setSize(1100, 800);
   await until("innerWidth > 760 && !!document.getElementById('sidebar')?.offsetWidth");
-  await js("document.querySelector('.sidebar-top [aria-label=\"Hide sidebar\"]').click()");
+  await toggleSidebar();
   await until("!!document.querySelector('.chat-header .show-sidebar')?.offsetWidth");
   window.setSize(520, 650);
   await until("innerWidth <= 760");

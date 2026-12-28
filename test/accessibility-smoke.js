@@ -324,10 +324,10 @@ async function checkNewChat() {
     await press('Escape', 27);
     await until("document.activeElement.matches('.show-sidebar') && !document.querySelector('.workspace').inert", 'the search shortcut returns focus');
     await press(' ', 32);
-    const sidebarFocus = "document.activeElement.matches('.sidebar-top button')";
+    const sidebarFocus = "document.activeElement.matches('.sidebar-top [aria-label=\"Close sidebar\"]')";
     await until(`${sidebarFocus} && document.querySelector('.workspace').inert`, 'the overlay has focus');
     await press('Tab');
-    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Hide sidebar');
+    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Close sidebar');
     await press('Tab');
     await until("document.activeElement.id === 'new-bot'", 'New bot follows search');
     await press('Tab');

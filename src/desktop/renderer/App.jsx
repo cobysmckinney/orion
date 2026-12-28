@@ -398,7 +398,7 @@ export function App() {
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
     </ErrorBoundary>
-    {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
+    {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Dismiss sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
       <ManagedNotice policy={overview?.policy} />
       {!covered && browserSolo && notices}

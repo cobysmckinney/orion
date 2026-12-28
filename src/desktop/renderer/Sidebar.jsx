@@ -1,7 +1,7 @@
 import React, { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { trapTab } from './focus-policy.js';
 import { escapeGoesBack } from './place-keys.js';
-import { Icon, IconButton } from './Icons.jsx';
+import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { BotAvatar, BotBadge } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { LogoMark } from './Logo.jsx';
@@ -128,14 +128,14 @@ function PlaceRow({ id, label, icon, page, onNavigate, count, dot = '', domId = 
 // Search opens the first matching bot on Enter.
 export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
   onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
-  const hide = useRef(null);
+  const closeButton = useRef(null);
   const search = useRef(null);
   const scroll = useRef(null);
   const [query, setQuery] = useState('');
   const rail = compact && !overlay;
   useChange(overlay, open => {
     if (document.querySelector('[aria-modal=true]')) return;
-    if (open) (finding ? search : hide).current?.focus();
+    if (open) (finding ? search : closeButton).current?.focus();
     else if (collapsed && (document.activeElement === document.body || document.activeElement?.closest('#sidebar'))) {
       [...document.querySelectorAll('.show-sidebar')].find(button => button.offsetWidth)?.focus();
     }
@@ -182,8 +182,9 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   return <aside id="sidebar" className={`sidebar${collapsed ? ' collapsed' : ''}${rail ? ' compact' : ''}${overlay ? ' overlay' : ''}`} aria-label="Bots and places" onKeyDown={event => { searchKeys(event); if (overlay) overlayKey(event); }}>
     <div className="sidebar-top hstack">
       {!rail && <span className="brand inline-row"><LogoMark size={30} />{BRAND}</span>}
-      {!overlay && <IconButton icon="panel" size={18} label={rail ? 'Expand bot list' : 'Compact bot list'} onClick={() => { clear(); onCompact(!compact); }} />}
-      {!rail && <IconButton ref={hide} icon="back" size={17} label="Hide sidebar" title={tip('Hide sidebar', 'toggle-sidebar')} onClick={onToggle} />}
+      {overlay
+        ? <CloseButton ref={closeButton} label="Close sidebar" title={tip('Close sidebar', 'toggle-sidebar')} onClick={onToggle} />
+        : <IconButton icon="panel" size={18} label={rail ? 'Expand bot list' : 'Compact bot list'} onClick={() => { clear(); onCompact(!compact); }} />}
       {!rail && <SearchField id="sidebar-search" inputRef={search} value={query} placeholder="Find a bot" label="Find a bot"
         title={tip('Find a bot', 'find-bot')} aria-controls="bots-list" onChange={setQuery} />}
       <IconButton id="new-bot" icon="plus" size={20} label="New bot" title={tip('New bot', 'new-chat')}
