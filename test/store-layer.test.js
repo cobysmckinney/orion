@@ -476,9 +476,20 @@ withStoreLock(process.argv[2], () => {
 });
 `;
 
-// Start counting event-loop turns only when the writer actually meets the
-// lock. A blocking desktop waiter cannot run the timer and times out. The
-// terminal's synchronous first setup only needs to exercise the race.
+// Count five responsive turns. A busy runner can miss individual ticks.
+// A writer that blocks on every retry cannot free the holder before the
+// store's timeout, even if it yields briefly between long stalls.
+function afterResponsiveTurns(release) {
+  let previous = performance.now(), ticks = 0;
+  return setInterval(() => {
+    const now = performance.now();
+    if (now - previous < 100 && ++ticks === 5) release();
+    previous = now;
+  }, 10);
+}
+
+// Count only the lock wait, excluding startup and post-write view refreshes.
+// The terminal's synchronous first setup only needs to exercise the race.
 let holderId = 0;
 async function whileLocked(t, file, write, { text = "", what = basename(file), synchronous = false } = {}) {
   mkdirSync(dirname(file), { recursive: true });
@@ -490,7 +501,7 @@ async function whileLocked(t, file, write, { text = "", what = basename(file), s
 
   const writeFile = fs.writeFileSync;
   const { spy, restore } = spyOnFs(t, "writeFileSync");
-  let timer, ticks = 0, released = false;
+  let timer, released = false;
   function release() {
     clearInterval(timer);
     writeFile(signal, "");
@@ -502,7 +513,7 @@ async function whileLocked(t, file, write, { text = "", what = basename(file), s
     catch (error) {
       if (path === `${file}.lock` && !released && !timer) {
         if (synchronous) release();
-        else timer = setInterval(() => { if (++ticks === 5) release(); }, 10);
+        else timer = afterResponsiveTurns(release);
       }
       throw error;
     }
