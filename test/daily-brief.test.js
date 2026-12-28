@@ -221,8 +221,10 @@ test("page matching survives URL serialization while cursor values remain case-s
     const encoded = encodeURIComponent(value);
     for (const form of [link, page.href, page.href.replaceAll("&", "&amp;"), page.pathname + page.search,
       encodeURIComponent(link), encodeURIComponent(page.href), "$skiptoken=" + encoded,
-      "%24skiptoken=" + encoded, encoded, value]) {
+      "%24skiptoken=" + encoded, encodeURIComponent("$skiptoken=" + encoded), encoded, value]) {
       assert.equal(brief.reportText(ordinary + " (" + form + ")"), ordinary + " (…)");
+      assert.equal(brief.reportText("“" + form + "” " + ordinary), "“…” " + ordinary);
+      assert.equal(brief.reportText("‘" + form + "’。"), "‘…’。");
     }
     assert.equal(brief.reportText("Check `" + page.href + "` or **" + page.href + "**."), "Check `…` or **…**.");
     assert.equal(brief.reportText("[More](" + page.href + ") " + ordinary), "More " + ordinary);
@@ -230,6 +232,30 @@ test("page matching survives URL serialization while cursor values remain case-s
     assert.equal(brief.reportText(different), different);
     assert.equal(brief.reportText("$skiptoken=" + different), "$skiptoken=" + different);
   }
+});
+
+test("encoded cursors can follow labels without changing nearby text, escapes or punctuation", () => {
+  const brief = createBriefingRun(briefFields(), { connection: connected });
+  const link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=probe/cursor=";
+  brief.observe({ name: "graph_request", args: { path: "/me/messages" } }, { status: 200, items: [], next_link: link });
+  const page = new URL(link);
+  page.searchParams.sort();
+  const source = "See [calendar](https://outlook.office.com/calendar/item/AA%2b2%3d) at 12:45.";
+  const encoded = encodeURIComponent(page.href);
+  for (const suffix of ["…", "。", "’", "”", "»", "】", "！", ").", "—"]) {
+    assert.equal(brief.reportText(source + " " + encoded + suffix), source + " …" + suffix);
+  }
+  for (const form of ["probe%2Fcursor%3D", "probe%2fcursor%3d", "probe%2Fcursor%3d", "probe%252fcursor%253D",
+    "%70robe%2fcur%73or%3D", "probe/cursor=", "probe/cursor%3D"]) {
+    assert.equal(brief.reportText("cursor=" + form + " Url=" + form + " " + source), "cursor=… Url=… " + source);
+  }
+  assert.equal(brief.reportText("100% done, 5% off. cursor=PROBE%2fcursor%3d. " + source),
+    "100% done, 5% off. cursor=PROBE%2fcursor%3d. " + source);
+  const other = "/me/calendarView?$skiptoken=" + encodeURIComponent("réunion📅/next=");
+  brief.observe({ name: "graph_request", args: { path: "/me/calendarView" } }, { status: 200, items: [], next_link: other });
+  const prefix = "100% ✅ %E2%80%93 %F0%9F%93%85 %FF %zz ";
+  const escaped = encodeURIComponent(encodeURIComponent("réunion📅/next="));
+  assert.equal(brief.reportText(prefix + escaped + "… " + encoded + " " + source), prefix + "…… … " + source);
 });
 
 test("recovery reflects the host's account and permission evidence without exposing provider errors", () => {
@@ -279,7 +305,7 @@ test("a failed Graph read makes an otherwise successful reply partial with conne
   assert.equal((await reviewList()).items.length, 1);
 });
 
-const privatePage = /graph\.microsoft|skiptoken|probe(?:%2[bf]|[+/])cursor|test-mail/i;
+const privatePage = /graph\.microsoft|skiptoken|probe(?:%(?:25)?2[bf]|[+/])cursor|test-mail/i;
 function checkSavedBrief(result) {
   for (const path of [result.runRecord, result.runRecord.replace(/\.md$/, ".json")]) {
     assert.doesNotMatch(readFileSync(path, "utf8"), privatePage);
@@ -290,9 +316,13 @@ function checkSavedBrief(result) {
 
 for (const batched of [false, true]) {
   test(`an unread ${batched ? "batch" : "direct"} Graph page sends the run to review until the complete query is read`, async t => {
-    const link = "https://graph.microsoft.com/v1.0/me/messages?$top=10&$skiptoken=probe%2bcursor%3d";
+    const link = "https://graph.microsoft.com/v1.0/me/messages?$top=10&$skiptoken=" +
+      (batched ? "probe/cursor=" : "probe%2bcursor%3d");
     const page = new URL(link);
     page.searchParams.sort();
+    const cursor = page.searchParams.get("$skiptoken");
+    const escaped = encodeURIComponent(cursor);
+    const quoted = `cursor=${escaped} “${encodeURIComponent(page.href)}”`;
     const source = "https://outlook.office.com/mail/inbox/id/example";
     const mail = { value: [{ id: "test-mail" }], "@odata.nextLink": link };
     const calendar = { value: [] };
@@ -306,7 +336,7 @@ for (const batched of [false, true]) {
       requests: [{ id: "1", method: "GET", url: "/me/messages" }, { id: "2", method: "GET", url: "/me/calendarView" }],
     } })] : [read("/me/messages"), read("/me/calendarView")];
     const job = daily();
-    const incomplete = await run(job, scripted(...firstPages(), final("Paging failed ($skiptoken=probe%2Bcursor%3D).")));
+    const incomplete = await run(job, scripted(...firstPages(), final(`${quoted} Paging failed ($skiptoken=${escaped}).`)));
     assert.equal(transport.mock.callCount(), batched ? 1 : 2);
     assert.equal(incomplete.outcome, "Partial", incomplete.reply);
     assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["partial", "checked"]);
@@ -317,7 +347,7 @@ for (const batched of [false, true]) {
     assert.doesNotMatch(JSON.stringify([review, await reviewDetail(review.items[0].id)]), privatePage);
     checkSavedBrief(incomplete);
     const complete = await run(job, scripted(...firstPages(), read(link),
-      final(`${page.href} (probe+cursor=). See [the invoice](${source}). ${link}`)));
+      final(`${quoted} ${page.href} (${cursor}). See [the invoice](${source}). ${link}`)));
     assert.equal(complete.outcome, "Finished", complete.reply);
     assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["checked", "checked"]);
     checkSavedBrief(complete);
