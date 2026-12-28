@@ -47,7 +47,7 @@ import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { APPROVALS_PATH } from "./constants.js";
 import { defineStore } from "./core/store.js";
-import { isRecord } from "./is-record.js";
+import { parseApprovals } from "./store-formats.js";
 import { canonicalPath, wildcardToRegExp, expandHome, shellFolder as resolveInFolder } from "./paths.js";
 import { workspaceDirectory } from "./workspace.js";
 import { classifyCommand, defaultShell, mergeFindings } from "./command-safety.js";
@@ -91,15 +91,6 @@ export const MAX_ALLOW_RULES = 500;
 const MAX_RULE_WARNINGS = 20;
 
 let cache = { stamp: "", rules: [], warnings: [] };
-
-// approvals.json: { "rules": [...] }, and whatever else the file holds, which
-// every write keeps. A file that is not an object, or whose rules are not a
-// list, is damaged (src/core/store.js): set aside and restored from its copy.
-function parseApprovals(text) {
-  const value = JSON.parse(text);
-  if (!isRecord(value) || !Array.isArray(value.rules)) throw new Error("approvals.json is not a rule list.");
-  return value;
-}
 
 // A missing file means the user has no rules. A damaged one may have held
 // blocks. If there is no backup, persist a normal rule that older clients

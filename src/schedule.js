@@ -95,6 +95,12 @@ function localJobTime(job) {
 
 const identifiedJob = (job) => job && typeof job.id === "string";
 
+// Local reads can still show the identifiable tasks in a partial list.
+// Importing it over an intact schedule would silently lose the rest.
+export function checkScheduleImport(text) {
+  if (!parseScheduleFile(text).jobs.every(identifiedJob)) throw new Error("Incomplete scheduled tasks file.");
+}
+
 const scheduleStores = new Map();
 function scheduleStore(path) {
   let store = scheduleStores.get(path);

@@ -29,6 +29,8 @@ import { isElectronExecutable } from "./launcher-executable.js";
 import { canonicalPath } from "./paths.js";
 import { SETTINGS, settingDefinition } from "./settings-registry.js";
 import { parseConfig } from "./config.js";
+import { checkScheduleImport } from "./schedule.js";
+import { parseApprovals, parseBookmarks, parseInventory, parseLedger } from "./store-formats.js";
 import { parseProviders, providerKeyIds } from "./providers.js";
 import { keyStore } from "./key-store.js";
 import { sameAddress } from "./provider-presets.js";
@@ -111,6 +113,7 @@ const KEYS_UNAVAILABLE = "Some protected API keys could not be read. Enter them 
 // protected store when they are asked for. `portable` (text, now) is a
 // store's file as the export writes it and the import checks it (throws when
 // it is not usable); `restore` (value, path) writes it through that store.
+// `check` validates a file that is copied byte for byte on import.
 // The desktop preferences and the browser history are files 6.4 never reads
 // (#826): a 6.4 import of a newer export leaves them out by their ids.
 export const CATEGORIES = Object.freeze([
@@ -120,16 +123,16 @@ export const CATEGORIES = Object.freeze([
   { id: "tools", path: "tools", directory: true, label: "Custom tools" },
   { id: "subagents", path: "subagents", directory: true, label: "Personal subagents" },
   { id: "sessions", path: "sessions", directory: true, label: "Saved and recovered conversations" },
-  { id: "schedule", path: "schedule.json", label: "Scheduled tasks and bots" },
+  { id: "schedule", path: "schedule.json", label: "Scheduled tasks and bots", check: checkScheduleImport },
   { id: "bots", path: "bots", directory: true, label: "Bot notebooks, memory and skills" },
   { id: "runs", path: "schedule-runs", directory: true, label: "Task reports" },
-  { id: "approvals", path: "approvals.json", label: "Permission rules" },
-  { id: "usage", path: "usage.json", label: "Usage totals" },
-  { id: "hosts", path: "hosts.json", label: "Remote host inventory (no credentials)" },
-  { id: "bookmarks", path: "bookmarks.json", label: "Browser bookmarks" },
+  { id: "approvals", path: "approvals.json", label: "Permission rules", check: parseApprovals },
+  { id: "usage", path: "usage.json", label: "Usage totals", check: parseLedger },
+  { id: "hosts", path: "hosts.json", label: "Remote host inventory (no credentials)", check: parseInventory },
+  { id: "bookmarks", path: "bookmarks.json", label: "Browser bookmarks", check: parseBookmarks },
   { id: "notes", path: "notes.md", label: "Notes" },
-  { id: "config", path: "config", label: "Settings", keys: stripConfigKeys, withKeys: configWithKeys },
-  { id: "providers", path: "providers.json", label: "Model providers", keys: stripProviderKeys, withKeys: providersWithKeys },
+  { id: "config", path: "config", label: "Settings", keys: stripConfigKeys, withKeys: configWithKeys, check: parseConfig },
+  { id: "providers", path: "providers.json", label: "Model providers", keys: stripProviderKeys, withKeys: providersWithKeys, check: parseProviders },
   { id: "preferences", path: basename(PREFERENCES_PATH), label: "Desktop preferences", portable: portablePreferences, restore: restorePreferences },
   // Addresses and titles only: never the browser profile (cookies, stored site data, passwords).
   { id: "browser-history", path: basename(VISITS_PATH), label: "Browser history", portable: portableVisits, restore: restoreVisits },
@@ -374,9 +377,7 @@ function checkImportSource(exported, category, now) {
   const counts = { files: 1, bytes: Number(stats.size), stats };
   checkTransferred(exported, category, counts);
   if (category.portable) return { value: category.portable(readText(from), now.getTime()) };
-  if (category.id === "config") parseConfig(readText(from), from);
-  else if (category.id === "providers") parseProviders(readText(from));
-  else if (category.path.endsWith(".json")) JSON.parse(readText(from));
+  if (category.check) category.check(readText(from), from);
   return counts;
 }
 

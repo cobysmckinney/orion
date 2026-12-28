@@ -9,6 +9,7 @@ import { dataDir } from "../src/data-dir.js";
 import { checkDesktopImport, finishDesktopImport, reviewDesktopImport, exportData, exportForDesktop, importData, importPreviewForDesktop, previewImport, readExport, runTransfer, CATEGORIES, MANIFEST_NAME, DATA_FOLDER } from "../src/data-transfer.js";
 import { PREFERENCE_KEYS, preferencesView } from "../src/desktop/preferences.js";
 import { createVisitStore } from "../src/browser/visits.js";
+import { readJobs } from "../src/schedule.js";
 import { removeTree } from "./helpers/fixture-home.js";
 
 const base = mkdtempSync(join(tmpdir(), "edith-transfer-"));
@@ -39,7 +40,7 @@ function machineA() {
   write(join(edith, "skills", ".history", "invoice", "1.md"), "old\n");
   write(join(edith, "bots", "bot-1", "notebook.md"), "- Flag client mail.\n");
   write(join(edith, "sessions", "2026-11-01-chat.json"), '{"messages":[]}\n');
-  write(join(edith, "schedule.json"), JSON.stringify([{ id: "j1", name: "Inbox summary", workspace: join(home, "gone-folder") }]));
+  write(join(edith, "schedule.json"), JSON.stringify({ jobs: [{ id: "j1", name: "Inbox summary", workspace: join(home, "gone-folder") }] }));
   write(join(edith, "config"), "API_URL=https://models.example/v1\nAPI_KEY=sk-secret-one\nSEARCH_API_KEY=search-secret-two\nMODEL=m1\n");
   write(join(edith, "providers.json"), JSON.stringify({ providers: [{ id: "p1", name: "Work", apiUrl: "https://models.example/v1", apiKey: "sk-secret-three" }] }));
   write(join(edith, "graph", "account.json"), "graph-token-marker");
@@ -377,12 +378,13 @@ for (const replacing of [true, false]) {
 
 test("a malformed task name cannot conceal the outcome of a completed import", () => {
   const source = fresh("malformed-names"), home = fresh("malformed-target");
-  const schedule = JSON.stringify([{ id: "task-1", name: { toString: null }, workspace: join(home, "gone") }]);
+  const schedule = JSON.stringify({ jobs: [{ id: "task-1", name: { toString: null }, workspace: join(home, "gone") }] });
   write(join(dataDir({ home: source }), "schedule.json"), schedule);
   const { folder } = exportData(fresh("malformed-export"), { home: source });
-  write(join(dataDir({ home }), "schedule.json"), "[]");
+  const before = JSON.stringify({ jobs: [] });
+  write(join(dataDir({ home }), "schedule.json"), before);
   const { backup, redo } = importData(folder, { home, replace: true });
-  assert.equal(readFileSync(join(backup, "schedule.json"), "utf8"), "[]");
+  assert.equal(readFileSync(join(backup, "schedule.json"), "utf8"), before);
   assert.equal(readFileSync(join(dataDir({ home }), "schedule.json"), "utf8"), schedule);
   assert.ok(redo.some(line => line.includes("task-1")));
 });
@@ -419,11 +421,51 @@ test("earlier exports can omit sizes or report sizes from before settings were t
 test("transfer accepts the same UTF-8 byte-order mark as the settings stores", () => {
   const home = fresh("bom-source");
   write(join(home, ".edith", "providers.json"), '\uFEFF{"providers":[{"apiKey":"private-fixture"}]}');
-  write(join(home, ".edith", "schedule.json"), '\uFEFF[]');
+  write(join(home, ".edith", "schedule.json"), '\uFEFF{"jobs":[{"id":"test-task"}]}');
   const { folder } = exportData(fresh("bom-export"), { home });
   assert.doesNotMatch(allText(folder), /private-fixture/);
-  const result = importData(folder, { home: fresh("bom-target") });
+  const target = fresh("bom-target");
+  const result = importData(folder, { home: target });
   assert.deepEqual(result.imported.map((item) => item.id), ["schedule", "providers"]);
+  assert.deepEqual(readJobs(join(dataDir({ home: target }), "schedule.json")), [{ id: "test-task" }]);
+});
+
+test("valid JSON that the stores cannot load never displaces local data or its backups", () => {
+  const source = fresh("wrong-shapes"), home = fresh("intact-target");
+  const files = [
+    ["schedule.json", { jobs: [{ id: "local" }] }, { jobs: [], outlookWatches: [null] }],
+    ["approvals.json", { rules: [{ tool: "*", decision: "deny" }] }, { rules: {} }],
+    ["hosts.json", { hosts: [{ name: "local" }] }, { hosts: 42 }],
+    ["usage.json", { days: {} }, { days: [] }],
+    ["bookmarks.json", { bookmarks: [] }, null],
+  ];
+  for (const [name, local, broken] of files) {
+    write(join(dataDir({ home: source }), name), JSON.stringify(broken));
+    for (const suffix of ["", ".bak"]) write(join(dataDir({ home }), name + suffix), JSON.stringify(local));
+  }
+  write(join(dataDir({ home: source }), "notes.md"), "still import this");
+  const { folder } = exportData(fresh("wrong-shapes-export"), { home: source });
+  const preview = previewImport(folder, { home });
+  const { backup, imported, redo } = importData(folder, { home, replace: true });
+  for (const [name, local] of files) {
+    for (const suffix of ["", ".bak"]) assert.equal(readFileSync(join(dataDir({ home }), name + suffix), "utf8"), JSON.stringify(local));
+  }
+  assert.equal(backup, null);
+  assert.deepEqual(preview.categories.map(item => item.id), ["notes"]);
+  assert.deepEqual(imported, preview.categories);
+  assert.equal(preview.unusable.length, files.length);
+  for (const warning of preview.unusable) assert.ok(redo.includes(warning));
+});
+
+test("a partial list of scheduled tasks is not a replacement for an intact schedule", () => {
+  for (const invalid of [[], { jobs: [{}] }, { jobs: [{ id: "aabbccdd", kind: "bot", bot_tasks: [null] }] }]) {
+    const source = fresh("partial-schedule");
+    write(join(dataDir({ home: source }), "schedule.json"), JSON.stringify(invalid));
+    const { folder } = exportData(fresh("partial-schedule-export"), { home: source });
+    const preview = previewImport(folder, { home: fresh("partial-schedule-target") });
+    assert.deepEqual(preview.categories, []);
+    assert.match(preview.unusable[0], /Scheduled tasks and bots: not imported/);
+  }
 });
 
 test("an import refuses a linked payload directory before touching local data", () => {
