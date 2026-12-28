@@ -127,6 +127,7 @@ export function installTurnLoop(ctx) {
         turn.onReply?.(reply);
 
         checkTurn(turn);
+        request.prepare?.();
         if (policy.interrupt?.(turn, round)) {
           view.discard();
           continue;

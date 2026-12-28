@@ -8,8 +8,7 @@ import { DEFAULT_MAX_TOOL_ROUNDS } from "../constants.js";
 import { TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { TOOL_REGISTRY } from "../tools.js";
 import { awaitWithSignal } from "../tool-results.js";
-import { fetchAvailableModels, fetchModelListing } from "../api.js";
-import { createWindowDetector } from "../context-window.js";
+import { fetchAvailableModels, modelWindows } from "../api.js";
 import { balancedLlmCall } from "../load-balancer.js";
 import { createAgentToolHandlers } from "../agent-tools.js";
 import { createTelemetry } from "../telemetry.js";
@@ -103,10 +102,6 @@ function createSerialPrompts(ctx, ui) {
   const confirmSerially = (tool, options) => promptSerially(() => ui.confirmTool(tool, options), options);
   return { promptSerially, confirmSerially };
 }
-
-// Context windows the endpoints' model listings report, shared by every chat
-// of the process (src/context-window.js).
-const modelWindows = createWindowDetector({ list: fetchModelListing });
 
 function createServices(ctx, ui, dependencies) {
   const usage = createUsageTracker();

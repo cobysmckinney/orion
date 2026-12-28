@@ -45,7 +45,7 @@ export function useChatEvents(dispatch, setToast) {
     const unsubscribe = api.chats.onEvent(event => {
       if (event?.type === 'transfer-closing') { setToast('Gizmo will close when the setup transfer finishes.'); return; }
       queue.push(event);
-      if (event?.type === 'append') { if (!frame) frame = requestAnimationFrame(flush); return; }
+      if (event?.type === 'append' || event?.type === 'history') { if (!frame) frame = requestAnimationFrame(flush); return; }
       flush();
     });
     return () => { cancelAnimationFrame(frame); unsubscribe(); };

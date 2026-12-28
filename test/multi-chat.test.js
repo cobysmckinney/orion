@@ -508,7 +508,8 @@ test("each bot has one chat: bound to the bot, reported to by its runs, and reop
   assert.ok(restored.some((message) => /Two new orders\./.test(message.content)), "earlier reports stay in the conversation");
   assert.match(restored.at(-1).content, /^\*\*Unattended run: Finished\*\* · .*\n\nOne more order\.$/);
   // The restored view shows the earlier report as a run report, not as a note and a reply.
-  const shown = chatEvents(events, reopened.id).filter((event) => event.type === "message").map((event) => event.entry);
+  const shown = chatEvents(events, reopened.id).flatMap((event) =>
+    event.type === "history" ? event.entries : event.type === "message" ? [event.entry] : []);
   assert.equal(shown.filter((entry) => entry.role === "RUN REPORT").length, 3);
   assert.ok(!shown.some((entry) => /MESSAGE PLACED BY (EDITH|ORION)/.test(entry.text)));
   await manager.quitAll({ timeoutMs: 2000 });

@@ -301,6 +301,8 @@ export function readTunables(config = readSavedConfig()) {
     // using the characters-per-token ratio measured from recent replies.
     contextTokens: values.CONTEXT_TOKENS,
     compaction: values.COMPACTION,
+    backgroundCompaction: values.BACKGROUND_COMPACTION,
+    autoCompactTokens: values.AUTO_COMPACT_TOKENS,
     // US dollars per million tokens, for cost estimates only.
     prices: {
       input: values.PRICE_INPUT_PER_MTOK,

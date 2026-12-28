@@ -59,6 +59,30 @@ test("an anchor that names no item of the list is refused", () => {
   assert.equal(scroller.scrollTop, 50);
 });
 
+test("anchors name the same row in a restored block, at a block boundary and after the last block", () => {
+  const heights = [90, 80, 110, 130, 160, 70];
+  const { scroller, list } = view(heights);
+  const rows = list.children;
+  const block = (start, end) => ({
+    dataset: { messageCount: String(end - start) }, style: {}, children: rows.slice(start, end),
+    getBoundingClientRect: () => ({ top: rows[start].getBoundingClientRect().top, bottom: rows[end - 1].getBoundingClientRect().bottom }),
+  });
+  const grouped = { children: [block(0, 2), block(2, 4), ...rows.slice(4)] };
+  for (const top of [0, 95, 170, 333, 410, 580]) {
+    scroller.scrollTop = top;
+    const anchor = findAnchor(scroller, list);
+    assert.deepEqual(findAnchor(scroller, grouped), anchor);
+    scroller.scrollTop = 0;
+    const release = scrollToAnchor(scroller, grouped, anchor);
+    assert.equal(scroller.scrollTop, top);
+    const target = anchor.index < 4 ? grouped.children[Math.floor(anchor.index / 2)] : rows[anchor.index];
+    assert.equal(target.style.contentVisibility, "visible");
+    release();
+    assert.equal(target.style.contentVisibility, "");
+  }
+  assert.equal(scrollToAnchor(scroller, grouped, { index: 6, offset: 0 }), null);
+});
+
 test("the view stops following only when the reader scrolls up, away from the bottom", () => {
   const slack = 80;
   assert.equal(followsAfterScroll({ following: true, distance: 0, movedUp: false, slack }), true);

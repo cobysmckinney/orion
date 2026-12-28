@@ -12,6 +12,9 @@ import { parsePdf, withPdfSlot } from './pdf-extraction.js';
 import { MAX_ITEMS, MAX_ITEM_CHARS } from './ooxml-package.js';
 import { searchQuery, searchItems, searchNote } from './document-search.js';
 import { MAX_DOCUMENT_BYTES as MAX_BYTES } from './constants.js';
+import { createWorkerQueue } from './worker-queue.js';
+import { workspaceConversation, workspaceDirectory } from './workspace.js';
+import { botKnowledge } from './bot-knowledge.js';
 
 const MAX_RECORDS = MAX_ITEMS;
 // A page of items is at most this much JSON, like read_file's and web_fetch's
@@ -23,6 +26,7 @@ const MAX_PAGE_CHARS = 40_000;
 const MAX_HEADER_CHARS = 8_000;
 const MAX_HANDLES = 32;
 const TIME_MS = 5_000;
+const workerPage = createWorkerQueue(new URL('./document-worker.js', import.meta.url), { label: 'Extraction', timeoutMs: TIME_MS });
 // Includes worker startup and loading pdf.js, not only parsing.
 const PDF_TIME_MS = 15_000;
 const MAX_PARSED_CACHE = 6;
@@ -317,11 +321,12 @@ function laterPage(handle, path, sha, format, parsed, start, count, offset) {
   return { handle, path, source_sha256: sha, format, ...(parsed.header ? { header: parsed.header } : {}),
     complete: parsed.complete ?? true, ...page(parsed, start, count, offset) };
 }
-function openHandle(path, sha, format) {
-  const handle = randomUUID();
+const handleScope = () => JSON.stringify([workspaceConversation(), workspaceDirectory(), botKnowledge().id]);
+
+function rememberHandle(result, scope) {
   if (handles.size >= MAX_HANDLES) handles.delete(handles.keys().next().value);
-  handles.set(handle, { path, sha, format });
-  return handle;
+  handles.set(result.handle, { path: result.path, sha: result.source_sha256, format: result.format, scope });
+  return result;
 }
 // With a query, max_items caps the matches instead.
 const DEFAULT_MATCHES = 20;
@@ -343,7 +348,7 @@ function checkArguments(args) {
 }
 // The first page or, with a query, the matches.
 function openedResult(args, path, sha, format, parsed, signal, deadline) {
-  const handle = openHandle(path, sha, format);
+  const handle = randomUUID();
   if (args.query === undefined) return firstPage(handle, path, sha, format, parsed, itemCap(args.max_items));
   return searchPage(handle, path, sha, format, parsed, searchQuery(args.query), matchCap(args.max_items), () => check(signal, deadline));
 }
@@ -351,7 +356,7 @@ function openedResult(args, path, sha, format, parsed, signal, deadline) {
 function documentOf(args, excerpt) {
   if (excerpt) {
     const entry = handles.get(args.handle);
-    if (!entry) throw new Error('Unknown or expired document handle; extract again.');
+    if (!entry || entry.scope !== handleScope()) throw new Error('Unknown or expired document handle; extract again.');
     return { path: entry.path, format: entry.format, sha: entry.sha };
   }
   if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('extract_document needs a path.');
@@ -362,17 +367,32 @@ function documentOf(args, excerpt) {
 }
 const unavailable = (error, excerpt) => ({ error: error.message, complete: false, warnings: [excerpt ? 'Excerpt unavailable.' : 'Extraction unavailable.'] });
 // extract_document (excerpt false) or read_document_excerpt (true), for every
-// format. The result is a promise when the parse is one (PDF), else a value.
+// format. Handles stay with the host across worker retirement. Agent calls
+// have a signal and use the worker. Direct library calls can still run inline.
 function readDocument(args, context, excerpt) {
   try {
+    if (context.signal?.aborted) throw new Error('Extraction cancelled.');
     const document = documentOf(args, excerpt);
     const start = excerpt ? bound(args.start, 1, MAX_RECORDS, 'start') : 1;
     const count = itemCap(args.max_items);
     if (!excerpt) checkArguments(args);
+    const scope = handleScope();
+    const finish = result => excerpt ? result : rememberHandle(result, scope);
     const read = () => readSource(document, args, context.signal, excerpt, start, count);
-    if (document.format === 'pdf') return withPdfSlot(context.signal, read).catch(error => unavailable(error, excerpt));
-    return read();
+    const failed = error => unavailable(error, excerpt);
+    if (document.format === 'pdf') return withPdfSlot(context.signal, read).then(finish, failed);
+    if (context.signal) {
+      const { handle, max_items, query, offset } = args;
+      return workerPage({ document, args: { handle, max_items, query, offset }, excerpt, start, count }, context.signal).then(finish, failed);
+    }
+    return finish(read());
   } catch (error) { return unavailable(error, excerpt); }
+}
+
+// Worker entry. Always reload and hash the source before using a parsed
+// cache entry. Only the bounded result crosses the thread boundary.
+export function readDocumentPage({ document, args, excerpt, start, count }) {
+  return readSource(document, args, null, excerpt, start, count);
 }
 function readSource(document, args, signal, excerpt, start, count) {
   const deadline = Date.now() + (document.format === 'pdf' ? PDF_TIME_MS : TIME_MS);

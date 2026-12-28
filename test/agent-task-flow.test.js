@@ -56,6 +56,71 @@ const toolResult = (agent, index = -1) => JSON.parse(agent.conversation.filter((
 const endRuns = (ui) => ui.events.filter((event) => event[0] === "endRun").map((event) => event[1]);
 const skillName = readBuiltInSkills()[0].name;
 
+// Pause the final recovery write without blocking the event loop. A
+// synchronous save made by a concurrent command must still work normally.
+async function savingTurn(t) {
+  const waiting = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let writes = 0;
+  const ui = mockUi();
+  ui.followUp = event => ui.events.push(["followUp", event]);
+  const { agent } = await agentWith(async () => final("Last reply."), { ui, deps: {
+    saveRecovery(state, id, owner) {
+      writes++;
+      if (writes !== 1) return saveRecovery(state, id, owner);
+      entered.resolve();
+      return waiting.promise.then(() => agent.recoveryId !== id || !agent.busy ? { superseded: true } : saveRecovery(state, id, owner));
+    },
+  } });
+  t.after(() => { waiting.resolve(); return agent.quit(); });
+  const done = agent.submit("Save the final reply.");
+  await entered.promise;
+  assert.equal(agent.busy, true);
+  assert.deepEqual(endRuns(ui), []);
+  return { agent, ui, done, waiting, writes: () => writes };
+}
+
+test("a final checkpoint finishes before Ready, can be reused on quit and hands late steering back", async t => {
+  const { agent, ui, done, waiting, writes } = await savingTurn(t);
+  await agent.submit("/update Check the other invoice.");
+  assert.ok(ui.events.some(([kind, event]) => kind === "followUp" && event.status === "cancelled" && event.text === "Check the other invoice."));
+  waiting.resolve();
+  await done;
+  assert.equal(endRuns(ui).length, 1);
+  assert.equal(agent.busy, false);
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), agent.recoveryId);
+  assert.equal(writes(), 1);
+  assert.equal(loadSession(agent.recoveryId).messages.at(-1).content, "Last reply.");
+});
+
+test("changing a title during final persistence saves the latest choice before ending the run", async t => {
+  const { agent, done, waiting } = await savingTurn(t);
+  agent.updateConversation({ title: "Latest title", kept: true });
+  waiting.resolve();
+  await done;
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.title, "Latest title");
+  assert.equal(saved.kept, true);
+});
+
+for (const operation of ["/new", "quit"]) test(operation + " during a final save releases the latest state without late UI events", async t => {
+  const { agent, ui, done, waiting } = await savingTurn(t);
+  const oldId = agent.recoveryId;
+  if (operation === "quit") await agent.quit();
+  else await agent.submit("/new");
+  const events = ui.events.length;
+  waiting.resolve();
+  await done;
+  const saved = loadSession(oldId);
+  assert.equal(saved.messages.at(-1).content, "Last reply.");
+  assert.equal(saved.owner, null);
+  assert.equal(ui.events.length, events);
+  if (operation === "/new") {
+    assert.equal(agent.busy, false);
+    assert.deepEqual(agent.conversation, []);
+  }
+});
+
 // ------------------------------------------------------------- ask_user --
 
 test("ask_user is a read-only core tool kept out of subagents and task evidence", () => {

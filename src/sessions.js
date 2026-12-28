@@ -25,7 +25,7 @@ import { processAlive, PROCESS_STARTED_AT } from './process-owner.js';
 import { normalizeTaskNotes } from './task-notes.js';
 import { normalizeDirectory } from './workspace.js';
 import { forgetIndexedSessions } from './learning/session-index-store.js';
-import { readStoredListing, writeStoredListing } from './session-listing-store.js';
+import { forgetStoredEntries, readStoredListing, writeStoredListing } from './session-listing-store.js';
 import { isRecord as record } from './is-record.js';
 import { removeConversationResults, sweepToolResults } from './result-store.js';
 import { pruneFileChanges } from './file-undo-store.js';
@@ -294,7 +294,7 @@ function endSave(id) {
   const order = saveOrder.get(id);
   if (--order.pending) return;
   saveOrder.delete(id);
-  if (order.release && order.placed) releaseRecovery(id, order.ownerToken);
+  if (order.release && order.placed) releaseRecovery(id, order.ownerToken, order.release);
 }
 
 // What a listing shows of a session: the fields History, the desktop, the
@@ -672,7 +672,25 @@ function rewriteStoredSession(id, { raw, session, key }, change) {
   return writeSession(id, payload, { expectedKey: key, metadata: writtenMetadata(id, { ...session, ...change }) });
 }
 
-export function loadSession(id, { redactTitle } = {}) {
+// Opening a session first routes it to its chat, then resumes it. Pass only
+// a routing ticket between those steps. Neither a renderer object nor a
+// caller editing the routing fields can supply the conversation to restore.
+const preparedResumes = new WeakMap();
+export function prepareResume(id) {
+  const { session, key } = readStoredSession(id);
+  const ticket = Object.freeze({ id, conversationId: session.conversationId, botChat: session.botChat, workspace: session.workspace });
+  preparedResumes.set(ticket, { session, key });
+  return ticket;
+}
+
+export function loadSession(id, { redactTitle, resume } = {}) {
+  const prepared = preparedResumes.get(resume);
+  if (prepared && !redactTitle) {
+    preparedResumes.delete(resume);
+    checkSessionDir();
+    if (resume.id !== id || !sessionKeyHolds(id, prepared.key)) throw new Error("The saved conversation changed. Open it again.");
+    return { ...prepared.session, id, file: sessionPath(id) };
+  }
   const { raw, session } = readStoredSession(id);
   if (redactTitle) {
     // A cut inside a credential can hide its shape from the redactor. Use the
@@ -706,7 +724,16 @@ const listedKey = id => metadataCache.get(`${id}.json`)?.key;
 // listing as often; it is stored once the chat lets go of it. Files that
 // cannot be read are not stored either, so each new process (possibly a
 // newer version that can read them) looks at them once.
-const storedInListing = (metadata) => Boolean(metadata) && (!metadata.recovery || metadata.owner === null);
+// A crashed writer may never clear its owner. Once it is demonstrably
+// gone, cache the record too. Keep the PID and start time for a fresh
+// liveness check, but never put an ownership token in the listing.
+const storedInListing = metadata => Boolean(metadata) && (!metadata.recovery || !ownerAlive(metadata.owner));
+
+function storedMetadata(metadata) {
+  if (!metadata.recovery || !metadata.owner) return metadata;
+  const { pid, startedAt } = metadata.owner;
+  return { ...metadata, owner: { pid, startedAt } };
+}
 let storedListingLoaded = false;
 let storedListingStale = false;
 
@@ -722,8 +749,11 @@ function loadStoredListing() {
 function saveStoredListing() {
   if (!storedListingStale) return;
   storedListingStale = false;
-  try { writeStoredListing([...metadataCache].filter(([, entry]) => entry.stored).map(([name, { key, metadata }]) => [name, { key, metadata }])); }
-  catch { /* see above */ }
+  try {
+    const entries = [...metadataCache].filter(([, entry]) => entry.stored)
+      .map(([name, { key, metadata }]) => [name, { key, metadata: storedMetadata(metadata) }]);
+    writeStoredListing(entries, sessionKeyHolds);
+  } catch { storedListingStale = true; }
 }
 
 function forgetCached(name) {
@@ -735,9 +765,8 @@ function forgetCached(name) {
 // Removed sessions leave the stored listing at once, like the search index.
 function forgetListed(ids) {
   if (!ids.length) return;
-  loadStoredListing();
   for (const id of ids) forgetCached(`${id}.json`);
-  saveStoredListing();
+  forgetStoredEntries(ids);
 }
 
 // The size on disk of a session's file as of the last listing (0 when it has
@@ -752,6 +781,13 @@ function keyOf(stats) {
 
 const fileStats = file => lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const fileKey = file => keyOf(fileStats(file));
+
+// Revalidate before publishing cache entries from a worker. A stable
+// listing alone never authorizes a read, a rewrite or a deletion.
+export function sessionKeyHolds(id, key) {
+  try { return Boolean(key) && fileKey(sessionPath(id)) === key; }
+  catch { return false; }
+}
 
 // A file this process just wrote is listed from what was written, so the
 // next listing does not read a possibly large conversation back to show its
@@ -804,7 +840,7 @@ function readMetadata(name, key) {
   return metadata;
 }
 
-function listing(maxReads) {
+function listing(maxReads, check) {
   let names;
   try { names = sessionFileNames(); } catch { return { sessions: [], incomplete: true }; }
   loadStoredListing();
@@ -812,12 +848,14 @@ function listing(maxReads) {
   for (const name of metadataCache.keys()) if (!present.has(name)) forgetCached(name);
   const sessions = [], uncached = [];
   for (const name of names) {
+    check?.();
     const metadata = sessionMetadata(name, uncached);
     if (metadata) sessions.push(metadata);
   }
   const incomplete = uncached.length > maxReads;
   if (incomplete) uncached.sort((a, b) => Number(b.modified - a.modified));
   for (const { name, key } of uncached.slice(0, maxReads)) {
+    check?.();
     const metadata = readMetadata(name, key);
     if (metadata) sessions.push(metadata);
   }
@@ -839,10 +877,11 @@ export function listSessions() {
 
 // Recall and history need identity, ownership and ordering, never the raw
 // titles from a cache. Bound the work to fill a cold listing as well as the index.
-export function recallCandidates(maxReads) {
-  const { sessions, incomplete } = listing(maxReads);
+export function recallCandidates(maxReads, check) {
+  const { sessions, incomplete } = listing(maxReads, check);
   return { incomplete, sessions: sessions.map(({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept }) =>
-    ({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept, key: listedKey(id) })) };
+    ({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept, key: listedKey(id),
+      changing: !metadataCache.get(`${id}.json`)?.stored })) };
 }
 
 // Records written by this build carry the owner's start time, so an owner
@@ -945,7 +984,7 @@ function isRedundantCopy(older, newest) {
   return redundant;
 }
 
-function removeRedundantCopies(openChats, sessions) {
+function removeRedundantCopies(openChats, sessions, stillClosed) {
   const removable = new Set(withoutKeptRecords(sessions.filter(writtenUnasked)).filter((entry) => !openChats.has(entry.id)).map((entry) => entry.id));
   const byId = new Map(sessions.map((entry) => [entry.id, entry]));
   const removed = [];
@@ -956,7 +995,7 @@ function removeRedundantCopies(openChats, sessions) {
       if (newest.scheduled) continue;
       for (const id of newest.ids.slice(1)) {
         if (!removable.has(id) || !isRedundantCopy(byId.get(id), newest)) continue;
-        if (pruneListed(id)) removed.push(id);
+        if (stillClosed(id) && sessionKeyHolds(newest.id, listedKey(newest.id)) && pruneListed(id)) removed.push(id);
       }
     }
   } finally { forgetIndexed(removed); }
@@ -998,7 +1037,7 @@ function mayPruneRecord(id, openChats, scheduled) {
   } catch { return false; }
 }
 
-function pruneToBudget(openChats, limits, sessions) {
+function pruneToBudget(openChats, limits, sessions, stillClosed) {
   const groups = groupSessionsByConversation(sessions);
   let count = groups.filter((group) => !group.scheduled).length;
   let bytes = sessions.reduce((total, entry) => total + sessionFileBytes(entry.id), 0);
@@ -1025,7 +1064,7 @@ function pruneToBudget(openChats, limits, sessions) {
       let complete = true;
       for (const id of group.ids) {
         const size = sessionFileBytes(id);
-        if (!pruneListed(id)) { complete = false; break; }
+        if (!stillClosed(id) || !pruneListed(id)) { complete = false; break; }
         removed.push(id);
         bytes -= size;
       }
@@ -1042,15 +1081,21 @@ function pruneToBudget(openChats, limits, sessions) {
 // past History's budget, the oldest conversations that may go. It runs in any
 // Gizmo process, the desktop app or not. The name is from when only the
 // newest ten closed conversations survived it. limits: for tests.
-export function pruneRecoverySessions({ openChats = openChatRecords(), limits = { conversations: HISTORY_MAX_CONVERSATIONS, bytes: HISTORY_MAX_BYTES } } = {}) {
+export function pruneRecoverySessions({ openChats, limits = { conversations: HISTORY_MAX_CONVERSATIONS, bytes: HISTORY_MAX_BYTES } } = {}) {
   pruneAbandonedTemps();
   pruneFileChanges();
+  // Opening a chat can race a background scan. Consult the persisted open
+  // list again immediately before destructive work. An unreadable list
+  // never authorizes removal. Tests can supply their own open-chat set.
+  const current = openChats === undefined ? openChatRecords : () => openChats;
+  const stillClosed = id => current()?.has(id) === false;
+  openChats = current();
   if (openChats === null) return;
   // Share one snapshot unless a pass actually removed records. Most chat
   // releases then inspect each file only once and never clone the listing.
   let sessions = completeListing();
-  if (sessions && removeRedundantCopies(openChats, sessions)) sessions = completeListing();
-  if (sessions && pruneToBudget(openChats, limits, sessions)) sessions = completeListing();
+  if (sessions && removeRedundantCopies(openChats, sessions, stillClosed)) sessions = completeListing();
+  if (sessions && pruneToBudget(openChats, limits, sessions, stillClosed)) sessions = completeListing();
   const saved = savedConversations(sessions);
   if (saved) try { sweepToolResults({ saved }); } catch { /* next time */ }
 }
@@ -1166,20 +1211,20 @@ export function savedSessionInfo(id) {
   return metadata ? structuredClone(metadata) : null;
 }
 
-export function releaseRecovery(id, ownerToken) {
+export function releaseRecovery(id, ownerToken, prune = pruneRecoverySessions) {
   if (!id) return;
   if (!existsSync(sessionPath(id))) {
     // The first checkpoint may still be writing. Keep its contents and
     // release ownership when the last outstanding write settles.
     const order = saveOrder.get(id);
-    if (order && order.ownerToken === ownerToken) order.release = true;
+    if (order && order.ownerToken === ownerToken) order.release = prune;
     return;
   }
   const stored = readStoredSession(id);
   const payload = stored.session;
   if (!payload.recovery || payload.owner?.pid !== process.pid || payload.owner?.token !== ownerToken) return;
   rewriteStoredSession(id, stored, { owner: null });
-  pruneRecoverySessions();
+  prune();
 }
 
 export function deleteSession(id, ownerToken) {

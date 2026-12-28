@@ -8,12 +8,40 @@ import { createTaskEvidence } from "../task-evidence.js";
 import { featureSessionFields, pickFeatureSessionFields, restoreFeatureSessionFields } from "../features/index.js";
 import { normalizeTaskNotes } from "../task-notes.js";
 import { RECOVERY_BOUNDARY } from "../context.js";
+import { createWorkerQueue } from "../worker-queue.js";
+
+// Share cleanup across chats. Many can start or close together. A release
+// during a scan requests at most one further pass. Ownership itself always
+// changes immediately, even if shutdown leaves cleanup to the next launch.
+const prune = createWorkerQueue(new URL("../session-cleanup-worker.js", import.meta.url),
+  { label: "Recovery cleanup", timeoutMs: 120_000, cooperative: true, scoped: false });
+let scheduled = null, running = null;
+function queueCleanup() {
+  scheduled ??= new Promise(resolve => {
+    const timer = setTimeout(resolve, 500);
+    timer.unref();
+  }).then(() => running?.catch(() => {})).then(() => {
+    scheduled = null;
+    return running = prune(null);
+  });
+  return scheduled;
+}
 
 export function installRecovery(ctx) {
   const { ui, dependencies, recoveryOwner, activeSkills } = ctx;
 
+  function scheduleRecoveryCleanup() {
+    queueCleanup().catch(error => {
+      if (!ctx.closed) ui.activity(`Recovery cleanup failed: ${error.message}`, "warning");
+    });
+  }
+
   function releaseCheckpoint() {
-    try { releaseRecovery(ctx.recoveryId, recoveryOwner); }
+    // /new and quit may arrive while the final write is waiting for disk.
+    // Place that last state before relinquishing ownership. saveOrder makes
+    // the outstanding writer discard its temporary file when it catches up.
+    if (ctx.operation?.finishing) checkpoint();
+    try { releaseRecovery(ctx.recoveryId, recoveryOwner, scheduleRecoveryCleanup); }
     catch (err) { ui.activity(`Recovery release failed: ${err.message}`, "warning"); }
   }
 
@@ -125,17 +153,26 @@ export function installRecovery(ctx) {
   // thread (src/sessions.js saveRecoveryAsync). Resolves true once the record
   // is on disk, false when it could not be saved. A saveRecovery supplied by
   // the host (dependencies) is used as it is.
-  async function checkpointAsync(messages = ctx.conversation) {
-    // A tool-round snapshot can include pending results. The end of the
-    // request records the full conversation synchronously.
+  async function checkpointAsync(messages = ctx.conversation, { complete = false } = {}) {
+    // A tool-round snapshot can include pending results. Only a successful
+    // end-of-turn write can stand in for a save at quit.
     recorded = null;
+    const id = ctx.recoveryId, generation = ctx.generation;
+    const stillHere = () => id === ctx.recoveryId && generation === ctx.generation && !ctx.closed;
     try {
-      const state = recoveryState(messages), id = ctx.recoveryId;
-      const saved = dependencies.saveRecovery ? dependencies.saveRecovery(state, id, recoveryOwner)
-        : await saveRecoveryAsync(state, id, recoveryOwner);
-      if (!saved?.superseded) noteCheckpoint(id);
+      const state = recoveryState(messages);
+      const mark = complete ? saveMark(id, messages) : null;
+      const saved = await (dependencies.saveRecovery ?? saveRecoveryAsync)(state, id, recoveryOwner);
+      if (!stillHere() || saved?.superseded) return true;
+      if (mark) {
+        // A rename or pin is allowed during a task. Do not acknowledge an
+        // earlier snapshot as the new state if it changed during the write.
+        if (!unchangedSince(mark, ctx.conversation)) return checkpoint();
+        recorded = mark;
+      }
+      noteCheckpoint(id);
       return true;
-    } catch (err) { return checkpointFailed(err); }
+    } catch (err) { return stillHere() && checkpointFailed(err); }
   }
 
   // Snapshot-only uncertainty: pending operations are never presented as known
@@ -206,5 +243,6 @@ export function installRecovery(ctx) {
     return save && (latestId === save.id || !sessionExists(ctx.recoveryId)) ? save.id : ctx.recoveryId;
   }
 
-  return { persistConversation, persistIdle, updateConversation, noteConversationSaved, reopenSessionId, releaseCheckpoint, sessionState, savedSessionState, restoreTaskState, checkpoint, checkpointAsync, checkpointTools };
+  return { persistConversation, persistIdle, updateConversation, noteConversationSaved, reopenSessionId, releaseCheckpoint, scheduleRecoveryCleanup,
+    sessionState, savedSessionState, restoreTaskState, checkpoint, checkpointAsync, checkpointTools };
 }
