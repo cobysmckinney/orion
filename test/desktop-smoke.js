@@ -815,21 +815,49 @@ try {
     assert.equal(await js("document.getElementById('input').value"), 'Keep this draft with this bot');
 
     await botOptions(id, 'Notebook');
-    await until("!!document.querySelector('.bot-section .row-actions button')");
-    await clickBot('.bot-section .row-actions button');
-    await fill('.bot-notebook-editor', 'A preference for this bot only.');
+    await clickBot('.notebook-header .primary-button');
+    await until("document.activeElement.matches('.bot-notebook-editor')");
+    const sampleNotes = '## Where things are\n- Look under **Orders**. Keep <b>tags</b> as text.';
+    await fill('.bot-notebook-editor', sampleNotes);
+    await js("document.querySelector('.bot-notebook-editor').setSelectionRange(3, 8)");
+    await clickBot('.notebook-header .segmented button:last-child');
+    await until("document.querySelector('.notebook-sheet li strong')?.textContent === 'Orders'");
+    assert.equal(await js("document.querySelector('.notebook-sheet h3').innerText"), 'Where things are');
+    assert.equal(await js("document.querySelector('.notebook-sheet li').textContent"), 'Look under Orders. Keep <b>tags</b> as text.');
+    await clickBot('.notebook-header .segmented button:first-child');
+    await until("document.activeElement.matches('.bot-notebook-editor')");
+    assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), sampleNotes);
+    assert.deepEqual(await js('[document.activeElement.selectionStart, document.activeElement.selectionEnd]'), [3, 8]);
+    const longDraft = 'A preference for this bot only.\n\n' + '- Check another order.\n'.repeat(60);
+    await fill('.bot-notebook-editor', longDraft);
+    await clickBot('.notebook-header .segmented button:last-child');
+    await until("document.querySelectorAll('.notebook-sheet li').length === 60");
+    await js("document.querySelector('.bot-notebook .row-actions').scrollIntoView({ block: 'end' })");
     // Another writer finishes after the editor loaded. No silent replacement,
-    // and no second save until the user reviews the newer notes.
+    // and bring the warning into view even from the end of a long preview.
     await js(`window.orion.bots.action(${JSON.stringify(id)}, 'notebook', { text: 'Notes from a run', revision: 0 })`);
-    await clickBot('.bot-section .row-actions .primary-button');
-    await until("document.querySelector('.notebook-review .report')?.textContent.includes('Notes from a run')");
-    assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), 'A preference for this bot only.');
-    assert.equal(await js("document.querySelector('.bot-section .row-actions .primary-button').disabled"), true);
+    await clickBot('.bot-notebook .row-actions .primary-button');
+    await until("document.querySelector('.notebook-review .notebook-notes')?.textContent.includes('Notes from a run')");
+    await until("document.querySelector('.notebook-review').getBoundingClientRect().top >= 0");
+    assert.equal(await js("document.querySelector('.bot-notebook-editor').value"), longDraft);
+    assert.equal(await js("document.querySelector('.bot-notebook .row-actions .primary-button').disabled"), true);
     await shot('notebook-review');
     await clickBot('.notebook-review button');
-    await until("!document.querySelector('.bot-section .row-actions .primary-button').disabled");
-    await clickBot('.bot-section .row-actions .primary-button');
-    await until("document.querySelector('.bot-section .report')?.textContent.includes('this bot only')");
+    await until("document.activeElement.matches('.bot-notebook-editor') && !document.querySelector('.bot-notebook .row-actions .primary-button').disabled");
+    await fill('.bot-notebook-editor', 'A preference for this bot only.');
+    await clickBot('.bot-notebook .row-actions .primary-button');
+    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent.includes('this bot only')");
+    await until("document.activeElement.matches('.notebook-header .primary-button')");
+    await clickBot('.notebook-header [aria-expanded=false]');
+    const versions = '.bot-notebook-history';
+    await clickBot(versions + ' .row:first-child .row-head');
+    await clickBot(versions + ' .row:nth-child(2) .row-head');
+    await until("document.querySelectorAll('.bot-notebook-history .skill-diff').length === 2");
+    assert.equal(await js("document.querySelectorAll('.bot-notebook-history .row-body button').length"), 1, 'only older versions can be restored');
+    await clickBot(versions + ' .row-body button');
+    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent === 'Notes from a run'");
+    await clickBot('.notebook-header .text-button');
+    await until("document.querySelector('.notebook-sheet .notebook-notes')?.textContent.includes('this bot only')");
     await clickBot('.bot-sections button:first-child');
     await fill('.bot-editor input', 'Updated form bot');
     await checkInstructionTemplates();
@@ -893,7 +921,7 @@ try {
     assert.equal(await ownsMemory(null), false);
     // Saving Profile must not close the other editors or submit their drafts.
     await clickBot('.bot-sections button:nth-child(3)');
-    await clickBot('.bot-section .row-actions button');
+    await clickBot('.notebook-header .primary-button');
     await fill('.bot-notebook-editor', 'Still editing this note.');
     await clickBot('.bot-sections button:first-child');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);

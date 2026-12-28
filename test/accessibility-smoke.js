@@ -1206,7 +1206,8 @@ async function checkBotProfiles() {
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-starters button', '.bot-editor textarea', '.bot-appearance summary'],
-      Tasks: ['#new-task'], Computer: ['#bot-own-folder', '#bot-own-browser'] };
+      Tasks: ['#new-task'], Notebook: ['.notebook-header [aria-expanded]', '.notebook-header .primary-button'],
+      Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
       await js("document.querySelector('.delete-profile').focus()");
@@ -1221,6 +1222,17 @@ async function checkBotProfiles() {
       await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.delete-profile')", 'Escape keeps the bot and returns focus');
     }
     if (section === 'Tasks') await checkTaskEditor(id, name);
+    if (section === 'Notebook') {
+      await click('.notebook-header .primary-button');
+      await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
+      await check('notebook editor', { from: 'place-back',
+        required: ['.notebook-header .segmented button:last-child', '.bot-notebook-editor', '.bot-notebook .row-actions .primary-button'] });
+      await click('.notebook-header .segmented button:last-child');
+      await until("document.querySelector('.notebook-sheet .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
+      await check('notebook preview', { keys: false });
+      await click('.bot-notebook .row-actions .outline-button');
+      await until("document.activeElement.matches('.notebook-header .primary-button')", 'Cancel returns focus to Edit notebook');
+    }
   }
   await checkBotLibraries(id, name);
   await click('#place-back');
