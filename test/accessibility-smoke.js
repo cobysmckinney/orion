@@ -1168,7 +1168,7 @@ async function checkBotLibraries(id, name) {
 }
 
 // The schedule can update before deletion finishes cleaning up the bot's files.
-async function checkBotRemovalRefresh(id) {
+async function checkBotRemovalRefresh(id, failCleanup) {
   await botAction(id, 'Bot settings');
   await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
   await botAction(id, 'Delete');
@@ -1179,16 +1179,22 @@ async function checkBotRemovalRefresh(id) {
     await js(`(async () => {
       const saved = orion.bots.view, view = await saved();
       const updated = { ...view, bots: view.bots.filter(bot => bot.id !== '${id}') };
-      orion.bots.view = async () => { orion.bots.view = saved; return updated; };
-      a11yDemo.finishRemoval = () => a11yDemo.calls[0](updated);
+      orion.bots.view = async () => updated;
+      a11yDemo.calls.restoreView = () => { orion.bots.view = saved; };
+      a11yDemo.calls.finish = () => a11yDemo.calls[0](${failCleanup} ? null : updated);
       a11yDemo.deliver({ type: 'schedule-changed' });
     })()`);
     await until(`!document.querySelector('${botRow(id)}')`, 'the sidebar updates before the reply');
     assert.ok(await js("!!document.querySelector('dialog[open] .delete-bot[aria-busy=true]')"), 'the review stays open until the reply');
-    await js("a11yDemo.finishRemoval()");
+    await js("a11yDemo.calls.finish()");
+    if (failCleanup) {
+      await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('Sample refusal') && document.querySelector('.delete-bot [type=submit]').disabled",
+        'a cleanup error stays visible without offering to remove the bot twice');
+      await click('.delete-bot .text-button');
+    }
     await until("!document.querySelector('dialog[open], .bots-page') && !!document.querySelector('[data-bot-id=main].selected')",
       'the completed deletion leaves the removed bot’s settings');
-  } finally { await js("a11yDemo.calls.restore(); delete a11yDemo.finishRemoval; a11yDemo.deliver({ type: 'schedule-changed' })"); }
+  } finally { await js("a11yDemo.calls.restore(); a11yDemo.calls.restoreView?.(); a11yDemo.deliver({ type: 'schedule-changed' })"); }
   await until(`!!document.querySelector('${botRow(id)}')`, 'restore the example bot');
 }
 
@@ -1316,7 +1322,8 @@ async function checkBotProfiles() {
   await check('daily brief schedule', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]')", 'close brief editor');
-  await checkBotRemovalRefresh(id);
+  await checkBotRemovalRefresh(id, false);
+  await checkBotRemovalRefresh(id, true);
 }
 
 async function selectOption(id, value) {

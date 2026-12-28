@@ -123,10 +123,11 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
 // The sidebar and the profile editor review the same live task list.
 export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
   const { saveLook } = useBotProfiles();
-  // A schedule refresh can drop the bot before the host finishes removing it.
-  // Keep the submitted review open until the reply, then refresh on failure.
+  // The schedule can drop the bot before cleanup finishes. Keep its review
+  // for any error, but only a bot still in the directory can be retried.
   const [submitted, setSubmitted] = useState(null);
-  const bot = submitted ?? directory.bots?.find(item => item.id === id);
+  const current = directory.bots?.find(item => item.id === id);
+  const bot = current ?? submitted;
   useEffect(() => { if (!bot) onCancel(); }, [bot, onCancel]);
   // The native dialog can't return focus to a hidden Options button or a deleted row.
   useEffect(() => () => {
@@ -141,14 +142,13 @@ export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
     try { directory.setData(await api.bots.action(id, 'remove', options)); }
     catch (error) {
       await Promise.all([directory.reload(), tasks.reload()]);
-      setSubmitted(null);
       throw error;
     }
     saveLook(id, null);
     tasks.reload();
     onDeleted(id);
   };
-  return <DeleteBotDialog bot={bot} onDelete={removeBot} onCancel={onCancel} />;
+  return <DeleteBotDialog bot={bot} onDelete={current ? removeBot : null} onCancel={current ? onCancel : () => onDeleted(id)} />;
 }
 
 export function botEditorTarget(focus, entries) {
