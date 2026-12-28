@@ -43,7 +43,8 @@ import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, read
 import { removeTreeSync } from "../core/remove-tree.js";
 import { join, win32 } from "node:path";
 import { windowsSystemTool } from "../windows-system.js";
-import { versionsDir } from "./versions.js";
+import { renameWithRetry } from "../store-file.js";
+import { versionsDir, writeLauncherJson } from "./versions.js";
 import { inboxFolders, machineFolder, programDataFolder } from "./system-task.js";
 import { readEnvelope, MAX_ENVELOPE_BYTES } from "./release-envelope.js";
 import { downloadRelease } from "./updater.js";
@@ -139,15 +140,8 @@ function makeDropFolder(path, context) {
 
 // Writes the install's record of the folders it made, whole.
 function writeRecord(root, record) {
-  const temporary = `${inboxRecordPath(root)}.${process.pid}.tmp`;
-  try {
-    mkdirSync(versionsDir(root), { recursive: true });
-    writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`);
-    renameSync(temporary, inboxRecordPath(root));
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    throw error;
-  }
+  mkdirSync(versionsDir(root), { recursive: true });
+  writeLauncherJson(inboxRecordPath(root), record, renameWithRetry);
 }
 
 // Adds running\ to the recorded parent, which only administrators can

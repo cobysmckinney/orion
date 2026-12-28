@@ -16,7 +16,7 @@ import { folderId, homeTag, readActive, runningDir, versionPath, writeActive } f
 import { runningPointerText } from "../src/update/running-folder.js";
 import { createUpdateController } from "../src/desktop/updates.js";
 import { activateVersion, pruneVersions } from "../src/update/updater.js";
-import { removeTree, temporaryFolder } from "./helpers/fixture-home.js";
+import { removeTree, spyOnFs, temporaryFolder } from "./helpers/fixture-home.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const HANDED_OVER = Symbol.for("orion.bootGuard.handedOver");
@@ -160,6 +160,20 @@ test("the launch record counts starts that never became healthy, once per launch
   writeFileSync(launchRecordPath("desktop", dataDir), "{");
   assert.equal(readLaunchRecord("desktop", { dataDir }), null);
   assert.equal(readLaunchRecord("../x", { dataDir }), null);
+});
+
+test("closing the desktop records a clean quit even if a reader briefly blocks the rename", t => {
+  const dataDir = folder(t);
+  const where = { install: "/w", commit: BAD, dataDir };
+  beginLaunch("desktop", where);
+  const { spy, restore } = spyOnFs(t, "renameSync");
+  try {
+    spy.mock.mockImplementationOnce(() => { throw Object.assign(new Error("Sharing violation"), { code: "EBUSY" }); });
+    const closed = closeLaunch("desktop", where);
+    assert.ok(closed.closedAt);
+    assert.equal(readLaunchRecord("desktop", where).closedAt, closed.closedAt);
+    assert.ok(spy.mock.callCount() >= 2);
+  } finally { restore(); }
 });
 
 test("the fallback is the channel's previous release, else the newest other release, else the install folder's copy", (t) => {
