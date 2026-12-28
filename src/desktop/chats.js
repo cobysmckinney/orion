@@ -67,6 +67,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //   maxWorking                     number, or a function read at each submit
 //                                  and after a settings change
 //   agentDependencies              merged into every agent's dependencies
+//   confirmClear({ unsaved, queued })  asks before discarding unsaved messages or browser notes
 //   onExitRequest()                /exit in any chat: close the app, or ask first;
 //                                  the chat stays as it is until quitAll or drain
 //   onStatus(summary)              after every chats:status event
@@ -81,7 +82,7 @@ async function waitUntil(condition, ms, interval = 25) {
 //                                  ids() -> Set of bot ids, null while the schedule cannot be read
 //                                  find(id) -> { id, name } | null
 //                                  defaultFolder(id) -> the bot's working folder | null
-//                                  session(id) -> the session id of the bot chat's last conversation | null
+//                                  session(id, after) -> latest session saved after the last clear | null
 //                                  reports(id) -> { runs, earlier }: run reports the bot's chat is owed
 //                                  post(run) -> { note, text }: a report as it is placed in the chat
 //                                  reported(id, started): the chat was given that run's report
@@ -105,12 +106,15 @@ async function waitUntil(condition, ms, interval = 25) {
 export function createChatManager(options) {
   const {
     createAgent, send, createUI = createDesktopUI, store = null, agentDependencies = {},
-    onExitRequest = () => {},
+    onExitRequest = () => {}, confirmClear = () => false,
     onStatus = () => {}, onRun = () => {}, replayLimits = REPLAY_LIMITS, now = Date.now, defaultSelection = () => null,
     background = null, backgroundPollMs = 1500, bots = null, loadSession = loadSavedSession, conversations = { history: () => [] },
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
   const chats = new Map();
+  // An empty chat has no session file. End session must not bring back an
+  // older task, even if the most recently cleared one has since been deleted.
+  const clearedThrough = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
   // The chat the window showed at the last status: when another is shown,
   // the user has left it (Done by Gizmo, ./chats/model-done.js).
@@ -249,7 +253,7 @@ export function createChatManager(options) {
         ...(chat.botId ? { botId: chat.botId } : {}),
         directory: directoryOf(chat) ?? undefined,
       }));
-      store.save({ activeChatId, chats: entries });
+      store.save({ activeChatId, chats: entries, clearedThrough: clearedThrough.size ? Object.fromEntries(clearedThrough) : undefined });
       for (const entry of entries) {
         if (!entry.botId) continue;
         const chat = chats.get(entry.id);
@@ -273,8 +277,21 @@ export function createChatManager(options) {
         break;
       case "dismiss-prompt": if (!chat.ui.prompting) chat.promptKind = null; break;
       case "admin-session": chat.admin = event.active === true; break;
-      // A new or resumed conversation: the view drops a queued note, so it is not sent either.
-      case "reset": chat.heldNotes = []; return;
+      // A new or resumed conversation drops queued notes. On /new, leave
+      // the old title with the saved conversation and keep a specialist's name.
+      case "reset":
+        chat.heldNotes = [];
+        if (!chat.agent.conversation.length) {
+          chat.lastOutcome = null;
+          chat.unseen = false;
+          chat.restoreSessionId = null;
+          if (chat.botId) {
+            // Two saves in a millisecond can advance savedAt past the clock.
+            const last = chat.listedSessionId && savedSessionInfo(chat.listedSessionId);
+            clearedThrough.set(chat.botId, Math.max(now(), Date.parse(last?.savedAt) || 0));
+          } else { chat.title = NEW_CHAT_TITLE; chat.customTitle = false; }
+        }
+        return;
       // Saved now, so a chat whose first task is cut short (Gizmo killed,
       // a power cut) still opens again with what the task did (#774).
       case "run-start": chat.unseen = false; chat.lastOutcome = null; chat.lastActivity = now(); modelDoneRule.cancel(chat); persistList(); reportRun({ type: "start", chatId: chat.id }); break;
@@ -500,6 +517,7 @@ export function createChatManager(options) {
     restored = true;
     const saved = store?.load();
     const exists = knownBots();
+    for (const [id, time] of Object.entries(saved?.clearedThrough ?? {})) if (exists(id)) clearedThrough.set(id, time);
     // Chats a closed window's process finished, or is still finishing.
     const records = background?.others() ?? [];
     const finishing = new Map(records.flatMap((record) => record.chats.map((entry) => [entry.id, { ...entry, pid: record.pid, alive: record.alive }])));
@@ -607,7 +625,7 @@ export function createChatManager(options) {
     return summary(chat);
   }
 
-  function assertCanSubmit(chat) {
+  function assertCanSubmit(chat, clearing) {
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (!configured || !chat.agent.ready) throw new Error(chat.startError && configured ? `The bot could not start. ${chat.startError}` : "Finish setup before sending a message.");
     if (chat.starting || chat.opening) throw new Error("The bot is still opening this conversation.");
@@ -615,6 +633,8 @@ export function createChatManager(options) {
       throw new Error("This bot’s computer changed. Restart Gizmo before sending a message.");
     }
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
+    // Clearing this conversation starts no work, even at the task limit.
+    if (clearing) return;
     const limit = readMaxWorking();
     if (workingCount() >= limit) {
       recordChat("limit_reached");
@@ -642,6 +662,21 @@ export function createChatManager(options) {
     return stageAttachmentsFromPaths(chat.staged, filePaths);
   }
 
+  // A normal clear needs no prompt. An unsaved message or an unsent browser
+  // note would be lost, so let the user keep the chat or explicitly discard it.
+  async function clearConversation(chat) {
+    assertCanSubmit(chat, true);
+    const unsaved = chat.agent.conversation.length > 0 && !chat.agent.persistConversation({ unsavedOnly: true });
+    const queued = chat.heldNotes.length > 0;
+    if (unsaved || queued) {
+      const seq = chat.seq;
+      if (!await confirmClear({ unsaved, queued })) return;
+      // A report or another note may have arrived while the dialog was open.
+      if (chat.seq !== seq) throw new Error("The chat changed. Check the latest messages before clearing it.");
+    }
+    submit(chat.id, "/new");
+  }
+
   // A command can reject its arguments after looking up a workflow. Keep
   // the staged files until a turn accepts them, without waiting for a reply.
   async function submitDraft(chatId, text, attachmentIds = [], invitees) {
@@ -656,6 +691,7 @@ export function createChatManager(options) {
     if (!attachmentIds.length) {
       if (!text.trim()) throw new Error("Enter a message.");
       const { command, argument } = parseInput(text.trim());
+      if (command === "/new" && !argument) return clearConversation(chat);
       if (command === "/resume") {
         const { sessionId, here } = parseResume(argument);
         // Preserve the current bot, work and draft exactly as History does.
@@ -682,7 +718,7 @@ export function createChatManager(options) {
   // promise (done) settles when the request ends.
   function submit(chatId, text, attachments = [], onAttachmentsTaken, board = null) {
     const chat = getForInput(chatId);
-    assertCanSubmit(chat);
+    assertCanSubmit(chat, text === "/new");
     const { message, notes } = withHeldNotes(chat, text);
     const includedNotes = chat.heldNotes.length;
     const onMessageAccepted = () => {
@@ -1268,7 +1304,8 @@ export function createChatManager(options) {
     const bot = bots?.find(botId);
     if (!bot) throw new Error("That bot no longer exists.");
     let chat = botChat(botId);
-    if (!chat) chat = createChat({ botId, customTitle: true, restoreSessionId: sessionId ?? bots.session?.(botId) ?? null });
+    if (!chat) chat = createChat({ botId, customTitle: true,
+      restoreSessionId: sessionId ?? bots.session?.(botId, clearedThrough.get(botId)) ?? null });
     // A bot's chat restored at launch starts when it is opened; its owed run
     // reports are placed once it has (ensureStarted).
     chat.title = String(bot.name).slice(0, MAX_TITLE_CHARS);

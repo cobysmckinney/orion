@@ -501,7 +501,11 @@ try {
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(expectedUncaught, 'seen');
   assert.equal(await js('1 + 1'), 2, 'the window still answers after an uncaught error');
-  const key = (init, target = 'window') => js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  const key = (init, target = 'window') => {
+    // App shortcuts use Command on macOS, except for Ctrl+Tab.
+    if (process.platform === 'darwin' && init.ctrlKey && init.key !== 'Tab') init = { ...init, ctrlKey: false, metaKey: true };
+    return js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  };
   const fill = (selector, value) => js(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
@@ -1101,6 +1105,17 @@ try {
     await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
   };
   const selectedChat = () => js("document.querySelector('[data-chat-id].selected')?.dataset.chatId ?? null");
+  async function clearChat() {
+    const before = await js("window.orion.chats.list()");
+    await until("!!document.querySelector('#clear-chat:enabled + .chat-menu-root #chat-menu-toggle')");
+    await js("document.getElementById('clear-chat').focus(); document.getElementById('clear-chat').click()");
+    await until("!!document.querySelector('.landing #messages:empty') && document.activeElement?.id === 'input'");
+    assert.equal(await js("document.getElementById('clear-chat').disabled"), true);
+    const after = await js("window.orion.chats.list()");
+    assert.equal(after.activeChatId, before.activeChatId);
+    assert.equal(after.chats.length, before.chats.length);
+    assert.equal(after.chats.find(chat => chat.id === after.activeChatId).sessionId, null);
+  }
   const statusOf = id => js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(id)})?.status)`);
   // Waits for something in this (the main) process.
   async function waitFor(check, tries = 400) {
@@ -2157,6 +2172,18 @@ try {
     assert.match(await js("document.querySelector('.queued-follow-up .queued-label').textContent"), /reads this with your next message$/);
     assert.equal(await js(idle), true, 'the note starts no turn');
     await shot('browser-hand-back-note-queued');
+    // A queued note has not reached History. Cancel keeps it for the next message.
+    const originalMessageBox = dialog.showMessageBox;
+    let clearWarning;
+    try {
+      dialog.showMessageBox = async (_window, options) => { clearWarning = options; return { response: 0 }; };
+      await until("!!document.querySelector('#clear-chat:enabled')");
+      await js("document.getElementById('clear-chat').click()");
+      await waitFor(() => clearWarning);
+      assert.match(clearWarning.detail, /browser note/);
+      assert.equal(clearWarning.buttons[clearWarning.defaultId], 'Cancel');
+      assert.equal(await js("document.querySelector('.queued-note')?.textContent"), 'Use the blue folder');
+    } finally { dialog.showMessageBox = originalMessageBox; }
     for (let index = 2; index <= 5; index++) {
       assert.equal(await js(`window.orion.browser.takeOver(${quotedTab})`), true);
       assert.equal(await js(`window.orion.browser.handBack(${quotedTab}, 'Extra note ${index}')`), true);
@@ -2937,13 +2964,13 @@ try {
   await openMenuFor('keep-conversation');
   await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
   await closeMenu();
-  await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
-  await until("document.querySelectorAll('#messages .turn, #messages .message-user').length === 0");
+  await fill('#input', 'A draft for later');
+  await clearChat();
+  assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
   assert.equal(await js("typeof window.orion.sessions"), 'undefined');
   assert.equal(await js("!!document.getElementById('nav-history')"), false);
   // Pinned history is a local read. Opening the match while composing
   // must leave both the current conversation and its draft intact.
-  await fill('#input', 'A draft for later');
   await key({ key: 'k', ctrlKey: true });
   await until("document.activeElement?.id === 'history-search'");
   await js("document.querySelector('.history-page [data-filter=pinned]').click()");
@@ -3102,6 +3129,7 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('Hello from the second chat')"), false);
   assert.equal(await js("!!document.getElementById('prompt')"), false);
   assert.equal(await js("document.getElementById('input').value"), 'draft kept for later');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a running task cannot be cleared');
   await shot('first-chat-working');
   await fill('#input', '');
   await js("document.getElementById('stop').click()");
@@ -3116,6 +3144,7 @@ try {
   await until("!!document.querySelector('#prompt.approval-risky')");
   assert.equal(await selectedChat(), secondChat);
   assert.equal(await statusOf(secondChat), 'awaiting_approval');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a pending approval cannot be cleared');
   await js("document.getElementById('cancel').click()");
   await until(`!document.getElementById('prompt') && ${idle} && (${answerText}).includes('not run')`);
   // The finished reply folds its work into one line above the answer.
@@ -3572,6 +3601,15 @@ try {
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
   await checkScheduleFor('Price watch bot');
+  await shotAcross('clear-chat');
+  await clearChat();
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot'");
+  assert.equal(await js(hasRunReport), false);
+  await shot('bot-chat-cleared');
+  await closeBotConversation();
+  await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot' && document.getElementById('input')?.disabled === false");
+  assert.equal(await js(hasRunReport), false, 'ending the session keeps the old report out of the new conversation');
   await closeBotConversation();
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");

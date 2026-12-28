@@ -4,7 +4,7 @@
   "output": "site/public/demo",
   "sources": {
     "scripts/build-inputs.js": "f602dad4e8006004646e8a0ec5c7f679f3eb1a9223f2930c9e6669865b4dec7c",
-    "site/demo/backend.js": "5a398a9203884aa98a770edd99575031a53748061ffa18e0ff3c4f25815ea4b0",
+    "site/demo/backend.js": "cec78ba509dcfe69d61d0ddc1ed67d3b9fa6e8af475fbc6a6461ee44431a30c5",
     "site/demo/demo.css": "8aaf102275e3dcdeb802fa075c8d18accdf1fcc57fee1bf46581256059df8369",
     "site/demo/driver.js": "73d8551125a923cebd2864882daf3f0607275638dfbdd5a0481d4065027a1e82",
     "site/demo/focus-gate.js": "fd533c789a61c35eb6e7a4297225c40d4cb0aec7ace7ec3118cf2855437a87d3",
@@ -46,7 +46,7 @@
     "src/desktop/renderer/BotsPage.jsx": "60e69eca454a28eb6247f1c023f1d05ba964178a27e29f5db4d6845893ec0b80",
     "src/desktop/renderer/Briefing.jsx": "09ce3ed8b18c0206b77c2e41bdd35731e7d5bdac05ab3426694b299450649613",
     "src/desktop/renderer/BrowserPanel.jsx": "555166bf4b8d232a575335204273e86f9aafef1ce35235043caa8f67851e80ce",
-    "src/desktop/renderer/ChatView.jsx": "2a2885d1c03d07e7f78cd9cf3de0c87b11591cbf7b46587c29ff48a282b86d46",
+    "src/desktop/renderer/ChatView.jsx": "497831aaaf0a9eb4a9692fe64d364df4641aad2f86a2f297d815a8f5a9025ac6",
     "src/desktop/renderer/Composer.jsx": "be8f8f4b41a456855f2584d1993c4aeaa847d17db5346b396f5f3d67f0791268",
     "src/desktop/renderer/ConnectionsSettings.jsx": "42a92f0942418bb815055bac850dccce34ccea962f7c0aeb9f91fc1bb8f1bd2e",
     "src/desktop/renderer/CustomToolsSettings.jsx": "61b850943a0b6f473d1a794a95a366fee4da47edf58315ad647c90908546642c",
@@ -157,7 +157,7 @@
     "src/desktop/renderer/workspace-view.js": "e0b95fc3110622d180a5c3e28be2b509d68916feeb92d759109d185fd875fabd",
     "src/desktop/shortcuts.js": "c13b7a56da7b94b2bdefc440b0e69c01eb7b731af97624c59b3446f18ab87c1b",
     "src/desktop/step-progress.js": "875215f80c44d33b3a70f24b6d18dda3071d31002bf4b099981ee8535adcd4b7",
-    "src/desktop/style.css": "1632d506c66598e5672d054f738e1a2ef6c24058b565ece091fc4ac247195e74",
+    "src/desktop/style.css": "7c3c1764dcc1f99f0553b6884a719449305f72805d15075a37ba77ecb8d09c41",
     "src/graph/permissions.js": "ee4b8e82903bc687f50876380a39b329dd1d4af96817a12f96f285cecfed2796",
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
@@ -187,9 +187,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-2tSDYYEw.css": "701fae588948b8936dc96407bdeea817e043cad6067ba75a6854b92c6e8a6c9f",
-    "assets/index-CDiRrH66.js": "29052691845b4a15be60d546537609a69039830153c90ae78f2cb9e0a658472d",
+    "assets/index-BOrFn0tW.css": "d57824763fac4429db0d59597cf6699ab5758c658c5c606b1426e8f3d5b1dcc5",
+    "assets/index-MzTx5ZcM.js": "1122836e7f9b2f301189d0fc6cc4601864d312d2d8e474856a6aa3791589c2e7",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "c0b7d86061eaa9ce3921129f3b3df80ceb212ee31fcb50946809309db9e55ea5"
+    "index.html": "231041e1e71ca4e62c124e6eb691b79d924667fc189e5a3a9085d1798fa48d22"
   }
 }

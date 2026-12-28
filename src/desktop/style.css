@@ -302,12 +302,15 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 #bot-panel-toggle .bot-owner { min-width: 0; }
 .chat-header .header-button, .chat-header .icon-button { justify-content: center; border-radius: 20px; min-width: 32px; padding: 0 6px; }
 .chat-header .header-button[aria-pressed=true] { color: var(--accent-ink); }
-.chat-workspace, .chat-header #history-toggle, .chat-header #chat-menu-toggle {
+.chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
   height: 36px; padding: 1px; border-radius: 18px; border: 1px solid var(--line); background: var(--well);
 }
-.chat-header #history-toggle, .chat-header #chat-menu-toggle { width: 36px; }
+.chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) { width: 36px; }
 .chat-workspace { gap: 1px; }
 .chat-header :is(#history-toggle,#chat-menu-toggle):hover { background: var(--hover); }
+.chat-header #clear-chat { color: var(--success); }
+.chat-header #clear-chat svg { stroke-width: 2.5; }
+.chat-header #clear-chat:hover:enabled { background: var(--success-tint); border-color: var(--success); }
 .bot-mission { max-width: 56ch; max-height: 4.5em; line-height: 1.5; overflow: auto; margin: 12px auto 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
 .bot-runs.bot-latest { margin: 18px 0 4px; }
 .bot-latest .report { margin-top: 4px; max-height: 320px; overflow: auto; }
@@ -1567,13 +1570,13 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-header:has(#stop:not([hidden]),.admin-pill,.header-rename) { grid-template-columns: 1fr auto; }
   .chat-header:has(#stop:not([hidden]),.admin-pill,.header-rename) .chat-heading { grid-column: 1 / -1; grid-row: 1; justify-self: center; max-width: 100%; }
 }
-@container chat-column (max-width: 310px) {
+@container chat-column (max-width: 342px) {
   .chat-header { grid-template-columns: 1fr auto; gap: 4px; }
   .chat-heading { grid-column: 1 / -1; grid-row: 1; justify-self: center; max-width: 100%; }
 }
 @container chat-column (max-width: 455px) {
   .chat-header { padding-inline: 6px; }
-  .chat-workspace, .chat-header #history-toggle, .chat-header #chat-menu-toggle {
+  .chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
     height: 32px; width: auto; padding: 0; background: transparent; border: 0;
   }
   .chat-tools, .chat-workspace { gap: 0; }
