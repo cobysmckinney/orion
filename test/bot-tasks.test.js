@@ -2,13 +2,15 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { botRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
-import { readFileSync } from "node:fs";
-import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import fs, { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createBotReports } from "../src/desktop/chats/bot-reports.js";
+import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { home, workspace } = fixtureHome("bot-tasks", { workspace: true, env: {
   API_URL: "https://fixture.invalid/v1", API_KEY: "fixture", MODEL: "fixture", TOOL_MODE: "native",
 } });
-const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
+const { CONFIG_DIR, SCHEDULE_PATH, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
 const { scheduledEntries, storedProfiles } = await import("../src/bot-tasks.js");
 const schedule = await import("../src/schedule.js");
 const bots = await import("../src/bots.js");
@@ -200,6 +202,52 @@ test("a scheduled task uses its bot's instructions and notebook, saves under its
   assert.equal(profiles.withoutBotSessions(listSessions())[0].id, result.sessionId);
   assert.equal(listRunStems(job.id).length, 0);
   assert.deepEqual(schedule.readJobs(), [other]);
+});
+
+for (const blocked of ["folder", "record", "legacy"]) {
+  test(`a busy report ${blocked} never lets another task advance the delivery marker past it`, t => {
+    const bot = make("Scout"), one = task(bot, "Papers"), two = task(bot, "Travel");
+    const report = (job, started, reply) => writeRunRecord(job, { started, finished: started, outcome: "Finished", reply });
+    const md = report(one, "2026-03-12T09:00:00.000Z", "First");
+    report(two, "2026-03-12T09:01:00.000Z", "Second");
+    if (blocked === "legacy") fs.unlinkSync(md.replace(/\.md$/, ".json"));
+    const messages = [];
+    const chat = { botId: bot.id, ui: {}, reportedRuns: new Set(), unrecordedRuns: [],
+      agent: { ready: true, postMessage: post => { messages.push(post.text); return true; } } };
+    const reports = createBotReports({
+      bots: { reports: bots.unreportedRuns, post: run => ({ text: run.report }), reported: bots.markRunsReported },
+      isQuitting: () => false, isWorking: () => false, now: Date.now, activeChatId: () => null, persistList: () => true, emitStatus() {},
+    });
+    const path = join(SCHEDULE_RUNS_DIR, one.id);
+    const method = blocked === "folder" ? "readdirSync" : "readFileSync";
+    const read = fs[method];
+    const { spy, restore } = spyOnFs(t, method);
+    spy.mock.mockImplementation((file, ...args) => {
+      if (file === path || file === md || (file === md.replace(/\.md$/, ".json") && blocked !== "legacy")) {
+        throw Object.assign(new Error("temporarily unavailable"), { code: "EBUSY" });
+      }
+      return read(file, ...args);
+    });
+    try { assert.equal(reports.deliverRunReports(chat), 0); }
+    finally { restore(); }
+    assert.equal(reports.deliverRunReports(chat), 2);
+    assert.deepEqual(messages, ["First", "Second"]);
+    assert.equal(bots.unreportedRunCount(bot.id), 0);
+  });
+}
+
+test("confirmation reports a busy schedule as unconfirmed so the saved chat can retry", async t => {
+  const bot = make("Scout");
+  const read = readFileSync;
+  const { spy, restore } = spyOnFs(t, "readFileSync");
+  spy.mock.mockImplementation((path, ...args) => {
+    if (path === SCHEDULE_PATH) throw Object.assign(new Error("read failed"), { code: "EIO" });
+    return read(path, ...args);
+  });
+  const started = "2026-03-12T09:00:00.000Z";
+  try { assert.equal(await profiles.botChatDirectory.reported(bot.id, started), false); }
+  finally { restore(); }
+  assert.equal(await profiles.botChatDirectory.reported(bot.id, started), true);
 });
 
 test("the bot merges reports across jobs in time order and each task retains its own history", () => {

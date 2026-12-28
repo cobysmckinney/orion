@@ -35,23 +35,38 @@ const runsDirectory = (id) => join(SCHEDULE_RUNS_DIR, id);
 // (an ISO time).
 export const runStem = (started) => String(started).replace(/[:.]/g, "-");
 
+// A run's name orders both retention and delivery. Date.parse alone
+// normalizes impossible dates such as February 30 into the next month.
+export function isRunStart(value) {
+  if (typeof value !== "string" || value.length !== 24) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value;
+}
+
 // The ISO start time a record's name stands for, or null for a name that is
 // not one (a record written by hand).
 export function runStartedOf(stem) {
-  return STARTED_STEM.test(stem) ? stem.replace(STARTED_STEM, "$1:$2:$3.$4Z") : null;
+  if (!STARTED_STEM.test(stem)) return null;
+  const started = stem.replace(STARTED_STEM, "$1:$2:$3.$4Z");
+  return isRunStart(started) ? started : null;
 }
 
 // The names (without extension) of a job's run records, newest first.
-export function listRunStems(id) {
+export function listRunStems(id, { onReadError } = {}) {
   if (!validJobId(id)) return [];
   let names;
-  try { names = readdirSync(runsDirectory(id)); } catch { summaries.delete(id); return []; }
+  try { names = readdirSync(runsDirectory(id)); }
+  catch (error) {
+    summaries.delete(id);
+    if (error.code !== "ENOENT") onReadError?.(error);
+    return [];
+  }
   const stems = new Set();
   for (const name of names) {
     const match = RECORD_FILE.exec(name);
     // A file saved alongside the reports must not suppress recovery of
     // a failed run or count towards the retention limit.
-    if (match && STARTED_STEM.test(match[1])) stems.add(match[1]);
+    if (match && !stems.has(match[1]) && runStartedOf(match[1])) stems.add(match[1]);
   }
   const cached = summaries.get(id);
   if (cached) for (const stem of cached.keys()) if (!stems.has(stem)) cached.delete(stem);
@@ -116,11 +131,15 @@ export function readRun(id, stem, { requireRecord = false, onReadError, beforeMa
   catch (error) {
     // Missing or malformed JSON has a stable Markdown fallback. A sharing
     // violation is transient, so do not cache the fallback in that case.
-    if (error.code && error.code !== "ENOENT") onReadError?.();
+    if (error.code && error.code !== "ENOENT") onReadError?.(error);
   }
   if (!run) {
     beforeMarkdown?.();
-    try { run = parseLegacyRunRecord(readFileSync(`${base}.md`, "utf8"), { requireRecord }); } catch { return null; }
+    try { run = parseLegacyRunRecord(readFileSync(`${base}.md`, "utf8"), { requireRecord }); }
+    catch (error) {
+      if (error.code && error.code !== "ENOENT") onReadError?.(error);
+      return null;
+    }
     if (!run) return null;
   }
   // The name is the run's identity (bots' reported runs, seen results).
@@ -382,6 +401,7 @@ export function removeRunRecords(id) {
 // workspace?, evidence?, coverage?, approval? ({ mode, refused }) }.
 export function writeRunRecord(job, record) {
   if (!validJobId(job?.id)) throw new Error("Invalid job id.");
+  if (!isRunStart(record.started)) throw new Error("Invalid run start time.");
   const directory = runsDirectory(job.id);
   const base = join(directory, runStem(record.started));
   const full = {

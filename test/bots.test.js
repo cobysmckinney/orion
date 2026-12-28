@@ -458,6 +458,7 @@ test("a bot's chat is owed the report of every run it has not been given", async
   assert.equal(owed.runs.at(-1).report, `Day ${10 + bots.MAX_REPORTS_AT_ONCE + 1}.`);
   assert.equal(bots.unreportedRunCount(bot.id), bots.MAX_REPORTS_AT_ONCE + 3);
   assert.throws(() => bots.markRunsReported(bot.id, "yesterday"), /Invalid run/);
+  assert.throws(() => bots.markRunsReported(bot.id, "9999-99-99T99:00:00.000Z"), /Invalid run/);
   assert.throws(() => bots.unreportedRuns("../x"), /Invalid bot id/);
   // Unknown bots are owed nothing, and the marker goes with the bot.
   assert.deepEqual(botsData.botChatDirectory.reports("ffffffff"), { runs: [], earlier: 0 });

@@ -27,7 +27,7 @@ import { withComputer } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
 import { readJobs, updateJobs, updateJobsAsync, addJob, addJobAsync, findJob, queueJobRun, queueJobRunAsync, parseSchedule, isOnDemand, isBotJob, isRunNow, nextRunAfter, resumeSlot, sameSchedule, convertJobToBot, convertJobToBotAsync, checkJobName, checkJobPrompt, checkJobApprovalMode } from "./schedule.js";
-import { listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
+import { isRunStart, listRunStems, readRun as readRunRecord, runStartedOf, runStem, summarizeRun } from "./run-records.js";
 import { removeScheduledJob, removeScheduledJobAsync } from "./scheduler.js";
 import { containsSecret, redactText } from "./learning/redact.js";
 import { lineDiff } from "./learning/skill-file.js";
@@ -57,7 +57,7 @@ let activeRunNotebook = null;
 let activeRunSaved = false;
 export function setActiveBotRun(id, { started = null } = {}) {
   activeBotRun = id ?? null;
-  activeRunStarted = activeBotRun && RUN_STARTED.test(started ?? "") ? started : null;
+  activeRunStarted = activeBotRun && isRunStart(started) ? started : null;
   activeRunNotebook = null;
   activeRunSaved = false;
 }
@@ -362,7 +362,7 @@ const VERSION_HEADER = /^<!-- (?:gizmo|orion|wingman|edith)-notebook (\{.*\}) --
 function checkAuthor(author) {
   const by = NOTEBOOK_AUTHORS.includes(author?.by) ? author.by : "chat";
   const entry = { by };
-  if (by === "run" && RUN_STARTED.test(author?.run ?? "")) entry.run = author.run;
+  if (by === "run" && isRunStart(author?.run)) entry.run = author.run;
   if (by === "restore" && Number.isSafeInteger(author?.from) && author.from > 0) entry.from = author.from;
   return entry;
 }
@@ -551,15 +551,15 @@ const runsOf = (id) => (isBotId(id) ? id : null);
 
 // One run as the Bots and Schedule pages show it (src/run-records.js reads
 // the record), or null when it cannot be read.
-export function readRunSummary(id, stem, reportLimit) {
-  const run = readRunRecord(id, stem);
+export function readRunSummary(id, stem, reportLimit, options) {
+  const run = readRunRecord(id, stem, options);
   return run && summarizeRun(id, stem, run, reportLimit);
 }
 
 // Combine the bot's own runs with its tasks. Run records stay with their
 // jobs so an individual task still has its own history and retention limit.
-function runNames(id, jobs, history) {
-  const stems = key => history ? history.get(key)?.names ?? [] : listRunStems(key);
+function runNames(id, jobs, history, options) {
+  const stems = key => history ? history.get(key)?.names ?? [] : listRunStems(key, options);
   const names = stems(runsOf(id)).map(stem => ({ stem }));
   const tasks = tasksOf(id, jobs);
   if (!tasks.length) return names;
@@ -570,7 +570,8 @@ function runNames(id, jobs, history) {
 }
 
 function runFor(id, { stem, taskId, taskName }, written, { forReport, reportLimit, history } = {}) {
-  const run = history ? history.get(taskId ?? id)?.recent.get(stem) : readRunSummary(taskId ?? id, stem, reportLimit);
+  const run = history ? history.get(taskId ?? id)?.recent.get(stem)
+    : readRunSummary(taskId ?? id, stem, reportLimit, forReport ? DELIVERY_READ : undefined);
   if (!run && !forReport) return null;
   const result = run ? { ...run } : { outcome: "Unknown", report: "", errors: [] };
   if (forReport) result.started = runStartedOf(stem);
@@ -609,35 +610,40 @@ function recentRunLines(id) {
 
 export const MAX_REPORTS_AT_ONCE = 5;
 const RUN_REPORT_CHARS = 2_000;
-// A run record is named after the time its run started (src/run-records.js),
-// so the names sort by time and identify the run.
-const RUN_STARTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+// The delivery marker covers all this bot's tasks. If one task's folder
+// or report is busy, let the chat retry the batch before it acknowledges
+// a later run. A damaged record still gets its usual Unknown outcome.
+const DELIVERY_READ = {
+  onReadError(error) {
+    if (["EBUSY", "EACCES", "EPERM", "EMFILE", "ENFILE", "EAGAIN"].includes(error.code)) throw error;
+  },
+};
 
 function reportedThrough(id) {
   const value = (reportedStore(id).read() ?? "").trim();
-  return RUN_STARTED.test(value) ? value : null;
+  return isRunStart(value) ? value : null;
 }
 
 // The newest mission report for an older bot opening for the first time,
 // plus the reports of its new tasks. One scheduler runs one job at a time,
 // so the existing reported-through time covers the merged timeline.
-function unreportedNames(id, jobs = readJobs(), history) {
+function unreportedNames(id, { jobs = readJobs(), history, options } = {}) {
   const through = reportedThrough(id);
-  const names = runNames(checkId(id), jobs, history).filter(({ stem }) => runStartedOf(stem) !== null);
+  const names = runNames(checkId(id), jobs, history, options).filter(({ stem }) => runStartedOf(stem) !== null);
   if (through) return names.filter(({ stem }) => stem > runStem(through));
   const newestMission = names.find(name => !name.taskId);
   return names.filter(name => name.taskId || name === newestMission);
 }
 
 export function unreportedRunCount(id, jobs, history) {
-  return unreportedNames(id, jobs, history).length;
+  return unreportedNames(id, { jobs, history }).length;
 }
 
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
 export function unreportedRuns(id) {
-  const names = unreportedNames(id);
+  const names = unreportedNames(id, { options: DELIVERY_READ });
   if (!names.length) return { runs: [], earlier: 0 };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
@@ -658,11 +664,11 @@ export async function markRunsReportedAsync(id, started) {
 
 // The marker only moves forward; the change runs under the marker's lock.
 function reportedChange(id, started) {
-  if (typeof started !== "string" || !RUN_STARTED.test(started)) throw new Error("Invalid run.");
+  if (!isRunStart(started)) throw new Error("Invalid run.");
   return (stored) => {
     requireBot(id);
     const through = (stored ?? "").trim();
-    return RUN_STARTED.test(through) && started <= through ? undefined : `${started}\n`;
+    return isRunStart(through) && started <= through ? undefined : `${started}\n`;
   };
 }
 
@@ -672,7 +678,7 @@ function reportedChange(id, started) {
 // says how many, and the mode it worked in (refusedStepsLine).
 export function runReportPost(run = {}) {
   const outcome = String(run.outcome ?? "Finished").replace(/\s+/g, " ").trim().slice(0, 40) || "Finished";
-  const when = RUN_STARTED.test(run.started ?? "") ? new Date(run.started).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  const when = isRunStart(run.started) ? new Date(run.started).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
   const report = String(run.report ?? "").trim();
   const warning = run.recorded === false ? UNSAVED_REPORT_NOTICE : REPORT_NOTICE;
   const notice = run.truncated || report.length > RUN_REPORT_CHARS ? `**${warning}**\n\n` : "";
