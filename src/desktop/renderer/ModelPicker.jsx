@@ -18,7 +18,7 @@ function ProviderModels({ provider, current, loaded, query, onChoose, onLoad }) 
   const offerTyped = provider.dialect !== 'envision' && typed && !/\s/.test(typed) && !models.includes(typed);
   return <section className="model-group" aria-label={provider.name}>
     <header><strong>{provider.name}</strong><span className="tag">{MODE_LABEL[provider.toolMode]}</span>
-      {providerOff(provider) && <span className="tag tag-rose" title="It reported a usage limit; Orion uses other providers for its models until then.">Off {offUntilLabel(provider)}</span>}</header>
+      {providerOff(provider) && <span className="tag tag-rose" title="This provider reached its usage limit. You can re-enable it in Settings → AI model.">Off {offUntilLabel(provider)}</span>}</header>
     {provider.dialect === 'envision' && <p className="model-group-note caption">Text only · up to 256 KiB per request · {provider.timeoutSeconds}s timeout. Add models in Manage providers.</p>}
     <div role="listbox" aria-label={`${provider.name} models`}>
       {models.map(model => {
@@ -49,10 +49,13 @@ export function ModelPicker({ view, selection, routing, busy, unknownWindow = nu
   const current = useMemo(() => (selection ? { provider: selection.providerId, model: selection.model } : { provider: view?.active, model: view?.model }),
     [view, selection]);
   const active = view?.providers.find(provider => provider.id === current.provider);
-  const balanced = routing?.providers ?? view?.balance?.providers ?? [];
-  const activeDisabled = routing ? routing.activeDisabled : view?.activeDisabled;
+  const fallback = active?.quotaFallbackId && view.providers.find(provider => provider.id === active.quotaFallbackId);
+  const balancing = view?.balance?.enabled && (active?.kind ?? 'api') === 'api';
+  const matched = routing?.providerId === current.provider && routing?.model === current.model ? routing : null;
+  const balanced = matched?.providers ?? (current.provider === view?.active && current.model === view?.model ? view?.balance?.providers : null) ?? [];
+  const activeDisabled = matched ? matched.activeDisabled : providerOff(active);
   const windowNote = unknownWindow && unknownWindow.providerId === current.provider && unknownWindow.model === current.model && !savedWindow(view, unknownWindow)
-    ? `${unknownWindow.model} does not report its context window, so Orion assumes ${(unknownWindow.assumedTokens ?? 32_000).toLocaleString('en-US')} tokens and shortens long conversations sooner.`
+    ? `${unknownWindow.model} does not report its context window, so Gizmo assumes ${(unknownWindow.assumedTokens ?? 32_000).toLocaleString('en-US')} tokens and shortens long conversations sooner.`
     : '';
 
   const load = id => {
@@ -91,7 +94,9 @@ export function ModelPicker({ view, selection, routing, busy, unknownWindow = nu
         <Button small onClick={act(onSetWindow ?? onManage)}>Set context window</Button>
       </div>}
       <p className="model-balance-note caption">This changes the current session and the default for new ones. Other open sessions keep their models.
-        {view.balance?.enabled ? ' Load balancing is on: the model is shared across compatible providers that list it.' : ''}</p>
+        {balancing ? ' Load balancing allows any compatible API provider that offers this model.'
+          : fallback ? ` At quota, ${fallback.name} may receive requests for models it serves.`
+            : active && ` Only ${active.name} receives these requests.`}</p>
       <div className="model-groups">
         {view.providers.map(provider => <ProviderModels key={provider.id} provider={provider} current={current} loaded={loaded[provider.id]}
           query={query} onChoose={choose} onLoad={load} />)}

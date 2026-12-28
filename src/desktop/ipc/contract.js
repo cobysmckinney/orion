@@ -23,6 +23,8 @@ export const CHAT_ID = /^chat-[0-9a-f]{12}$/;
 export const BOT_ID = /^[a-f0-9]{8}$/;
 export const TAB_ID = /^t[1-9][0-9]{0,5}$/;
 export const ARTIFACT_ID = /^a[1-9][0-9]{0,5}$/;
+// An artifact or the opaque reference of a saved attachment copy.
+export const HISTORY_FILE_ID = /^(?:a[1-9][0-9]{0,5}|h[0-9a-f]{64})$/;
 export const BOOKMARK_ID = /^b[1-9][0-9]{0,8}$/;
 export const DOWNLOAD_ID = /^d[1-9][0-9]{0,8}$/;
 export const CERTIFICATE_REQUEST_ID = /^c[1-9][0-9]{0,8}$/;
@@ -30,7 +32,7 @@ export const HELP_TOPIC_ID = /^[a-z0-9-]{1,64}$/;
 export const PERMISSION_RULE_ID = /^[0-9a-f]{16}$/;
 export const ERROR_AREA = /^[a-z][a-z-]{0,29}$/;
 export const ID_PATTERNS = Object.freeze({
-  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, BOOKMARK_ID, DOWNLOAD_ID,
+  CHAT_ID, BOT_ID, TAB_ID, ARTIFACT_ID, HISTORY_FILE_ID, BOOKMARK_ID, DOWNLOAD_ID,
   CERTIFICATE_REQUEST_ID, HELP_TOPIC_ID, PERMISSION_RULE_ID,
 });
 
@@ -53,6 +55,8 @@ const validFrames = list => Array.isArray(list) && list.length <= 25 && list.eve
 
 // check name -> (value, options) => boolean
 export const CHECKS = Object.freeze({
+  appScopes: value => Array.isArray(value) && value.length > 0 && value.length <= 20 &&
+    new Set(value).size === value.length && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(id)),
   boolean: value => typeof value === 'boolean',
   // options: min/max length, nonBlank (more than white space), pattern (a name in ID_PATTERNS).
   string: (value, { min, max, nonBlank, pattern } = {}) => typeof value === 'string'

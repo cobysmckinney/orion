@@ -1,4 +1,4 @@
-// The desktop side of an eval run that needs Orion's own browser (a task
+// The desktop side of an eval run that needs Gizmo's own browser (a task
 // with needs: "desktop"). eval/run.js starts the approved desktop runtime
 // (eval/lib/desktop.js) with this file as its main process, in the run's
 // fixture environment. It keeps a browser as the desktop app does

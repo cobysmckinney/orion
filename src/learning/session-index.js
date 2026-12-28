@@ -26,7 +26,7 @@ const textOf = (content) => typeof content === "string" ? content
 const toolText = (text) => redactText(text).slice(0, MAX_TOOL_TEXT);
 
 // The text of each searchable message as it was saved, not yet redacted:
-// what the user and Orion wrote, plus tool results. Images and internal
+// what the user and Gizmo wrote, plus tool results. Images and internal
 // notes are skipped.
 function rawMessageTexts(messages = []) {
   const out = [];
@@ -183,7 +183,7 @@ function snippets(id, terms, allowed) {
   const found = [];
   const wanted = new Set(terms);
   const mentions = (text) => { const lower = text.normalize("NFKC").toLowerCase(); return terms.some((term) => lower.includes(term)); };
-  // What the user and Orion said first; tool output only if nothing else matches.
+  // What the user and Gizmo said first; tool output only if nothing else matches.
   for (const roles of [["user", "assistant"], ["tool"]]) {
     for (const entry of texts) {
       if (found.length === 3) return found;

@@ -56,7 +56,7 @@ const settingsLine = (text, name) => {
 const SET_SETTINGS = Object.fromEntries(NODE_CODE_SETTINGS.map((name) => [name, `--require planted-${name}.js`]));
 const LEFT = `ConvertTo-Json -Compress @(${NODE_CODE_SETTINGS.map((name) => `[string]$env:${name}`).join(", ")})`;
 
-test("Orion's elevated steps remove the Node.js settings that load code before what they run", () => {
+test("Gizmo's elevated steps remove the Node.js settings that load code before what they run", () => {
   assert.deepEqual([...NODE_CODE_SETTINGS], ["NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "NODE_ICU_DATA", "NODE_COMPILE_CACHE"]);
   const lines = adminTempLines();
   const clear = lines.findIndex((line) => line.startsWith("foreach ($nodeSetting in @("));
@@ -70,14 +70,14 @@ test("Orion's elevated steps remove the Node.js settings that load code before w
   }
 });
 
-test("install.ps1 and install-orion.ps1 name the same Node.js settings as Orion", () => {
+test("install.ps1 and install-orion.ps1 name the same Node.js settings as Gizmo", () => {
   const list = `@(${NODE_CODE_SETTINGS.map((name) => `'${name}'`).join(", ")})`;
   assert.equal(settingsLine(installPs1, "$nodeCodeSettings"), `$nodeCodeSettings = ${list}`);
   assert.equal(settingsLine(installOrionPs1, "$NodeCodeSettings"), `$NodeCodeSettings = ${list}`);
 });
 
 for (const host of hosts.length ? hosts : [{ image: "PowerShell" }]) {
-test(`Orion's elevated steps leave no Node.js setting that loads code (${host.image})`, { skip: noPowerShell }, (t) => {
+test(`Gizmo's elevated steps leave no Node.js setting that loads code (${host.image})`, { skip: noPowerShell }, (t) => {
   const clear = adminTempLines().find((line) => line.startsWith("foreach ($nodeSetting in @("));
   const left = runScript(t, host, `${clear}\n${LEFT}`, { ...SET_SETTINGS, NODE_EXTRA_CA_CERTS: "kept.pem" });
   assert.deepEqual(left, NODE_CODE_SETTINGS.map(() => ""));

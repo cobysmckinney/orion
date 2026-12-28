@@ -61,7 +61,7 @@ test("preferences still work in memory when a browser denies access to localStor
   }
 });
 
-test("Orion preferences fall back through prior names and write only the new key", () => {
+test("Gizmo preferences read earlier names and keep writing the orion storage key", () => {
   const saved = new Map([["edith.sidebarCollapsed", "1"], ["edith.panel", "old"]]);
   const storage = { getItem: (key) => (saved.has(key) ? saved.get(key) : null), setItem: (key, value) => saved.set(key, value) };
   assert.equal(readStoredFlag("orion.sidebarCollapsed", false, storage), true, "the old value is read");

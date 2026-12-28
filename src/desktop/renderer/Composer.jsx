@@ -2,9 +2,9 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
-import { MAX_INVITES, ORION_BOT, botMentions, insertMention, matchingBots, removeMention } from '../../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
-import { useMenu, onMenuKeys, MenuItem } from './ui.jsx';
+import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
 import { finishDictation, insertDictation } from './dictation-recorder.js';
 import { ANSWER_PLACEHOLDER } from '../../approval-wording.js';
@@ -25,6 +25,48 @@ function AttachmentChips({ attachments, note, onRemove }) {
     </ul>
     {note && <p className="attachment-note caption">{note}</p>}
   </>;
+}
+
+function FailedText({ text }) {
+  if (!text) return null;
+  const preview = text.replace(/\s+/g, ' ').slice(0, 140);
+  const full = <span className="failed-send-text">{text}</span>;
+  return text.length <= 140 && !/\n.*\n.*\n/.test(text) ? full
+    : <details><summary>{preview}{preview.length < text.length && '…'}</summary>{full}</details>;
+}
+
+// These are separate messages, never chips on the current draft. Retry
+// repeats the original operation, including its exact list of recipients.
+function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRetry, onRestore, onDiscard }) {
+  if (!items.length) return null;
+  return <ul className="failed-sends" aria-label="Unsent messages">
+    {items.map(item => {
+      const ended = item.kind === 'update' && (!busy || !turn || item.turn !== turn);
+      const changed = ended || item.conversation !== conversation;
+      const locked = Boolean(item.pending) || waiting;
+      const files = item.attachments.map(file => file.name).join(', ');
+      const kind = item.kind === 'side' ? 'question' : item.kind === 'update' ? 'follow-up' : 'message';
+      return <li key={item.id} className="failed-send">
+        <div className="failed-send-preview">
+          <strong>Unsent {kind}</strong>
+          <FailedText text={item.text} />
+          {files && <span className="caption"><Icon name="clip" size={13} /> {files}</span>}
+          {item.invitees?.length > 0 && <span className="caption">Invited bots: {item.invitees.length}</span>}
+        </div>
+        <div className="wrap-row failed-send-actions">
+          <Button small disabled={locked || changed || (busy && item.kind === 'submit')} onClick={() => onRetry(item)}>
+            {item.pending === 'retry' ? 'Retrying…' : 'Retry'}
+          </Button>
+          <Button small disabled={locked || occupied || (busy && item.kind === 'submit')} onClick={() => onRestore(item)}>Restore</Button>
+          <Button small variant="text" disabled={Boolean(item.pending)} onClick={() => onDiscard(item)}>
+            {item.pending === 'discard' ? 'Discarding…' : 'Discard'}
+          </Button>
+        </div>
+        {changed && <span className="caption">The original task ended. Restore to review before sending again.</span>}
+      </li>;
+    })}
+    {occupied && <li className="caption">Send or clear your current draft to restore a message.</li>}
+  </ul>;
 }
 
 // A selected bot is part of this draft. Removing the chip also removes
@@ -55,7 +97,7 @@ function Suggestions({ items, highlighted, choose }) {
         <BotAvatar id={item.id} size={28} />
         <strong className="truncate">{item.name}</strong>
         {item.qualifiedName ? <BotBadge bot={item} /> : <span className="truncate">
-          {item.name !== item.handle ? '@' + item.handle : item.id === ORION_BOT.id ? 'Main bot' : item.mission?.slice(0, 100)}
+          {item.name !== item.handle ? '@' + item.handle : item.id === MAIN_BOT_IDENTITY.id ? 'Main bot' : item.mission?.slice(0, 100)}
         </span>}
       </> : <>
         <strong>{item.command}</strong>{item.usage && <code className="suggestion-usage">{item.usage}</code>}<span>{item.description}</span>
@@ -80,7 +122,7 @@ function folderName(path) {
   return parts.at(-1) ?? String(path ?? '');
 }
 
-// The paperclip's menu: attach files, or choose the folder Orion works in
+// The paperclip's menu: attach files, or choose the folder Gizmo works in
 // (without one it works in its default workspace), or open that folder.
 // The main process shows the dialogs; this only asks for them.
 // folder: { directory, ready, onPick, onClear, onOpen }. locked: a task runs
@@ -95,9 +137,9 @@ function AttachMenu({ folder, locked, onAttach }) {
       <MenuItem id="attach-files" autoFocus disabled={locked} onClick={act(onAttach)}>
         <Icon name="clip" size={16} /><span>Attach files…<small>{lockedNote || 'Or drop or paste them on the message box'}</small></span></MenuItem>
       {folder?.ready && <MenuItem id="folder-pick" disabled={locked} onClick={act(folder.onPick)}>
-        <Icon name="folder" size={16} /><span>{folder.directory ? 'Work in a different folder…' : 'Work in a folder…'}<small>{lockedNote || 'Orion reads and saves files there'}</small></span></MenuItem>}
+        <Icon name="folder" size={16} /><span>{folder.directory ? 'Work in a different folder…' : 'Work in a folder…'}<small>{lockedNote || 'Gizmo reads and saves files there'}</small></span></MenuItem>}
       {folder?.ready && folder.onOpen && <MenuItem id="folder-open" autoFocus={locked} onClick={act(folder.onOpen)}>
-        <Icon name="external" size={16} /><span>{folder.directory ? `Open ${folderName(folder.directory)}` : "Open Orion's workspace"}</span></MenuItem>}
+        <Icon name="external" size={16} /><span>{folder.directory ? `Open ${folderName(folder.directory)}` : "Open Gizmo's workspace"}</span></MenuItem>}
     </div>}
   </div>;
 }
@@ -106,7 +148,7 @@ function AttachMenu({ folder, locked, onAttach }) {
 // the default workspace.
 function FolderChip({ folder, locked }) {
   if (!folder?.ready || !folder.directory || folder.isDefault) return null;
-  return <span className="folder-chip" title={`Orion works in ${folder.directory}`}>
+  return <span className="folder-chip" title={`Gizmo works in ${folder.directory}`}>
     <Icon name="folder" size={14} /><span className="folder-name">{folderName(folder.directory)}</span>
     <CloseButton id="folder-clear" label={`Stop working in ${folder.directory}`}
       title={locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
@@ -120,9 +162,10 @@ function FolderChip({ folder, locked }) {
 // model: the model picker, or null when there is nothing to choose.
 // sentHistory(): this chat's own sent messages, oldest first, for Up-arrow
 // recall; read when an arrow is pressed, not on every streamed frame.
-// onUnsent(text, attachments): a send that failed after this box went away
-// (another chat was shown) hands its message back that way.
+// onUnsent: files finished staging after a chat switch. onFailed: a send
+// was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, busy, waiting, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
+  failedSends = [], onFailed, onResolve, turn, conversation, onRules,
   done = false, folder = null, model = null }) {
   const [text, setText] = useState(saved?.text ?? '');
   // Live words are a preview. Only a finished recording changes the draft
@@ -138,7 +181,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
   const recalled = useRef(null);
   const lastStarter = useRef(saved?.starter ?? null);
   const input = inputRef;
-  // Whether this box is still on screen, for a send that fails later.
+  // Whether this box is still on screen when a file finishes staging.
   const mounted = useRef(true);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const marker = useRef(null);
@@ -219,7 +262,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
     marker.current = null;
     setCursor(-1);
   };
-  const peers = useMemo(() => (profiles ?? []).filter(member => member.id !== (botId ?? ORION_BOT.id)), [profiles, botId]);
+  const peers = useMemo(() => (profiles ?? []).filter(member => member.id !== (botId ?? MAIN_BOT_IDENTITY.id)), [profiles, botId]);
   const canInvite = peers.length > 0 && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, active } = mentions;
@@ -313,18 +356,36 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       });
     },
   };
-  // Restore a failed send in the originating chat, keeping any newer text.
-  const restoreRejected = (error, value, attached = []) => {
-    onError(error);
-    if (!mounted.current) { onUnsent?.(value, attached); return; }
-    restoreIfEmpty(value);
-    if (attached.length) setAttachments(current => mergeAttachments(attached, current));
+  const deliver = async item => {
+    if (item.kind === 'side') return onSide(sideQuestion(item.text));
+    if (item.kind === 'update') return onUpdate(item.text);
+    return onSubmit(item.text, item.attachments.map(file => file.id), item.invitees);
+  };
+  const sendMessage = (kind, text, attachments = [], invitees) => {
+    const item = { kind, text, attachments, invitees, turn, conversation };
+    deliver(item).catch(error => {
+      onFailed(item);
+      onError(error);
+    });
+  };
+  const occupied = Boolean(text || attachments.length || dictating);
+  const restore = item => {
+    if (occupied) return;
+    onResolve(item.id, 'restore', () => {
+      marker.current = null;
+      recalled.current = null;
+      setCursor(-1);
+      setSelected(0);
+      setText(item.text);
+      setAttachments(item.attachments);
+      input.current?.focus();
+    });
   };
   // A side question leaves the task and any staged attachments as they are.
   const askAside = (value, question) => {
     if (!question) { onError(new Error(EMPTY_SIDE_QUESTION_MESSAGE)); return; }
     setText(''); setSelected(0);
-    onSide(question).catch(error => restoreRejected(error, value));
+    sendMessage('side', value);
   };
   const send = event => {
     event.preventDefault();
@@ -342,8 +403,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
     setText(''); setSelected(0); recalled.current = null; if (attached.length) setAttachments([]);
     marker.current = null;
     setCursor(-1);
-    const request = busy ? onUpdate(value) : onSubmit(value, attached.map(item => item.id), invited.length ? invited.map(member => member.id) : undefined);
-    request.catch(error => restoreRejected(error, value, attached));
+    sendMessage(busy ? 'update' : 'submit', value, attached, invited.length ? invited.map(member => member.id) : undefined);
   };
   // Up in an empty box shows the previous message sent in this chat, Down the
   // next; not while the box holds other text (recallStep), where the arrows
@@ -393,6 +453,10 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       else addAttachments(api.chats.attachFiles(chatId, Array.from(event.dataTransfer.files)));
     }}>
     <Suggestions items={suggestions} highlighted={highlighted} choose={choose} />
+    <FailedSends items={failedSends} occupied={occupied} busy={busy} waiting={waiting} turn={turn} conversation={conversation}
+      onRetry={item => onResolve(item.id, 'retry', () => deliver(item))}
+      onRestore={restore}
+      onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
     <Invitations invited={invited} attachments={attachments.length} onRemove={removeBot} />
     <AttachmentChips attachments={attachments} note={busy ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
     <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
@@ -406,7 +470,7 @@ export function Composer({ chatId, busy, waiting, answering = false, commands, s
       {canInvite && <IconButton id="invite-bot" label="Invite a bot" title="Invite a bot to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={invited.length >= Math.min(MAX_INVITES, peers.length)}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
-      <span id="mode-chip" className="mode-chip mode-auto" title="Orion asks before sensitive actions"><Icon name="shield" size={16} />Works on its own</span>
+      <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={16} />Review rules</button>
       <FolderChip folder={folder} locked={waiting || busy} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}

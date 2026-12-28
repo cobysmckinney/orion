@@ -89,7 +89,7 @@ function SettingsTabs({ tab, onTab }) {
   </nav>;
 }
 
-// Problems in the settings file (~/.edith/config: a value Orion cannot
+// Problems in the settings file (~/.edith/config: a value Gizmo cannot
 // use, a key it does not know, a file it could not read). Each is also in
 // the Activity log; the chat no longer shows them (#756).
 function ConfigWarnings({ warnings }) {
@@ -97,7 +97,7 @@ function ConfigWarnings({ warnings }) {
   return <section id="settings-config-warnings" className="settings-warning" role="status" aria-labelledby="settings-config-warnings-title">
     <h3 id="settings-config-warnings-title"><Icon name="shield" size={15} /> {warnings.length === 1 ? 'A problem in your settings file' : `${warnings.length} problems in your settings file`}</h3>
     <ul>{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
-    <p>Orion uses the default for each setting named here. Changing that setting here saves a correct value.</p>
+    <p>Gizmo uses the default for each setting named here. Changing that setting here saves a correct value.</p>
   </section>;
 }
 
@@ -143,12 +143,12 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Orion is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }
 
-// Advanced, Behavior: whether Orion learns from finished work.
+// Advanced, Behavior: whether Gizmo learns from finished work.
 function LearningSettings({ values, commit }) {
   return <SettingsGroup id="settings-learning" title="Learning" description="Right-click a bot to review its skills and memory.">
     {values.learningMode && <SettingSelect setting="LEARNING" label="Learn from my work"
@@ -227,7 +227,7 @@ function WebSettings({ values, savedProvider, commit }) {
     </SettingSelect>
     {needsKey && <SettingRow setting="SEARCH_API_KEY" label="API key" description={hasKey
       ? 'A key is saved for this provider. Leave the field blank to keep it.'
-      : 'Orion keeps one search key. Entering a new key replaces the previous one when you leave this field.'}>
+      : 'Gizmo keeps one search key. Entering a new key replaces the previous one when you leave this field.'}>
       <TextSetting key={values.searchProvider} secret value="" onCommit={value => commit({ searchKey: value, searchProvider: values.searchProvider })}
         placeholder={hasKey ? 'Saved' : 'Provider key'} aria-label="Search API key" />
     </SettingRow>}
@@ -242,7 +242,7 @@ const DECISIONS = [['allow', 'Allow'], ['ask', 'Ask first'], ['deny', 'Block']];
 const decisionTag = { allow: 'tag-sage', ask: 'tag-brass', deny: 'tag-rose' };
 const BLANK_RULE = { tool: '', decision: 'allow', command: '', path: '', operation: '' };
 
-// tools: the tool names Orion knows now; a rule for another name is saved
+// tools: the tool names Gizmo knows now; a rule for another name is saved
 // but matches nothing until such a tool exists.
 function RuleForm({ tools, onAdded, onCancel }) {
   const { values: rule, input } = useFields(BLANK_RULE);
@@ -306,9 +306,14 @@ function Permissions({ onError }) {
   const others = rules.filter(({ item }) => !['allow', 'ask', 'deny'].includes(item?.decision));
   const row = ({ item, index, detail }, position, list) => <RuleRow key={`${index}-${JSON.stringify(item)}`} item={item} detail={detail} index={index}
     onRemove={remove} onMove={list === ordered ? move : null} first={position === 0} last={position === list.length - 1} />;
-  return <SettingsGroup id="settings-permissions" title="Rules"
-    description="Block rules stop a call wherever they are in the list, even when Orion works without asking. Allow and ask rules are checked from the top and the first one that matches decides, so their order matters. A command flagged as risky still asks unless Always allow saved a rule for that exact command in that folder. Always allow in an approval adds a rule at the top."
+  return <SettingsGroup id="settings-permissions" title="Tool permissions"
     action={!adding && <Button small icon="plus" disabled={!data} onClick={() => setAdding(true)}> Add a rule</Button>}>
+    <p className="settings-empty">Block rules always win. Otherwise, the first matching rule applies.</p>
+    <details className="connection-options">
+      <summary>How rules work</summary>
+      <p className="settings-empty">Blocks also apply to scheduled work. Use Move up or Move down to change the order of Allow and Ask rules.</p>
+      <p className="settings-empty">Always allow adds a rule at the top. Risky commands still ask unless you chose Always allow for that exact command in that folder.</p>
+    </details>
     <LoadError request={request} label="saved rules" />
     {adding && <RuleForm tools={data?.tools} onAdded={next => { setData(next); setAdding(false); }} onCancel={() => setAdding(false)} />}
     {blocks.length > 0 && <p className="rule-section-head">Block: apply wherever they are</p>}
@@ -316,7 +321,7 @@ function Permissions({ onError }) {
     {ordered.length > 0 && <p className="rule-section-head">Allow and ask: checked from the top, the first match decides</p>}
     {ordered.map((entry, position) => row(entry, position, ordered))}
     {others.map((entry, position) => row(entry, position, others))}
-    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No saved rules. Orion works on its own and asks before sensitive actions.</p>}
+    {data && !rules.length && !data.warnings.length && !adding && <p className="settings-empty">No saved rules. Gizmo works on its own and asks before sensitive actions.</p>}
     {data?.warnings.map(warning => <p key={warning} className="form-error">{warning}</p>)}
   </SettingsGroup>;
 }
@@ -329,12 +334,12 @@ function Storage({ onError }) {
   const open = name => api.openFolder(name).catch(onError);
   const logSize = data ? `${(data.logs.bytes / 1_048_576).toFixed(1)} MB in ${data.logs.files} ${data.logs.files === 1 ? 'file' : 'files'}` : '';
   return <SettingsGroup id="settings-storage" title="Storage"
-    description={`Orion stores its data in ${data?.dataFolder ?? 'your Orion data folder'}. Logs and debug packs exclude messages, tool arguments and keys.`}>
+    description={`Gizmo stores its data in ${data?.dataFolder ?? 'your Gizmo data folder'}. Logs and debug packs exclude messages, tool arguments and keys.`}>
     <div className="folder-list">
       {FOLDERS.map(([name, label]) => <Button key={name} small icon="folder" onClick={() => open(name)}> {label}</Button>)}
     </div>
     <LoadError request={diagnostics} label="storage details" />
-    {data && <p className="settings-empty">Orion keeps 30 days of event logs ({logSize}) and has saved {data.packs.length} debug {data.packs.length === 1 ? 'pack' : 'packs'}.</p>}
+    {data && <p className="settings-empty">Gizmo keeps 30 days of event logs ({logSize}) and has saved {data.packs.length} debug {data.packs.length === 1 ? 'pack' : 'packs'}.</p>}
     <HistoryBudget />
   </SettingsGroup>;
 }
@@ -348,8 +353,8 @@ function HistoryBudget() {
   const { conversations, kept, bytes, limits } = data;
   const notice = unreadableSessionsText(data.unreadable);
   return <p id="history-budget" className="settings-empty">
-    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} kept).
-    {' '}At either limit, Orion clears the oldest eligible entries first. Active bot messages and anything marked Keep stay.
+    Saved conversations use {byteLabel(bytes)} of {byteLabel(limits.bytes)} and {conversations.toLocaleString()} of {limits.conversations.toLocaleString()} entries ({kept.toLocaleString()} pinned).
+    {' '}At either limit, Gizmo clears the oldest eligible entries first. Active bot messages and pinned conversations stay.
     {notice && <><br />{notice}.</>}
   </p>;
 }

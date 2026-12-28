@@ -1,6 +1,6 @@
 // Whether a local file may leave this computer: sent to Microsoft 365 or
 // given to a web page (an upload). Anything file tools may read may go,
-// except Orion's own configuration and session files. Attachments,
+// except Gizmo's own configuration and session files. Attachments,
 // downloads and saved outputs live under ~/.edith and stay shareable.
 import { isAbsolute, relative } from "node:path";
 import { ATTACHMENTS_DIR, DOWNLOADS_DIR } from "./constants.js";

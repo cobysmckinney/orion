@@ -1,8 +1,8 @@
 # Tools
 
-Orion runs tools on this computer with your account’s privileges. The shell and custom tools can access files and programs available to your account. Review custom code before installing it. See [Approvals](approvals.md) for when Orion asks before acting.
+Gizmo runs tools on this computer with your account’s privileges. The shell and custom tools can access files and programs available to your account. Review custom code before installing it. See [Approvals](approvals.md) for when Gizmo asks before acting.
 
-Some tool groups load only when a task needs them: "browser", "bots", "graph" and the Windows admin groups.
+Gizmo loads the browser, bots, connected apps, Microsoft Graph and Windows admin tool groups when a task needs them.
 
 ## Files
 
@@ -18,29 +18,29 @@ Results of the file tools name their file as `path`, always absolute. Every page
 
 ### edit_file(path, old_str, new_str, expected_revision, overwrite)
 
-Exact-match edit; an ambiguous or absent match changes nothing. An empty `old_str` creates a new file. Replacing an existing whole file needs `overwrite=true` and the matching `expected_revision` from `read_file`. Exact edits accept `expected_revision` too; without it Orion warns that unrelated stale changes cannot be detected.
+Exact-match edit; an ambiguous or absent match changes nothing. An empty `old_str` creates a new file. Replacing an existing whole file needs `overwrite=true` and the matching `expected_revision` from `read_file`. Exact edits accept `expected_revision` too; without it Gizmo warns that unrelated stale changes cannot be detected.
 
 Files with uniform LF or CRLF endings keep their style; mixed-ending files need exact old text and keep the replacement verbatim. A UTF-8 byte order mark is kept; edits to windows-1252 files are refused rather than corrupting them. Writes go to a sibling temporary file that is then installed atomically; conflicts fail without truncating. Existing symlinks edit their target; dangling symlinks and files with several hard links are refused. POSIX mode and ownership are kept; Windows ACLs, extended attributes and security descriptors are not guaranteed to be. Revision checks reduce races, but are not an atomic compare-and-swap.
 
 ### search_files, find_files, file_info
 
-Search text, find paths, or inspect metadata. Name matching supports exact names, wildcards and braces (`*.{js,ts}`). A missing or relative path means the chat's folder. Searches do not enter build, dependency and tool folders (.git, node_modules, dist, build, bin, obj, target, venv, coverage and similar); `search_files` also leaves out binary files and files over 4 MB. The result lists what was left out under `skipped` and is then not `complete`; `include_skipped: true` enters those folders. A file named as the path is searched up to 32 MB, and a file that cannot be searched is an error, not "no matches". Orion's private configuration and session files are blocked from these tools.
+Search text, find paths, or inspect metadata. Name matching supports exact names, wildcards and braces (`*.{js,ts}`). A missing or relative path means the chat's folder. Searches do not enter build, dependency and tool folders (.git, node_modules, dist, build, bin, obj, target, venv, coverage and similar); `search_files` also leaves out binary files and files over 4 MB. The result lists what was left out under `skipped` and is then not `complete`; `include_skipped: true` enters those folders. A file named as the path is searched up to 32 MB, and a file that cannot be searched is an error, not "no matches". Gizmo's private configuration and session files are blocked from these tools.
 
 ### make_directory, move_path, copy_path, delete_path
 
-`move_path` and `copy_path` never overwrite an existing destination. `copy_path` copies a file or a whole folder; it refuses Orion's private files as a source, also inside a folder, and removes a folder copy that fails or is stopped. Orion's own files and dangerous deletes or moves of a folder above them are refused. On Windows these tools and `edit_file` refuse a name with ":" after the drive (an NTFS alternate data stream such as `notes.txt:hidden`): it would change a file the name does not appear to mention.
+`move_path` and `copy_path` never overwrite an existing destination. `copy_path` copies a file or a whole folder; it refuses Gizmo's private files as a source, also inside a folder, and removes a folder copy that fails or is stopped. Gizmo's own files and dangerous deletes or moves of a folder above them are refused. On Windows these tools and `edit_file` refuse a name with ":" after the drive (an NTFS alternate data stream such as `notes.txt:hidden`): it would change a file the name does not appear to mention.
 
 ## Shell
 
 ### run_shell(command, cwd, timeout_ms, fresh)
 
-Runs PowerShell on Windows and bash on Linux and macOS, with your privileges, without a terminal and without profile scripts. The chat's folder is the starting directory. On Windows that is PowerShell 7 (`pwsh.exe` from `Program Files\PowerShell\7`) when it is installed, otherwise Windows PowerShell 5.1 (`powershell.exe` from System32); Orion never starts a `pwsh` found on PATH or in your own folders. Where policy blocks Windows PowerShell 5.1, install PowerShell 7 (see [Installing and updating](installing.md#powershell-7)).
+Runs PowerShell on Windows and bash on Linux and macOS, with your privileges, without a terminal and without profile scripts. The chat's folder is the starting directory. On Windows that is PowerShell 7 (`pwsh.exe` from `Program Files\PowerShell\7`) when it is installed, otherwise Windows PowerShell 5.1 (`powershell.exe` from System32); Gizmo never starts a `pwsh` found on PATH or in your own folders. Where policy blocks Windows PowerShell 5.1, install PowerShell 7 (see [Installing and updating](installing.md#powershell-7)).
 
 On Windows, the calls of one chat share one persistent PowerShell session. Variables, functions, imported modules, PSSessions and the location set by Set-Location or `cwd` carry over to later calls. A command therefore runs wherever an earlier one left the session: a relative path means relative to the session's current location, not the workspace. `fresh: true` runs one command in a separate one-off process instead. `/new` starts a new conversation with a clean session, and a command that could not be stopped restarts it; the result says so.
 
 On Linux and macOS every call is a new bash process, so directory changes and variables do not persist between calls. Chain related statements with `;` or pass `cwd`.
 
-Results include stdout, stderr and the process exit code, which is the shell's result: PowerShell keeps the last native program's exit code and escalates cmdlet errors. Native stderr alone does not mean failure. Output is cut at 60,000 characters per stream, keeping the head and the tail. `timeout_ms` defaults to 60000 and is capped at 300000. A timeout or Stop ends the process tree, but cannot prove every descendant died: inspect state before retrying. Before running a PowerShell command Orion parses it, in the same PowerShell, and refuses one that would not parse.
+Results include stdout, stderr and the process exit code, which is the shell's result: PowerShell keeps the last native program's exit code and escalates cmdlet errors. Native stderr alone does not mean failure. Output is cut at 60,000 characters per stream, keeping the head and the tail. `timeout_ms` defaults to 60000 and is capped at 300000. A timeout or Stop ends the process tree, but cannot prove every descendant died: inspect state before retrying. Before running a PowerShell command Gizmo parses it, in the same PowerShell, and refuses one that would not parse.
 
 ### shell_session(action)
 
@@ -48,7 +48,7 @@ Windows only. `status` reports whether the chat's persistent PowerShell session 
 
 ## Clipboard
 
-Orion does not control desktop apps: it does not click, type or take screenshots in other programs. Websites go to its own [browser](#browser).
+Gizmo does not control desktop apps: it does not click, type or take screenshots in other programs. Websites go to its own [browser](#browser).
 
 ### read_clipboard, write_clipboard(text)
 
@@ -58,17 +58,17 @@ Read or replace text on the clipboard, in the desktop app only (Electron's clipb
 
 ### browser(operation, ...)
 
-Orion's own browser, built into the desktop app (tool group "browser"; not in the terminal). See [Desktop app](desktop.md#orions-browser) for the panel.
+Gizmo's own browser, built into the desktop app (tool group "browser"; not in the terminal). See [Desktop app](desktop.md#gizmos-browser) for the panel.
 
 `open` returns a tab id; `snapshot` returns the page as an outline in which every control has a ref such as `[e12]`; `click`, `type`, `press`, `select` and `upload` act on a ref. Refs belong to one page: after a navigation a new snapshot is needed, and a stale ref is refused. Ref numbers are not reused within a tab, so a ref kept from an earlier page never names a control of a later one. A control inside another control (an item of a tree, the field of a combobox, a link in a clickable row) has its own ref. A click on a control that something covers (a cookie banner, a dialog) is refused with what covers it.
 
-An action returns once the page has stopped changing: no change to its elements and no request the page made for data (fetch or XMLHttpRequest) still running for 0.3 s, waiting at most 2 s; a page still busy after that is left to `wait_for`. Embedded frames are part of the page: a frame of another site (a card form, a sign-in, a map) shows in the snapshot between `frame "..."` and `end of frame` with refs of its own, which every operation takes like any other, so typing a card number into a payment provider's frame needs no screenshot. A frame Orion cannot read is a line that says to use `screenshot` and click by `x`, `y`; frames under 4 pixels (trackers) are left out. `select` picks from a native dropdown, and also from a site's own: a list of options (`listbox`), a field that lists matches as you type (a combobox: the text is typed, then the option clicked), or a button that opens a list.
+An action returns once the page has stopped changing: no change to its elements and no request the page made for data (fetch or XMLHttpRequest) still running for 0.3 s, waiting at most 2 s; a page still busy after that is left to `wait_for`. Embedded frames are part of the page: a frame of another site (a card form, a sign-in, a map) shows in the snapshot between `frame "..."` and `end of frame` with refs of its own, which every operation takes like any other, so typing a card number into a payment provider's frame needs no screenshot. A frame Gizmo cannot read is a line that says to use `screenshot` and click by `x`, `y`; frames under 4 pixels (trackers) are left out. `select` picks from a native dropdown, and also from a site's own: a list of options (`listbox`), a field that lists matches as you type (a combobox: the text is typed, then the option clicked), or a button that opens a list.
 
 An option is matched by its text, then ignoring case, then as the only one that starts with what was given; a pick that matches nothing closes the list again and says which options there are. `read` returns the page text in pages; `screenshot` sends the page as an image for one model request, and `click` by `x`, `y` takes a point from it. `hover` moves the pointer onto a ref or a point without pressing anything, for menus and tips that open on hover. `wait_for` waits for text, for text to go (`text_gone`, such as "Loading"), part of the address, or the page to settle (at most 15 s; a timeout means "not seen", not absent). `navigate`, `back`, `forward`, `reload`, `close_tab`, `tabs` and `downloads` manage the tabs; `dialog` answers a page's alert, confirm or prompt.
 
-`bookmark` saves a page for later: the page of a `tab`, or a `url`, with an optional `title` (default: the page's title) and a one-line `note` on why it was saved. `bookmarks` lists the saved pages (id, title, address, note, who saved it), newest first, optionally only those with the words of `query`; `remove_bookmark` removes one by its `bookmark_id`. It is the same list the star and Bookmarks in the Browser panel show, at most 500 pages, and it holds addresses without any user name or password. Saving a bookmark never asks, like saving a memory; removing one follows your approval rules. To open a saved page Orion uses `open` or `navigate` with its address.
+`bookmark` saves a page for later: the page of a `tab`, or a `url`, with an optional `title` (default: the page's title) and a one-line `note` on why it was saved. `bookmarks` lists the saved pages (id, title, address, note, who saved it), newest first, optionally only those with the words of `query`; `remove_bookmark` removes one by its `bookmark_id`. It is the same list the star and Bookmarks in the Browser panel show, at most 500 pages, and it holds addresses without any user name or password. Saving a bookmark never asks, like saving a memory; removing one follows your approval rules. To open a saved page Gizmo uses `open` or `navigate` with its address.
 
-`show` brings a tab to your Browser panel, which Orion uses to hand you a sign-in, a CAPTCHA or a verification code: `reason` (at most 200 characters) is shown in a banner over the tab, and `wait: true` holds the call until you press "Done, continue" or "I can't do this" (`handed_back` true or false, with where the page is now and `navigated`), or for 10 minutes (`timed_out`). Meanwhile Orion does nothing in that tab. An unattended run cannot hand a tab to anyone: `show` is refused there with `not_executed`, and the run reports which site needs you instead.
+`show` brings a tab to your Browser panel, which Gizmo uses to hand you a sign-in, a CAPTCHA or a verification code: `reason` (at most 200 characters) is shown in a banner over the tab, and `wait: true` holds the call until you press "Done, continue" or "I can't do this" (`handed_back` true or false, with where the page is now and `navigated`), or for 10 minutes (`timed_out`). Meanwhile Gizmo does nothing in that tab. An unattended run cannot hand a tab to anyone: `show` is refused there with `not_executed`, and the run reports which site needs you instead.
 
 Every result says where the page is now; when an action closes its own tab (a sign-in window closes itself when it is done) the result says so, with the tabs still open. Looking (`snapshot`, `read`, `screenshot`, `scroll`, `hover`, `wait_for`, `tabs`, `downloads`, `bookmarks`, `show`) never asks; in ask mode each change asks, described by the control and page it acts on rather than a bare ref. Input is delivered to the page itself, so it does not take your keyboard or mouse and works while the panel is closed.
 
@@ -78,15 +78,15 @@ A bot and its scheduled tasks use the same browser profile. New bots get separat
 
 A scheduled or bot run started by the open desktop app uses the desktop's browser over the run's own channel: it sees and acts only on the tabs it opened, which close when the run ends, and they open without raising the panel. A run started without the desktop app gets `not_executed` saying so.
 
-What the browser keeps private: Orion never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Orion reads that page. Sign-in cookies are stored in `~/.orion/browser` by Chromium without extra encryption: they are as private as the rest of your user profile. Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
+What the browser keeps private: Gizmo never reads the browser's cookies or stored site data and never returns what a password field holds; the model sees a page's content when Gizmo reads that page. Sign-in cookies are stored in `~/.orion/browser` by Chromium without extra encryption: they are as private as the rest of your user profile. Camera, microphone, location and notification requests are refused. Dialogs raised inside another site's embedded frame are declined, as are dialogs on sites that forbid blocking requests. A page cannot open a window of the operating system.
 
-Printing from a page prints nothing, and a file field shows a file window only for your own click on it in the Browser panel; when Orion's action made the page ask, no window opens, the result says so, and Orion attaches files with `upload`. A client certificate is chosen only by you, in the panel. A tab belongs to whoever opened it, also when a page opened it: one that Orion's click opened is Orion's to close, one that your click opened is left to you. A new tab the page asked for and did not get (Orion has its 8 tabs open in the chat, or 24 pages are loaded in all) is reported with the action's result. The newest 12 screenshots are kept, in a temporary folder of that Orion process that is removed when Orion closes.
+Printing from a page prints nothing, and a file field shows a file window only for your own click on it in the Browser panel; when Gizmo's action made the page ask, no window opens, the result says so, and Gizmo attaches files with `upload`. A client certificate is chosen only by you, in the panel. A tab belongs to whoever opened it, also when a page opened it: one that Gizmo's click opened is Gizmo's to close, one that your click opened is left to you. A new tab the page asked for and did not get (Gizmo has its 8 tabs open in the chat, or 24 pages are loaded in all) is reported with the action's result. The newest 12 screenshots are kept, in a temporary folder of that Gizmo process that is removed when Gizmo closes.
 
 ## Documents and batches
 
 ### extract_document(path, max_items), read_document_excerpt(handle, start, offset, max_items)
 
-Read-only, bounded reading of text, CSV and TSV, the PDF text layer and strict subsets of DOCX, XLSX and PPTX, with the source hash and line, page, section, cell or slide locations. Handles belong to this Orion process; excerpts recheck the source. A page holds up to about 40,000 characters of items (`max_items` is an optional cap) and gives `next_start` when more follows. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only. An item larger than a page (a very wide row) comes as slices of its JSON text (`item_json`); `next_offset` continues inside it, so nothing is cut off or skipped. Scanned PDFs have no OCR; graphics and unsupported Office structures are partial or refused, not invented. The PDF worker limits its V8 heap and time, not the process's total memory; file reads and ZIP inflation cannot be interrupted.
+Read-only, bounded reading of text, CSV and TSV, the PDF text layer and strict subsets of DOCX, XLSX and PPTX, with the source hash and line, page, section, cell or slide locations. Handles belong to this Gizmo process; excerpts recheck the source. A page holds up to about 40,000 characters of items (`max_items` is an optional cap) and gives `next_start` when more follows. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only. An item larger than a page (a very wide row) comes as slices of its JSON text (`item_json`); `next_offset` continues inside it, so nothing is cut off or skipped. Scanned PDFs have no OCR; graphics and unsupported Office structures are partial or refused, not invented. The PDF worker limits its V8 heap and time, not the process's total memory; file reads and ZIP inflation cannot be interrupted.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 
@@ -100,7 +100,7 @@ Creates a document as a file and shows it in the desktop app's Files panel (tool
 
 - `html`: `html` is one complete, self-contained page (inline CSS and JavaScript, images as `data:` URIs).
 - `pdf`: `html` written for print, printed by Chromium. `page` sets the size (Letter, A4, Legal, Tabloid, A3, A5), `landscape` and `margin_mm`; CSS `@page` rules win. The desktop app prints it; the terminal and scheduled runs start the desktop runtime without a window for the print.
-- `pptx`: `slides`, each with a title and any of subtitle, bullets (a text starting with `- ` is a sub-point), text, columns, notes and one visual: an image (a local PNG, JPEG or GIF), a table or a chart (bar, bar_horizontal, stacked_bar, line, area, pie, doughnut). Orion lays the slides out in a 16:9 design; `theme` sets an accent color, a dark variant and the font. Charts stay editable in PowerPoint.
+- `pptx`: `slides`, each with a title and any of subtitle, bullets (a text starting with `- ` is a sub-point), text, columns, notes and one visual: an image (a local PNG, JPEG or GIF), a table or a chart (bar, bar_horizontal, stacked_bar, line, area, pie, doughnut). Gizmo lays the slides out in a 16:9 design; `theme` sets an accent color, a dark variant and the font. Charts stay editable in PowerPoint.
 
 A page is offline in the panel and when it is printed: its own scripts run, nothing loads from the internet, and the result names what the page refers to that did not load. The file goes to `path` (its folder must exist), or to `~/.orion/artifacts` (the chat's working folder when one is chosen) under a name made from the title. An existing file is replaced only with `overwrite: true`, which is also how a document is revised; a protected file, or one with several hard links, never is. The request is checked completely before anything is written, and a refused request changed nothing. In Ask mode the approval names the document and its file, not its content. Limits: 100 slides, 3,000,000 characters of HTML.
 
@@ -120,13 +120,25 @@ Shows a desktop notification: a Windows toast, notify-send on Linux, or osascrip
 
 - `web_search`, `web_fetch`, `memory_save`, `memory_search`, `memory_delete`, `update_plan`, `task_notes`, `use_skill`, `view_image`: see [Web, memory and plans](web-and-memory.md).
 - `delegate_task`, `save_skill`, `session_search`: see [Skills and subagents](skills-and-subagents.md).
-- `ask_user` asks you one question within the task; see [Desktop app](desktop.md#while-orion-works).
+- `ask_user` asks you one question within the task; see [Desktop app](desktop.md#while-gizmo-works).
 - `bot_create`, `bot_list`, `bot_get`, `bot_update`, `bot_run`, `bot_notebook`, `bot_delete`, `schedule_task`, `list_scheduled_tasks`, `update_scheduled_task`, `cancel_scheduled_task` belong to the bots tool group. Unattended tasks cannot change schedules. A specialist running its own instructions can update its notebook. The usual approval rules apply to edits in chat. See [Bots and scheduled tasks](bots-and-schedules.md).
 - `graph_status`, `graph_sign_in`, `graph_sign_out`, `graph_request` (tool group "graph"): see [Microsoft 365](microsoft-365.md).
+- `apps_list(app?)` lists [connected apps](connected-apps.md) and their read operations. Give an app ID to see each operation’s accepted inputs. Scheduled runs only see apps you have allowed for scheduled reads.
+- `app_read(app, action, query?, id?, parent?, limit?)` reads a specific item or list. Use IDs returned by the service. A list defaults to 10 items and accepts up to 25 per call. Only the named operations are available. Sign in from **Apps & skills** or **Settings → Accounts**. [Tanium ARAD](connected-apps.md#tanium-arad) accepts `get_patch_deployment`, `get_report` and `get_report_summary` with the relevant ID.
+
+For lists that include `more`, a value of `true` means the result is partial. A value of `null` means the app did not confirm whether another page exists. Narrow the query or raise the limit before drawing conclusions about the whole list.
+
+## Optional skill tools
+
+These helpers do calculations or interpret supplied evidence on this computer. They appear for the selected bot when you turn on the corresponding [optional skill](skills-and-subagents.md#optional-skills). The conversation, including inputs and results, can still go to the model provider.
+
+- Front-end design offers `design_grid` and `design_type` for layout and responsive type. Both Front-end design and Accessibility review offer `design_contrast` for opaque hex colors. It compares the full ratio with the [WCAG text contrast thresholds](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html).
+- Network engineering offers `network_subnet` for CIDR ranges, overlaps and bounded splits, and `network_transfer` for bandwidth estimates in MiB and megabits per second.
+- Each Windows skill offers `windows_update_code` for common [Windows Update HRESULTs](https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-error-reference) and [decimal MSI codes](https://learn.microsoft.com/en-us/windows/win32/msi/error-codes). Use `windows_restart_timeline` to check the order of installation, boot and version detection from timestamps with time zones. Use `windows_maintenance_review` to identify role-specific checks, blockers, missing evidence and time left for recovery. The Windows app rollouts skill also offers `windows_rollout_summary` to reconcile disjoint outcomes against the total target.
 
 ## Windows admin pack
 
-On Windows, Orion loads these tool groups on demand.
+On Windows, Gizmo loads these tool groups on demand.
 
 - `powershell` checks a script for syntax errors, compatibility and risks with `check_script` without running it.
 - `health` runs health checks, records baselines and schedules checks that need no model.
@@ -136,19 +148,19 @@ On Windows, Orion loads these tool groups on demand.
 
 Linux and macOS omit these groups. A saved Windows health job on those platforms reports a failure.
 
-If a command stops before Orion receives its result, check the computer’s state before trying again.
+If a command stops before Gizmo receives its result, check the computer’s state before trying again.
 
 ## Bridge and native tool modes
 
 `TOOL_MODE` (or `/tools bridge|native`) sets how the model asks for tools. `/tools test` runs a read-only connection test.
 
-**Bridge mode** (the default, recommended): the model writes a machine-readable directive,
+In **bridge mode** (the default), the model writes a machine-readable directive like this.
 
 ```
-orion: tool_name({"arg": "val"})
+gizmo: tool_name({"arg": "val"})
 ```
 
-(`edith:`, which releases before 27.1 taught, and `tool:` are read the same way) and Orion parses it, runs the tool locally, and returns the result as a user-role host-result message. The endpoint only has to pass the text through; it does not need to support function declarations. A reply may open with a short note and must end with its directives, one per line: read-only ones run together, state-changing ones run in the order written. The note streams to the conversation; the directives are hidden. Fenced or inline-code directives, empty `()` arguments and pretty-printed JSON are accepted. A directive in any other position is rejected with a correction the model retries within the same turn; nothing runs. The request explains that Orion, on your computer, performs each operation, with a worked example, and repeats a short reminder at the end of every request. If the model still declines because it runs in the cloud before any operation has run, Orion explains once more within the same turn and lets it answer again.
+Gizmo also accepts `orion:`, `wingman:`, `edith:` and `tool:` from earlier conversations. It parses the directive, runs the tool locally and returns the result as a user-role host-result message. The endpoint only has to pass the text through; it does not need to support function declarations. A reply may open with a short note and must end with its directives, one per line: read-only ones run together, state-changing ones run in the order written. The note streams to the conversation; the directives are hidden. Fenced or inline-code directives, empty `()` arguments and pretty-printed JSON are accepted. A directive in any other position is rejected with a correction the model retries within the same turn; nothing runs. The request explains that Gizmo, on your computer, performs each operation, with a worked example, and repeats a short reminder at the end of every request. If the model still declines because it runs in the cloud before any operation has run, Gizmo explains once more within the same turn and lets it answer again.
 
 **Native mode** uses the API's tool_calls and role=tool results, which the provider or proxy must support. Calls run one after another in the order returned, with a matching result for every accepted call even on cancellation. A call with invalid JSON or arguments that break the schema gets an error result the model can correct.
 
@@ -159,8 +171,8 @@ In both modes, when a state-changing operation fails (or is denied), the rest of
 Custom tools are `.js` or `.mjs` modules in `~/.orion/tools`, loaded at startup. Each exports `default { name, description, parameters, execute, effect }`:
 
 - `effect` is optionally "read-only" or "mutating"; unspecified means it may change something. A read-only declaration is trusted, not enforced.
-- `execute(args, { signal, workspace, onOutput, requestId, generation })` should honor `signal` for cancellation; `workspace` is the chat's working folder (use it instead of `process.cwd()`), and `onOutput(text)` shows live progress in the step, for you only. Ignoring `signal` may allow side effects after Orion stops waiting for the tool; late results cannot change replaced history or UI.
+- `execute(args, { signal, workspace, onOutput, requestId, generation })` should honor `signal` for cancellation; `workspace` is the chat's working folder (use it instead of `process.cwd()`), and `onOutput(text)` shows live progress in the step, for you only. Ignoring `signal` may allow side effects after Gizmo stops waiting for the tool; late results cannot change replaced history or UI.
 - Names must be valid and unique, and not built-in or reserved names. A description and an `execute` function are required.
 - `parameters` use a bounded JSON Schema subset: explicit single types, properties, required, boolean additionalProperties, array items, enum, numeric bounds, string and item length bounds, and annotations. References, unions, compositions and unsupported keywords are rejected.
 
-Orion excludes a module that fails to load and shows an Activity warning with the file and error. `/tools status` and **Settings → Advanced → Extensions → Custom tools** list each file and its status. `/tools new <name>` writes a working template called `<name>.mjs` and leaves existing files untouched. You can register a tool without adding a package.
+Gizmo excludes a module that fails to load and shows an Activity warning with the file and error. `/tools status` and **Settings → Advanced → Extensions → Custom tools** list each file and its status. `/tools new <name>` writes a working template called `<name>.mjs` and leaves existing files untouched. You can register a tool without adding a package.

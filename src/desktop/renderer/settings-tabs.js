@@ -1,5 +1,6 @@
 import { searchWords } from './search-view.js';
 import { editDistance } from '../../core/edit-distance.js';
+import { APP_INFO } from '../../apps/directory.js';
 
 // Stable ids for links in approvals, help and saved messages.
 // [id, label, icon, group] drives the rail and the compact menu.
@@ -41,14 +42,16 @@ const destinations = [
   ['behavior', 'scheduling', 'Scheduled tasks', 'scheduler enabled schedule schedules scheduling recurring pause all stop background runs running reminders'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals bot menu messages'],
-  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider key'],
+  ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],
   ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],
+  ['connections', 'apps', 'Connect an app', 'app connections gmail calendar drive docs sheets slides tasks tokens ' +
+    Object.values(APP_INFO).map(app => app.id + ' ' + app.name).join(' ').toLowerCase()],
   ['updates', '', 'Updates', 'app new version install check restart upgrade work'],
   ['updates', 'update-channel', 'Release channel', 'stable beta'],
   ['updates', 'update-automatic', 'Automatic updates', 'download install schedule'],
   ['updates', 'release-notes', 'Release notes', 'whats new changes'],
-  ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn orion'],
+  ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn gizmo orion'],
   ['model-details', '', 'Message history', 'context window tokens compaction summarize messages fill budget'],
   ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
@@ -63,7 +66,7 @@ const destinations = [
 // Treat common phrases and configuration keys alike. Use the original
 // phrase for ranking and accept a single typo only after exact search fails.
 const wordsOf = value => typeof value !== 'string' ? [] : searchWords(value.normalize('NFKC').replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' '));
-const filler = /^(a|an|and|are|at|after|by|can|change|disable|do|during|enable|for|from|how|i|is|let|make|me|my|of|off|on|orion|set|show|the|this|to|turn|when|where)$/;
+const filler = /^(a|an|and|are|at|after|by|can|change|disable|do|during|enable|for|from|gizmo|how|i|is|let|make|me|my|of|off|on|orion|set|show|the|this|to|turn|when|where)$/;
 const index = destinations.map(item => {
   const [id, , label, aliases] = item;
   const [, section, , group] = settingsTab(id);

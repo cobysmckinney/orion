@@ -42,7 +42,7 @@ function TargetHosts({ targets }) {
   </div>;
 }
 
-// What, Where, Undo and Why: written by Orion's code from the call, except
+// What, Where, Undo and Why: written by Gizmo's code from the call, except
 // Why, the model's own reason, quoted and labelled as such. Plain text only.
 function EffectLines({ lines, undoable }) {
   return <dl id="approval-effect" className="approval-effect" aria-label="What will happen">
@@ -133,17 +133,16 @@ function ApprovalCard({ prompt, onAnswer }) {
         {view.elevated && <p className="admin-badge">Runs as Administrator</p>}
         <h2 id="prompt-title">{view.title}</h2>
         {view.agent && <p className="agent-badge">Requested by the {view.agent} subagent</p>}
-        {!plain && <p id="prompt-description">{view.description || view.tool || 'Orion wants to take an action.'}</p>}
+        {!plain && <p id="prompt-description">{view.description || view.tool || 'Gizmo wants to take an action.'}</p>}
       </div>
       {!plain && view.tool && <code className="prompt-tool">{view.tool}</code>}
     </header>
     {plain && <EffectLines lines={view.lines} undoable={view.effect.undoable} />}
     {view.targets && <TargetHosts targets={view.targets} />}
-    {view.risky && <ul className="risk-findings vstack" aria-label="Why this needs care">
+    {view.findings.length > 0 && <ul className="risk-findings vstack" aria-label="Why this needs care">
       {view.findings.map((finding, index) => <li key={index}>
         <strong>{finding.label || finding.categoryLabel}</strong>
-        {finding.categoryLabel && finding.label && <span className="risk-category">{finding.categoryLabel}</span>}
-        {finding.reason && <p>{finding.reason}</p>}
+        {finding.reason && finding.reason !== finding.label && <p>{finding.reason}</p>}
       </li>)}
     </ul>}
     {!plain && evidence}
@@ -202,7 +201,7 @@ function QuestionCard({ prompt, onAnswer }) {
   const cancel = () => onAnswer(null);
   const invalid = asking && !value.trim();
   const submit = event => { event.preventDefault(); if (!invalid) onAnswer(value); };
-  const title = prompt.title || (asking ? 'Orion asks' : 'Orion needs an answer');
+  const title = prompt.title || (asking ? 'Gizmo asks' : 'Gizmo needs an answer');
   const label = typeof prompt.label === 'string' ? prompt.label : '';
   const field = { id: 'prompt-input', ref: first, value, onChange: event => setValue(event.target.value), maxLength: asking ? 10000 : 100000 };
   return <section id="prompt" ref={cardRef} tabIndex={-1} className={asking ? 'prompt-card ask-card' : 'prompt-card'}

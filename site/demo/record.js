@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { SCENARIOS } from './scenarios.js';
-import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from './recording-checks.js';
+import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from './recording-checks.js';
 
 if (process.platform !== 'win32') {
   console.error('Record the demo on Windows. The file and cleanup scenarios run PowerShell commands.');
@@ -49,7 +49,7 @@ const INVOICES = { 'scan_0412.pdf': 'Northwind Traders|2026-10-03|1840.00', 'sca
 for (const [name, fields] of Object.entries(INVOICES)) writeFileSync(join(invoices, name), `%PDF-1.4\n% ${fields}\n`);
 mkdirSync(join(home, 'Downloads'), { recursive: true });
 writeFileSync(join(home, 'Downloads', 'crm-quotes.csv'), 'vendor,seat_price_usd,min_seats,term_months,notes\n' +
-  'Northwind CRM,42,10,12,EU hosting is a paid add-on\nFabrikam Cloud,38,25,36,US data centers only\nContoso Relate,45,5,1,Monthly billing; Frankfurt region\n');
+  'Northwind CRM,42,10,12,EU hosting adds $6 per seat\nFabrikam Cloud,38,25,36,US data centers only\nContoso Relate,45,5,1,Monthly billing with Frankfurt hosting included\n');
 // The build folders the cleanup scenario deletes, made again before each
 // of its branches so the approval counts them every time.
 const makeBuilds = () => { for (const name of ['2024-01-nightly', '2024-06-release', '2024-11-hotfix']) mkdirSync(join(home, 'builds', name, 'bin'), { recursive: true }); };
@@ -109,9 +109,14 @@ function fakeSearch(request, response) {
   const query = new URL(request.url, 'http://x').searchParams.get('q') ?? '';
   const vendor = query.split(' ').slice(0, 2).join(' ');
   const slug = vendor.toLowerCase().replace(/[^a-z]+/g, '');
+  const regions = {
+    northwindcrm: 'An EU region is available for $6 extra per seat.',
+    fabrikamcloud: 'Customer data is hosted only in the United States.',
+    contosorelate: 'The standard plan includes hosting in Frankfurt, Germany.',
+  };
   response.writeHead(200, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify({ results: [
-    { title: `${vendor}: Data residency and hosting regions`, url: `https://www.${slug}.example/trust/data-residency`, content: `Where ${vendor} stores customer data, by region.` },
+    { title: `${vendor}: Data residency and hosting regions`, url: `https://www.${slug}.example/trust/data-residency`, content: regions[slug] },
     { title: `${vendor} Data Processing Addendum`, url: `https://www.${slug}.example/legal/dpa`, content: 'Sub-processors, transfer mechanisms and hosting locations.' },
     { title: `${vendor} pricing`, url: `https://www.${slug}.example/pricing`, content: 'Plans, seat prices and contract terms.' },
   ] }));
@@ -246,10 +251,12 @@ try {
       for (let answered = false; ;) {
         const done = await js(`window.__events.some(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'finished')`);
         if (done) break;
-        const prompt = await js(`window.__events.find(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'prompt')?.event.id ?? null`);
+        const prompt = await js(`window.__events.find(item => item.event.chatId === ${JSON.stringify(chatId)} && item.event.type === 'prompt')?.event ?? null`);
         if (prompt !== null && !answered) {
+          if (scenario.id !== 'cleanup') throw new Error(`Unexpected approval recording ${label}.`);
+          assertCleanupPrompt(prompt, join(home, 'builds'));
           await pause(400);
-          await js(`window.orion.chats.answer(${JSON.stringify(chatId)}, ${prompt}, ${branch === 'approve' ? "'approve'" : 'null'})`);
+          await js(`window.orion.chats.answer(${JSON.stringify(chatId)}, ${prompt.id}, ${branch === 'approve' ? "'approve'" : 'null'})`);
           answered = true;
         }
         await pause(50);

@@ -86,7 +86,7 @@ test("a later read that finishes first keeps its repeat note in model order", as
   assert.deepEqual(ui.events.filter(([name]) => name === "toolFinished").map(([, call]) => call.id), ["id-1", "id-0"]);
   const [first, second] = results(agent).map(message => JSON.parse(message.content));
   assert.deepEqual(first, { text: "same" });
-  assert.match(second.orion_note, /same result/);
+  assert.match(second.gizmo_note, /same result/);
 });
 
 test("a step display error cannot end the request while another call is still running", async () => {

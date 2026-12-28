@@ -10,15 +10,13 @@ import { readEnv } from "../env-names.js";
 export const APP_USER_MODEL_ID = "EDITH.Desktop";
 export const ICON_ICO = fileURLToPath(new URL("./icons/orion.ico", import.meta.url));
 export const ICON_PNG = fileURLToPath(new URL("./icons/orion.png", import.meta.url));
-const SHORTCUT = "Orion.lnk";
-const EARLIER_SHORTCUTS = ["Wingman.lnk", "EDITH.lnk"];
+const SHORTCUT = "Gizmo.lnk";
+const EARLIER_SHORTCUTS = ["Orion.lnk", "Wingman.lnk", "EDITH.lnk"];
 const SHORTCUTS = [SHORTCUT, ...EARLIER_SHORTCUTS];
 const LAUNCHER_COMMANDS = SHORTCUTS.map(name => name.replace(/\.lnk$/, ".cmd"));
 export const WINDOWS_LAUNCHERS = Object.freeze([...SHORTCUTS, ...LAUNCHER_COMMANDS]);
-export const SHORTCUT_DESCRIPTION = "Orion desktop";
-// The copies in the data folder that shortcuts and menu entries point at. A new
-// name, not the one earlier versions used: Windows caches a shortcut's icon
-// by path, so the old path would keep showing the old icon.
+export const SHORTCUT_DESCRIPTION = "Gizmo desktop";
+// Keep the icon paths already used by shortcuts, menu entries and pins.
 const STABLE_ICON_NAME = "orion.ico";
 export const STABLE_PNG_NAME = "orion.png";
 
@@ -88,7 +86,7 @@ export function shortcutUpdate(link, { launcherRoot, icon, appId = APP_USER_MODE
   if (launcher && !samePath(link.target, launcher)) {
     Object.assign(update, { target: launcher, args: launcherArguments(launcherRoot, launcher).map(quoteWindowsArgument).join(" "), description: SHORTCUT_DESCRIPTION });
   }
-  if (/\b(?:EDITH|Wingman)\b/.test(String(link.description ?? ""))) update.description = SHORTCUT_DESCRIPTION;
+  if (/\b(?:EDITH|Wingman|Orion)\b/.test(String(link.description ?? ""))) update.description = SHORTCUT_DESCRIPTION;
   if (!update.target && !isElectronExecutable(link.target) && !/--detach\s*$/i.test(String(link.args))) {
     update.args = launcherArguments(launcherRoot, link.target).map(quoteWindowsArgument).join(" ");
   }
@@ -104,7 +102,7 @@ function renameOldShortcut(folder, previous, { read, launcherRoot }) {
   const old = read(oldPath);
   if (!old || !startsThisInstall(old, launcherRoot)) return false;
   try {
-    if (!existsSync(path)) renameSync(oldPath, path);
+    if (!lstatSync(path, { throwIfNoEntry: false })) renameSync(oldPath, path);
     else if (startsThisInstall(read(path), launcherRoot)) unlinkSync(oldPath);
     else return false;
     return true;
@@ -124,7 +122,7 @@ function writeShortcut(shell, path, link, update) {
 
 // Brings the current user's shortcuts (folders: Desktop and Start Menu
 // Programs) up to date with Electron's shell, and reports whether a Start Menu
-// shortcut now carries the ID (Windows then shows Orion’s notifications).
+// shortcut now carries the ID (Windows then shows Gizmo’s notifications).
 // otherFolders are only read (the all-users folders, writable by
 // administrators only). pinFolders (the taskbar's pinned shortcuts) only get
 // the ID, the icon and the launcher: renaming a pin would unpin it.
@@ -155,7 +153,7 @@ export function refreshShortcuts({ shell, folders, startMenuFolders, otherFolder
       if (link?.appUserModelId === appId && startsThisInstall(link, launcherRoot)) registered = true;
     }
   }
-  // Pins can still carry either earlier name (#680).
+  // Pins can still carry an earlier name (#680).
   for (const folder of pinFolders) {
     for (const name of SHORTCUTS) {
       const path = join(folder, name);
@@ -173,7 +171,12 @@ export function refreshShortcuts({ shell, folders, startMenuFolders, otherFolder
 const LAUNCHER_START = /^start "[^"]*"(?: \/min)? "([^"]+)" "([^"]+)" desktop(?: --detach)?\s*$/im;
 
 export function launcherCommandText({ executable, launcherRoot }) {
-  return ["@echo off", "set ELECTRON_RUN_AS_NODE=", 'cd /d "%USERPROFILE%"', `start "Orion" "${executable}" "${join(launcherRoot, "src", "main.js")}" desktop`, ""].join("\r\n");
+  return ["@echo off", "set ELECTRON_RUN_AS_NODE=", 'cd /d "%USERPROFILE%"', `start "Gizmo" "${executable}" "${join(launcherRoot, "src", "main.js")}" desktop`, ""].join("\r\n");
+}
+
+export function launcherCommandRunsInstall(text, launcherRoot) {
+  const match = LAUNCHER_START.exec(text);
+  return !!match && LAUNCHERS.test(match[1].split(/[\\/]/).pop()) && samePath(match[2], join(launcherRoot, "src", "main.js"));
 }
 
 // Points this install's launcher files in folders (Desktop and Start Menu
@@ -189,8 +192,7 @@ export function refreshLauncherCommands({ folders, launcherRoot, executable }) {
     try {
       if (!lstatSync(path).isFile()) continue;
       const text = readFileSync(path, "utf8");
-      const match = LAUNCHER_START.exec(text);
-      if (!match || !LAUNCHERS.test(basename(match[1])) || !samePath(match[2], join(launcherRoot, "src", "main.js"))) continue;
+      if (!launcherCommandRunsInstall(text, launcherRoot)) continue;
       const current = launcherCommandText({ executable, launcherRoot });
       if (text === current) continue;
       writeFileSync(path, current);
@@ -200,15 +202,15 @@ export function refreshLauncherCommands({ folders, launcherRoot, executable }) {
   return updated;
 }
 
-// Keep both old commands available to scripts and earlier releases.
-export const TERMINAL_COMMAND_NAMES = Object.freeze(["orion", "wingman", "edith"]);
+// Keep earlier commands available to scripts and earlier releases.
+export const TERMINAL_COMMAND_NAMES = Object.freeze(["gizmo", "orion", "wingman", "edith"]);
 
-export function terminalCommandPath(env = process.env, name = "orion") {
+export function terminalCommandPath(env = process.env, name = TERMINAL_COMMAND_NAMES[0]) {
   const directory = readEnv(env, "BIN_DIR")?.trim() || (env.LOCALAPPDATA?.trim() ? join(env.LOCALAPPDATA.trim(), "Microsoft", "WindowsApps") : null);
   return directory ? join(directory, `${name}.cmd`) : null;
 }
 
-export function posixCommandPath(env, home, name = "orion") {
+export function posixCommandPath(env, home, name = TERMINAL_COMMAND_NAMES[0]) {
   return join(readEnv(env, "BIN_DIR")?.trim() || join(home, ".local", "bin"), name);
 }
 
@@ -248,9 +250,10 @@ export function commandRunsInstall(text, launcherRoot, platform = process.platfo
 
 // Add the new command only where the user installed an older one. Unix
 // wrappers keep their shell quoting, permissions and runtime override.
-export function addOrionCommand({ paths, launcherRoot, text = null, platform = process.platform }) {
-  if (!paths?.orion || existsSync(paths.orion)) return false;
-  for (const from of [paths.wingman, paths.edith]) {
+export function addGizmoCommand({ paths, launcherRoot, text = null, platform = process.platform }) {
+  if (!paths?.gizmo || existsSync(paths.gizmo)) return false;
+  for (const name of TERMINAL_COMMAND_NAMES.slice(1)) {
+    const from = paths[name];
     if (!from) continue;
     try {
       const info = lstatSync(from);
@@ -259,7 +262,7 @@ export function addOrionCommand({ paths, launcherRoot, text = null, platform = p
       if (!commandRunsInstall(source, launcherRoot, platform)) continue;
       const next = text ?? source;
       if (platform === "win32" && /[^\x20-\x7E\r\n]/.test(next)) return false;
-      writeFileSync(paths.orion, next, { flag: "wx", mode: info.mode & 0o777 });
+      writeFileSync(paths.gizmo, next, { flag: "wx", mode: info.mode & 0o777 });
       return true;
     } catch { /* missing, unreadable, or the name is taken */ }
   }
@@ -272,6 +275,15 @@ export function terminalCommandPaths({ env = process.env, home, platform = proce
     [name, platform === "win32" ? terminalCommandPath(env, name) : posixCommandPath(env, home, name)]));
 }
 
+// Match the full quoted script argument, as desktop_quote in the installer
+// writes it. A different install's path can contain this one as a suffix.
+export function menuEntryRunsInstall(text, launcherRoot) {
+  const exec = /^Exec=(.*)$/m.exec(text)?.[1] ?? "";
+  const main = join(launcherRoot, "src", "main.js");
+  const quoted = main.replaceAll("\\", "\\\\\\\\").replace(/["`$]/g, c => "\\\\" + c).replaceAll("%", "%%");
+  return exec.endsWith(` "${quoted}" desktop`);
+}
+
 // Linux: the applications-menu entry scripts/install-orion.sh writes
 // (edith.desktop; the file name stays, it is the entry's ID) shows the new
 // name and icon. Only an entry that runs this install is changed. Returns
@@ -282,9 +294,8 @@ export function refreshMenuEntry({ path, launcherRoot, icon }) {
     if (!lstatSync(path).isFile()) return false;
     text = readFileSync(path, "utf8");
   } catch { return false; }
-  const exec = /^Exec=(.*)$/m.exec(text)?.[1] ?? "";
-  if (!exec.includes(join(launcherRoot, "src", "main.js"))) return false;
-  let next = text.replace(/^Name=(?:EDITH|Wingman)$/m, "Name=Orion");
+  if (!menuEntryRunsInstall(text, launcherRoot)) return false;
+  let next = text.replace(/^Name=(?:EDITH|Wingman|Orion)$/m, "Name=Gizmo");
   if (icon) next = next.replace(/^Icon=.*$/m, `Icon=${icon}`);
   if (next === text) return false;
   try { writeFileSync(path, next); return true; } catch { return false; }

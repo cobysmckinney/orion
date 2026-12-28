@@ -220,7 +220,7 @@ async function checkBotMenuKeys() {
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Orion menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
@@ -240,10 +240,11 @@ async function checkBotMenuKeys() {
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
-  await check('new chat', { from: 'settings', required: ['#input', '#attach', '#invite-bot', '.model-trigger', '.starter', '.brief-row'] });
-  if (!await js("document.querySelector('#mode-chip')?.textContent.trim() === 'Works on its own' && document.querySelector('#mode-chip').tabIndex < 0")) {
-    failures.push('new chat: the permanent behavior should be a static label');
-  }
+  await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
+  await click('#mode-chip');
+  await until("!!document.getElementById('settings-permissions')", 'Review rules opens the Rules settings');
+  await shortcut('j');
+  await until("document.activeElement.id === 'input'", 'return to the chat from Rules');
   // Reusing an empty chat schedules focus for its next frame. Opening a
   // menu in that frame takes precedence over the older focus request.
   await js(`document.querySelector('[data-bot-id=main] .chat-open').click();
@@ -281,10 +282,10 @@ async function checkNewChat() {
     await press('Tab');
     await until("document.activeElement.id === 'new-bot'", 'New bot follows search');
     await press('Tab');
-    await until("document.activeElement.matches('[data-bot-id=main] .chat-open')", 'Orion is first in the roster');
+    await until("document.activeElement.matches('[data-bot-id=main] .chat-open')", 'Gizmo is first in the roster');
     await checkBotMenuKeys();
     await press('Tab');
-    await until("document.activeElement.getAttribute('aria-label') === 'Options for Orion'", 'Orion options follow the bot');
+    await until("document.activeElement.getAttribute('aria-label') === 'Options for Gizmo'", 'Gizmo options follow the bot');
     await press(' ', 32);
     await until("document.activeElement.matches('#bots-list [role=menuitem]')", 'Space opens bot options from the visible button');
     await press('Escape', 27);
@@ -328,7 +329,9 @@ async function checkNewChat() {
     await press('Tab');
     await until("document.activeElement.id === 'invite-bot' && !document.querySelector('.attach-menu')", 'Tab reaches Invite a bot');
     await press('Tab');
-    await until("document.activeElement.matches('.model-trigger')", 'Tab skips the static behavior label');
+    await until("document.activeElement.id === 'mode-chip' && document.activeElement.textContent.trim() === 'Review rules'", 'Tab reaches Review rules');
+    await press('Tab');
+    await until("document.activeElement.matches('.model-trigger')", 'Tab reaches the model picker');
     await js("document.getElementById('invite-bot').focus()");
     await press(' ', 32);
     await until("document.activeElement.id === 'input' && !!document.querySelector('#suggestions.bot-options')", 'invite a bot by keyboard');
@@ -403,6 +406,37 @@ async function checkNewChat() {
   await until(`!${field}.value`, 'clear the draft');
 }
 
+// A delayed reply to an older query must not replace a newer one. Keep
+// long names, detail, keyboard order and reflow in the same check.
+async function checkBotHistory() {
+  await js(`(() => {
+    const { searchHistory, historyDetail } = orion;
+    const slow = a11yDemo.history = Promise.withResolvers();
+    slow.restore = () => Object.assign(orion, { searchHistory, historyDetail });
+    orion.searchHistory = async (chat, query) => !query ? slow.promise : { next: null, items: [
+      { type: 'chat', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
+      { type: 'file', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+    ] };
+    orion.historyDetail = async () => ({ report: 'Earlier conversation', pageCount: 1 });
+  })()`);
+  try {
+    await shortcut('k');
+    await until("document.activeElement.id === 'history-search' && document.querySelector('.history-status')?.textContent.includes('Searching')", 'bot history opens in search');
+    await window.webContents.insertText('quotes');
+    await until("document.querySelectorAll('.history-hit').length === 2", 'search matches');
+    await js("a11yDemo.history.resolve({ items: [], next: null })");
+    await nextPaint();
+    await press('Enter', 13);
+    await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
+    await check('bot history', { from: 'place-back', required: ['#history-search', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await shortcut('k');
+    await press('Escape', 27);
+    await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');
+    await press('Escape', 27);
+    await until("document.activeElement.id === 'input'", 'Escape goes back to the message box');
+  } finally { await js('a11yDemo.history.restore(); true'); }
+}
+
 // Types a request into the composer, as the demo's driver does.
 async function compose(text, send = false) {
   await js(`(() => { const input = document.getElementById('input');
@@ -416,9 +450,9 @@ const idle = "document.getElementById('stop')?.hidden === true && !document.getE
 async function selectWork(id) {
   await openBotMenu('main');
   const drafts = `document.querySelectorAll('${botMenu('main')} [role=menuitem] small')`;
-  await until(`${drafts}.length === 1`, 'Orion offers the other unfinished conversation');
+  await until(`${drafts}.length === 1`, 'Gizmo offers the other unfinished conversation');
   await js(`${drafts}[0].closest('[role=menuitem]').click()`);
-  await until(`!!document.querySelector('[data-chat-id="${id}"].selected') && !!document.getElementById('input')`, 'the selection opens in Orion');
+  await until(`!!document.querySelector('[data-chat-id="${id}"].selected') && !!document.getElementById('input')`, 'the selection opens in Gizmo');
 }
 
 async function checkDictation() {
@@ -469,10 +503,15 @@ async function checkDictation() {
   await js(`${button}.click()`);
   await until(`!${input}.readOnly && ${input}.value === 'Email Ana.' && ${mic}.opens === 4`, 'finished dictation keeps the final words');
   await speak();
-  await js("document.querySelector('#welcome .starter').click()");
-  await until(`${mic}.stops === 5 && !${input}.readOnly && ${input}.value === 'Email Ana.\\n\\nResearch ' &&
+  const starter = await js(`(() => {
+    const button = [...document.querySelectorAll('#welcome .starter')].find(item => item.textContent === 'Compare quotes');
+    button.click(); return button.title;
+  })()`);
+  const expected = JSON.stringify('Email Ana.\n\n' + starter);
+  await until(`${mic}.stops === 5 && !${input}.readOnly && ${input}.value === ${expected} &&
     ${button}.getAttribute('aria-pressed') === 'false'`, 'a starter stops recording and keeps the previously completed words');
   await js("document.getElementById('settings').click()");
+  await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
   await until(`!!${devices}`, 'dictation controls in General');
   await js(`${mic}.devices = Promise.withResolvers();
@@ -481,7 +520,7 @@ async function checkDictation() {
   await until(`${devices}?.textContent.includes('Desk microphone')`, 'the microphone list refreshes');
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
-  await until(`${input}?.value === 'Email Ana.\\n\\nResearch ' && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
+  await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
@@ -533,7 +572,7 @@ async function checkAttachments() {
   await js("window.a11yDemo.releaseOpen()");
   await settle();
   if (!await js(`document.querySelector('.bot-item.selected')?.dataset.botId === '${original}' && ${chips} === 1`)) {
-    failures.push('the late reply to opening a specialist stole focus from Orion');
+    failures.push('the late reply to opening a specialist stole focus from Gizmo');
   }
   // A preference belongs with the specialist's draft. Nothing is sent.
   await select(other);
@@ -541,7 +580,7 @@ async function checkAttachments() {
   await js("[...document.querySelectorAll('#welcome .starter')].find(b => b.textContent.includes('Set a preference')).click()");
   await until(`document.querySelector('.bot-item.selected')?.dataset.botId === '${other}' &&
     document.querySelector('#input')?.value.startsWith('Unfinished note\\n\\nFrom now on,') && ${chips} === 0`, 'a preference preserves its bot’s draft');
-  // A failed schedule read must not relabel a specialist as Orion.
+  // A failed schedule read must not relabel a specialist as Gizmo.
   const recipient = await js(`(() => {
     const saved = orion.bots.view;
     orion.bots.view = async () => {
@@ -592,7 +631,9 @@ async function checkAttachments() {
     await click('.toast [aria-label=Dismiss]');
     assert.ok(await js("document.getElementById('input').value.startsWith('Unfinished note') && !document.querySelector('.attachment-chip')"));
     await select(original);
-    await until(`${chips} === 1 && document.getElementById('input').value === '/btw Is the agenda ready?'`, 'the unsent question returns to its own draft');
+    await until(`${chips} === 1 && !document.getElementById('input').value && document.querySelector('.failed-send-text')?.textContent === '/btw Is the agenda ready?'`, 'the unsent question is separate from the file');
+    await click('.failed-send-actions .text-button');
+    await until(`${chips} === 1 && !document.querySelector('.failed-send')`, 'discard removes only the unsent question');
   } finally { await js('a11yDemo.calls.restore()'); }
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
@@ -600,6 +641,110 @@ async function checkAttachments() {
   await send('/skills run ticket-triage Read the agenda');
   await until(`${files}.sent[1]?.ids.join() === 'file1' && ${chips} === 0`, 'a workflow takes the file once');
   await js(`${files}.restore()`);
+  // The first IPC promise rejects after the user has started another
+  // message. Retry must use the old payload without changing the new one.
+  for (const switched of [false, true]) {
+    await js(`(() => { a11yDemo.enableAttachments();
+      const held = a11yDemo.held = Promise.withResolvers();
+      const submit = orion.chats.submit;
+      orion.chats.submit = (...args) => { orion.chats.submit = submit; held.args = args; return held.promise; };
+      a11yDemo.files.picker.resolve([{ id: 'bill', name: 'bill.txt', size: 6, kind: 'text' }]); })()`);
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${chips} === 1`, 'the invoice is attached');
+    await send('Read this bill');
+    await until("!!a11yDemo.held.args && !document.querySelector('.attachment-chip')", 'the first send is pending');
+    await compose('New message');
+    if (switched) await select(other);
+    await js("a11yDemo.held.reject(new Error('Cannot start this request'))");
+    if (switched) {
+      await until("document.querySelector('.toast[role=alert]')?.textContent.includes('Cannot start this request')", 'refusal in a hidden chat');
+      assert.ok(await js("!document.querySelector('.failed-send, .attachment-chip')"));
+      await click('.toast [aria-label=Dismiss]');
+      await select(original);
+    }
+    await until(`${chips} === 0 && document.getElementById('input').value === 'New message' &&
+      document.querySelector('.failed-send')?.textContent.includes('bill.txt')`, 'the rejection leaves the second draft intact');
+    if (!switched) {
+      await check('chat: unsent message', { keys: false });
+      await click('.failed-send-actions button:first-child');
+      await until(`${files}.sent[0]?.text === 'Read this bill' && ${files}.sent[0].ids.join() === 'bill' &&
+        !document.querySelector('.failed-send') && document.getElementById('input').value === 'New message'`, 'retry preserves both messages');
+    }
+    await click('#send');
+    await until(`${files}.sent.at(-1)?.text === 'New message' && !${files}.sent.at(-1).ids.length`, 'the new message has no invoice');
+    if (switched) {
+      await click('.failed-send-actions button:nth-child(2)');
+      await until(`${chips} === 1 && document.getElementById('input').value === 'Read this bill' && !document.querySelector('.failed-send')`, 'restore recovers both file and text');
+      await click('#send');
+      await until(`${files}.sent[1]?.ids.join() === 'bill' && ${chips} === 0`, 'the restored file is sent only with its message');
+    }
+    await js(`${files}.restore()`);
+  }
+  await checkRejectedMessages(select, original, other);
+}
+
+// Two sends fail out of order. A retry can span a bot switch and fail
+// again, without duplicating the held files or touching a third draft.
+async function checkRejectedMessages(select, original, other) {
+  await js(`(() => {
+    const { submit, attachDialog, removeAttachment } = orion.chats;
+    const fixture = a11yDemo.held = { sent: [], removed: [], next: 0 };
+    fixture.restore = () => Object.assign(orion.chats, { submit, attachDialog, removeAttachment });
+    orion.chats.attachDialog = async () => {
+      const id = 'file-' + (++fixture.next);
+      return [{ id, name: id + '.txt', size: 6, kind: 'text' }];
+    };
+    orion.chats.removeAttachment = async (_chat, id) => { fixture.removed.push(id); };
+    orion.chats.submit = (...args) => {
+      const held = Promise.withResolvers();
+      fixture.sent.push({ args, ...held });
+      if (fixture.sent.length > 3) held.resolve();
+      return held.promise;
+    };
+  })()`);
+  const attach = async number => {
+    await click('#attach');
+    await click('#attach-files');
+    await until(`document.querySelector('.attachment-chip')?.textContent.includes('file-${number}.txt')`, 'staging one file');
+  };
+  const sent = 'a11yDemo.held.sent';
+  const first = '.failed-send:nth-child(2) .failed-send-actions';
+  try {
+    await attach(1);
+    await click('#invite-bot');
+    await click('.bot-options button');
+    await until("!!document.querySelector('.invited-bots')", 'the first message invites a bot');
+    await click('#send');
+    await until(`${sent}[0]?.args[3]?.length === 1 && !document.querySelector('.attachment-chip')`, 'the invitation was submitted');
+    await attach(2);
+    await send('Second message');
+    await until(`${sent}.length === 2 && !document.querySelector('.attachment-chip')`, 'the second message is pending');
+    await attach(3);
+    await compose('Current draft');
+    await js(`${sent}[1].reject(new Error('Second failed')); ${sent}[0].reject(new Error('First failed'))`);
+    await until("document.querySelectorAll('.failed-send').length === 2 && !document.querySelector('.invited-bots')", 'two refusals are recoverable');
+    assert.ok(await js("document.querySelectorAll('.failed-send-actions button:nth-child(2):disabled').length === 2"));
+    await click(`${first} button:first-child`);
+    await until(`${sent}.length === 3`, 'only the first request was retried');
+    assert.ok(await js(`JSON.stringify(${sent}[0].args) === JSON.stringify(${sent}[2].args)`), 'same chat, text, file and invitation');
+    await select(other);
+    assert.ok(await js("!document.querySelector('.failed-send')"));
+    await select(original);
+    await until(`document.querySelector('${first} button:first-child')?.disabled`, 'the retry stays locked across a remount');
+    await js(`${sent}[2].reject(new Error('Retry failed'))`);
+    await until(`document.querySelectorAll('.failed-send').length === 2 && !document.querySelector('${first} button:first-child').disabled`, 'the retry left exactly one copy');
+    await click('.failed-send:first-child .failed-send-actions .text-button');
+    await until("a11yDemo.held.removed.join() === 'file-2' && document.querySelectorAll('.failed-send').length === 1", 'discard unstages only its own file');
+    await click('#send');
+    await until(`${sent}[3]?.args[1] === 'Current draft' && ${sent}[3].args[2].join() === 'file-3' && !${sent}[3].args[3]`, 'the third draft sends without the earlier invitation or documents');
+    await click('.failed-send-actions button:nth-child(2)');
+    await until("!!document.querySelector('.invited-bots') && document.querySelector('.attachment-chip')?.textContent.includes('file-1.txt')", 'restore recovers the original invitation and document');
+    await click('#send');
+    await until(`${sent}.length === 5 && JSON.stringify(${sent}[0].args) === JSON.stringify(${sent}[4].args)`, 'restored message keeps its exact original payload');
+  } finally {
+    await js("a11yDemo.held.restore(); true");
+  }
 }
 
 async function checkBrowserBookmarks() {
@@ -874,7 +1019,7 @@ async function checkLibraryTabs(id) {
     await until(`document.querySelector('${panel}')?.offsetWidth && ${owners}.${method} === ${owner} && ${owners}.learning === ${owner}`,
       `${label} and suggestions belong to the selected bot`);
     assert.equal(await js("document.querySelectorAll('.place main').length"), 1);
-    await check(`${main ? 'Orion' : 'specialist'} settings · ${label}`, { from: 'place-back', required: [panel + ' .page-header .primary-button'] });
+    await check(`${main ? 'Gizmo' : 'specialist'} settings · ${label}`, { from: 'place-back', required: [panel + ' .page-header .primary-button'] });
   }
   if (main) return;
   await click('.bots-page section[aria-label="Memory"] .page-header .primary-button');
@@ -913,22 +1058,24 @@ async function checkBotLibraries(id, name) {
         // Changing the menu owner on the same page must drop this unsaved draft.
         await botAction('main', 'Memory');
         await until(`${owners}.memories === null && ${owners}.learning === null
-          && !document.querySelector('form[aria-label="Add a memory"]')`, 'Orion’s memory opens without the specialist’s draft');
-        await check('Orion memory', { from: 'place-back' });
+          && !document.querySelector('form[aria-label="Add a memory"]')`, 'Gizmo’s memory opens without the specialist’s draft');
+        await check('Gizmo memory', { from: 'place-back' });
       }
     }
     await js(`delete ${owners}.learning`);
     await botAction('main', 'Skills');
-    await until(`${owners}.skills === null && ${owners}.learning === null`, 'Orion’s skills load separately');
-    await check('Orion skills', { from: 'place-back' });
+    await until(`${owners}.skills === null && ${owners}.learning === null`, 'Gizmo’s skills load separately');
+    await check('Gizmo skills', { from: 'place-back' });
   } finally { await js(`${owners}.restore()`); }
 }
 
 async function checkBotProfiles() {
   await click('#new-bot');
   await until("!!document.querySelector('.bot-editor input')", 'the profile loads');
-  await check('new bot', { from: 'place-back', required: ['.bot-starters button', '.bot-editor input', '.preview-button', '.avatar-shapes button', '.custom-shape', '.avatar-colors button', '.custom-color', '.bot-editor [type=submit]'] });
-  await click('.bot-editor details summary');
+  await check('new bot', { from: 'place-back', required: ['.bot-starters button', '.bot-editor input', '.bot-appearance summary', '.bot-computer-options summary', '.bot-editor [type=submit]'] });
+  await click('.bot-appearance summary');
+  await check('bot appearance', { from: 'place-back', required: ['.preview-button', '.avatar-shapes button', '.custom-shape', '.avatar-colors button', '.custom-color'] });
+  await click('.bot-computer-options summary');
   await check('bot computer options', { from: 'place-back', required: ['#bot-own-folder', '#bot-own-browser'] });
   await js("document.querySelector('.preview-button').focus()");
   await press(' ', 32);
@@ -988,7 +1135,7 @@ async function checkBotProfiles() {
   }
   await checkBotLibraries(id, name);
   await click('#place-back');
-  // Leave a creation pending, then save Orion’s own look first. Both
+  // Leave a creation pending, then save Gizmo’s own look first. Both
   // choices must survive, even when the two completions arrive out of order.
   await click('#new-bot');
   const saves = 'window.a11yDemo.calls';
@@ -1001,8 +1148,8 @@ async function checkBotProfiles() {
     await until(`${saves}.length === 1`, 'pending bot creation');
     await click('#place-back');
     await botAction('main', 'Bot settings');
-    await until("!!document.querySelector('.avatar-editor')", 'Orion’s profile');
-    await check('Orion appearance', { from: 'place-back', required: ['.avatar-expressions button', '.avatar-editor .primary-button'] });
+    await until("!!document.querySelector('.avatar-editor')", 'Gizmo’s profile');
+    await check('Gizmo appearance', { from: 'place-back', required: ['.avatar-expressions button', '.avatar-editor .primary-button'] });
     await click('.avatar-editor [aria-label=Lime]');
     await click('.avatar-editor .primary-button');
     await until(`${looks}?.main?.color > 0`, 'the main appearance is saved');
@@ -1014,9 +1161,9 @@ async function checkBotProfiles() {
       'both appearances are saved in transferable preferences');
   } finally { await js(`${saves}.restore()`); }
   await botAction('main', 'Scheduled tasks');
-  await until("!!document.getElementById('new-task')", 'Orion’s scheduled tasks');
-  await check('Orion tasks', { from: 'place-back', required: ['#new-task'] });
-  await checkTaskEditor('main', 'Orion');
+  await until("!!document.getElementById('new-task')", 'Gizmo’s scheduled tasks');
+  await check('Gizmo tasks', { from: 'place-back', required: ['#new-task'] });
+  await checkTaskEditor('main', 'Gizmo');
   await js("document.querySelector('.task-shortcuts button').focus()");
   await press(' ', 32);
   await until("!!document.querySelector('.watch-fields select')", 'Outlook conversation picker');
@@ -1074,7 +1221,10 @@ async function checkProviderEdit() {
     await check('provider model list', { from: 'place-back', required: ['#provider-service-format', 'select#provider-model'] });
     await selectOption('provider-model', 'sample-b');
     await until(`${calls}.length === 3 && ${calls}.last.model === 'sample-b'`, 'the selected model is checked');
-    await js(`${calls}[2]({ message: 'Available' })`);
+    await js(`${calls}[2]({ message: 'Unavailable', reachable: true, auth: 'ok', kind: 'model_not_found', generation: 'fail' })`);
+    await until("!!document.querySelector('.editor .check-result.form-error') && document.querySelector('.editor button[type=submit]').disabled", 'a refused model blocks Save');
+    await click('.editor .check-row .text-button');
+    await until("document.activeElement.id === 'provider-model'", 'Change model returns focus to the model');
     await selectOption('provider-service', 'ollama');
     await until(`${calls}.length === 4 && !${calls}.last.model && ${calls}.last.apiKey !== 'offline-fixture'`, 'a local provider starts its own discovery');
     await js(`${calls}[3]({ message: 'No models', models: [] })`);
@@ -1090,12 +1240,22 @@ async function checkProviderEdit() {
     await until(`${calls}.last.model === 'typed-model'`, 'Settings checks the typed model immediately');
     await pause(850);
     assert.equal(await js(`${calls}.length`), 5, 'discovery did not interrupt the manual check in Settings');
-    await js(`${calls}[4]({ message: 'Model available', reachable: true })`);
-    await until("document.querySelector('.editor .check-result')?.textContent === 'Model available'", 'Settings shows the manual result');
+    await js(`${calls}[4]({ message: 'Model available', reachable: true, auth: 'ok', generation: 'pass', toolMode: 'bridge' })`);
+    await until("document.querySelector('.editor .check-result.form-ok')?.textContent === 'Model available'", 'Settings shows the verified manual result');
   } finally { await js(`${calls}.restore()`); }
 }
 
 async function checkSignedInAccounts() {
+  const rows = '#settings-apps .app-row';
+  await until(`document.querySelectorAll('${rows}').length === 39`, 'the demo loads the app directory');
+  for (const id of ['microsoft', 'github', 'slack', 'tanium', 'google']) {
+    await click('#settings-connection-' + id + ' .app-row');
+    await until(`!!document.querySelector('#settings-connection-${id} .app-details')`, id + ' preview');
+    assert.ok(await js("!document.querySelector('.app-details :is(input, select, button, form, textarea)')"),
+      'the public demo must never prompt for account credentials');
+  }
+  assert.equal(await js("document.querySelectorAll('#settings-connection-google .app-details li').length"), 7);
+  await check('settings: preview app permissions', { from: 'place-back', required: ['#settings-connection-google button'] });
   await click('#settings-tab-general');
   await until("!document.getElementById('settings-connection-microsoft')", 'the signed-out account list closes');
   await js("window.a11yDemo.sampleAccounts()");
@@ -1161,9 +1321,9 @@ async function checkTransfer() {
   const keys = "document.getElementById('export-keys')";
   const result = "document.querySelector('#settings-transfer .transfer-result')";
   const sample = {
-    folder: 'Copies/Orion setup for another computer', dataFolder: 'Local data', keysIncluded: false,
+    folder: 'Copies/Gizmo setup for another computer', dataFolder: 'Local data', keysIncluded: false,
     categories: [{ label: 'Bots', files: 2 }, { label: 'Desktop preferences', files: 1, conflict: true }],
-    notMoved: ['Account sign-ins'], command: 'orion import "Copies/Orion setup for another computer"',
+    notMoved: ['Account sign-ins'], command: 'gizmo import "Copies/Gizmo setup for another computer"',
   };
   if (await js(`${keys}.checked`)) failures.push('transfer: API keys are enabled by default');
   for (const [kind, selector] of [['export', '.folder-list button:first-child'], ['preview', '.folder-list button:last-child'], ['import', '.transfer-result .primary-button']]) {
@@ -1253,6 +1413,7 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkBotHistory();
 
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
@@ -1288,9 +1449,9 @@ async function run() {
   await checkDictation();
   await checkAttachments();
 
-  // Finish this work before asking Orion for something else.
+  // Finish this work before asking Gizmo for something else.
   await js("document.getElementById('settle-chat').click()");
-  await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Orion is ready again');
+  await until("!!document.getElementById('input') && !document.querySelector('#messages .turn')", 'Gizmo is ready again');
   await until("!!document.getElementById('done-undo')", 'Undo appears');
   await check('finished work', { from: 'settings', required: ['#done-undo', '.done-toast [aria-label=Dismiss]'] });
   await js("document.querySelector('.done-toast [aria-label=Dismiss]').click()");
@@ -1383,13 +1544,20 @@ async function run() {
   await checkBotProfiles();
   // Only app-wide destinations belong in the sidebar's navigation.
   const places = await js("[...document.querySelectorAll('#places > .place-row, .sidebar-foot .place-row')].map(row => row.id)");
-  if (places.join() !== 'nav-review,nav-usage,nav-help,settings') failures.push(`Unexpected sidebar: ${places.join()}`);
+  if (places.join() !== 'nav-review,nav-apps,nav-usage,nav-help,settings') failures.push(`Unexpected sidebar: ${places.join()}`);
   for (const id of places) {
     await js(`document.getElementById(${JSON.stringify(id)}).click()`);
     const place = id.replace(/^nav-/, '');
     await until(`document.querySelector('.place')?.dataset.place === '${place}'`, `${id} opens`);
     if (id !== 'settings') {
-      await check(place);
+      if (id === 'nav-apps') {
+        const choice = '[data-optional-skill=windows-client]';
+        await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await click(choice + ' .app-row');
+        await check('apps and optional skills', { from: 'place-back', required: [
+          '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+        ] });
+      } else await check(place);
       if (id === 'nav-usage') await checkUsageKeys();
       continue;
     }
@@ -1446,22 +1614,38 @@ async function run() {
     await js('a11yDemo.calls[0]()');
     await until("document.querySelector('.first-run .check-result')?.textContent === 'Sample refusal'", 'the check result reaches setup');
   } finally { await js('a11yDemo.calls.restore()'); }
-  await js("document.getElementById('first-run-no-key')?.click(); true");
+  assert.ok(await js("!document.getElementById('first-run-no-key') && !document.getElementById('first-run-key')"), 'Ollama needs no key or key help');
+  await selectOption('first-run-service', 'other');
+  await js("document.getElementById('first-run-url').focus()");
+  await window.webContents.insertText('https://models.invalid/v1');
+  await js("document.getElementById('first-run-model').focus()");
+  await window.webContents.insertText('manual');
+  await js("document.getElementById('first-run-key').focus()");
+  await window.webContents.insertText('sample-key');
+  await click('#first-run-no-key');
   await until("document.querySelector('.first-run')?.dataset.screen === 'no-key'", 'the no-key screen');
   await check('first run: no key');
   await js("[...document.querySelectorAll('.first-run button')].find(button => button.textContent === 'Back').click()");
   await until("document.querySelector('.first-run')?.dataset.screen === 'connect'", 'back to Connect');
+  assert.ok(await js(`document.getElementById('first-run-service').value === 'other' &&
+    document.getElementById('first-run-url').value === 'https://models.invalid/v1' &&
+    document.getElementById('first-run-model').value === 'manual' && !document.getElementById('first-run-key').value`),
+    'Back keeps the destination and model but clears the secret');
   const calls = 'window.a11yDemo.calls';
   await js("window.a11yDemo.holdRequests('provider')");
   try {
     await selectOption('first-run-service', 'ollama');
     await until(`${calls}.length === 1 && !${calls}.last.model`, 'setup lists the local models automatically');
-    await js(`${calls}[0]({ message: 'Available', models: ['sample-model'] })`);
+    await js(`${calls}[0]({ message: 'Available', reachable: true, auth: 'ok', models: ['sample-model'] })`);
     await until("!!document.querySelector('select#first-run-model option[value=sample-model]')", 'setup offers the provider’s model');
     await check('first run: choose model', { required: ['select#first-run-model'] });
     await selectOption('first-run-model', 'sample-model');
     await until(`${calls}.length === 2 && ${calls}.last.model === 'sample-model'`, 'setup checks the chosen model');
-    await js(`${calls}[1]({ message: 'Available', reachable: true })`);
+    await js(`${calls}[1]({ message: 'The listed model is unavailable.', reachable: true, auth: 'ok', kind: 'model_not_found' })`);
+    await until("!!document.querySelector('.first-run .check-result.form-error') && document.getElementById('first-run-continue').disabled", 'a listed model that cannot answer does not pass');
+    await click('#first-run-test');
+    await until(`${calls}.length === 3 && ${calls}.last.model === 'sample-model'`, 'Test again checks the model, not just its listing');
+    await js(`${calls}[2]({ message: 'Available', reachable: true, auth: 'ok', generation: 'pass', nativeTools: 'fail', toolMode: 'bridge' })`);
     await until("!document.getElementById('first-run-continue').disabled", 'the model is ready');
     await click('#first-run-continue');
     await until("document.querySelector('.first-run')?.dataset.screen === 'ready'", 'the last screen');

@@ -1,8 +1,10 @@
 // A posted report survives a reload as ordinary chat text. Keep its notice
 // with the text so a partial draft can never become an interactive briefing.
 export const REPORT_NOTICE = "Report shortened. Open Recent reports in Tasks for the full text.";
-export const UNSAVED_REPORT_NOTICE = "Report shortened. Orion could not save this run to Recent reports.";
+export const UNSAVED_REPORT_NOTICE = "Report shortened. Gizmo could not save this run to Recent reports.";
 export const REPORT_PAGE_CHARS = 12_000;
+export const RUNS_KEPT_PER_JOB = 50;
+export const EXPIRED_ISSUES_PER_JOB = 25;
 
 // Move a boundary between the halves of a supplementary character back by
 // one. Adjacent pages use the very same boundary, so no text is lost.

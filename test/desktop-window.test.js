@@ -1,9 +1,9 @@
 // The desktop window's behavior around the OS: telling the user when a chat
-// needs them, the question asked on close, the window's saved place, Orion's
+// needs them, the question asked on close, the window's saved place, Gizmo's
 // own icon and taskbar identity, the detached launch, and the window settings.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 import { join } from "node:path";
 import { createAttentionNotifier, outcomeText } from "../src/desktop/attention.js";
@@ -33,7 +33,7 @@ function notifier({ attending = false, enabled = true, windowless = false } = {}
 }
 const view = (...chats) => ({ chats: chats.map(([id, status, title = `Chat ${id}`, promptKind = null]) => ({ id, status, title, promptKind })) });
 
-test("a task that ends while Orion is not in front flashes the taskbar and notifies once, with the title and outcome only", () => {
+test("a task that ends while Gizmo is not in front flashes the taskbar and notifies once, with the title and outcome only", () => {
   const { attention, state } = notifier();
   attention.run({ type: "start", chatId: "chat-a" });
   attention.run({ type: "finished", chatId: "chat-a", title: "Book the flights", outcome: "Finished", background: false });
@@ -115,7 +115,7 @@ test("chats finishing without a window notify when each ends, including a stop f
   attention.run({ type: "finished", chatId: "chat-a", title: "Fill the form", outcome: "Stopped", background: true, reason: "needs_answer" });
   attention.run({ type: "finished", chatId: "chat-b", title: "Report", outcome: "Verified", background: true, reason: null });
   assert.equal(state.flashes, 0, "no window to flash");
-  assert.deepEqual(state.notices.map((notice) => notice.body), ["Stopped: it needs your answer. Open Orion to continue.", "Finished."]);
+  assert.deepEqual(state.notices.map((notice) => notice.body), ["Stopped: it needs your answer. Open Gizmo to continue.", "Finished."]);
 });
 
 test("outcome text names how a task ended and nothing else", () => {
@@ -237,13 +237,13 @@ test("the desktop's small stores share one atomic JSON writer", (t) => {
   assert.doesNotMatch(chatList, /writeJsonAtomic|renameSync/);
 });
 
-// --- Orion's own icon and taskbar identity (#218) ------------------------------
+// --- Gizmo's own icon and taskbar identity (#218) ------------------------------
 
 const root = join("C:", "Tools", "EDITH");
 const mainJs = join(root, "src", "main.js");
 const node = join("C:", "Program Files", "nodejs", "node.exe");
 
-test("only a shortcut that runs node with this install's src/main.js desktop is Orion's", () => {
+test("only a shortcut that runs node with this install's src/main.js desktop is Gizmo's", () => {
   assert.equal(startsThisInstall({ target: node, args: `"${mainJs}" desktop` }, root), true);
   assert.equal(startsThisInstall({ target: node, args: `"${mainJs.toUpperCase()}" desktop --detach` }, root), true);
   assert.equal(startsThisInstall({ target: node, args: `"${mainJs}" scheduler` }, root), false);
@@ -252,7 +252,7 @@ test("only a shortcut that runs node with this install's src/main.js desktop is 
   assert.equal(startsThisInstall({ target: node, args: `"${mainJs}" desktop --detach & calc` }, root), false);
 });
 
-test("a shortcut gets the ID, the icon, --detach and the Orion description, and still starts node with this install", () => {
+test("a shortcut gets the ID, the icon, --detach and the Gizmo description, and still starts node with this install", () => {
   const icon = join(root, "orion.ico");
   const update = shortcutUpdate({ target: node, args: `"${mainJs}" desktop`, icon: node, description: "EDITH desktop (runs from source with Node.js)" }, { launcherRoot: root, icon });
   assert.deepEqual(update, { description: SHORTCUT_DESCRIPTION, args: `${quoteWindowsArgument(mainJs)} desktop --detach`, appUserModelId: APP_USER_MODEL_ID, icon, iconIndex: 0 });
@@ -287,22 +287,25 @@ function fileShell(writes = []) {
 const writeLink = (path, link) => writeFileSync(path, JSON.stringify(link));
 const readLink = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-test("refreshing shortcuts migrates both earlier names and registers the Start Menu entry", (t) => {
+test("refreshing shortcuts migrates all earlier names and registers the Start Menu entry", (t) => {
   const base = folder(t);
-  const desktop = join(base, "Desktop"), menu = join(base, "Programs"), common = join(base, "Common");
-  for (const directory of [desktop, menu, common]) mkdirSync(directory, { recursive: true });
+  const desktop = join(base, "Desktop"), menu = join(base, "Programs"), other = join(base, "Other"), common = join(base, "Common");
+  for (const directory of [desktop, menu, other, common]) mkdirSync(directory, { recursive: true });
   const old = { target: node, args: `"${mainJs}" desktop`, cwd: "C:\\Users\\me", description: "EDITH desktop (runs from source with Node.js)", windowStyle: 7 };
   writeLink(join(desktop, "EDITH.lnk"), old);
-  writeLink(join(menu, "Wingman.lnk"), { ...old, description: "Wingman desktop" });
+  writeLink(join(menu, "Orion.lnk"), { ...old, description: "Orion desktop" });
+  writeLink(join(other, "Wingman.lnk"), { ...old, description: "Wingman desktop" });
   const writes = [];
   const shell = fileShell(writes);
   const icon = join(base, "config", "orion.ico");
-  const result = refreshShortcuts({ shell, folders: [desktop, menu], startMenuFolders: [menu], otherFolders: [common], launcherRoot: root, icon });
-  assert.deepEqual(result, { registered: true, updated: 4 }, "two renames and two updates");
-  for (const directory of [desktop, menu]) {
+  const result = refreshShortcuts({ shell, folders: [desktop, menu, other], startMenuFolders: [menu], otherFolders: [common], launcherRoot: root, icon });
+  assert.deepEqual(result, { registered: true, updated: 6 }, "three renames and three updates");
+  assert.equal(SHORTCUT_DESCRIPTION, "Gizmo desktop");
+  for (const directory of [desktop, menu, other]) {
+    assert.equal(existsSync(join(directory, "Orion.lnk")), false);
     assert.equal(existsSync(join(directory, "EDITH.lnk")), false);
     assert.equal(existsSync(join(directory, "Wingman.lnk")), false);
-    const link = readLink(join(directory, "Orion.lnk"));
+    const link = readLink(join(directory, "Gizmo.lnk"));
     assert.equal(link.windowStyle, 7, "a rename keeps what the installer set");
     assert.equal(link.cwd, old.cwd);
     assert.equal(link.description, SHORTCUT_DESCRIPTION);
@@ -314,7 +317,7 @@ test("refreshing shortcuts migrates both earlier names and registers the Start M
     "a Desktop shortcut alone does not make notifications show");
 });
 
-test("only this install’s duplicates are removed and foreign Orion shortcuts are preserved", (t) => {
+test("only this install’s duplicates are removed and foreign Gizmo shortcuts are preserved", (t) => {
   const base = folder(t);
   const mine = join(base, "Mine"), other = join(base, "Other"), clash = join(base, "Clash");
   for (const directory of [mine, other, clash]) mkdirSync(directory);
@@ -322,18 +325,32 @@ test("only this install’s duplicates are removed and foreign Orion shortcuts a
   const theirs = { target: node, args: `"${join("C:", "Elsewhere", "src", "main.js")}" desktop` };
   writeLink(join(mine, "EDITH.lnk"), ours);
   writeLink(join(mine, "Orion.lnk"), ours);
+  writeLink(join(mine, "Gizmo.lnk"), ours);
   writeLink(join(other, "EDITH.lnk"), theirs);
+  writeLink(join(other, "Orion.lnk"), theirs);
   writeLink(join(clash, "EDITH.lnk"), ours);
-  writeLink(join(clash, "Orion.lnk"), theirs);
+  writeLink(join(clash, "Gizmo.lnk"), theirs);
   const result = refreshShortcuts({ shell: fileShell(), folders: [mine, other, clash], startMenuFolders: [clash], launcherRoot: root, icon: null, launcher: electron });
   assert.ok(result.registered, "the retained shortcut still registers for notifications");
   assert.equal(readLink(join(clash, "EDITH.lnk")).target, electron, "a collision must not leave a broken target");
   assert.equal(existsSync(join(mine, "EDITH.lnk")), false);
-  assert.equal(existsSync(join(mine, "Orion.lnk")), true);
+  assert.equal(existsSync(join(mine, "Gizmo.lnk")), true);
+  assert.equal(existsSync(join(mine, "Orion.lnk")), false);
+  assert.deepEqual(readLink(join(other, "Orion.lnk")), theirs);
   assert.equal(existsSync(join(other, "EDITH.lnk")), true);
-  assert.equal(existsSync(join(other, "Orion.lnk")), false);
-  assert.equal(existsSync(join(clash, "EDITH.lnk")), true, "the old shortcut stays when Orion.lnk is someone else's");
-  assert.deepEqual(readLink(join(clash, "Orion.lnk")), theirs);
+  assert.equal(existsSync(join(other, "Gizmo.lnk")), false);
+  assert.equal(existsSync(join(clash, "EDITH.lnk")), true, "the old shortcut stays when Gizmo.lnk is someone else's");
+  assert.deepEqual(readLink(join(clash, "Gizmo.lnk")), theirs);
+});
+
+test("a broken link still owns the Gizmo shortcut name", { skip: process.platform === "win32" }, t => {
+  const desktop = folder(t);
+  const target = join(desktop, "missing"), taken = join(desktop, "Gizmo.lnk"), earlier = join(desktop, "Orion.lnk");
+  symlinkSync(target, taken);
+  writeLink(earlier, { target: node, args: `"${mainJs}" desktop`, description: "Orion desktop" });
+  refreshShortcuts({ shell: fileShell(), folders: [desktop], startMenuFolders: [], launcherRoot: root });
+  assert.equal(readlinkSync(taken), target);
+  assert.equal(readLink(earlier).description, "Gizmo desktop");
 });
 
 test("a taskbar pin keeps its name and gets the new icon and ID", (t) => {
@@ -344,24 +361,29 @@ test("a taskbar pin keeps its name and gets the new icon and ID", (t) => {
   const result = refreshShortcuts({ shell: fileShell(), folders: [], startMenuFolders: [], pinFolders: [pins], launcherRoot: root, icon });
   assert.equal(result.updated, 1);
   const pin = readLink(join(pins, "EDITH.lnk"));
-  assert.equal(existsSync(join(pins, "Orion.lnk")), false, "a renamed pin would come off the taskbar");
+  assert.equal(existsSync(join(pins, "Gizmo.lnk")), false, "a renamed pin would come off the taskbar");
   assert.equal(pin.icon, icon);
   assert.equal(pin.appUserModelId, APP_USER_MODEL_ID);
   assert.equal(pin.description, "EDITH desktop", "a pin's own fields are not rewritten beyond the icon and ID");
 });
 
-test("a Linux menu entry for this install is renamed to Orion with the new icon; another install's is not", (t) => {
+test("a Linux menu entry for this install is renamed to Gizmo with the new icon; another install's is not", (t) => {
   const base = folder(t);
-  const entry = (main) => ["[Desktop Entry]", "Type=Application", "Name=EDITH", `Exec="node" "${main}" desktop`, "Icon=/old/edith.png", ""].join("\n");
+  const entry = (main, name) => ["[Desktop Entry]", "Type=Application", `Name=${name}`, `Exec="node" "${main.replaceAll("\\", "\\\\\\\\")}" desktop`, "Icon=/old/edith.png", ""].join("\n");
   const path = join(base, "edith.desktop"), foreign = join(base, "foreign.desktop");
-  writeFileSync(path, entry(mainJs));
-  writeFileSync(foreign, entry(join(base, "elsewhere", "src", "main.js")));
-  assert.equal(refreshMenuEntry({ path, launcherRoot: root, icon: "/home/me/.edith/orion.png" }), true);
-  assert.match(readFileSync(path, "utf8"), /^Name=Orion$/m);
-  assert.match(readFileSync(path, "utf8"), /^Icon=\/home\/me\/\.edith\/orion\.png$/m);
-  assert.equal(refreshMenuEntry({ path, launcherRoot: root, icon: "/home/me/.edith/orion.png" }), false, "nothing left to change");
-  assert.equal(refreshMenuEntry({ path: foreign, launcherRoot: root, icon: "/x.png" }), false);
-  assert.match(readFileSync(foreign, "utf8"), /^Name=EDITH$/m);
+  for (const name of ["Orion", "Wingman", "EDITH"]) {
+    writeFileSync(path, entry(mainJs, name));
+    assert.equal(refreshMenuEntry({ path, launcherRoot: root, icon: "/home/me/.edith/orion.png" }), true);
+    assert.match(readFileSync(path, "utf8"), /^Name=Gizmo$/m);
+    assert.match(readFileSync(path, "utf8"), /^Icon=\/home\/me\/\.edith\/orion\.png$/m);
+    assert.equal(refreshMenuEntry({ path, launcherRoot: root, icon: "/home/me/.edith/orion.png" }), false, "nothing left to change");
+  }
+  for (const other of [join(base, "elsewhere", "src", "main.js"), `/other/${mainJs}`, `${mainJs}.old`]) {
+    const text = entry(other, "Orion");
+    writeFileSync(foreign, text);
+    assert.equal(refreshMenuEntry({ path: foreign, launcherRoot: root, icon: "/x.png" }), false);
+    assert.equal(readFileSync(foreign, "utf8"), text);
+  }
 });
 
 // #565: on Windows the desktop runtime runs the launcher. A shortcut that
@@ -370,7 +392,7 @@ test("a Linux menu entry for this install is renamed to Orion with the new icon;
 // minimized, which would start the window minimized too.
 const electron = join("C:", "Users", "me", "AppData", "Local", "edith-electron", "win32-x64-v44.4.5-8ea7670d94e5", "electron.exe");
 
-test("a shortcut that runs the desktop runtime with this install's launcher is Orion's too", () => {
+test("a shortcut that runs the desktop runtime with this install's launcher is Gizmo's too", () => {
   assert.equal(startsThisInstall({ target: electron, args: `"${mainJs}" desktop` }, root), true);
   assert.equal(startsThisInstall({ target: electron, args: `"${mainJs}" scheduler` }, root), false);
   assert.equal(startsThisInstall({ target: join("C:", "electronic.exe"), args: `"${mainJs}" desktop` }, root), false);
@@ -381,14 +403,14 @@ test("node shortcuts, pins and old runtimes are moved to the runtime this deskto
   const desktop = join(base, "Desktop"), menu = join(base, "Programs"), pins = join(base, "TaskBar");
   for (const directory of [desktop, menu, pins]) mkdirSync(directory);
   const icon = join(base, "orion.ico");
-  writeLink(join(desktop, "Orion.lnk"), { target: node, args: `"${mainJs}" desktop --detach`, cwd: "C:\\Users\\me", windowStyle: 7, description: "Orion desktop (runs from source with Node.js)", icon, iconIndex: 0, appUserModelId: APP_USER_MODEL_ID });
-  writeLink(join(menu, "Orion.lnk"), { target: join("C:", "old", "electron.exe"), args: `"${mainJs}" desktop`, cwd: "C:\\Users\\me", icon, iconIndex: 0, appUserModelId: APP_USER_MODEL_ID });
+  writeLink(join(desktop, "Gizmo.lnk"), { target: node, args: `"${mainJs}" desktop --detach`, cwd: "C:\\Users\\me", windowStyle: 7, description: "Gizmo desktop (runs from source with Node.js)", icon, iconIndex: 0, appUserModelId: APP_USER_MODEL_ID });
+  writeLink(join(menu, "Gizmo.lnk"), { target: join("C:", "old", "electron.exe"), args: `"${mainJs}" desktop`, cwd: "C:\\Users\\me", icon, iconIndex: 0, appUserModelId: APP_USER_MODEL_ID });
   writeLink(join(pins, "EDITH.lnk"), { target: node, args: `"${mainJs}" desktop --detach`, appUserModelId: APP_USER_MODEL_ID, icon, iconIndex: 0, windowStyle: 1 });
   const writes = [];
   const result = refreshShortcuts({ shell: fileShell(writes), folders: [desktop, menu], startMenuFolders: [menu], pinFolders: [pins], launcherRoot: root, icon, launcher: electron });
   assert.deepEqual(result, { registered: true, updated: 3 });
   for (const directory of [desktop, menu]) {
-    const link = readLink(join(directory, "Orion.lnk"));
+    const link = readLink(join(directory, "Gizmo.lnk"));
     assert.equal(link.target, electron);
     assert.equal(link.args, `${quoteWindowsArgument(mainJs)} desktop`, "no --detach: the runtime has no console");
     assert.equal(link.cwd, "C:\\Users\\me");
@@ -406,9 +428,9 @@ test("node shortcuts, pins and old runtimes are moved to the runtime this deskto
   assert.deepEqual(refreshShortcuts({ shell: fileShell(), folders: [desktop, menu], startMenuFolders: [menu], pinFolders: [pins], launcherRoot: root, icon, launcher: electron }),
     { registered: true, updated: 0 }, "nothing left to change");
   // Without a runtime to point at (macOS, Linux, a node launcher), the target is never changed.
-  writeLink(join(desktop, "Orion.lnk"), { target: node, args: `"${mainJs}" desktop --detach`, icon, appUserModelId: APP_USER_MODEL_ID, description: SHORTCUT_DESCRIPTION });
+  writeLink(join(desktop, "Gizmo.lnk"), { target: node, args: `"${mainJs}" desktop --detach`, icon, appUserModelId: APP_USER_MODEL_ID, description: SHORTCUT_DESCRIPTION });
   refreshShortcuts({ shell: fileShell(), folders: [desktop], startMenuFolders: [], launcherRoot: root, icon });
-  assert.equal(readLink(join(desktop, "Orion.lnk")).target, node);
+  assert.equal(readLink(join(desktop, "Gizmo.lnk")).target, node);
 });
 
 // #680: a pin made since 5.5 is Wingman.lnk. It names the runtime folder it
@@ -419,14 +441,15 @@ test("a taskbar pin named Wingman.lnk follows the runtime too, and keeps its fil
   const icon = join(pins, "..", "orion.ico");
   const removed = join("C:", "Users", "me", "AppData", "Local", "edith-electron", "win32-x64-v43.0.0-000000000000", "electron.exe");
   const pinned = { target: removed, args: `"${mainJs}" desktop`, appUserModelId: APP_USER_MODEL_ID, icon, iconIndex: 0, description: "Wingman" };
+  writeLink(join(pins, "Gizmo.lnk"), pinned);
   writeLink(join(pins, "Orion.lnk"), pinned);
   writeLink(join(pins, "Wingman.lnk"), pinned);
   writeLink(join(pins, "EDITH.lnk"), { ...pinned, target: node, args: `"${mainJs}" desktop --detach` });
   writeLink(join(pins, "Other.lnk"), pinned);
   const writes = [];
   const result = refreshShortcuts({ shell: fileShell(writes), folders: [], startMenuFolders: [], pinFolders: [pins], launcherRoot: root, icon, launcher: electron });
-  assert.equal(result.updated, 3);
-  for (const name of ["Orion.lnk", "Wingman.lnk", "EDITH.lnk"]) {
+  assert.equal(result.updated, 4);
+  for (const name of ["Gizmo.lnk", "Orion.lnk", "Wingman.lnk", "EDITH.lnk"]) {
     const pin = readLink(join(pins, name));
     assert.equal(pin.target, electron, name);
     assert.equal(pin.args, `${quoteWindowsArgument(mainJs)} desktop`, name);
@@ -437,7 +460,7 @@ test("a taskbar pin named Wingman.lnk follows the runtime too, and keeps its fil
   assert.equal(refreshShortcuts({ shell: fileShell(), folders: [], startMenuFolders: [], pinFolders: [pins], launcherRoot: root, icon, launcher: electron }).updated, 0);
 });
 
-// #680: where the installer may not create a .lnk it writes Orion.cmd,
+// #680: where the installer may not create a .lnk it writes Gizmo.cmd,
 // which names the runtime by full path as a shortcut does.
 test("the installer's .cmd launcher is pointed at the runtime this desktop runs on; another install's is left alone", (t) => {
   const base = folder(t);
@@ -445,26 +468,28 @@ test("the installer's .cmd launcher is pointed at the runtime this desktop runs 
   for (const directory of [desktop, menu, elsewhere]) mkdirSync(directory);
   const old = join("C:", "old", "electron.exe");
   const current = launcherCommandText({ executable: electron, launcherRoot: root });
-  assert.equal(current, `@echo off\r\nset ELECTRON_RUN_AS_NODE=\r\ncd /d "%USERPROFILE%"\r\nstart "Orion" "${electron}" "${mainJs}" desktop\r\n`);
-  writeFileSync(join(desktop, "Orion.cmd"), launcherCommandText({ executable: old, launcherRoot: root }));
+  assert.equal(current, `@echo off\r\nset ELECTRON_RUN_AS_NODE=\r\ncd /d "%USERPROFILE%"\r\nstart "Gizmo" "${electron}" "${mainJs}" desktop\r\n`);
+  writeFileSync(join(desktop, "Gizmo.cmd"), launcherCommandText({ executable: old, launcherRoot: root }));
+  writeFileSync(join(desktop, "Orion.cmd"), current.replace('start "Gizmo"', 'start "Orion"'));
   // Before #565 the launcher started Node.js, minimized; before 5.5 it was EDITH.cmd.
   writeFileSync(join(menu, "EDITH.cmd"), `@echo off\r\ncd /d "%USERPROFILE%"\r\nstart "EDITH" /min "${node}" "${mainJs}" desktop --detach\r\n`);
   const foreign = launcherCommandText({ executable: old, launcherRoot: join("C:", "Elsewhere") });
-  writeFileSync(join(elsewhere, "Orion.cmd"), foreign);
-  const notALauncher = `@echo off\r\nstart "Orion" "${join("C:", "evil.exe")}" "${mainJs}" desktop\r\n`;
+  writeFileSync(join(elsewhere, "Gizmo.cmd"), foreign);
+  const notALauncher = `@echo off\r\nstart "Gizmo" "${join("C:", "evil.exe")}" "${mainJs}" desktop\r\n`;
   writeFileSync(join(elsewhere, "EDITH.cmd"), notALauncher);
-  assert.equal(refreshLauncherCommands({ folders: [desktop, menu, elsewhere, join(base, "missing")], launcherRoot: root, executable: electron }), 2);
+  assert.equal(refreshLauncherCommands({ folders: [desktop, menu, elsewhere, join(base, "missing")], launcherRoot: root, executable: electron }), 3);
+  assert.equal(readFileSync(join(desktop, "Gizmo.cmd"), "utf8"), current);
   assert.equal(readFileSync(join(desktop, "Orion.cmd"), "utf8"), current);
   assert.equal(readFileSync(join(menu, "EDITH.cmd"), "utf8"), current, "the file keeps its name");
-  assert.equal(readFileSync(join(elsewhere, "Orion.cmd"), "utf8"), foreign);
-  assert.equal(readFileSync(join(elsewhere, "EDITH.cmd"), "utf8"), notALauncher, "only a file that starts node or the desktop runtime is Orion's");
+  assert.equal(readFileSync(join(elsewhere, "Gizmo.cmd"), "utf8"), foreign);
+  assert.equal(readFileSync(join(elsewhere, "EDITH.cmd"), "utf8"), notALauncher, "only a file that starts node or the desktop runtime is Gizmo's");
   assert.equal(refreshLauncherCommands({ folders: [desktop, menu], launcherRoot: root, executable: electron }), 0, "already current");
   // A .cmd file cannot hold these characters: left for the installer.
-  writeFileSync(join(desktop, "Orion.cmd"), launcherCommandText({ executable: old, launcherRoot: root }));
+  writeFileSync(join(desktop, "Gizmo.cmd"), launcherCommandText({ executable: old, launcherRoot: root }));
   assert.equal(refreshLauncherCommands({ folders: [desktop], launcherRoot: root, executable: join("C:", "Users", "Zoë", "electron.exe") }), 0);
   // The installer writes these lines (scripts/install-orion.ps1).
   const installer = readFileSync(new URL("../scripts/install-orion.ps1", import.meta.url), "utf8");
-  assert.ok(installer.includes("$lines = @('@echo off', 'set ELECTRON_RUN_AS_NODE=', 'cd /d \"%USERPROFILE%\"', \"start `\"Orion`\" `\"$Executable`\" `\"$MainJs`\" desktop\")"));
+  assert.ok(installer.includes("$lines = @('@echo off', 'set ELECTRON_RUN_AS_NODE=', 'cd /d \"%USERPROFILE%\"', \"start `\"Gizmo`\" `\"$Executable`\" `\"$MainJs`\" desktop\")"));
 });
 
 test("the edith command is pointed at the runtime this desktop runs on; another install's is left alone", (t) => {
@@ -481,7 +506,7 @@ test("the edith command is pointed at the runtime this desktop runs on; another 
   assert.equal(refreshTerminalCommand({ path, launcherRoot: root, executable: electron }), false, "already current");
   assert.equal(refreshTerminalCommand({ path: other, launcherRoot: root, executable: electron }), false);
   assert.equal(refreshTerminalCommand({ path: join(base, "missing.cmd"), launcherRoot: root, executable: electron }), false);
-  assert.equal(terminalCommandPath({ LOCALAPPDATA: join("C:", "Users", "me", "AppData", "Local") }), join("C:", "Users", "me", "AppData", "Local", "Microsoft", "WindowsApps", "orion.cmd"));
+  assert.equal(terminalCommandPath({ LOCALAPPDATA: join("C:", "Users", "me", "AppData", "Local") }), join("C:", "Users", "me", "AppData", "Local", "Microsoft", "WindowsApps", "gizmo.cmd"));
   assert.equal(terminalCommandPath({ EDITH_BIN_DIR: base, LOCALAPPDATA: "x" }, "edith"), path);
 });
 
@@ -538,7 +563,7 @@ test("a detached launch that fails leaves its explanation in a file opened for t
     { path, platform: "win32", spawnChild, now: new Date("2026-11-30T09:00:00Z") });
   assert.equal(shown, path);
   const text = readFileSync(path, "utf8");
-  assert.match(text, /^Orion could not start\.\r\n\r\nCould not start the desktop runtime \(UNKNOWN\)\.\r\nWindows says: blocked by group policy\r\n/);
+  assert.match(text, /^Gizmo could not start\.\r\n\r\nCould not start the desktop runtime \(UNKNOWN\)\.\r\nWindows says: blocked by group policy\r\n/);
   assert.match(spawned[0][0], /System32[\\/]notepad\.exe$/i);
   assert.deepEqual(spawned[0][1], [path]);
   assert.equal(spawned[0][2].detached, true);

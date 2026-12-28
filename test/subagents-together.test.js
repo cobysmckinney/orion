@@ -41,7 +41,7 @@ function calls(...specs) {
 }
 const report = (fields) => calls(["submit_report", { status: "complete", summary: "Done.", ...fields }]);
 const HOST_RESULT = "ORION HOST RESULT\n";
-// Whether Orion's request carries the delegations' results (a bridge request
+// Whether Gizmo's request carries the delegations' results (a bridge request
 // may fold host results into one message with other text).
 const hasResults = (messages) => messages.some((message) => message.role === "tool" ||
   (message.role === "user" && typeof message.content === "string" && message.content.includes("\nRequested operation: delegate_task\n")));
@@ -50,9 +50,9 @@ const delegations = (...tasks) => tasks.map((task) => ["delegate_task", { agent:
 // Who a model request is for: a subagent's carries its briefing.
 function subagentOf(messages) {
   const brief = messages.map((message) => (typeof message.content === "string" ? message.content : ""))
-    .find((content) => content.includes("ORION SUBAGENT: "));
+    .find((content) => content.includes("GIZMO SUBAGENT: "));
   if (!brief) return null;
-  const name = /ORION SUBAGENT: ([a-z0-9_-]+)/.exec(brief)[1];
+  const name = /GIZMO SUBAGENT: ([a-z0-9_-]+)/.exec(brief)[1];
   const task = /\nGOAL\n([^\n]*)/.exec(brief)?.[1] ?? null;
   return { name, task, rounds: messages.filter((message) => message.role === "assistant").length };
 }
@@ -65,8 +65,8 @@ function router({ root, child }) {
     return sub ? child(sub, messages, signal, options) : root(messages, signal, options);
   };
   return { api, sent, childRequests: (task) => sent.filter((entry) => entry.sub && (!task || entry.sub.task === task)),
-    // Orion's own requests, without the learning loop's review after the task.
-    rootRequests: () => sent.filter((entry) => !entry.sub && !entry.text.includes("ORION LEARNING REVIEW")) };
+    // Gizmo's own requests, without the learning loop's review after the task.
+    rootRequests: () => sent.filter((entry) => !entry.sub && !entry.text.includes("GIZMO LEARNING REVIEW")) };
 }
 
 // --- The agent ---------------------------------------------------------------
@@ -150,7 +150,7 @@ for (const toolMode of ["native", "bridge"]) {
     agent.quit();
   });
 
-  test(`${toolMode}: a task update stops every subagent before its next step, and Orion reads it`, async () => {
+  test(`${toolMode}: a task update stops every subagent before its next step, and Gizmo reads it`, async () => {
     configure(toolMode);
     let ran = 0;
     const touch = fixtureTool("touch_entry", "mutating", () => { ran++; return { ok: true }; });
@@ -181,7 +181,7 @@ for (const toolMode of ["native", "bridge"]) {
     const results = delegationResults(agent.conversation);
     assert.deepEqual(results.map((result) => result.status), ["stopped", "stopped"]);
     for (const result of results) assert.match(result.gaps.join(" "), /task update arrived/);
-    // Orion itself applied the update and answered it.
+    // Gizmo itself applied the update and answered it.
     assert.match(rootRequests().at(-1).text, /Use the March figures/);
     assert.equal(agent.sessionSnapshot().taskUpdate.status, "applied");
     assert.deepEqual(outcomes(ui), ["Partial"], "stopped helpers leave the task partial");
@@ -229,7 +229,7 @@ for (const toolMode of ["native", "bridge"]) {
     assert.deepEqual(results.map((result) => [result.status === "stopped" || result.status === "partial", result.status]),
       [[true, "partial"], [true, "stopped"], [true, "partial"]]);
     assert.match(results[1].gaps.join(" "), /time budget/);
-    // Orion wraps up too, with a normal final reply.
+    // Gizmo wraps up too, with a normal final reply.
     assert.match(rootRequests().at(-1).text, /used its time budget \(REQUEST_DEADLINE_MS\)/);
     assert.deepEqual(outcomes(ui), ["Partial"]);
     assert.deepEqual(errorsShown(ui), []);
@@ -267,7 +267,7 @@ for (const toolMode of ["native", "bridge"]) {
 
   test(`${toolMode}: a restart while subagents work leaves their reports partial and blocks a matching retry of an unknown change`, async () => {
     configure(toolMode);
-    // Before the restart: alpha's entry is posted; beta's is still being posted when Orion dies.
+    // Before the restart: alpha's entry is posted; beta's is still being posted when Gizmo dies.
     const posted = [];
     let betaPosting, betaEntered;
     const betaStarted = new Promise((resolve) => { betaEntered = resolve; });
@@ -282,7 +282,7 @@ for (const toolMode of ["native", "bridge"]) {
       root: (messages) => hasResults(messages) ? final("Both posted.") : calls(...delegations("alpha", "beta")),
       child: async (sub) => {
         if (sub.rounds === 0) return calls(["post_entry", { entry: sub.task }]);
-        // alpha is done and about to report while beta's post is in flight: Orion dies here.
+        // alpha is done and about to report while beta's post is in flight: Gizmo dies here.
         await betaStarted;
         checkpoint ??= saves.at(-1);
         return report({ summary: `${sub.task} posted.` });
@@ -310,7 +310,7 @@ for (const toolMode of ["native", "bridge"]) {
     assert.deepEqual(allActions(checkpoint.taskEvidence).filter((action) => action.name === "post_entry").map((action) => action.state).sort(),
       ["outcome_unknown", "submitted"]);
 
-    // Orion starts again and the conversation is resumed from that checkpoint.
+    // Gizmo starts again and the conversation is resumed from that checkpoint.
     const { id } = sessions.saveSession({ ...checkpoint, workspace: process.cwd() });
     const retried = [];
     const again = fixtureTool("post_entry", "mutating", ({ entry }) => { retried.push(entry); return { ok: true }; });

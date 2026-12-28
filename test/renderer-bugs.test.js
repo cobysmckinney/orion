@@ -401,7 +401,7 @@ test("a chat hidden behind the browser that waits on the user is named, the show
   assert.equal(awaitingUserNotice([], null), null);
 });
 
-test("Orion does not take keyboard focus from someone who is typing", async () => {
+test("Gizmo does not take keyboard focus from someone who is typing", async () => {
   const policy = await import("../src/desktop/renderer/focus-policy.js");
   const field = (tagName, extra = {}) => ({ tagName, type: "", ...extra });
   const NOW = 1_000_000;
@@ -546,7 +546,7 @@ test("the browser panel does not take the keyboard from someone typing, nor answ
   assert.doesNotMatch(cards, /function usePromptFocus/);
 
   const panel = await rendererSource("BrowserPanel.jsx");
-  // A new blank tab (one Orion opens while the user types a follow-up)
+  // A new blank tab (one Gizmo opens while the user types a follow-up)
   // takes focus only by the typing rule.
   const address = componentBody(panel, "AddressBar");
   assert.match(address, /!tab\.loading && mayTakeFocus\(document\.activeElement, \{ ownField: field\.current \}\)\) field\.current\?\.focus\(\);/);
@@ -641,8 +641,7 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   let store = createStore();
   store = receiveEvent(store, { type: "chats:status", activeChatId: "chat-a", chats: [{ id: "chat-a", title: "A" }, { id: "chat-b", title: "B" }] }, 1);
   assert.ok(store.chats["chat-a"] && store.chats["chat-b"]);
-  // The message box of chat A went away (B is shown): the message waits for
-  // A's box, and fills it only if nothing was typed there since.
+  // Draft handbacks and late file staging still reach the right chat.
   const handedBack = unsentInput(store, "chat-a", "book the flight", 42);
   assert.ok(handedBack.draftRevision > store.draftRevision, "the roster and History can see the returned draft");
   assert.deepEqual(handedBack.chats["chat-a"].restoreInput, { text: "book the flight", nonce: 42, ifEmpty: true });
@@ -663,7 +662,8 @@ test("a failed send keeps newer typing and goes back to its own chat, and its er
   assert.equal(reported.chats["chat-b"].entries.length, 0);
 
   const composer = await rendererSource("Composer.jsx");
-  assert.match(composer, /if \(!mounted\.current\) \{ onUnsent\?\.\(value, attached\); return; \}\n\s+restoreIfEmpty\(value\);/);
+  assert.match(composer, /deliver\(item\)\.catch\(error => \{\s+onFailed\(item\);\s+onError\(error\);/);
+  assert.doesNotMatch(composer, /mergeAttachments\(attached, current\)/);
   assert.match(composer, /if \(draft\.ifEmpty\) \{ restoreIfEmpty\(draft\.text\)/);
   assert.match(composer, /base\.fallback \?\?= value/);
   assert.match(composer, /finishDictation\(base, text, words\)/);
@@ -768,7 +768,7 @@ test("Microsoft 365 sign-in options outlive a failed or cancelled attempt (#672a
   const form = componentBody(source, "SignInForm");
   assert.doesNotMatch(form, /useState\((?:''|true)\)/, "tenant and the toggle are not the form's own state");
   assert.match(form, /open=\{optionsOpen\}/, "More options reopens when an option was changed");
-  assert.match(componentBody(source, "MicrosoftSettings"), /useState\(SIGN_IN_DEFAULTS\)/);
+  assert.match(componentBody(source, "useMicrosoftApp"), /useState\(SIGN_IN_DEFAULTS\)/);
 });
 
 test("the scheduler reports its status without offering to switch sign-in (#672c)", async () => {
@@ -820,10 +820,10 @@ test("the Skills page lists the skill files that were skipped, as text, and noth
   assert.match(yours, /^<h2 className="section-title">Yours<\/h2>\n\s*<SkippedFiles files=\{skippedSkillFiles\(learning\)\} \/>/);
 });
 
-test("an import names the Orion it came from as people read versions (#997)", async () => {
+test("an import preview shows the source Gizmo version in the display format (#997)", async () => {
   const transfer = await rendererSource("DataTransferSettings.jsx");
   assert.match(transfer, /import \{ displayVersion \} from '\.\.\/\.\.\/update\/version-scheme\.js';/);
-  assert.match(transfer, /\{preview\.edith && ` from Orion \$\{displayVersion\(preview\.edith\)\}`\}/);
+  assert.match(transfer, /\{preview\.edith && ` from Gizmo \$\{displayVersion\(preview\.edith\)\}`\}/);
   const { displayVersion } = await import("../src/update/version-scheme.js");
   assert.equal(displayVersion("27.1.0-beta.20261212"), "27.1 beta (Dec 12)");
 });

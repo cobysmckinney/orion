@@ -43,7 +43,7 @@ test("access denied to a browser profile lock is not reported as another window"
     });
     assert.throws(() => browser.user.open(""), error => {
       assert.match(error.message, /access.*browser profile/i);
-      assert.doesNotMatch(error.message, /private path|another Orion|background/i);
+      assert.doesNotMatch(error.message, /private path|another Gizmo|background/i);
       return true;
     });
     assert.equal(existsSync(`${profilePath}.owner`), false);

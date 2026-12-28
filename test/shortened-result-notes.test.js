@@ -62,7 +62,7 @@ for (const mode of ["native", "bridge"]) {
     assert.match(readNote, READ_AGAIN);
     if (mode === "native") {
       const truncated = JSON.parse(shellNote);
-      assert.equal(truncated.orion_truncated, true);
+      assert.equal(truncated.gizmo_truncated, true);
       assert.equal(truncated.exit_code, 1);
       assert.equal(truncated.full_output_path, shellResult.full_output_path);
       assert.equal(JSON.parse(readNote).exit_code, undefined);

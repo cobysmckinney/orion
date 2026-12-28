@@ -27,7 +27,7 @@ function setupElsewhere() {
 async function askApiUrl(ui, defaultUrl) {
   for (;;) {
     const answer = (await ui.ask(`API base URL (without /chat/completions), or a service: ${SERVICE_NAMES} [default: ${defaultUrl}]`, false,
-      { title: "Orion Setup (1/3)", initial: defaultUrl })).trim() || defaultUrl;
+      { title: "Gizmo Setup (1/3)", initial: defaultUrl })).trim() || defaultUrl;
     const preset = findPreset(answer.toLowerCase());
     if (preset?.dialect === "envision") {
       const url = (await ui.ask("Complete Envision query URL including version", false)).trim();
@@ -38,7 +38,7 @@ async function askApiUrl(ui, defaultUrl) {
     try {
       if (preset?.id === "palantir") return { url: palantirAddress(await ui.ask(PALANTIR_HINT, false)), presetId: preset.id };
       const address = hasResource(preset) ? await askResourceAddress(ui, preset)
-        : preset?.customAddress ? (await ui.ask(`${preset.name} base URL (without /models)`, false, { title: "Orion Setup (1/3)" })).trim()
+        : preset?.customAddress ? (await ui.ask(`${preset.name} base URL (without /models)`, false, { title: "Gizmo Setup (1/3)" })).trim()
         : preset?.apiUrl ?? answer;
       return { url: normalizeConfigValue("API_URL", address), presetId: preset?.id ?? null };
     } catch (error) { ui.message("SETUP", error.message); }
@@ -57,7 +57,7 @@ function typedPreset(url, configuredUrl, configuredDialect) {
 // An Azure service's address holds the resource's name.
 async function askResourceAddress(ui, preset) {
   for (;;) {
-    const name = (await ui.ask(`${preset.name} resource name (the name in ${preset.apiUrl})`, false, { title: "Orion Setup (1/3)" })).trim();
+    const name = (await ui.ask(`${preset.name} resource name (the name in ${preset.apiUrl})`, false, { title: "Gizmo Setup (1/3)" })).trim();
     const address = presetAddress(preset, name);
     if (address) return address;
     ui.message("SETUP", "A resource name is 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit.");
@@ -69,13 +69,17 @@ async function askResourceAddress(ui, preset) {
 async function chooseToolMode(ui, config, configured, check) {
   if (configured) return config.API_DIALECT === "envision" ? "bridge" : normalizeToolMode(configured);
   ui.setState(config.API_DIALECT === "envision" ? "Checking the Envision connection" : "Checking the connection and tool calls", true);
+  let result;
   try {
-    const result = await check({ kind: "api", dialect: config.API_DIALECT, apiUrl: config.API_URL, apiKey: config.API_KEY, model: config.MODEL });
-    ui.message("SETUP", result.message);
-    if (result.toolMode) return result.toolMode;
+    result = await check({ kind: "api", dialect: config.API_DIALECT, apiUrl: config.API_URL, apiKey: config.API_KEY, model: config.MODEL });
   } catch (error) {
     ui.activity(`Connection check: ${error.message}`, "warning");
   }
+  if (result?.generation === "fail" || result?.kind === "model_not_found" || result?.auth === "rejected") {
+    throw new Error(result.error || result.message || "The selected model could not answer. Check the provider and model.");
+  }
+  if (result?.message) ui.message("SETUP", result.message);
+  if (result?.toolMode) return result.toolMode;
   return findPreset(presetForProvider({ dialect: config.API_DIALECT, apiUrl: config.API_URL }))?.toolMode ?? DEFAULT_TOOL_MODE;
 }
 
@@ -142,13 +146,13 @@ async function setupApiRuntime(ui, saved, { check }) {
   const keyKept = !configuredUrl || sameEndpoint(configuredUrl, config.API_URL);
   const existingKey = keyKept ? configuredApiKey(saved) : "";
   if (!existingKey && (process.env.API_KEY?.trim() || saved.API_KEY)) {
-    ui.message("SETUP", "This address needs its own API key. Orion won’t send the existing key to it.");
+    ui.message("SETUP", "This address needs its own API key. Gizmo won’t send the existing key to it.");
   }
   const keyless = preset?.keyless === true;
   if (preset?.dialect) ui.message("SETUP", preset.keyHint);
   config.API_KEY = existingKey || await promptConfigValue(ui, "API_KEY",
     keyless ? "API key (this local server needs none: press Enter)" : `API key (masked here; ${keySavedNote()})`, {
-      secret: true, askOptions: { title: "Orion Setup (2/3)" }, ...(keyless ? { fallback: PLACEHOLDER_KEY } : { emptyMessage: "API key cannot be empty." }),
+      secret: true, askOptions: { title: "Gizmo Setup (2/3)" }, ...(keyless ? { fallback: PLACEHOLDER_KEY } : { emptyMessage: "API key cannot be empty." }),
     });
   if (config.API_DIALECT === "envision" || palantirDialect(config.API_URL)) checkEnvisionToken(config.API_KEY);
 
@@ -156,7 +160,7 @@ async function setupApiRuntime(ui, saved, { check }) {
   if (preset?.defaultModel || preset?.id === "palantir") {
     const initial = (keyKept && model) || preset.defaultModel || "";
     model = await promptConfigValue(ui, "MODEL", "Model RID", {
-      askOptions: { title: "Orion Setup (3/3)", initial },
+      askOptions: { title: "Gizmo Setup (3/3)", initial },
       fallback: initial, emptyMessage: "Enter the full model RID.",
     });
   }
@@ -167,7 +171,7 @@ async function setupApiRuntime(ui, saved, { check }) {
   }
   if (!model) {
     model = await promptConfigValue(ui, "MODEL", "Model identifier (e.g. gpt-4o, claude-3-5-sonnet, gemini-2.5-flash)", {
-      askOptions: { title: "Orion Setup (3/3)", initial: saved.MODEL || "" }, emptyMessage: "Model cannot be empty.",
+      askOptions: { title: "Gizmo Setup (3/3)", initial: saved.MODEL || "" }, emptyMessage: "Model cannot be empty.",
     });
   }
   if (config.API_DIALECT === "envision") envisionModel(model);

@@ -185,7 +185,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
   }
 
   // A line still being typed when a fresh prompt opens is not its answer
-  // either: Enter queues it like any line entered while Orion works, and
+  // either: Enter queues it like any line entered while Gizmo works, and
   // only then does the prompt read. Resolves false when that wait is cancelled.
   const hasDraft = () => interactive && Boolean(rl.line || pastedLines.length);
   async function settleDraft(signal) {
@@ -265,7 +265,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     pastedLines.length = 0;
     // A second Ctrl+C while a stop is still in progress quits.
     if (busy && phase === "Stopping") {
-      out(color.yellow("  Still stopping; quitting Orion."));
+      out(color.yellow("  Still stopping; quitting Gizmo."));
       try { ui.onExit(); } catch {}
       return;
     }
@@ -420,7 +420,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       if (name === "THINKING" && collapsed) return entry;
       if (hasOutputEntry) out("");
       hasOutputEntry = true;
-      out(`  ${colorForRole(name)(name)}`);
+      out(`  ${colorForRole(name)(isReplyRole(name) ? "GIZMO" : name)}`);
       if (isReplyRole(name)) {
         responseRenderer = createMarkdownRenderer(color,
           (text) => { writeDisplay(text); streaming = !text.endsWith("\n"); },
@@ -513,7 +513,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
       // Risky and elevated ([ADMIN], run_shell_elevated) requests stand out.
       const approval = approvalText(tool, options);
       const heading = approval.risky || approval.elevated ? color.yellow(color.bold(approval.heading)) : approval.heading;
-      // What, Where, Undo and Why first, when Orion can say them; then the request itself.
+      // What, Where, Undo and Why first, when Gizmo can say them; then the request itself.
       const effect = approval.effect ? `${terminalText(approval.effect)}\n\n` : "";
       out(`\n${heading}\n${effect}${formatToolApproval(tool, { color })}\n\n${approval.privileges}`);
       if (approval.always) out(color.dim(`  a = always: ${approval.alwaysText}`));
@@ -541,7 +541,7 @@ export function createReplUI({ stdin = process.stdin, stdout = process.stdout, n
     // an empty line leaves it unanswered. Resolves the answer or null.
     async askUser({ question, options = [], signal } = {}) {
       if (signal?.aborted) return null;
-      out(`\n${color.bold("Orion asks:")} ${terminalText(question)}`);
+      out(`\n${color.bold("Gizmo asks:")} ${terminalText(question)}`);
       options.forEach((option, index) => out(`  ${index + 1}. ${terminalText(option)}`));
       if (hasDraft() && !await settleDraft(signal)) return null;
       const answer = await readLine(options.length ? "  Answer (a number or your own words; Enter skips) › " : "  Answer (Enter skips) › ",

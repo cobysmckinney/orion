@@ -1,4 +1,4 @@
-# Orion PowerShell parse worker. Runs in the PowerShell run_shell uses
+# Gizmo PowerShell parse worker. Runs in the PowerShell run_shell uses
 # (PowerShell 7, or Windows PowerShell 5.1 where 7 is not installed), so it
 # must itself parse and run in both: no 7-only syntax here, and 7-only AST
 # types are recognised by name, never by type literal.
@@ -53,7 +53,7 @@ function Find-CommandInfo([string]$name) {
     if ($null -eq $best -or $commandPrecedence[$type] -lt $commandPrecedence[[string]$best.CommandType]) { $best = $candidate }
   }
   if ($best) { return $best }
-  # Local to this function: Orion's own commands still load as usual.
+  # Local to this function: Gizmo's own commands still load as usual.
   $PSModuleAutoLoadingPreference = 'None'
   return Get-Command -Name $name -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
 }
@@ -472,7 +472,7 @@ function Test-OutsideOwnFunctions($node) {
 }
 
 function Invoke-Parse($request) {
-  # Names resolve against Orion's module path as it is now, not as it was
+  # Names resolve against Gizmo's module path as it is now, not as it was
   # when the worker started.
   if ($request.modulePath -and $request.modulePath -ne $env:PSModulePath) {
     $env:PSModulePath = [string]$request.modulePath

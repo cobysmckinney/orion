@@ -99,6 +99,7 @@ test("the bot menu keeps drafts reachable without surfacing another bot's work o
   const drafts = { [B]: { text: "unfinished text" }, [D]: { attachments: [{}] } };
   const extra = otherBotWork(list, [{ id: "inbox" }], list[0], id => drafts[id]);
   assert.deepEqual(extra.map(item => [item.id, item.label]), [[B, "Draft"], [D, "Draft"]]);
+  assert.equal(otherBotWork(list, [], list[0], id => id === D && { failedCount: 1 }).find(item => item.id === D)?.label, "Unsent");
   assert.deepEqual(otherBotWork(list, null, list[0]), []);
 });
 
@@ -145,6 +146,7 @@ test("a new or resumed conversation takes over the shown chat only when it is em
   assert.equal(reusableChat(store(chat()), { text: "Draft" }), null);
   assert.equal(reusableChat(store(chat()), { attachments: [{ id: "img-1" }] }), null);
   assert.equal(reusableChat(store(chat({ restoreInput: { text: "Unsent" } }))), null);
+  assert.equal(reusableChat(store(chat({ failedSends: [{ text: "Unsent" }] }))), null);
   assert.equal(reusableChat(store(chat(), { customTitle: "My title" })), null);
   assert.equal(reusableChat(store(chat({ entries: [{ id: 1 }] }))), null);
   assert.equal(reusableChat(store(chat({ busy: true }))), null);
@@ -156,9 +158,9 @@ test("a new or resumed conversation takes over the shown chat only when it is em
 
 test("a review quotes a task name without inviting bots, and leaves existing work or drafts alone", () => {
   const peers = botRosterHandles([{ id: "inbox", name: "Inbox" }]);
-  const draft = reviewDraft("Brief @Inbox team\n@Orion please", "Monday", "saved-id");
+  const draft = reviewDraft("Brief @Inbox team\n@Gizmo and @Orion please", "Monday", "saved-id");
   assert.deepEqual(botMentions(draft, peers).invited, []);
-  assert.match(draft, /> Brief @Inbox team @Orion please/);
+  assert.match(draft, /> Brief @Inbox team @Gizmo and @Orion please/);
   assert.match(draft, /Read saved run saved-id/);
   assert.match(reviewDraft("Brief", "Monday", null), /ask me for it/);
   assert.equal(reviewDraftProblem({ continuation: { manual: true } }, {}), "");

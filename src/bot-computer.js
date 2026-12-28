@@ -1,5 +1,5 @@
 // A local computer is a working folder plus a browser profile. Both run
-// with the same OS permissions as Orion. Neither is a sandbox for tools.
+// with the same OS permissions as Gizmo. Neither is a sandbox for tools.
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,13 +33,13 @@ function regularFolder(folder) {
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("The bot needs a regular folder here.");
 }
 
-// A user can replace an existing folder with a link while Orion is
+// A user can replace an existing folder with a link while Gizmo is
 // running. Recheck the managed path before starting work or downloading.
 const BOT_ROOTS = ["Orion", "Wingman"];
 export const isManagedFolder = folder => BOT_ROOTS.some(name => dirname(folder) === join(homedir(), name, "Bots"));
 
 // Only the host chooses a root. A saved computer without one predates
-// Orion and must still find its files after switching back from shared.
+// Gizmo and must still find its files after switching back from shared.
 function computerRoot(computer) {
   const root = computer.root ?? "Wingman";
   if (!BOT_ROOTS.includes(root)) throw new Error("Invalid working folder.");
@@ -76,7 +76,7 @@ function folderName(computer) {
 }
 
 // Called under the schedule lock. Keep the same folder and sign-ins when
-// a bot is renamed or comes back from using Orion's shared computer.
+// a bot is renamed or comes back from using Gizmo's shared computer.
 export function withComputer(bot, options) {
   const computer = { ...(bot.computer ?? identity(bot)), ...checkComputerSettings(options) };
   const leaf = folderName(computer);

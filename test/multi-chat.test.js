@@ -317,7 +317,7 @@ test("Done saves a chat, shows a new chat, persists, and a new message or Undo b
   await manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("specialists never displace Orion's open work, even at the old list limit", async t => {
+test("specialists never displace Gizmo's open work, even at the old list limit", async t => {
   const { createChatListStore, MAX_OPEN_CHATS } = await import("../src/desktop/chats/chat-list-store.js");
   const path = join(fixture, "loaded-roster.json");
   const store = createChatListStore(path);
@@ -371,7 +371,7 @@ test("an unavailable computer blocks just its bot and can be repaired without lo
   await manager.quitAll({ timeoutMs: 2000 });
   const restarted = await start();
   manager = restarted.manager;
-  assert.equal(restarted.first, first, "Orion opens even if the last specialist cannot start");
+  assert.equal(restarted.first, first, "Gizmo opens even if the last specialist cannot start");
   assert.equal(manager.get(id).botId, bot.id);
   available = true;
   assert.equal(manager.openBot(bot.id).id, id);
@@ -402,7 +402,7 @@ test("typed /resume and History reopen work with its owner and leave the source 
     await manager.whenStarted(id);
     await manager.submit(id, text).done;
   };
-  await talk(first, "Private work with Orion");
+  await talk(first, "Private work with Gizmo");
   const origin = manager.openBot(writer.id).id;
   await talk(origin, "A first draft");
   const other = manager.openBot(scout.id).id;
@@ -423,7 +423,7 @@ test("typed /resume and History reopen work with its owner and leave the source 
   await manager.submitDraft(origin, `/resume ${main}`);
   const general = manager.activeChatId;
   assert.equal(manager.get(general).botId, null);
-  assert.ok(manager.get(general).agent.conversation.some(entry => entry.content === "Private work with Orion"));
+  assert.ok(manager.get(general).agent.conversation.some(entry => entry.content === "Private work with Gizmo"));
   manager.activate(origin);
   assert.deepEqual(await manager.resumeInto(origin, main), { chatId: general });
   await manager.submitDraft(general, `/resume ${agent.recoveryId}`);

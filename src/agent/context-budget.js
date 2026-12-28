@@ -35,7 +35,7 @@ export function adoptStatedLimit(error) {
     if (!provider || (provider.kind ?? "api") !== "api" || providerWindow(provider, endpoint.model) === error.statedLimit) return error;
     setProviderWindow(provider.id, endpoint.model, error.statedLimit);
   } catch { return error; }
-  error.message = `The server reports a ${error.statedLimit.toLocaleString("en-US")}-token limit for ${endpoint.model}; Orion now uses it. Send the message again.`;
+  error.message = `The server reports a ${error.statedLimit.toLocaleString("en-US")}-token limit for ${endpoint.model}; Gizmo now uses it. Send the message again.`;
   return error;
 }
 
@@ -74,6 +74,9 @@ export function installContextBudget(ctx) {
     const kind = plan?.endpoint?.kind ?? (process.env.MODEL_RUNTIME || "api");
     const endpoints = plan?.routes?.length ? plan.routes : plan?.endpoint ? [plan.endpoint]
       : [{ dialect: process.env.API_DIALECT, apiUrl: process.env.API_URL, apiKey: process.env.API_KEY, model: plan?.model ?? process.env.MODEL }];
+    // Honor a smaller saved backup window without contacting a standby
+    // provider for discovery before the primary has refused a request.
+    if (plan?.backup && kind === "api" && configuredWindow(plan.state, [...endpoints, plan.backup])) endpoints.push(plan.backup);
     return { kind, endpoints, state: plan?.state ?? null };
   }
 
@@ -105,7 +108,7 @@ export function installContextBudget(ctx) {
     refusedInstructions.add(planKey(planFor(selection)));
     turn.modelProfile = null;
     recordDiagnostic("instruction_role_refused", { mode: role });
-    turn.sink.activity(`The provider refused Orion's ${role} message, so its instructions go as user text from now on.`, "warning");
+    turn.sink.activity(`The provider refused Gizmo's ${role} message, so its instructions go as user text from now on.`, "warning");
     return true;
   }
 

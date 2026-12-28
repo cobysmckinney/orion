@@ -1,4 +1,4 @@
-// Path forms and protection (src/paths.js): 8.3 short names, protected Orion
+// Path forms and protection (src/paths.js): 8.3 short names, protected Gizmo
 // files reached through either form, and wildcard patterns.
 
 import test from "node:test";
@@ -36,7 +36,7 @@ test("canonicalPath expands Windows 8.3 short names, including for new files", {
   assert.equal(canonicalPath(join(short, "not-yet.txt")), canonicalPath(join(long, "not-yet.txt")));
 });
 
-test("protection checks match Orion files through short and long path forms", { skip: !windows }, (t) => {
+test("protection checks match Gizmo files through short and long path forms", { skip: !windows }, (t) => {
   mkdirSync(constants.SESSION_DIR, { recursive: true });
   writeFileSync(constants.CONFIG_PATH, "API_KEY=secret");
   const longHome = realpathSync.native(home);
@@ -97,12 +97,16 @@ test("file identity uses exact inodes, not rounded Numbers", async (t) => {
 // Microsoft 365 sign-in folder are as private as the API keys: no file tool
 // may read them, search them, copy them out or attach them, whether named
 // directly, through "..", or through a link to the folder.
-test("the browser profile and the Graph sign-in folder are private to every file reader", async () => {
+test("the browser profile, connected apps and Graph sign-in folders are private to every file reader", async () => {
   const { readFileTool } = await import("../src/tools.js");
   const { searchFilesTool, copyPathTool } = await import("../src/file-tools.js");
   const { storeAttachmentFromPath } = await import("../src/attachments.js");
   const profile = join(constants.CONFIG_DIR, "browser", "Default");
   const graph = join(constants.CONFIG_DIR, "graph");
+  const apps = join(constants.CONFIG_DIR, "apps");
+  mkdirSync(join(apps, "keys"), { recursive: true });
+  const appFiles = [join(apps, "accounts.json"), join(apps, "accounts.json.bak"), join(apps, "keys", "test.bin")];
+  for (const path of appFiles) writeFileSync(path, "app-secret\n");
   mkdirSync(join(profile, "Local Storage", "leveldb"), { recursive: true });
   mkdirSync(graph, { recursive: true });
   const cookies = join(profile, "Cookies");
@@ -118,7 +122,7 @@ test("the browser profile and the Graph sign-in folder are private to every file
   try { fs.symlinkSync(join(constants.CONFIG_DIR, "browser"), link, windows ? "junction" : "dir"); } catch {}
   try {
     const spellings = [cookies, storage, join(workspace, "..", ".edith", "browser", "Default", "Cookies"),
-      join(graph, "notes.txt"), graphCache, connections];
+      join(graph, "notes.txt"), graphCache, connections, ...appFiles];
     if (existsSync(link)) spellings.push(join(link, "Default", "Cookies"));
     if (windows) spellings.push(cookies.toUpperCase());
     for (const path of spellings) {
@@ -127,9 +131,9 @@ test("the browser profile and the Graph sign-in folder are private to every file
       assert.match(read.error ?? "", /not exposed/, path);
       assert.throws(() => storeAttachmentFromPath(path), /cannot be attached/, path);
     }
-    for (const root of [join(constants.CONFIG_DIR, "browser"), constants.CONFIG_DIR, graph]) {
+    for (const root of [join(constants.CONFIG_DIR, "browser"), constants.CONFIG_DIR, graph, apps]) {
       const found = searchFilesTool({ path: root, pattern: "secret" });
-      assert.deepEqual(JSON.stringify(found).match(/browser-session|browser-storage|graph-secret|retired-secret/g), null, root);
+      assert.deepEqual(JSON.stringify(found).match(/browser-session|browser-storage|graph-secret|retired-secret|app-secret/g), null, root);
     }
     const copied = await copyPathTool({ source: join(constants.CONFIG_DIR, "browser"), destination: join(workspace, "profile-copy") });
     assert.ok(copied.error, "copying the profile out is refused");
@@ -137,6 +141,7 @@ test("the browser profile and the Graph sign-in folder are private to every file
   } finally {
     removeTree(join(constants.CONFIG_DIR, "browser"));
     removeTree(graph);
+    removeTree(apps);
     rmSync(connections, { force: true });
     removeTree(link);
     removeTree(join(workspace, "profile-copy"));

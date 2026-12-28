@@ -1,4 +1,4 @@
-// Tells the user when a chat needs them while Orion is not in front: a chat
+// Tells the user when a chat needs them while Gizmo is not in front: a chat
 // starts waiting for an approval, answer or browser input, or a task ends (also a task that
 // ends after the window closed and this process finished it alone).
 //
@@ -17,22 +17,22 @@ const APPROVAL = "awaiting_approval";
 // How a task ended, said briefly. Outcomes come from src/agent/request.js and
 // src/task-evidence.js; an unknown one is named as it is.
 export function outcomeText(outcome, reason = null) {
-  if (reason === "needs_answer") return "Stopped: it needs your answer. Open Orion to continue.";
+  if (reason === "needs_answer") return "Stopped: it needs your answer. Open Gizmo to continue.";
   if (reason === "stopped") return "Stopped.";
   switch (outcome ?? "Finished") {
     case "Finished": case "Verified": return "Finished.";
     case "Stopped": return "Stopped.";
     case "Paused": return "Paused until the model's usage limit resets; it continues by itself.";
-    case "Needs attention": return "Stopped with a problem. Open Orion to see it.";
-    case "Partial": return "Finished part of the task. Open Orion to see what is left.";
-    case "Blocked": return "Could not finish: an action failed. Open Orion to see it.";
-    case "Unknown": return "Ended without knowing whether its last action worked. Open Orion to check.";
+    case "Needs attention": return "Stopped with a problem. Open Gizmo to see it.";
+    case "Partial": return "Finished part of the task. Open Gizmo to see what is left.";
+    case "Blocked": return "Could not finish: an action failed. Open Gizmo to see it.";
+    case "Unknown": return "Ended without knowing whether its last action worked. Open Gizmo to check.";
     default: return `Ended: ${String(outcome).slice(0, 40)}.`;
   }
 }
 
 const promptText = (promptKind) => (promptKind && promptKind !== "confirm" ? "Needs your answer." : "Needs your approval.");
-const titleOf = (title) => (typeof title === "string" && title.trim() ? title.trim().slice(0, 80) : "Orion");
+const titleOf = (title) => (typeof title === "string" && title.trim() ? title.trim().slice(0, 80) : "Gizmo");
 
 export function createAttentionNotifier({ attending, flash, notify, enabled = () => true, windowless = () => false }) {
   // Chats already notified in their current run, until it ends or the user

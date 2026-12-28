@@ -25,7 +25,7 @@ import { ipCommandProblem, systemctlVerb } from "./command-verbs.js";
 // The command as text
 
 // Commands that change nothing outside the running PowerShell although their
-// verb (or a verb Orion does not otherwise trust) says they might.
+// verb (or a verb Gizmo does not otherwise trust) says they might.
 // Import-Clixml is deliberately absent. It rebuilds objects from a file.
 const READ_ONLY_VERBS = new Set(["write-output", "write-host", "write-verbose", "write-warning", "write-debug", "write-information", "write-progress",
   "out-string", "out-null", "out-host", "out-default", "set-location", "push-location", "pop-location", "set-strictmode", "import-module",
@@ -550,7 +550,7 @@ export async function powerShellReadOnlyProblem(command, { suffix = "The command
   if (textProblem) return textProblem;
   let parsed = null;
   try { parsed = await parse(command, { signal, ...READ_ONLY_PARSE }); } catch (error) { if (signal?.aborted) throw error; }
-  if (!parsed?.available) return `Refused: Orion could not parse the command to confirm it is read-only. ${suffix}`;
+  if (!parsed?.available) return `Refused: Gizmo could not parse the command to confirm it is read-only. ${suffix}`;
   if (!parsed.ok) return `Refused: the command has syntax errors (${formatParseErrors(parsed.errors).join("; ")}). ${suffix}`;
   const findings = classifyParsedCommands(parsed).findings;
   if (findings.length) return `Refused: the safety classifier flagged this command (${describeRisk(findings).join("; ")}). ${suffix}`;
@@ -824,7 +824,7 @@ function sedBracketEnd(script, at, delimiter) {
   }
 }
 
-// awk: only -F and -v are accepted (-f, -i, -l and -E load a program Orion
+// awk: only -F and -v are accepted (-f, -i, -l and -E load a program Gizmo
 // cannot see; gawk's -p, -o and -d write files). In the program, system(),
 // a pipe ("cmd" | getline, print | "sh"), ">" and @load run or write, and
 // gawk's @name() calls whatever function a variable names (f="system").

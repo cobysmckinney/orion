@@ -36,7 +36,7 @@ function sourceFiles(directory) {
   });
 }
 
-test("every config key Orion reads or writes is in the registry, and every registry key is used", () => {
+test("every config key Gizmo reads or writes is in the registry, and every registry key is used", () => {
   const known = new Set(registry.SETTINGS.flatMap((entry) => [entry.key, ...(entry.aliases ?? [])]));
   const patterns = [
     /\b(?:config|saved|readSavedConfig\(\))\??\.([A-Z][A-Z0-9_]{2,})\b/g,
@@ -79,9 +79,9 @@ test("the defaults include eight concurrent tasks", () => {
 test("a misspelt key gets one warning naming the likely intended key; an unrelated one says it is ignored", () => {
   const { warnings } = readTunables({ MAX_TOOL_ROUND: "500", NOTIFYCHATS: "0", SOMETHING_ELSE_ENTIRELY: "1" });
   assert.deepEqual(warnings, [
-    "MAX_TOOL_ROUND in ~/.edith/config is not an Orion setting; did you mean MAX_TOOL_ROUNDS? It is ignored.",
-    "NOTIFYCHATS in ~/.edith/config is not an Orion setting; did you mean NOTIFY_CHATS? It is ignored.",
-    "SOMETHING_ELSE_ENTIRELY in ~/.edith/config is not an Orion setting; it is ignored.",
+    "MAX_TOOL_ROUND in ~/.edith/config is not a Gizmo setting; did you mean MAX_TOOL_ROUNDS? It is ignored.",
+    "NOTIFYCHATS in ~/.edith/config is not a Gizmo setting; did you mean NOTIFY_CHATS? It is ignored.",
+    "SOMETHING_ELSE_ENTIRELY in ~/.edith/config is not a Gizmo setting; it is ignored.",
   ]);
   assert.equal(registry.nearestSettingKey("model"), "MODEL");
   assert.equal(registry.nearestSettingKey("X".repeat(20_000)), null);
@@ -157,7 +157,7 @@ test("/config lists what is set and where it comes from, explains one setting an
   assert.match(explained, /Value: 8 \(default\); default 8\./);
   assert.match(explained, /whole number of at least 1 \(above 16 counts as 16\)/);
   assert.match(explained, /Also in Settings\./);
-  assert.match(configCommandText("MAX_TOOL_ROUND", { config: {}, env: {} }), /not an Orion setting; did you mean MAX_TOOL_ROUNDS\?/);
+  assert.match(configCommandText("MAX_TOOL_ROUND", { config: {}, env: {} }), /not a Gizmo setting; did you mean MAX_TOOL_ROUNDS\?/);
 });
 
 test("/config KEY value checks and saves through the config file; default removes it; secrets, the model and busy chats are refused", () => {
@@ -175,7 +175,7 @@ test("/config KEY value checks and saves through the config file; default remove
   assert.equal(readTunables().warnings.length, 0);
   assert.equal(registry.parseSetting("MAX_TOOL_ROUNDS", readSavedConfig().MAX_TOOL_ROUNDS), 200);
   writeFileSync(CONFIG_PATH, `${baseConfig}NOTES_ENABLED=0\n`);
-  assert.match(configCommandText("AGENTS_ENABLED 1"), /not an Orion setting/);
+  assert.match(configCommandText("AGENTS_ENABLED 1"), /not a Gizmo setting/);
   assert.equal(readSavedConfig().NOTES_ENABLED, "0", "legacy settings remain intact");
   assert.match(configCommandText("MODEL other"), /part of the model connection/);
   assert.match(configCommandText("SEARCH_API_KEY abc"), /secret/);

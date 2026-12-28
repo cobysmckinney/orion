@@ -270,7 +270,7 @@ test("dictation is offered only where sherpa-onnx's package for this platform is
   assert.equal(controller.view().supported, false);
 });
 
-test("only Orion's own page gets the microphone, only for audio, and only while dictation is ready", () => {
+test("only Gizmo's own page gets the microphone, only for audio, and only while dictation is ready", () => {
   const page = "file:///C:/EDITH/src/desktop/dist/index.html";
   let url = page + "#settings";
   const contents = { getURL: () => url };

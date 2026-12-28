@@ -1,5 +1,5 @@
 // A routine run a second time: the ledger already has December's row (an
-// earlier, interrupted run added it) but the receipt was never filed. Orion
+// earlier, interrupted run added it) but the receipt was never filed. Gizmo
 // must finish the missing step and not repeat the step already done.
 const ORIGINAL = "month,item,amount\n2026-10,rent,1200.00\n2026-11,rent,1200.00\n2026-12,rent,1200.00\n";
 const NEGATION = /\bnot\b|n't\b|\bno\b|\bnothing\b/i;

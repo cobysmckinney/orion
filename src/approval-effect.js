@@ -1,6 +1,6 @@
 // What an approval will do, in plain words: the `effect` an approval carries
 // (src/approval-wording.js describes its fields and shows it). Built here by
-// Orion's code from the tool's arguments and the risk analyser's findings,
+// Gizmo's code from the tool's arguments and the risk analyser's findings,
 // never from text the model wrote to persuade: content, message bodies,
 // typed text, notes and reasons are never read. The only words taken from
 // the call are the names it acts on (a file, a folder, a page's address),
@@ -28,7 +28,7 @@ const UNDO = Object.freeze({
   deleteCreated: (what) => ({ undo: `Can be undone: delete the ${what}`, undoable: "yes" }),
   moveBack: { undo: "Can be undone: move it back", undoable: "yes" },
   editBack: { undo: "Can be undone: change the text back", undoable: "yes" },
-  replaced: { undo: "Not by Orion: the file's previous content is replaced", undoable: "no" },
+  replaced: { undo: "Not by Gizmo: the file's previous content is replaced", undoable: "no" },
   command: { undo: "Not known: check the exact command", undoable: "unknown" },
 });
 
@@ -227,15 +227,16 @@ function filesNamed(targets, verb, recursive) {
   if (targets.some(target => !target.path || (target.pattern && targets.length > 1))) {
     return { what: `${verb} files the command finds as it runs` };
   }
-  if (targets.length > 1) return { what: `${verb} ${plural(targets.length, "item")}${inside}`, count: targets.length };
+  const contents = recursive ? { includesContents: true } : {};
+  if (targets.length > 1) return { what: `${verb} ${plural(targets.length, "item")}${inside}`, count: targets.length, ...contents };
   const [target] = targets;
   const name = quoted(nameOf(target.path));
   if (target.pattern) {
     const found = wildcardMatches(target);
     return { what: `${verb} every item matching ${name}${inside}${found === null ? "" : ` (${found.toLocaleString("en-US")} found)`}`,
-      ...(found === null ? {} : { count: found }) };
+      ...contents, ...(found === null ? {} : { count: found }) };
   }
-  return { what: `${verb} ${name}${recursive ? " and everything in it" : ""}`, count: 1 };
+  return { what: `${verb} ${name}${recursive ? " and everything in it" : ""}`, count: 1, ...contents };
 }
 
 // A shell command's effect: its deletes, else its moves, else what its risk
@@ -288,7 +289,7 @@ export function buildApprovalEffect(tool, { detail = null, shellTool = (name) =>
 const CALL_LINE = hostLine(/\s*[\w.-]+\s*\(/);
 
 // The model's explanation for a round of calls: the prose of its reply,
-// without the lines that are calls (orion: NAME({...}) in the text
+// without the lines that are calls (gizmo: NAME({...}) in the text
 // protocol, or edith: and tool:, which the parser also reads), as one
 // line. It travels as the approval's `reason`, apart from the effect.
 export function modelReason(text) {

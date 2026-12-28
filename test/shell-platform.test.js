@@ -63,7 +63,7 @@ test('Windows PowerShell children do not inherit PowerShell 7 module folders', (
 // 5.1 inherits its module folder under WindowsApps and loads 7's copy of
 // Microsoft.PowerShell.Utility, which fails: Get-FileHash is not recognized.
 // A stand-in for that folder, and the real one where the Store's PowerShell
-// is installed, first shows the failure, then that the child Orion starts
+// is installed, first shows the failure, then that the child Gizmo starts
 // keeps Get-FileHash.
 const UTILITY_FOR_POWERSHELL_7 = [
   "@{",
@@ -148,8 +148,8 @@ test('bash cancellation ends a running command', { skip: process.platform === 'w
   assert.match(stopped.error, /termination was requested/);
 });
 
-// Orion keeps its configuration, API key included, in process.env.
-test('commands run for the model do not inherit Orion\'s API keys', async () => {
+// Gizmo keeps its configuration, API key included, in process.env.
+test('commands run for the model do not inherit Gizmo\'s API keys', async () => {
   const { shellEnvironment } = await import('../src/shell-environment.js');
   const env = shellEnvironment({ ORION_PS_BOOT: 'x' }, { PATH: '/bin', API_KEY: 'sk-fixture', Api_Key: 'sk-fixture', SEARCH_API_KEY: 'search-fixture', OPENAI_API_KEY: 'the-users-own', MODEL: 'm' });
   // PowerShell 7 sends no telemetry and checks for no update in a child.

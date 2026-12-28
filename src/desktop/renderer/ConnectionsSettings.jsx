@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AppDirectory } from './AppDirectory.jsx';
 import { Icon } from './Icons.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
@@ -30,7 +31,7 @@ function SignInForm({ view, expired, options, onOptions, onSignIn }) {
       <SettingRow label="Organization (tenant)" setting="GRAPH_TENANT" description="Only for a guest account in another organization: its tenant ID or domain.">
         <input value={options.tenant} onChange={event => change('tenant', event.target.value)} maxLength={253} placeholder="contoso.onmicrosoft.com" aria-label="Organization (tenant)" autoComplete="off" />
       </SettingRow>
-      <Toggle label="Only permissions already approved" description="Asks only for permissions your organization has already approved, so no administrator approval is needed. Turn it off to ask for everything Orion can use."
+      <Toggle label="Only permissions already approved" description="Asks only for permissions your organization has already approved, so no administrator approval is needed. Turn it off to ask for everything Gizmo can use."
         checked={options.grantedOnly} onChange={value => change('grantedOnly', value)} />
     </details>
     <div className="connection-block">
@@ -58,7 +59,7 @@ function Waiting({ view, onCancel, onError }) {
 }
 
 // Signed in: who, where, and the two things to do about it. What the
-// sign-in lets Orion do is one click away.
+// sign-in lets Gizmo do is one click away.
 function Connected({ view, onRefresh, onSignOut }) {
   const { account } = view;
   const abilities = abilitiesNote(account);
@@ -79,7 +80,7 @@ function Connected({ view, onRefresh, onSignOut }) {
     <p className="settings-empty">{refreshNote(view)}</p>
     {view.refreshError && <p className="form-error" role="alert">The last check could not reach Microsoft: {view.refreshError}</p>}
     {abilities && <details className="connection-options">
-      <summary>What Orion can do with this sign-in</summary>
+      <summary>What Gizmo can do with this sign-in</summary>
       <p className="settings-empty">{abilities}</p>
     </details>}
   </div>;
@@ -87,7 +88,7 @@ function Connected({ view, onRefresh, onSignOut }) {
 
 // Settings, Accounts, Microsoft 365: sign in and out, and see that the
 // connection is being kept fresh.
-function MicrosoftSettings({ onError }) {
+function useMicrosoftApp(onError) {
   const [view, setView] = useState(null);
   const [signInOptions, setSignInOptions] = useState(SIGN_IN_DEFAULTS);
   const show = useCallback(next => setView(next.microsoft), []);
@@ -98,7 +99,7 @@ function MicrosoftSettings({ onError }) {
   const act = request => request.then(show, error => { onError(error); load(); });
   const state = connectionState(view);
 
-  return <SettingsGroup id="settings-connection-microsoft" title="Microsoft 365"
+  const panel = <SettingsGroup id="account-microsoft" title="Microsoft 365"
     description="Mail, calendar, contacts, To Do and OneDrive for your bots. Sending, deleting and sharing always ask you first.">
     {!view && <p className="settings-empty">Loading…</p>}
     {view && state === 'waiting' && <Waiting view={view} onCancel={() => act(api.connections.cancelSignIn())} onError={onError} />}
@@ -117,6 +118,9 @@ function MicrosoftSettings({ onError }) {
     </div>}
     {view && <FormError>{view.error}</FormError>}
   </SettingsGroup>;
+  return { id: 'microsoft', name: 'Microsoft 365', category: 'Productivity', description: 'Mail, calendar, contacts, To Do and OneDrive',
+    aliases: 'Outlook SharePoint Teams Graph', account: view?.account && accountLabel(view.account),
+    connected: state === 'connected', waiting: state === 'waiting', problem: state === 'expired' || view?.error, panel };
 }
 
 // One account GitHub CLI is signed in to, with what can be done about it.
@@ -146,8 +150,8 @@ function GitHubAccount({ account, onSwitch, onSignOut, disabled }) {
 }
 
 // Settings, Accounts, GitHub: the accounts of the user's own GitHub CLI.
-// Signing in happens on GitHub's page in the browser; Orion never sees a token.
-function GitHubSettings({ onError }) {
+// Signing in happens on GitHub's page in the browser; Gizmo never sees a token.
+function useGitHubApp(onError) {
   const request = useLoader(() => api.connections.github.status());
   const { data: view, reload, setData } = request;
   const { run: act, saving } = useSubmission(async change => setData(await change()), error => {
@@ -158,7 +162,7 @@ function GitHubSettings({ onError }) {
   const state = githubState(view);
   const openPage = url => api.openExternal(url).catch(onError);
 
-  return <SettingsGroup id="settings-connection-github" title="GitHub"
+  const panel = <SettingsGroup id="account-github" title="GitHub"
     description={state === 'signed-in' ? 'Bots and your terminal share the active GitHub CLI account.' : 'Connect through GitHub CLI (gh). Your sign-in stays with gh.'}>
     <LoadError request={request} label="GitHub accounts" loading />
     {state === 'missing' && <div className="connection-block">
@@ -192,12 +196,16 @@ function GitHubSettings({ onError }) {
     </div>}
     {view && <FormError>{view.error}</FormError>}
   </SettingsGroup>;
+  const accounts = githubAccounts(view);
+  return { id: 'github', name: 'GitHub', category: 'Development', description: 'Repositories, issues and pull requests through GitHub CLI',
+    account: accounts.map(item => item.login + (item.active && accounts.length > 1 ? ' (active)' : '')).join(', '), aliases: 'gh',
+    connected: accounts.some(item => item.ok), waiting: state === 'waiting',
+    problem: state === 'signed-in' && !accounts.some(item => item.ok) || view?.error, panel };
 }
 
 // Settings, Accounts: the services bots act on for you.
-export function ConnectionsSettings({ onError }) {
-  return <>
-    <MicrosoftSettings onError={onError} />
-    <GitHubSettings onError={onError} />
-  </>;
+export function ConnectionsSettings({ onError, library }) {
+  const microsoft = useMicrosoftApp(onError);
+  const github = useGitHubApp(onError);
+  return <AppDirectory nativeApps={[microsoft, github]} onError={onError} library={library} />;
 }

@@ -274,7 +274,7 @@ function exportApproval(args) {
   const action = plan.existing ? "Replace the existing file with the batch results" : "Save the batch results as a new CSV file";
   return { approval_text: `${action} at ${plan.target}.`,
     effect: { kind: plan.existing ? "replace_file" : "create_file", what: action, where: plan.target,
-      undo: plan.existing ? "Orion cannot restore the previous contents" : "Delete the file to undo this",
+      undo: plan.existing ? "Gizmo cannot restore the previous contents" : "Delete the file to undo this",
       undoable: plan.existing ? "no" : "yes" } };
 }
 

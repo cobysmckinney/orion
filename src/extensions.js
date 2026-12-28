@@ -4,16 +4,26 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TOOLS_DIR, MAX_SKILLS_CHARS, TOOL_NAME_PATTERN } from "./constants.js";
 import { botCache, botKnowledge, knowledgeDirectory, skillFolderLabel } from "./bot-knowledge.js";
-import { isReservedToolName } from "./tool-definitions.js";
 import { ensureExtensionDirs } from "./config.js";
 import { readBuiltInSkills } from "./built-in-skills.js";
+import { enabledOptionalSkills } from "./optional-skills/library.js";
+import { activeWorkflows } from "./optional-skills/workflows.js";
 import { parseSkillMetadata } from "./skill-metadata.js";
 import { parseLearnedSkill, skillDisplayFields } from "./learning/skill-file.js";
 import { readSkillText } from "./learning/skill-store.js";
 import { machinePolicy } from "./machine-policy.js";
 
-// Skills that ship with Orion. Always active; no install step.
+// Skills that ship with Gizmo. Always active; no install step.
 export { readBuiltInSkills };
+
+// A bot may have an older personal file with the same name. Protect the
+// bundled workflow from new saves only when it actually owns that name.
+// The agent, desktop, authoring commands and learning checks use one list.
+export function readBundledSkills(personal) {
+  const enabled = enabledOptionalSkills();
+  const fixed = readBuiltInSkills();
+  return enabled.length ? [...fixed, ...activeWorkflows(enabled, personal ?? readUserSkills())] : fixed;
+}
 
 // computer-use was built in until 27.1, when desktop control was removed: a
 // copy the old computer-use installer left in ~/.edith/skills stays unused.
@@ -156,6 +166,9 @@ export function buildSkillsPromptContext(skills) {
 export async function loadCustomTools(policy = machinePolicy()) {
   // Loading a JavaScript module already executes code, before any tool call.
   if (policy.disableCustomTools) return [];
+  // The feature registry uses the skill library during initialization.
+  // Only a custom tool load needs the complete list of reserved tool names.
+  const { isReservedToolName } = await import("./tool-definitions.js");
   ensureExtensionDirs();
   const customTools = [];
   const names = new Set();

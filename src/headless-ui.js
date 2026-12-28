@@ -2,12 +2,14 @@
 // the transcript, answers nothing interactively, and denies anything that
 // would need a person: approvals, setup questions, pickers.
 import { isReplyRole } from "./ui-roles.js";
+import { plainLine } from "./approval-wording.js";
 
-export function createHeadlessUI({ onActivity = () => {} } = {}) {
+export function createHeadlessUI({ onActivity = () => {}, onToolFinished } = {}) {
   const transcript = [];
   let closed = false;
   let viewMode = "splash";
   let outcome = null;
+  let provider = "";
   // Steps the approval checks refused (nobody was there to ask), for the run record.
   let refusedSteps = 0;
   const ui = {
@@ -17,9 +19,11 @@ export function createHeadlessUI({ onActivity = () => {} } = {}) {
     get closed() { return closed; },
     get viewMode() { return viewMode; },
     get outcome() { return outcome; },
+    get provider() { return provider; },
+    processingProvider(label) { provider = plainLine(label, 80); },
     get prompting() { return false; },
     get refusedSteps() { return refusedSteps; },
-    // The last reply from Orion in the most recent run.
+    // The last reply from Gizmo in the most recent run.
     get finalReply() {
       const last = transcript.findLast((entry) => isReplyRole(entry.role) && entry.text.trim());
       return last?.text.trim() ?? "";
@@ -38,7 +42,7 @@ export function createHeadlessUI({ onActivity = () => {} } = {}) {
     async confirmTool() { return false; },
     async pickModel() { return null; },
     async pickSetting() { return null; },
-    beginRun() { outcome = null; },
+    beginRun() { outcome = null; provider = ""; },
     endRun(result) { outcome = result; },
     enterConversation() { viewMode = "conversation"; },
     showSplash() { viewMode = "splash"; },
@@ -49,6 +53,11 @@ export function createHeadlessUI({ onActivity = () => {} } = {}) {
     "restoreInput", "cancelModal", "toggleActivity", "toggleCollapsed", "showStatus"]) {
     ui[name] = () => {};
   }
-  ui.toolFinished = (tool, result) => { if (result?.denied === true) refusedSteps += 1; };
+  ui.toolFinished = (tool, result) => {
+    if (result?.denied === true) refusedSteps += 1;
+    // Both root and child frames report the actual bounded result here,
+    // before it can be condensed into a summary or dropped by compaction.
+    onToolFinished?.(tool, result);
+  };
   return ui;
 }

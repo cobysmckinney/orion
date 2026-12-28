@@ -2,7 +2,7 @@
 // 0.6B, exported to int8 ONNX by sherpa-onnx. Its files are pinned by size
 // and SHA-256 in parakeet-model.json and downloaded only when the user asks,
 // into ~/.edith/models/<id>: from the model's GitHub Release
-// (model-<id>), else from Orion's release tree (models/<id>/).
+// (model-<id>), else from Gizmo's release tree (models/<id>/).
 // A file is kept only after it matched; .complete marks a verified set, so
 // status checks never hash the ~650 MB of model files.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -113,7 +113,7 @@ async function downloadModelFile(entry, path, places, { downloads, signal, onPro
       return await downloadRelease(entry, path, {
         baseUrl: places[0], retrieve: downloads.retrieve, downloadFile: downloads.downloadFile ?? null, signal,
         onProgress: ({ received }) => onProgress(received),
-        mismatch: `The downloaded ${entry.file} did not match the size and SHA-256 Orion expects, so it was deleted. Try again.`,
+        mismatch: `The downloaded ${entry.file} did not match the size and SHA-256 Gizmo expects, so it was deleted. Try again.`,
       });
     } catch (error) {
       if (!error.notFound || places.length < 2) throw error;

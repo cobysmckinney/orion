@@ -24,9 +24,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
   const scrolls = useRef(new Map());
+  const recovering = useRef(new Set());
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
-    return draft?.text || draft?.attachments?.length ? draft : storeRef.current.chats[chatId]?.restoreInput ?? draft;
+    const chat = storeRef.current.chats[chatId];
+    const current = draft?.text || draft?.attachments?.length ? draft : chat?.restoreInput ?? draft;
+    // The roster can surface an unsent message without ever handing its
+    // contents to another composer or the restart draft.
+    return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
   }, [store.draftRevision]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
@@ -36,21 +41,20 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // The composer went away before a send failed or files finished staging.
-  // Deliver them to the right chat, including one already shown again.
+  // Deliver a draft after restart or files staged while away to the right chat.
   const restoreUnsent = useCallback((chatId, text, attachments = []) => {
     dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
   }, []);
   const rename = useCallback((chatId, title) => { api.chats.rename(chatId, title).catch(error => report(error, chatId)); }, []);
   // "<title>" is Done, with Undo (board M2): { chatId, title,
-  // byOrion } or null. byOrion: Orion marked it Done (#748).
+  // byOrion } or null. byOrion: Gizmo marked it Done (#748).
   const [doneNotice, setDoneNotice] = useState(null);
   useEffect(() => {
     if (!doneNotice) return undefined;
     const timer = setTimeout(() => setDoneNotice(null), DONE_NOTICE_MS);
     return () => clearTimeout(timer);
   }, [doneNotice]);
-  // Done (settled true) saves the conversation and Orion shows a new
+  // Done (settled true) saves the conversation and Gizmo shows a new
   // chat, which the main process picks; false brings it back. From the
   // sidebar's menu and the chat's header.
   const settle = useCallback((chatId, settled) => {
@@ -73,7 +77,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const doneNoticeRef = useRef(null);
   doneNoticeRef.current = doneNotice;
   const dismissDone = useCallback(() => setDoneNotice(null), []);
-  // Orion marked a chat Done after the user had seen it and left it.
+  // Gizmo marked a chat Done after the user had seen it and left it.
   const showDoneByOrion = useCallback(({ chatId, title }) => setDoneNotice({ chatId, title, byOrion: true }), []);
   // Delete in the chat's menu, once its dialog has been confirmed.
   const deleteChat = useCallback(chatId => {
@@ -129,7 +133,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     api.chats.setReasoning(chatId, visible).catch(error => { dispatch({ type: 'reasoning', chatId, visible: !visible }); report(error, chatId); });
   }, []);
 
-  // Orion reuses its current work. Only a specialist has a job id to
+  // Gizmo reuses its current work. Only a specialist has a job id to
   // send to the bot service. Selecting it also delivers any new reports.
   const openBot = useCallback(async (botId, { blank = false } = {}) => {
     closeSidebarIfNarrow();
@@ -152,7 +156,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const chatId = await openBot(botId);
     if (chatId) compose(text, { chatId, append: true });
   }, []);
-  // Orion can start a separate conversation. A specialist has just one,
+  // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
   const [pendingReview, setPendingReview] = useState(null);
   const reviewRun = useCallback(async (item, started) => {
@@ -180,7 +184,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const newBot = useCallback(() => showBots('new'), []);
   const runBot = useCallback(botId => { api.bots.action(botId, 'run').then(reloadBots, report); }, []);
   // A run on the welcome brief or a clicked notification: the bot's chat, or
-  // the task's report, or the task in Orion's schedule.
+  // the task's report, or the task in Gizmo's schedule.
   const openRun = useCallback(({ bot, jobId, session }) => {
     if (bot) return openBot(jobId);
     if (session) return resume(session);
@@ -193,11 +197,29 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
+    async resolveSend(chatId, id, action, perform) {
+      const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);
+      if (!item || item.pending || recovering.current.has(id)) return;
+      const update = state => dispatch({ type: 'resolve-send', chatId, id, state });
+      recovering.current.add(id);
+      try {
+        if (action === 'restore') perform();
+        else {
+          update(action);
+          await perform();
+        }
+        update('done');
+      } catch (error) {
+        update(null);
+        report(error, chatId);
+      } finally { recovering.current.delete(id); }
+    },
     showHelp: topic => pages.showHelp(topic),
     updateTask: async (chatId, text) => {
       const state = await api.chats.taskState(chatId);
       if (!state.taskId || !(await api.chats.updateTask(chatId, state.taskId, text))) {
-        throw new Error('Your follow-up did not reach the task (it may have just finished). It is back in the message box.');
+        throw new Error('Your follow-up did not reach the task. It may have just finished.');
       }
     },
     // A side question (/btw): its answer arrives as 'side' events. Closing
@@ -225,6 +247,14 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot,
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),
+    draftSkill: (botId, text) => {
+      const { selectedChatId: chatId, chats, list } = storeRef.current;
+      const current = list.find(item => item.id === chatId);
+      if (!current || !chats[chatId] || (current.botId ?? MAIN_BOT) !== (botId ?? MAIN_BOT)) return;
+      const problem = reviewDraftProblem(chats[chatId], current, savedDraft(chatId), 'drafting a skill');
+      if (problem) setToast(problem);
+      else compose(text, { chatId });
+    },
     briefDraft: (botId, text) => {
       const owner = botId ?? MAIN_BOT;
       const { selectedChatId, list } = storeRef.current;

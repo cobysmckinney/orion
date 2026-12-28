@@ -11,16 +11,92 @@ import { SCENARIOS } from "../site/demo/scenarios.js";
 
 const { PromptCard } = await import("../src/desktop/renderer/ApprovalCard.jsx");
 const { Composer } = await import("../src/desktop/renderer/Composer.jsx");
+const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
+const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
+const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
+const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
 
 const NOOP = () => {};
 const cleanup = SCENARIOS.find((item) => item.id === "cleanup").request;
 // The recorded run that stops at a risky command, played up to its approval.
 const waiting = await play(cleanup);
 const prompt = waiting.store.chats[waiting.chatId].prompt;
+
+test("the app, crash page and first-run welcome all identify Gizmo", async () => {
+  for (const page of ["index", "crashed"]) {
+    const html = readFileSync(new URL(`../src/desktop/${page}.html`, import.meta.url), "utf8");
+    assert.match(html, /<title>Gizmo<\/title>/);
+    assert.doesNotMatch(html, /\bOrion\b/);
+  }
+  const { FirstRun } = await import("../src/desktop/renderer/FirstRun.jsx");
+  assert.match(markup(FirstRun), /<h1 id="first-run-title"[^>]*>Welcome to Gizmo<\/h1>/);
+});
+
+test("Needs review explains only available actions and shows expired groups without a dead report link", () => {
+  const page = (items, extra) => markup(ReviewPage, { handlers: {}, review: { data: { items }, ...extra } });
+  const empty = page([]);
+  assert.match(empty, /You’re caught up/);
+  assert.doesNotMatch(empty, /0 runs|Review in chat|Mark reviewed|latest 50|Scheduled runs|review-list/);
+  const pending = waitingNow([{ id: "a", status: "awaiting_approval", promptKind: "confirm", promptSince: Date.now() }]);
+  const live = page([], { waiting: pending });
+  assert.match(live, /Waiting now[^]*<strong>Gizmo<\/strong>[^]*Needs approval[^]*Open chat/);
+  assert.doesNotMatch(live, /caught up|Review in chat|Mark reviewed|latest 50/);
+  const item = { id: "main/task/run", owner: "main", bot: pending[0].bot, task: "Digest", started: "2026-12-07T08:00:00.000Z", outcome: "Blocked" };
+  const saved = page([item]);
+  assert.match(saved, /Review in chat drafts a follow-up[^]*View report[^]*Mark reviewed/);
+  const expired = page([{ ...item, expired: true, count: 4 }]);
+  assert.match(expired, /4 runs[^]*4 earlier issues[^]*reports have expired[^]*Mark 4 reviewed/);
+  assert.match(expired, /latest 50 reports[^]*latest 25 issues/);
+  assert.doesNotMatch(expired, /Review in chat|View report|No written report/);
+});
+
+test("the live and finished reply names the processing provider as text", () => {
+  const chat = waiting.store.chats[waiting.chatId];
+  const entries = chat.entries.filter(entry => entry.turnId === chat.currentTurn);
+  const show = (fields) => markup(Turn, { entries, turn: { ...chat.turns[chat.currentTurn], ...fields }, phase: "Working" });
+  assert.match(show({ provider: "Primary" }), /class="turn-provider">via Primary</);
+  assert.match(show({ provider: "Backup <team>", finishedAt: Date.now() }), /class="turn-provider">via Backup &lt;team&gt;</);
+  assert.doesNotMatch(show({ provider: "" }), /turn-provider/);
+});
+
+test("provider checks show discovery as neutral and offer a recovery action for the failed step", () => {
+  const listed = { reachable: true, auth: "ok", models: ["missing"], message: "Models listed" };
+  const show = (check) => markup(CheckResult, { check: { ...listed, ...check } });
+  assert.doesNotMatch(show({}), /form-ok|form-error/);
+  const missing = show({ kind: "model_not_found", model: "missing", message: "Unavailable" });
+  assert.match(missing, /form-error.*role="alert".*Unavailable.*Change model/);
+  assert.doesNotMatch(missing, /form-ok/);
+  const setup = markup(CheckResult, { setup: true, check: { ...listed, kind: "model_not_found", model: "missing" } });
+  assert.match(setup, /This model is unavailable\. Choose another\./);
+  assert.doesNotMatch(setup, /Models listed/);
+  assert.match(show({ kind: "authentication", auth: "rejected" }), /Edit key/);
+  assert.match(show({ reachable: false }), /Check service/);
+  assert.match(show({ generation: "pass", nativeTools: "fail", model: "m1", toolMode: "bridge" }), /form-ok/);
+});
+
+test("settings separate a named backup at quota from broad load balancing", () => {
+  const provider = (id, toolMode = "bridge") => ({ id, name: id.toUpperCase(), kind: "api", apiUrl: `https://${id}.invalid/v1`, toolMode, keyConfigured: true, models: ["m"] });
+  const providers = [provider("one"), provider("two"), provider("other", "native")];
+  const show = (enabled = false) => markup(ProvidersSettings, { view: { active: "one", model: "m", balance: { enabled, providers: [] }, providers } });
+  const settings = show();
+  const choices = settings.split('id="provider-fallback-one"')[1].split("</select>")[0];
+  assert.match(choices, /selected="">Only use this provider/);
+  assert.match(choices, /Use TWO/);
+  assert.doesNotMatch(choices, /Use ONE|Use OTHER/);
+  assert.match(settings, /Load balance across API providers/);
+  providers[0].quotaFallbackId = "two";
+  assert.match(show(), /value="two" selected="">Use TWO/);
+  providers[0].quotaFallbackReady = false;
+  assert.match(show(), /No backup available for m/);
+  providers.push({ ...provider("second"), name: "TWO" });
+  assert.match(show(), /Use TWO · https:\/\/two.invalid/);
+  assert.doesNotMatch(show(true), /id="provider-fallback-one"/);
+  assert.match(show(true), /overrides each API provider/);
+});
 
 test("the shared schedule controls keep mission timing, run reports and administrator limits distinct", () => {
   const bot = { id: "bot", name: "Scout", enabled: true, schedule: "every 10m", lastStatus: "running", workspace: "team", recentRuns: [] };
@@ -63,8 +139,10 @@ test("a risky command's approval shows why, the exact command, and puts Deny fir
   assert.equal(prompt?.kind, "confirm", "the recorded run asks before deleting");
   const html = markup(PromptCard, { prompt, onAnswer: NOOP, onCredential: NOOP });
   assert.match(html, /<section id="prompt"[^>]* class="prompt-card approval approval-risky"[^>]* data-kind="confirm" role="alertdialog"/);
-  assert.match(html, /<strong>Deletes files recursively<\/strong>/);
-  assert.match(html, /a recursive delete can remove whole folder trees/);
+  assert.equal(prompt.effect.includesContents, true);
+  assert.match(html, /and everything in them \(3 found\)/);
+  assert.match(html, /Cannot be undone: deleted files skip the Recycle Bin/);
+  assert.doesNotMatch(html, /Deletes files recursively|a recursive delete can remove whole folder trees/);
   assert.match(html, /<pre id="prompt-label" class="prompt-details">[^<]*Remove-Item -Recurse -Force/);
   // "Don't allow" is the primary button; "Allow once" is the danger one and waits before it takes a click.
   assert.match(html, /<button id="cancel" type="button" class="primary-button">Don&#x27;t allow<\/button>/);
@@ -74,16 +152,19 @@ test("a risky command's approval shows why, the exact command, and puts Deny fir
   assert.doesNotMatch(html, /skips this prompt from now on/, "the long sentence moved into the step");
 });
 
-// The recorded prompt with the plain words a current recording carries
-// (src/approval-effect.js builds them in the real app).
-const described = { ...prompt, id: 95, reason: "You asked to clear out last year's builds.",
-  effect: { kind: "delete", what: 'Delete every item matching "2024-*" and everything in them (3 found)', where: "C:\\Users\\alex\\builds",
-    undo: "Cannot be undone: deleted files skip the Recycle Bin", undoable: "no", count: 3 } };
+test("a prompt without a structured effect still explains the recursive deletion risk", () => {
+  const html = markup(PromptCard, { prompt: { ...prompt, effect: undefined }, onAnswer: NOOP, onCredential: NOOP });
+  assert.match(html, /<strong>Deletes files recursively<\/strong>/);
+  assert.match(html, /a recursive delete can remove whole folder trees/);
+  assert.match(html, /Remove-Item -Recurse -Force/);
+});
+
+const described = { ...prompt, id: 95, reason: "You asked to clear out last year's builds." };
 
 test("a described approval leads with What, Where, Undo and Why, and keeps the exact command in view when risky", () => {
   const html = markup(PromptCard, { prompt: described, onAnswer: NOOP, onCredential: NOOP });
-  assert.match(html, /<h2 id="prompt-title">Orion wants to delete files<\/h2>/, "the headline is Orion's, not the model's");
-  assert.match(html, /<dl id="approval-effect" class="approval-effect" aria-label="What will happen"><dt>What<\/dt><dd>Delete every item matching &quot;2024-\*&quot; and everything in them \(3 found\)<\/dd><dt>Where<\/dt><dd>C:\\Users\\alex\\builds<\/dd><dt>Undo<\/dt><dd class="undo-no">Cannot be undone: deleted files skip the Recycle Bin<\/dd><dt>Why<\/dt><dd class="approval-why">&quot;You asked to clear out last year&#x27;s builds.&quot;<small>Orion&#x27;s own explanation<\/small><\/dd><\/dl>/);
+  assert.match(html, /<h2 id="prompt-title">Gizmo wants to delete files<\/h2>/, "the headline is Gizmo's, not the model's");
+  assert.match(html, /<dl id="approval-effect" class="approval-effect" aria-label="What will happen"><dt>What<\/dt><dd>Delete every item matching &quot;2024-\*&quot; and everything in them \(3 found\)<\/dd><dt>Where<\/dt><dd>C:\\Users\\alex\\builds<\/dd><dt>Undo<\/dt><dd class="undo-no">Cannot be undone: deleted files skip the Recycle Bin<\/dd><dt>Why<\/dt><dd class="approval-why">&quot;You asked to clear out last year&#x27;s builds.&quot;<small>Gizmo&#x27;s own explanation<\/small><\/dd><\/dl>/);
   assert.match(html, /<div class="approval-exact"><div class="approval-exact-label">Exact command<\/div><pre id="prompt-label" class="prompt-details">[^<]*Remove-Item -Recurse -Force/);
   assert.match(html, /<button id="cancel" type="button" class="primary-button">Don&#x27;t allow<\/button>/, "Deny still has the focus on risky prompts");
   assert.match(html, /aria-disabled="true">Allow once<\/button>/, "and Allow once still waits out the arming delay");
@@ -93,7 +174,7 @@ test("a described approval leads with What, Where, Undo and Why, and keeps the e
   // A routine change: the request goes under Details.
   const routine = markup(PromptCard, { prompt: { id: 96, kind: "confirm", tool: "edit_file", label: "edit_file: notes.txt\n+ hello", allowAlways: true, alwaysScope: "edits in C:\\work",
     effect: { kind: "create_file", what: 'Create the file "notes.txt"', where: "C:\\work", undo: "Can be undone: delete the file", undoable: "yes" } }, onAnswer: NOOP });
-  assert.match(routine, /<h2 id="prompt-title">Orion wants to create a file<\/h2>/);
+  assert.match(routine, /<h2 id="prompt-title">Gizmo wants to create a file<\/h2>/);
   assert.doesNotMatch(routine, /class="approval-exact"/);
   assert.match(routine, /<details class="approval-more"><summary>Details<\/summary><div class="approval-exact-label">Exact request<\/div><pre id="prompt-label" class="prompt-details">edit_file: notes.txt/);
   assert.match(routine, /<button id="cancel" type="button" class="outline-button">Don&#x27;t allow<\/button>/);
@@ -109,6 +190,8 @@ test("only a free-form question pairs suggestions with a typed answer", () => {
   const card = (kind, fields) => markup(PromptCard, { prompt: { id: 1, kind, items: [{ key: 2, label: "Tomorrow" }], ...fields }, onAnswer: NOOP });
   const question = card("question");
   const choice = card("choice");
+  assert.match(question, /<h2 id="prompt-title">Gizmo asks<\/h2>/);
+  assert.match(choice, /<h2 id="prompt-title">Gizmo needs an answer<\/h2>/);
   for (const html of [question, choice]) assert.match(html, /class="choice" aria-disabled="true">Tomorrow/);
   assert.match(question, /maxLength="10000".*Or type your own answer/);
   assert.match(question, />Skip<.*disabled="">Answer</);
@@ -129,7 +212,7 @@ test("an approval, a question and a credential request show the model's words as
     assert.doesNotMatch(html, /<img|<b>/, card.kind);
     assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/, card.kind);
   }
-  // A routine approval Orion cannot describe keeps its description: Allow once is the primary button.
+  // A routine approval Gizmo cannot describe keeps its description: Allow once is the primary button.
   const routine = markup(PromptCard, { prompt: { id: 94, kind: "confirm", title: "Allow this action?", label: "Write notes.txt", tool: "write_file" }, onAnswer: NOOP });
   assert.match(routine, /<h2 id="prompt-title">Allow this action\?<\/h2>/);
   assert.match(routine, /<code class="prompt-tool">write_file<\/code>/);
@@ -144,14 +227,14 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
   const idle = markup(Composer, { ...base, busy: false, waiting: false });
-  assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Orion"[^>]* placeholder="Message Orion…"/);
+  assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Gizmo"[^>]* placeholder="Message Gizmo…"/);
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
   // Four controls under the box: attach (with its folder choice), the
-  // microphone (only once dictation is installed), the mode label, and the model picker; each has a name that does not rely on title.
+  // microphone (only once dictation is installed), the Rules button, and the model picker; each has a name that does not rely on title.
   assert.match(idle, /<div class="composer-tools">/);
   assert.match(idle, /<button id="attach" type="button" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-label="Attach files or work in a folder"/);
-  assert.match(idle, /<span id="mode-chip"[^>]*>.*Works on its own/);
+  assert.match(idle, /<button id="mode-chip" type="button"[^>]*>.*Review rules/);
   assert.doesNotMatch(idle, /Asks first|Plans first/);
   assert.doesNotMatch(idle, /folder-chip/, "no folder chip until a folder is chosen");
   const inFolder = markup(Composer, { ...base, busy: false, waiting: false, folder: { ready: true, onPick: NOOP, onClear: NOOP, directory: "C:\\Users\\Ana\\Reports" } });
@@ -159,7 +242,7 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   const model = React.createElement("span", { id: "model-stand-in" });
   assert.match(markup(Composer, { ...base, busy: false, waiting: false, model }), /<div class="composer-actions hstack"><span id="model-stand-in"><\/span><button id="send"/, "the model picker sits beside Send without dictation");
   const done = markup(Composer, { ...base, busy: false, waiting: false, done: true });
-  assert.match(done, /placeholder="Message Orion to continue…"/);
+  assert.match(done, /placeholder="Message Gizmo to continue…"/);
 
   const busy = markup(Composer, { ...base, busy: true, waiting: false, mode: "auto" });
   assert.match(busy, /class="composer-actions hstack has-follow-up"/);
@@ -181,13 +264,26 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
   assert.match(asking, /<button id="update-task"[^>]* hidden=""/);
-  // A chat another Orion process is finishing waits too, without a card to answer.
+  // A chat another Gizmo process is finishing waits too, without a card to answer.
   const background = markup(Composer, { ...base, busy: true, waiting: true });
-  assert.match(background, /placeholder="Orion is finishing this task in the background…" disabled=""/);
+  assert.match(background, /placeholder="Gizmo is finishing this task in the background…" disabled=""/);
   // A bot's chat names the bot; the same autonomous behavior applies.
   const bot = markup(Composer, { ...base, busy: false, waiting: false, mode: undefined, recipient: "Inbox bot" });
   assert.match(bot, /aria-label="Message Inbox bot"/);
-  assert.match(bot, /Works on its own/);
+  assert.match(bot, /Review rules/);
+});
+
+test("an unsent message stays separate from the active text, files and invitees", () => {
+  const failed = { id: 1, kind: "submit", text: "Check @Scout <sample>", attachments: [{ id: "f", name: "invoice.txt" }], invitees: ["scout"] };
+  const show = saved => markup(Composer, { chatId: "chat-a", commands: [], saved, failedSends: [failed] });
+  const newer = show({ text: "Another message" });
+  assert.match(newer, /Unsent message.*Check @Scout &lt;sample&gt;.*invoice.txt.*Invited bots: 1/);
+  assert.doesNotMatch(newer, /attachment-chip|class="invited-bots"/);
+  assert.match(newer, /<textarea[^>]+>Another message<\/textarea>/);
+  assert.match(newer, />Retry<.*disabled="">Restore<.*>Discard</);
+  assert.match(show({ attachments: [{ id: "g", name: "notes.txt" }] }), /disabled="">Restore</);
+  assert.match(show(), />Restore</);
+  assert.doesNotMatch(show(), /disabled="">Restore</);
 });
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
@@ -204,14 +300,14 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.match(html, /<button id="new-bot"[^>]*aria-label="New bot"/);
   assert.doesNotMatch(html, /new-chat|chats-list|Other conversations|New conversation/);
   assert.match(html, /<li class="bot-item bot-attention selected" data-bot-id="main"/);
-  assert.match(html, /title="Orion, Main bot, [^"]*Needs approval[^"]*"><svg class="bot-avatar face-waiting"/);
+  assert.match(html, /title="Gizmo, Main bot, [^"]*Needs approval[^"]*"><svg class="bot-avatar face-waiting"/);
   assert.equal(html.split('data-chat-id="' + waiting.chatId + '"').length, 2, "one entry point per bot");
   const main = { id: "active", title: "A different request", status: "idle" };
   const other = markup(Sidebar, { ...props, list: [main, ...list], selectedChatId: main.id });
   assert.doesNotMatch(other, /nav-history|nav-bots|sidebar-tools/);
   assert.equal(other.match(/data-bot-id=/g).length, 1);
   assert.ok(!other.includes(waiting.chatId), "a second request adds no bot");
-  assert.match(html, /aria-label="Options for Orion"/);
+  assert.match(html, /aria-label="Options for Gizmo"/);
 
   const task = { id: "t1", name: "Clean <b>Downloads</b>", enabled: false, schedule: "0 15 * * 5", lastStatus: "ok", newResults: 2 };
   const bot = { id: "b1", name: "Inbox bot", enabled: true, schedule: null, runs: 0, recentRuns: [] };
@@ -229,7 +325,7 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.match(row, /Run now/);
   // Frequent destinations stay visible. The Tools menu is checked open in the desktop smoke test.
   const places = [...html.matchAll(/<button type="button" id="([\w-]+)" class="place-row"[^>]*><svg[^]*?<\/svg><span>([^<]+)<\/span><\/button>/g)];
-  assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
+  assert.deepEqual(places.map(([, id, label]) => [id, label]), [["nav-review", "Needs review"], ["nav-apps", "Apps &amp; skills"], ["nav-usage", "Usage"], ["nav-help", "Help"], ["settings", "Settings"]]);
   assert.doesNotMatch(html, /nav-more|nav-menu|role="menu"|nav-icon|nav-browser/);
   // The place shown is marked; a chat row is not then.
   const onUsage = markup(Sidebar, { ...props, list, page: "usage" });
@@ -243,7 +339,7 @@ test("the welcome screen and roster use the same current task results even when 
     const { mainBot } = botRoster({ bots: [] }, [{ id: "digest", newResults }]);
     return markup(Welcome, { mainBot, overview: { newResults: 9 }, onTasks: NOOP });
   };
-  assert.match(home(2), /New results<[^]*2 new reports · Orion tasks/);
+  assert.match(home(2), /New results<[^]*2 new reports · Gizmo tasks/);
   assert.doesNotMatch(home(0), /New results/);
 });
 
@@ -253,6 +349,18 @@ const { storeReducer, toastTimesOut } = await import("../src/desktop/renderer/wi
 const { createStore: newStore, receiveEvent: storeEvent, hydrate: hydrateChat } = await import("../src/desktop/renderer/chat-store.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { problemText, RETRY_HINT } = await import("../src/terminal-ui-shared.js");
+
+test("saved replies use Gizmo in the chat and Markdown while preserving a specialist's name and the original text", async () => {
+  const { REPLY_ROLES } = await import("../src/ui-roles.js");
+  const { conversationMarkdown } = await import("../src/desktop/renderer/copy-markdown.js");
+  for (const role of REPLY_ROLES) {
+    const entry = { role, text: "The Orion constellation" };
+    assert.match(markup(Message, { entry }), /class="author-name">Gizmo<\/span>[^]*title="Copy as Markdown"/);
+    assert.equal(conversationMarkdown([{ entry }]), "### Gizmo\n\nThe Orion constellation");
+    assert.match(markup(Message, { entry, author: "Orion" }), /class="author-name">Orion<\/span>/);
+    assert.equal(conversationMarkdown([{ entry }], { author: "Orion" }), "### Orion\n\nThe Orion constellation");
+  }
+});
 
 test("finishing setup does not dismiss a new setup request from the starting chat", () => {
   const first = storeEvent(newStore(), { type: "setup-required" });
@@ -300,4 +408,31 @@ test("the terminals say the same next steps; error toasts stay, notices time out
   assert.match(RETRY_HINT, /\/continue/);
   assert.equal(toastTimesOut("error"), false);
   assert.equal(toastTimesOut("info"), true);
+});
+
+test("home prioritizes decisions and unsent work, and offers only starters the account can use", async () => {
+  const { Welcome, Greeting, everydayStarters } = await import("../src/desktop/renderer/Welcome.jsx");
+  const { welcomeWork, botPresence, orion } = await import("../src/desktop/renderer/bots-view.js");
+  const profiles = [orion, { id: "scout", name: "Scout" }];
+  const waiting = [{ chatId: "review", owner: "scout", bot: "Scout", reason: "Needs approval" }];
+  const rows = welcomeWork([{ id: "home" }, { id: "old", settled: true }, { id: "review", botId: "scout" },
+    { id: "draft" }, { id: "busy", title: "Compare prices", status: "working" }],
+  profiles, "home", waiting, id => ["draft", "review"].includes(id) ? { text: "Call supplier <later>" } : null);
+  assert.deepEqual(rows.map(row => row.chatId), ["review", "draft", "busy"]);
+  const main = markup(Welcome, { mainBot: orion, unfinished: rows, overview: { memories: 0, personalSkills: 0 } });
+  assert.match(main, /Needs approval[^]*Scout[^]*Draft[^]*Call supplier &lt;later&gt;[^]*Working[^]*Compare prices/);
+  assert.match(main, /Summarize a file[^]*Compare quotes[^]*Research a topic[^]*Plan a meeting[^]*Draft an email/);
+  assert.doesNotMatch(main, /Set up a recurring task|Tell (?:Gizmo|Orion) what to keep|Browse skills|my calendar|my mailbox/);
+  assert.doesNotMatch(markup(Greeting), /Good morning|Good afternoon|Working late|welcome-date/);
+  assert.equal(botPresence(orion, null).sub, "");
+  assert.equal(botPresence(orion, { outcome: "Finished", status: "idle" }).sub, "Finished");
+  const account = { permissions: ["Mail.Read", "Calendars.ReadWrite"] };
+  const starters = everydayStarters({ account, signedIn: true });
+  assert.deepEqual(starters.slice(-2).map(item => item.label), ["Prepare for my next meeting", "Find emails needing a reply"]);
+  const google = { granted: ["calendar", "gmail"] };
+  assert.match(everydayStarters(null, google)[2].text, /Gmail and Google Calendar/);
+  assert.deepEqual(everydayStarters(null, { ...google, removing: true }), everydayStarters(null));
+  assert.equal(starters.filter(item => item.attach).length, 1);
+  assert.deepEqual(everydayStarters({ account, signedIn: false }), everydayStarters(null));
+  assert.deepEqual(everydayStarters({ account: { permissions: ["Mail.Send"] }, signedIn: true }), everydayStarters(null));
 });

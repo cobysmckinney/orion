@@ -40,6 +40,7 @@ test("the source archive contains one application bundle, its launcher, worker e
   for (const path of ["src/main.js", "src/update/boot-guard.js", "src/update/versions.js", "src/desktop/launch.js",
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
+    "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
     "src/script-check-worker.ps1", "src/skills/browser-research.md", "src/dictation/parakeet-model.json", "src/dictation/worker.js",
     "src/desktop/pdf-print-main.js", "src/pdf-worker.js", "src/artifacts/preview-worker.js", "src/session-writer.js", "scripts/install-orion.ps1", "README.md"]) {
     assert.ok(paths.includes(path), path);
@@ -104,7 +105,7 @@ test("installer, bare launcher and full engine load without checkout modules or 
       cwd: root, encoding: "utf8", windowsHide: true, timeout: 30_000,
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /Orion/);
+    assert.match(result.stdout, /Gizmo/);
   }
 });
 
@@ -158,7 +159,17 @@ test("the installed preview worker can read a workbook without the checkout's mo
   } finally { await worker.terminate(); }
 });
 
-test("bundled search and transfer run in their own workers", async () => {
+test("the installed app credential worker rejects stray key operations without echoing input", async () => {
+  const worker = new Worker(join(copy, "src", "apps", "key-worker.js"), {
+    workerData: { operation: "invalid", directory: join(root, "fixture-vault"), name: "app:invalid", value: "never forward" },
+  });
+  try {
+    const [result] = await once(worker, "message");
+    assert.deepEqual(result, { failed: true });
+  } finally { await worker.terminate(); }
+});
+
+test("bundled search, bot history and transfer run in their own workers", async () => {
   const { modules } = await load(APPLICATION);
   const sample = join(root, "sample.txt");
   writeFileSync(sample, "ordinary text\nneedle\n");
@@ -166,9 +177,32 @@ test("bundled search and transfer run in their own workers", async () => {
   const found = await search.boundedSearchFilesTool({ path: sample, pattern: "needle" });
   assert.equal(found.error, undefined, found.error);
   assert.equal(found.matches[0].line, 2);
+  const history = new Worker(join(copy, "src", "desktop", "history-worker.js"), {
+    workerData: { kind: "search", owner: null, query: "needle", filter: "chats", offset: 0, live: [] },
+  });
+  try {
+    const [result] = await once(history, "message");
+    assert.deepEqual(result.value.items, []);
+  } finally { await history.terminate(); }
   const worker = new Worker(join(copy, "src", "desktop", "transfer-worker.js"), { workerData: { kind: "invalid" } });
   try {
     const [result] = await once(worker, "message");
     assert.match(result.error, /Unknown transfer action/);
+  } finally { await worker.terminate(); }
+});
+
+test("the installed report reader can serve multiple views without the checkout", async () => {
+  const id = "a1234567", data = join(root, "run-history");
+  const directory = join(data, "schedule-runs", id);
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "2026-06-01T08-00-00-000Z.json"), JSON.stringify({ outcome: "Blocked", reply: "Check this." }));
+  const worker = new Worker(join(copy, "src", "desktop", "run-summary-worker.js"), { env: { ...process.env, ORION_HOME: data } });
+  try {
+    for (const review of [false, true]) {
+      worker.postMessage({ request: 1, jobs: [{ id }], review });
+      const [{ results }] = await once(worker, "message");
+      const result = results.get(id);
+      assert.equal(review ? result[0].summary : result.recent.values().next().value.report, "Check this.");
+    }
   } finally { await worker.terminate(); }
 });

@@ -119,7 +119,7 @@ const configStore = defineStore({
 });
 
 // What was done about the last config file that could not be read, until
-// Orion saves the config again: readTunables warns about it, so a typo in a
+// Gizmo saves the config again: readTunables warns about it, so a typo in a
 // hand edit is still pointed out although the request goes ahead.
 let configDamage = null;
 
@@ -175,7 +175,7 @@ function configDamageWarning() {
   const { incident, problem } = configDamage;
   const using = incident.outcome === "set_aside" ? "the defaults" : "its last good copy";
   const kept = incident.kept ? ` Your file is kept as ${incident.kept} beside it: correct it there and copy it back.` : "";
-  return `${CONFIG_PATH} could not be read (${problem ?? "damaged"}), so Orion uses ${using}.${kept}`;
+  return `${CONFIG_PATH} could not be read (${problem ?? "damaged"}), so Gizmo uses ${using}.${kept}`;
 }
 
 function configLines(text) {
@@ -192,7 +192,7 @@ function configLineKey(line) {
 
 // Updates keys where they already appear (every occurrence, since the last
 // one wins on read), appends new keys, and keeps comments and ordering.
-// The file is read and replaced under its lock, so two Orion processes
+// The file is read and replaced under its lock, so two Gizmo processes
 // saving settings at once both keep their change; it is replaced atomically
 // (a same-directory temporary file, flushed, then renamed) and always ends up
 // owner-only (0600). Pass forApiUrl when entering a key for an existing
@@ -269,7 +269,7 @@ export { isOpenAiEndpoint };
 // Reads and validates every key in one place so the agent loop has a single,
 // already-clamped settings object to use for a request. warnings lists every
 // problem in the file (invalid values, unknown keys with the nearest known
-// key), whichever part of Orion reads that key.
+// key), whichever part of Gizmo reads that key.
 export function readTunables(config = readSavedConfig()) {
   const { values, warnings } = readSettings(config, process.env);
   const damage = configDamageWarning();
@@ -309,7 +309,7 @@ export function readTunables(config = readSavedConfig()) {
     },
     schedulerEnabled: values.SCHEDULER_ENABLED,
     // The desktop flashes the taskbar and notifies when a chat finishes or
-    // needs an answer while Orion is not in front (src/desktop/attention.js).
+    // needs an answer while Gizmo is not in front (src/desktop/attention.js).
     notifyChats: values.NOTIFY_CHATS,
   };
   // A saved MAX_CONTEXT_CHARS that parsed is the user's own budget and wins

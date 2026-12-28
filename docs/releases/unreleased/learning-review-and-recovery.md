@@ -1,6 +1,6 @@
 Background learning now leaves newer corrections and forgotten memories alone.
-Reviews started in Suggest mode still wait for approval, and Orion avoids
-repeat memory and skill merge suggestions. Orion hides credentials in review
+Reviews started in Suggest mode still wait for approval, and Gizmo avoids
+repeat memory and skill merge suggestions. Gizmo hides credentials in review
 explanations. /learn records a changed source even when the steps stay the
 same and refuses to replace a skill changed during approval. Undo keeps
 hand edits and usage counts, and a damaged copy

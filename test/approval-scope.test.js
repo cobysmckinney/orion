@@ -382,7 +382,8 @@ test("removing a rule from a list that is out of date is refused, not applied to
 test("the Permissions page no longer claims that the first matching rule wins for every rule", () => {
   const page = readFileSync(new URL("../src/desktop/renderer/SettingsPanel.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(page, /The first matching rule wins/);
-  assert.match(page, /Block rules stop a call wherever they are in the list/);
+  assert.match(page, /Block rules always win\. Otherwise, the first matching rule applies\./);
+  assert.match(page, /How rules work/);
   assert.match(page, /movePermission/);
 });
 
@@ -401,7 +402,7 @@ test("an overwrite approval shows the lines removed and added against the curren
   assert.equal(overwriteApprovalDetail({ path, old_str: "two", new_str: "2" }), null, "an exact edit already shows its old and new text");
   assert.equal(overwriteApprovalDetail({ path, old_str: "", new_str: "x" }), null, "no overwrite flag");
   assert.equal(overwriteApprovalDetail({ path: join(workspace, "missing.txt"), old_str: "", new_str: "x", overwrite: true }), null);
-  assert.equal(overwriteApprovalDetail({ path: CONFIG_PATH, old_str: "", new_str: "x", overwrite: true }), null, "Orion's private configuration is never shown");
+  assert.equal(overwriteApprovalDetail({ path: CONFIG_PATH, old_str: "", new_str: "x", overwrite: true }), null, "Gizmo's private configuration is never shown");
   const big = join(workspace, "big.txt");
   writeFileSync(big, "x\n".repeat(1_100_000));
   assert.equal(overwriteApprovalDetail({ path: big, old_str: "", new_str: "x", overwrite: true }), null, "too large to compare");

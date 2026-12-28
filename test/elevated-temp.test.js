@@ -229,7 +229,7 @@ test(`the elevated steps stop before running anything when their temporary folde
     { encoding: "utf8" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /^ran\r?$/m);
-  assert.match(result.stdout, /^Orion could not limit .+ to administrators, so nothing was run\.$/m);
+  assert.match(result.stdout, /^Gizmo could not limit .+ to administrators, so nothing was run\.$/m);
 });
 
 // The uninstaller's administrator's steps (#826): started by a PowerShell
@@ -291,7 +291,7 @@ test(`Remove-TreeNoFollow removes a tree and keeps what its junctions point to (
 // --- In the source --------------------------------------------------------------------
 
 // The installers run on their own, so they hold the same lines.
-test("install.ps1 and install-orion.ps1 hold the same Remove-TreeNoFollow as Orion", () => {
+test("install.ps1 and install-orion.ps1 hold the same Remove-TreeNoFollow as Gizmo", () => {
   for (const file of ["site/public/install.ps1", "scripts/install-orion.ps1"]) {
     const definition = /^( *)function Remove-TreeNoFollow \{\r?\n([\s\S]*?)\r?\n\1\}/m.exec(read(file));
     assert.ok(definition, file);

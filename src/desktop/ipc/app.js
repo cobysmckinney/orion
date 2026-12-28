@@ -57,7 +57,7 @@ export default [
     params: [arg('name', v.string({ max: 240 })), arg('view', v.oneOf('contents', 'file'))],
     invalid: 'Invalid debug pack.',
   }),
-  // "Orion closed unexpectedly": the notice ({ at, pack, restored } or null) and closing it.
+  // "Gizmo closed unexpectedly": the notice ({ at, pack, restored } or null) and closing it.
   // Takes no arguments.
   uncleanExit('notice', 'unclean-exit', {
     returns: '`{ at, pack, restored }` or `null`',

@@ -261,7 +261,7 @@ test("a job edited during the network check runs and reports under its new name"
     notify: async (notice) => seen.push(notice.title),
   });
   try { await loop.tick(); } finally { loop.stop(); }
-  assert.deepEqual(seen, ["Updated", "New instructions.", "Orion · Updated", "Updated"]);
+  assert.deepEqual(seen, ["Updated", "New instructions.", "Gizmo · Updated", "Updated"]);
 });
 
 test("a run waits for the network at most its limit of waking time, then runs and reports itself", async () => {

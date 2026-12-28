@@ -119,6 +119,7 @@ test("a settings search favors direct matches and includes folded sections and c
     ["max_working_chats", "behavior", "MAX_WORKING_CHATS"], ["backup", "system", "transfer"], ["text SIZE", "general", "text-size"],
     ["Microsoft", "connections", ""], ["KEY SEARCH", "web", ""], ["dictation", "general", "dictation"],
     ["dark mode", "general", "appearance"],
+    ["how do I change Gizmo text size", "general", "text-size"], ["Orion text size", "general", "text-size"],
     ["stop when I pause", "general", "dictation"],
     ["What's new", "updates", "release-notes"], ["what’s new", "updates", "release-notes"],
     ["voice typing", "general", "dictation"], ["sign out of Outlook", "connections", ""],
@@ -150,7 +151,7 @@ test("a search for a conditional setting explains an unavailable control at the 
   const release = search("updates", "release-notes", { update: { view: updateStatus } });
   assert.match(release, /id="settings-release-notes-title"/);
   assert.match(release, /id="settings-update-details-title"[\s\S]*Use your source checkout/);
-  assert.doesNotMatch(release, /Orion checks every few hours/);
+  assert.doesNotMatch(release, /(?:Gizmo|Orion) checks every few hours/);
 });
 
 // Links in approvals, notices and docs name a tab by an id kept from before

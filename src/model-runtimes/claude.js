@@ -10,7 +10,7 @@ async function loadSdkQuery() {
   try { return (await import('@anthropic-ai/claude-agent-sdk')).query; }
   catch (error) {
     if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-    throw new Error('Orion\'s Claude Agent SDK is not installed, so it cannot use Claude Code. Update Orion, or choose another provider.', { cause: error });
+    throw new Error('Gizmo\'s Claude Agent SDK is not installed, so it cannot use Claude Code. Update Gizmo, or choose another provider.', { cause: error });
   }
 }
 
@@ -42,7 +42,7 @@ async function openQuery(prompt, signal, extra = {}, dependencies = {}) {
       pathToClaudeCodeExecutable: executable, mcpServersDelivery: 'argv',
       tools: [], settingSources: [], strictMcpConfig: true, mcpServers: {},
       persistSession: false, includePartialMessages: true, maxTurns: 1,
-      permissionMode: 'dontAsk', canUseTool: async () => ({ behavior: 'deny', message: 'Use Orion host operations.' }),
+      permissionMode: 'dontAsk', canUseTool: async () => ({ behavior: 'deny', message: 'Use Gizmo host operations.' }),
       settings: { disableAllHooks: true }, stderr: () => {}, ...extra,
     } });
   } catch (error) { signal?.removeEventListener('abort', abort); throw error; }

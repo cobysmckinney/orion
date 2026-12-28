@@ -11,8 +11,8 @@
 //   customAddress: the form asks for the address (any server of the dialect);
 //   toolMode:  the tool mode to start with until a connection check says
 //              otherwise (src/provider-check.js);
-//   keyless:   a local server that takes no key (Orion saves a placeholder);
-//              its tool mode is checked when it is added (needsToolCheck);
+//   keyless:   a local server that takes no key (Gizmo saves a placeholder);
+//              its tool mode is checked when it is added;
 //   keyHint:   where to get a key, in one line.
 
 // The tool mode when nothing better is known (no preset, no check). The text
@@ -81,7 +81,7 @@ export const ENVISION_MESSAGE_BYTES = 256 * 1024;
 // An Envision model name as the query's modelChoice takes it: letters and
 // digits, with single spaces, periods, hyphens, underscores or parentheses
 // between them, up to 64 characters. Built-in names have spaces, so this is
-// the only model name Orion accepts with one.
+// the only model name Gizmo accepts with one.
 export function isEnvisionModelName(name) {
   return typeof name === "string" && name.length <= 64 && /^[A-Za-z0-9(](?:[A-Za-z0-9._()-]| (?! ))*$/.test(name) && !name.endsWith(" ");
 }
@@ -201,7 +201,7 @@ export function sameAddress(a, b) {
 }
 
 // The key a provider form sends for what was typed. Blank keeps the saved
-// key, which Orion only does while the address is the one it was saved for
+// key, which Gizmo only does while the address is the one it was saved for
 // (src/providers.js); a keyless local server is sent the placeholder unless a
 // saved key is kept.
 //   provider: the saved provider being edited ({ apiUrl, keyConfigured }), or null.
@@ -264,13 +264,20 @@ export function resourceOf(preset, apiUrl) {
   } catch { return ""; }
 }
 
-// ---------------------------------------------- starting tool mode --
-// A local server's preset starts in the text bridge; when it is added, the
-// connection check runs first and native mode is chosen if native tool calls
-// get through (#812). Not when the person chose a mode, or a check of this
-// model already set one.
-//   check: the last check result, with the model it ran with ({ model, toolMode }).
-export function needsToolCheck({ preset, provider, model, check, modeChosen }) {
-  const id = typeof model === "string" ? model.trim() : "";
-  return Boolean(preset?.keyless && !provider && id && !modeChosen && !(check?.model === id && check.toolMode));
+// Changing a model, destination or credentials requires a working model.
+// An offline rename or context-window edit need not send a test prompt.
+export function needsModelCheck(provider, { kind, service, apiUrl, apiKey, model }) {
+  const id = model.trim();
+  if (!id) return false;
+  if (!provider || kind !== (provider.kind ?? "api") || id !== provider.models[0]) return true;
+  return kind === "api" && Boolean(apiKey.trim() || !provider.keyConfigured || !sameAddress(provider.apiUrl, apiUrl) ||
+    service !== presetForProvider(provider));
+}
+
+// A backup must take the same request format. The requested model and
+// whether the backup is currently usable are checked again on every call.
+export function compatibleBackup(provider, backup) {
+  return Boolean(provider && backup && provider.id !== backup.id && (backup.kind ?? "api") === "api" &&
+    (provider.dialect ?? "openai") === (backup.dialect ?? "openai") &&
+    (provider.toolMode ?? "bridge") === (backup.toolMode ?? "bridge"));
 }

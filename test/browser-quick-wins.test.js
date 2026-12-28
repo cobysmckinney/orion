@@ -1,6 +1,6 @@
 // The Browser panel's quick wins (#847): bookmark folders, the editor and
 // import from an exported file; page zoom; the link under the pointer (the
-// user's and Orion's own); Back/Forward history and the "+n" tab list as
+// user's and Gizmo's own); Back/Forward history and the "+n" tab list as
 // native menus; this chat's downloads with Cancel; the loading line and the
 // error pages' "Did you mean". Stores and pure helpers run as they are; the
 // manager uses the shared stand-in. test/desktop-smoke.js exercises real pages.
@@ -193,13 +193,13 @@ test("a link under the pointer is shown as a web address without credentials", (
 const tabOf = (fields) => ({ id: "t1", title: "Pricing", url: "https://contoso.example/pricing", loading: false, agent: false, failed: null, handoff: null,
   link: null, zoom: 100, loadStage: null, ...fields });
 
-test("the line under the page: the link first, then Orion's work, a load, a download, the zoom", () => {
+test("the line under the page: the link first, then Gizmo's work, a load, a download, the zoom", () => {
   assert.deepEqual(statusOf(tabOf({ link: { url: "https://contoso.example/legal/residency", agent: false }, agent: true })),
     { kind: "link", url: "https://contoso.example/legal/residency", host: "contoso.example", rest: "/legal/residency", other: false });
   assert.equal(statusOf(tabOf({ link: { url: "https://fabrikam.example/", agent: false } })).other, true, "a link to another site says so");
-  assert.equal(statusOf(tabOf({ link: { url: "https://facilities.example/bookings/new", agent: true } })).kind, "agent-link", "Orion's own pointer");
+  assert.equal(statusOf(tabOf({ link: { url: "https://facilities.example/bookings/new", agent: true } })).kind, "agent-link", "Gizmo's own pointer");
   assert.equal(statusOf(tabOf({ agent: true })).kind, "working");
-  assert.deepEqual(statusOf(tabOf({ agent: true, handoff: { reason: "Sign in", waiting: true, since: 5 } })), { kind: "waiting", since: 5 }, "Orion waits for the user");
+  assert.deepEqual(statusOf(tabOf({ agent: true, handoff: { reason: "Sign in", waiting: true, since: 5 } })), { kind: "waiting", since: 5 }, "Gizmo waits for the user");
   assert.deepEqual(statusOf(tabOf({ loading: true })), { kind: "loading", host: "contoso.example" });
   const downloading = { id: "d1", name: "Whitepaper.pdf", state: "progressing", received: 5, total: 10 };
   assert.equal(statusOf(tabOf({}), [downloading]).download, downloading);
@@ -248,7 +248,7 @@ test("an error page suggests a site one or two letters off, from this chat's tab
     ["not-found", "offline", "insecure", "blocked", "other"]);
 });
 
-test("bookmark filters narrow the list to a folder or to Orion's; an import says what it did", () => {
+test("bookmark filters narrow the list to a folder or to Gizmo's; an import says what it did", () => {
   const list = bookmarksOf([
     { id: "b3", url: "https://a.example/", title: "A", folder: "Work", by: "agent" },
     { id: "b2", url: "https://b.example/", title: "B", folder: "Travel" },
@@ -280,7 +280,7 @@ test("bookmark filters narrow the list to a folder or to Orion's; an import says
 
 test("a download in the list says how far it is, where it came from and who started it", () => {
   assert.equal(downloadDetail({ state: "progressing", received: 1.1 * 1024 * 1024, total: 2.4 * 1024 * 1024, host: "contoso.example", byAgent: false }), "1.1 MB of 2.4 MB · contoso.example");
-  assert.equal(downloadDetail({ state: "completed", received: 48 * 1024, total: 48 * 1024, host: "contoso.example", byAgent: true }), "48 KB · in Downloads · contoso.example · Orion downloaded it");
+  assert.equal(downloadDetail({ state: "completed", received: 48 * 1024, total: 48 * 1024, host: "contoso.example", byAgent: true }), "48 KB · in Downloads · contoso.example · Gizmo downloaded it");
   assert.equal(downloadDetail({ state: "cancelled", received: 0, total: 0, host: "" }), "Cancelled");
   assert.equal(downloadPercent({ received: 46, total: 100 }), 46);
   assert.equal(downloadPercent({ received: 46, total: 0 }), null);
@@ -298,7 +298,7 @@ function manager(name) {
   return browser;
 }
 
-test("the link under the pointer is the user's, or Orion's while its action runs", { skip }, async () => {
+test("the link under the pointer is the user's, or Gizmo's while its action runs", { skip }, async () => {
   const browser = manager("browser-link");
   try {
     const id = browser.user.open("https://contoso.example/pricing");
@@ -307,11 +307,11 @@ test("the link under the pointer is the user's, or Orion's while its action runs
     contents.emit("update-target-url", {}, "https://ada:pw@contoso.example/legal");
     await waitForPublish();
     assert.deepEqual(tabView(browser, id).link, { url: "https://contoso.example/legal", agent: false }, "the user's pointer, without credentials");
-    // Orion's key press reaches a link (the same event as the user's).
+    // Gizmo's key press reaches a link (the same event as the user's).
     contents.onCommand = async (method) => { if (method === "Input.dispatchKeyEvent") contents.emit("update-target-url", {}, "https://contoso.example/book"); return {}; };
     await browser.run("press", { tab: id, key: "Tab" }, {});
     await waitForPublish();
-    assert.deepEqual(tabView(browser, id).link, { url: "https://contoso.example/book", agent: true }, "Orion's own pointer");
+    assert.deepEqual(tabView(browser, id).link, { url: "https://contoso.example/book", agent: true }, "Gizmo's own pointer");
     contents.emit("update-target-url", {}, "");
     await waitForPublish();
     assert.equal(tabView(browser, id).link, null, "off the link");
@@ -321,7 +321,7 @@ test("the link under the pointer is the user's, or Orion's while its action runs
   } finally { browser.dispose(); }
 });
 
-test("page zoom: steps from the panel and the page's keys, not Orion's text", { skip }, async () => {
+test("page zoom: steps from the panel and the page's keys, not Gizmo's text", { skip }, async () => {
   const browser = manager("browser-zoom");
   try {
     const id = browser.user.open("https://contoso.example/");
@@ -451,7 +451,7 @@ test("'+n' lists every tab of the chat in view in a native menu, the shown one c
     assert.equal(browser.user.tabMenu(), 3);
     const [items] = menus;
     assert.deepEqual(items.map((item) => [item.label, item.checked]),
-      [["Page at a.example — a.example", false], ["Page at b.example — b.example", false], ["Page at c.example — c.example · Orion", true]]);
+      [["Page at a.example — a.example", false], ["Page at b.example — b.example", false], ["Page at c.example — c.example · Gizmo", true]]);
     items[0].click();
     assert.equal(browser.view().activeTabId, first);
     assert.ok(second);
@@ -495,11 +495,11 @@ test("the star's editor and an import go through the one bookmark list", { skip 
     const edited = await browser.user.updateBookmark(saved.id, { title: "Contoso pricing", folder: "CRM shortlist", note: "Prices per seat" });
     assert.deepEqual([edited.title, edited.folder, edited.note], ["Contoso pricing", "CRM shortlist", "Prices per seat"]);
     assert.equal(events.at(-2).type, "browser-bookmarks");
-    // Orion sees the folder in its list.
+    // Gizmo sees the folder in its list.
     const listed = await browser.run("bookmarks", {}, {});
     assert.equal(listed.bookmarks[0].folder, "CRM shortlist");
     await assert.rejects(() => browser.user.updateBookmark("b99", { title: "x" }), /no longer saved/);
-    // Import: the user chooses a file in Orion's file window.
+    // Import: the user chooses a file in Gizmo's file window.
     dialog.file = null;
     assert.equal(await browser.user.importBookmarks(), null, "no file chosen");
     dialog.file = join(fixture, "exported.html");

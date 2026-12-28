@@ -1,5 +1,5 @@
-// The Orion Update task (#729) and its inbox (#739): the scheduled task
-// that installs updates as SYSTEM where Orion is under Program Files, and
+// The Gizmo Update task (#729) and its inbox (#739): the scheduled task
+// that installs updates as SYSTEM where Gizmo is under Program Files, and
 // the folder the desktop leaves checked downloads in for it. Program Files
 // and ProgramData are folders of this test's own; Task Scheduler and icacls
 // are stand-ins, apart from one test of icacls' grants on a folder of this
@@ -517,7 +517,7 @@ test("the update as the task runs it: only under Program Files, with the inbox, 
   assert.deepEqual([done.state, done.result, done.version], ["done", "updated", "27.1.5"]);
   assert.ok(done.finishedAt);
   assert.deepEqual(readdirSync(inbox).filter((name) => !name.startsWith(".keep-")), [], "emptied after the update");
-  assert.ok(lines.includes("Updated Orion 27.1 to 27.1.5  stable channel"), lines.join("\n"));
+  assert.ok(lines.includes("Updated Gizmo 27.1 to 27.1.5  stable channel"), lines.join("\n"));
   // The task is registered for the runtime it ran on.
   assert.match(tools.state.task, new RegExp(runtime.replaceAll("\\", "\\\\")));
 
@@ -562,7 +562,7 @@ test("an update an administrator approves turns the task on; update-task on, off
   tools.state.task = tools.state.task.replace("<Enabled>true</Enabled>\r\n    <Hidden>", "<Enabled>false</Enabled>\r\n    <Hidden>");
   lines.length = 0;
   await runUpdate(["--runtime-dir", runtimeDirectory], { root, write: (line) => lines.push(line), install, platform: "win32", run: tools.run, env, folders, execPath: runtime });
-  assert.ok(lines.includes("Automatic updates stay off: an administrator turned the Orion Update task off."), lines.join("\n"));
+  assert.ok(lines.includes("Automatic updates stay off: an administrator turned the Gizmo Update task off."), lines.join("\n"));
   // update-task on: an administrator asks for it.
   lines.length = 0;
   const cli = (args) => runUpdateTask(args, { root, write: (line) => lines.push(line), env, folders, platform: "win32", run: tools.run, execPath: runtime });

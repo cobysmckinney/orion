@@ -1,9 +1,9 @@
-// Feature module: artifacts. Orion creates a document (an HTML page, a PDF
+// Feature module: artifacts. Gizmo creates a document (an HTML page, a PDF
 // or a PowerPoint presentation) as a real file and the desktop app shows it
 // beside the conversation, in the Files panel. An Excel workbook that
 // write_document saves (src/features/documents.js) is shown there too.
 //
-// The files are written here, in any Orion process (src/artifacts/). Showing
+// The files are written here, in any Gizmo process (src/artifacts/). Showing
 // them is the desktop app's part (src/desktop/artifact-view.js): the terminal
 // and scheduled runs create the same files and report their paths.
 import { rememberDestination } from "../file-destination.js";
@@ -28,15 +28,15 @@ const createDefinition = toolDefinition(CREATE_ARTIFACT_TOOL,
   "Create a document as a file and show it to the user in the app's Files panel, beside the conversation. " +
     "type html: an interactive page; pass html, one complete self-contained document (inline CSS and JavaScript, images as data: URIs, " +
     "charts drawn with inline SVG or canvas). The panel is offline: scripts, styles, fonts and images from the internet do not load. " +
-    "type pdf: pass html written for print; Orion prints it to PDF (use CSS such as @page and page-break-before; same offline rule). " +
-    "type pptx: pass slides; Orion lays out and styles each one, so describe content, not coordinates. " +
+    "type pdf: pass html written for print; Gizmo prints it to PDF (use CSS such as @page and page-break-before; same offline rule). " +
+    "type pptx: pass slides; Gizmo lays out and styles each one, so describe content, not coordinates. " +
     "The result gives the file's path. To change an artifact, call again with that path and overwrite: true. " +
     "Use this when the user asks for a page, report, PDF or slide deck; answer ordinary questions in the conversation. " +
     "Word and Excel files are write_document's (a workbook it saves opens in the panel too).",
   {
     type: param.string("html (page), pdf or pptx (PowerPoint).", { enum: CREATABLE_TYPES }),
     title: param.string("Short name of the document; shown on its card and used for the file name."),
-    path: param.string("Optional. Where to save the file (or an existing folder to save it in). Default: Orion's artifacts folder, or the chat's working folder when one is chosen."),
+    path: param.string("Optional. Where to save the file (or an existing folder to save it in). Default: Gizmo's artifacts folder, or the chat's working folder when one is chosen."),
     overwrite: param.boolean("Replace the file at path if it exists. Default false."),
     html: param.string("html, pdf: the complete HTML document."),
     page: {

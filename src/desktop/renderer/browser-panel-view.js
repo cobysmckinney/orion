@@ -2,6 +2,7 @@
 // bounds, and whether the panel fits beside the bot.
 import { editDistance } from '../../core/edit-distance.js';
 import { plural } from './text-format.js';
+import { BRAND } from './brand.js';
 
 export const EMPTY_BROWSER_VIEW = Object.freeze({ tabs: [], activeTabId: null, downloads: [], maxAgentTabs: 8, waiting: [], paused: [] });
 // Below this much room for chat and browser together, the browser (or a
@@ -50,7 +51,7 @@ export function importSummary(counts) {
   const parts = [counts.added ? `Imported ${plural(counts.added, 'bookmark')}.` : 'No bookmarks were added.'];
   if (counts.existing) parts.push(`${plural(counts.existing, 'page')} ${counts.existing === 1 ? 'was' : 'were'} already saved.`);
   if (counts.unusable) parts.push(`${plural(counts.unusable, 'link')} ${counts.unusable === 1 ? 'is not a web address' : 'are not web addresses'} and ${counts.unusable === 1 ? 'was' : 'were'} left out.`);
-  if (counts.over_limit) parts.push(`${plural(counts.over_limit, 'link')} did not fit: Orion keeps at most 500 bookmarks.`);
+  if (counts.over_limit) parts.push(`${plural(counts.over_limit, 'link')} did not fit: Gizmo keeps at most 500 bookmarks.`);
   return parts.join(' ');
 }
 
@@ -123,7 +124,7 @@ const text = (value, max) => (typeof value === 'string' ? plain(value, max) : ''
 // A time in milliseconds since 1970, or null.
 const timeOf = value => (Number.isSafeInteger(value) && value > 0 ? value : null);
 
-// What Orion is doing in a tab: { operation, target, host, count, key,
+// What Gizmo is doing in a tab: { operation, target, host, count, key,
 // download }, or null. target is a control's name (from the page).
 function activityOf(activity) {
   if (!activity || !ACTIVITY_OPERATIONS.has(activity.operation)) return null;
@@ -134,7 +135,7 @@ function activityOf(activity) {
 }
 
 // The user took the tab over: { since, waiting } (waiting: an operation of
-// Orion's waits for it to be handed back), or null.
+// Gizmo's waits for it to be handed back), or null.
 function takenOverOf(takenOver) {
   if (!takenOver || !timeOf(takenOver.since)) return null;
   return { since: takenOver.since, waiting: takenOver.waiting === true };
@@ -143,13 +144,13 @@ function takenOverOf(takenOver) {
 // The longest note a hand-back carries (src/desktop/browser-view.js).
 export const MAX_HAND_BACK_NOTE_CHARS = 500;
 
-// Whether the user can take the tab over now: Orion works there, and the
-// tab is not theirs already (taken over, or handed to them by Orion).
+// Whether the user can take the tab over now: Gizmo works there, and the
+// tab is not theirs already (taken over, or handed to them by Gizmo).
 export function canTakeOver(tab) {
   return Boolean(tab) && tab.agent && !tab.takenOver && !tab.handoff?.waiting && !tab.unloaded;
 }
 
-// The last operation Orion ran in a tab and when: { operation, at }, or null.
+// The last operation Gizmo ran in a tab and when: { operation, at }, or null.
 function lastActionOf(action) {
   if (!action || !ACTIVITY_OPERATIONS.has(action.operation) || !timeOf(action.at)) return null;
   return { operation: action.operation, at: action.at };
@@ -157,9 +158,9 @@ function lastActionOf(action) {
 
 const named = (target, otherwise) => (target ? `"${target}"` : otherwise);
 
-// The activity line's words for what Orion is doing: "Orion is reading
-// this page", 'Orion is clicking "Save"'.
-export function activityText(activity, name = 'Orion') {
+// The activity line's words for what Gizmo is doing: "Gizmo is reading
+// this page", 'Gizmo is clicking "Save"'.
+export function activityText(activity, name = BRAND) {
   if (!activity) return `${name} is working in this tab. You can still click and type.`;
   const { operation, target, host, count, key, download } = activity;
   const doing = {
@@ -173,7 +174,7 @@ export function activityText(activity, name = 'Orion') {
   return `${name} is ${doing}`;
 }
 
-// What Orion did, in the past tense, for a tab's tooltip.
+// What Gizmo did, in the past tense, for a tab's tooltip.
 const DONE = { open: 'opened it', navigate: 'went to a page', back: 'went back', forward: 'went forward', reload: 'reloaded it', snapshot: 'read it', read: 'read it',
   screenshot: 'looked at it', click: 'clicked', hover: 'pointed', type: 'typed', press: 'pressed a key', select: 'chose an option', fill: 'filled in a form',
   scroll: 'scrolled', upload: 'attached files', wait_for: 'waited', dialog: "answered the page's dialog" };
@@ -183,9 +184,9 @@ export function clockTime(at) {
   return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-// A tab's tooltip: its name, its site, who opened it and when, what Orion
+// A tab's tooltip: its name, its site, who opened it and when, what Gizmo
 // last did there, and whether it reloads when opened.
-export function tabTooltip(tab, label, name = 'Orion') {
+export function tabTooltip(tab, label, name = BRAND) {
   const host = hostOf(tab.url);
   const opened = tab.byAgent ? `Opened by ${name}${tab.openedAt ? ` at ${clockTime(tab.openedAt)}` : ''}` : '';
   const last = tab.lastAction ? `${name} ${DONE[tab.lastAction.operation]} at ${clockTime(tab.lastAction.at)}` : '';
@@ -193,7 +194,7 @@ export function tabTooltip(tab, label, name = 'Orion') {
     .filter(Boolean).join(' · ');
 }
 
-// How long Orion has waited for the user, as "1:05".
+// How long Gizmo has waited for the user, as "1:05".
 export function waitedFor(since, now = Date.now()) {
   const seconds = Math.max(0, Math.floor((now - since) / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -228,12 +229,12 @@ export function addressParts(url) {
 }
 
 // What the line under the page says, most pressing first: the link under
-// the user's pointer, where Orion's pointer is, that Orion is working
+// the user's pointer, where Gizmo's pointer is, that Gizmo is working
 // here, a load, a download of this chat's, the page's zoom. null: nothing.
 // Returns { kind, ... }: link { url, host, rest, other } (other: the link
 // leaves the shown page's site), agent-link { url, host, rest }, working,
 // yours { since, waiting, link } (the user took the tab over),
-// waiting { since } (Orion handed the tab to the user and waits),
+// waiting { since } (Gizmo handed the tab to the user and waits),
 // working { activity }, loading { host }, download { download }, zoom { percent }.
 export function statusOf(tab, downloads = []) {
   if (!tab) return null;
@@ -255,10 +256,10 @@ export function statusOf(tab, downloads = []) {
   return null;
 }
 
-// The strip's two groups (#848): the tabs Orion opened, then the user's,
+// The strip's two groups (#848): the tabs Gizmo opened, then the user's,
 // each in its order, with the ones there is room for in `room` places, and
 // how many tabs have no room. The shown tab always has a place; then loaded
-// tabs, Orion's first, then unloaded ones; and while the user has tabs, one
+// tabs, Gizmo's first, then unloaded ones; and while the user has tabs, one
 // of theirs keeps a place so their group stays in view. room: at least 1.
 export function groupedTabs(tabs, activeTabId, room) {
   const orion = tabs.filter(tab => tab.byAgent);
@@ -276,7 +277,7 @@ export function groupedTabs(tabs, activeTabId, room) {
 }
 // The narrowest a tab gets before the strip lists the rest under "+n", the
 // room the "+n" and new-tab buttons take, and the room of the groups' labels
-// (Orion's with its count, and "Yours" after a line).
+// (Gizmo's with its count, and "Yours" after a line).
 export const MIN_TAB_WIDTH = 96;
 export const TAB_STRIP_BUTTONS_WIDTH = 76;
 export const TAB_GROUP_LABELS_WIDTH = Object.freeze({ orion: 48, yours: 56 });
@@ -330,7 +331,7 @@ export function loadFailure(failed) {
   }
   if (/TIMED_OUT/.test(code)) return { title: 'This site took too long to answer', detail: 'It may be busy or down. Try again in a moment.' };
   if (/CERT_|SSL_/.test(code)) {
-    return { title: "This site's connection isn't secure", detail: "Its security certificate isn't valid, so Orion's browser did not open the page." };
+    return { title: "This site's connection isn't secure", detail: "Its security certificate isn't valid, so Gizmo's browser did not open the page." };
   }
   if (/TOO_MANY_REDIRECTS/.test(code)) {
     return { title: 'This page keeps redirecting', detail: 'Clearing browsing data (in the browser options) often fixes it; you will have to sign in again.' };
@@ -360,7 +361,7 @@ function dialogOf(dialog) {
   return { id: Number.isSafeInteger(dialog.id) && dialog.id > 0 ? dialog.id : 0, type: dialog.type, message: String(dialog.message ?? ''), defaultText: String(dialog.default_text ?? '') };
 }
 
-// Orion handed the tab to the user: what it needs (model text, shown as
+// Gizmo handed the tab to the user: what it needs (model text, shown as
 // plain text) and whether it waits for them to hand the tab back. Or null.
 function handoffOf(handoff) {
   if (!handoff || typeof handoff.reason !== 'string') return null;
@@ -467,7 +468,7 @@ export function byteSize(bytes) {
 
 // The line under a download's name in the list: how far it is, or how it
 // ended, and the site it came from.
-export function downloadDetail(download, name = 'Orion') {
+export function downloadDetail(download, name = BRAND) {
   const state = download.state === 'progressing'
     ? (download.total > 0 ? `${byteSize(download.received)} of ${byteSize(download.total)}` : byteSize(download.received))
     : download.state === 'completed' ? `${byteSize(download.received || download.total)} · in Downloads`
@@ -484,7 +485,7 @@ export function downloadPercent(download) {
 // --- The Library and the address bar's suggestions (#848) ----------------------
 
 // The Library's sections, in their order: this chat's tabs and timeline, the
-// bookmarks, Orion's list of visited pages, this chat's downloads.
+// bookmarks, Gizmo's list of visited pages, this chat's downloads.
 export const LIBRARY_SECTIONS = Object.freeze([['chat', 'Open tabs'], ['bookmarks', 'Bookmarks'], ['history', 'History'], ['downloads', 'Downloads']]);
 const isoTime = value => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
 const webAddress = value => (typeof value === 'string' && /^https?:\/\//.test(value) && hostOf(value) ? value.slice(0, 4096) : '');
@@ -506,8 +507,8 @@ export function timelineOf(list) {
   }));
 }
 
-// One timeline entry in words: "Orion opened Fabrikam pricing", "You closed G2 reviews".
-export function timelineText(entry, { botName = 'Orion' } = {}) {
+// One timeline entry in words: "Gizmo opened Fabrikam pricing", "You closed G2 reviews".
+export function timelineText(entry, { botName = BRAND } = {}) {
   const who = entry.byAgent ? botName : 'You';
   const page = entry.title || hostOf(entry.url) || 'a page';
   return entry.kind === 'closed' ? `${who} closed ${page}` : `${who} opened ${page}`;
@@ -541,7 +542,7 @@ function matchesWords(fields, words) {
 
 // The suggestions for what is typed in the address bar, in the order the
 // panel shows them: this chat's tabs, bookmarks, visited pages (none that is
-// already a tab or a bookmark), searching the web, and asking Orion (which
+// already a tab or a bookmark), searching the web, and asking Gizmo (which
 // only puts the text in the message box). Each row: { kind, key, ... }.
 export function suggestionRows(typed, { tabs = [], bookmarks = [], visits = [] } = {}) {
   const query = String(typed ?? '').trim();

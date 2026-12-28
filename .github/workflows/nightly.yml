@@ -121,6 +121,8 @@ jobs:
         run: npm run test:desktop -- --review
       - name: Accessibility check
         run: npm run test:a11y
+      - name: Check the design gallery
+        run: npm run design:review -- --check
       - name: Desktop kill stage
         run: npm run test:desktop:kill
       - name: Upload the screenshots

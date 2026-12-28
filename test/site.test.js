@@ -18,9 +18,10 @@ import { installerSources, releaseFiles, INSTALLER_ENTRY as RELEASE_INSTALLER } 
 import { zipFiles } from "../scripts/zip.js";
 import { everyPowerShell, spawnPowerShell, spawnPowerShellSync } from "./powershells.js";
 import { withoutPowerShell7ModulePaths } from "../src/windows-system.js";
+import { classifyCommand } from "../src/command-safety.js";
 import { createDemoBackend, readOnlyFallback, shiftDates, titleFor, SIDE_ANSWER } from "../site/demo/backend.js";
 import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
-import { assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
+import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
 
@@ -30,7 +31,7 @@ const DAY = 86_400_000;
 const LOCK = JSON.stringify({ name: "edith", version: "9.9.9", packages: { "": { version: "9.9.9" }, "node_modules/dep": { version: "1.0.0" } } });
 // A release: a few files of its own, and this checkout's installer and
 // updater, which install.mjs runs from the release's source archive.
-const FILES = { "src/main.js": "// Orion", "package.json": "{\"name\":\"Orion\",\"type\":\"module\"}", "package-lock.json": LOCK,
+const FILES = { "src/main.js": "// Gizmo", "package.json": "{\"name\":\"Orion\",\"type\":\"module\"}", "package-lock.json": LOCK,
   "docs/a.txt": "same", "docs/b.txt": "same", "docs/empty.txt": "", ...installerSources() };
 const COUNT = Object.keys(FILES).length;
 
@@ -66,7 +67,7 @@ test("the installer trusts the same release keys and server as the app, and runs
   assert.equal(INSTALLER_ENTRY, RELEASE_INSTALLER);
 });
 
-test("the release's installer needs nothing but Node.js and Orion's own files", () => {
+test("the release's installer needs nothing but Node.js and Gizmo's own files", () => {
   // It runs from the unpacked source archive, before node_modules exists.
   const files = Object.keys(installerSources());
   for (const path of [INSTALLER_ENTRY, "src/update/updater.js", "src/update/versions.js", "src/update/signing.js", "src/update/curl.js"]) {
@@ -132,7 +133,7 @@ test("the installer reports each finished step on one line, and nothing else whe
   assert.equal(result.status, "installed");
   const size = Object.values(FILES).reduce((sum, content) => sum + Buffer.byteLength(content), 0);
   assert.deepEqual(stream.text.split("\n"), [
-    "  + Orion 9.9.9 (abcdef1)  signature verified",
+    "  + Gizmo 9.9.9 (abcdef1)  signature verified",
     `  + ${COUNT} files, ${(size / 1_000_000).toFixed(1)} MB  every file matches its signed SHA-256`,
     "  + Dependencies  installed with npm ci",
     "",
@@ -159,9 +160,9 @@ test("on a terminal the running step redraws on one line that fits, then gives w
   second.update("7.1 of 12.3 MB", 0.5);
   second.start("Downloading", "412 files");
   second.update("7.1 of 12.3 MB", 0.5);
-  second.fail("Orion install failed: no\nnpm said why");
+  second.fail("Gizmo install failed: no\nnpm said why");
   assert.doesNotMatch(waiting.text, /\x1b\[\d+m/, "NO_COLOR leaves the colours out");
-  assert.ok(waiting.text.endsWith("  ✗ Orion install failed: no\n    npm said why\n"));
+  assert.ok(waiting.text.endsWith("  ✗ Gizmo install failed: no\n    npm said why\n"));
 });
 
 test("symbols follow what the terminal can draw", () => {
@@ -287,10 +288,10 @@ test("the installer refuses unsigned, tampered, unsafe and expired releases and 
   const { "src/main.js": _, ...withoutMain } = FILES;
   const cases = [
     [tampered, /The release archive did not match its signed checksum/],
-    [unsigned, /not signed by the Orion release key/],
+    [unsigned, /not signed by the Gizmo release key/],
     [release({ ...FILES, "../outside.txt": "x" }, { archived: FILES }), /invalid path/],
     [release(FILES, { expires: new Date(Date.now() - DAY).toISOString() }), /expired/],
-    [release(withoutMain), /does not contain Orion/],
+    [release(withoutMain), /does not contain Gizmo/],
   ];
   for (const [files, error] of cases) {
     const site = await server(t, files);
@@ -307,7 +308,7 @@ test("the installer will not write into a folder that holds something else", asy
   const target = join(folder(t), "Busy");
   mkdirSync(target);
   writeFileSync(join(target, "mine.txt"), "keep");
-  await assert.rejects(install({ directory: target, base: site.base, ...quiet }), /not an Orion install/);
+  await assert.rejects(install({ directory: target, base: site.base, ...quiet }), /not a Gizmo install/);
   assert.equal(readFileSync(join(target, "mine.txt"), "utf8"), "keep");
   assert.deepEqual(site.requests, [], "the release server is not even asked");
 });
@@ -338,7 +339,7 @@ test("a beta install uses the other channel when one channel's release informati
   await assert.rejects(installed(expiredBeta), /beta release information expired/);
   await assert.rejects(installed({ ...expiredStable, ...beta }, "stable"), /stable release information expired/, "a stable install has no other channel");
   const forged = { ...beta, "channels/beta.json.sig": stable["channels/stable.json.sig"] };
-  await assert.rejects(installed({ ...stable, ...forged }), /not signed by the Orion release key/, "only expiry and absence are tolerated");
+  await assert.rejects(installed({ ...stable, ...forged }), /not signed by the Gizmo release key/, "only expiry and absence are tolerated");
 });
 
 test("the installer reads a manifest whose signature does not match once more before refusing it", async () => {
@@ -360,7 +361,7 @@ test("the installer reads a manifest whose signature does not match once more be
   assert.equal(once.reads.length, 4);
   const twice = serve([old["channels/stable.json.sig"]]);
   await assert.rejects(latestRelease("https://updates.invalid/", "stable", twice.options),
-    /^Error: The stable release on updates\.invalid is not signed by the Orion release key, so nothing was installed\.$/);
+    /^Error: The stable release on updates\.invalid is not signed by the Gizmo release key, so nothing was installed\.$/);
   assert.equal(twice.reads.length, 4, "one retry only");
 });
 
@@ -489,7 +490,7 @@ test(`install.ps1 passes an install folder with a space and a trailing backslash
 }
 
 // #565: install.ps1 fetches the desktop runtime before any JavaScript runs,
-// so it pins the runtime itself. It must be the one Orion pins.
+// so it pins the runtime itself. It must be the one Gizmo pins.
 test("install.ps1 pins the same desktop runtime as src/desktop/electron-runtime.json", () => {
   const pinned = JSON.parse(readFileSync(new URL("../src/desktop/electron-runtime.json", import.meta.url), "utf8"));
   const block = /\$runtimePin = @\{([\s\S]*?)\n\s*\}/.exec(installPs1)?.[1] ?? "";
@@ -610,7 +611,7 @@ const inheritedModulePath = [
   String.raw`C:\Program Files (x86)\Microsoft SQL Server\150\Tools\PowerShell\Modules\ `,
 ].join(";");
 for (const host of everyPowerShell()) {
-test(`the installers drop the same PowerShell 7 module folders as Orion (${host.image})`, windowsOnly, () => {
+test(`the installers drop the same PowerShell 7 module folders as Gizmo (${host.image})`, windowsOnly, () => {
   const expected = withoutPowerShell7ModulePaths(inheritedModulePath);
   assert.equal(expected.split(";").length, 4);
   for (const file of ["site/public/install.ps1", "scripts/install-orion.ps1"]) {
@@ -837,7 +838,7 @@ test(`the elevated checksum check accepts only the pinned installer (${host.imag
 // reuse its variable, or that command would remove the wrong file after.
 test("install.ps1 installs under Program Files as an administrator, running only the install.mjs it checked", () => {
   const installer = /function Invoke-InstallerElevated[\s\S]*?\n  \}\r?\n/.exec(installPs1)?.[0] ?? "";
-  // All of Orion in one folder: the copy in app, the runtime in electron, where the launcher looks.
+  // All of Gizmo in one folder: the copy in app, the runtime in electron, where the launcher looks.
   assert.match(installPs1, /\$machineFolder = Join-Path \(\[Environment\]::GetFolderPath\('ProgramFiles'\)\) 'Wingman'/, "Program Files through Windows, not the environment (#945)");
   // Only Find-Node, which runs as the user (a release's setup from before #565), reads %ProgramFiles%.
   assert.doesNotMatch(installPs1.replace(/function Find-Node \{[\s\S]*?\n  \}\r?\n/, ""), /\$env:Program(?:Files|W6432|Data)/);
@@ -851,7 +852,7 @@ test("install.ps1 installs under Program Files as an administrator, running only
   assert.ok(installer.indexOf("-Destination `$installerCopy") < checked && checked < installer.indexOf("$process = Start-Process"));
   assert.match(installer, /Start-Process -FilePath \$\(ConvertTo-Literal \$runtime\.Path\) -ArgumentList \('`"' \+ `\$installerCopy/);
   assert.doesNotMatch(installer, /elevatedStepsCopy|`\$copy\b/);
-  // Every Orion install records the release it runs. Outside Program Files in
+  // Every Gizmo install records the release it runs. Outside Program Files in
   // versions\running, made safe before install.mjs reads it and after it
   // installed (#924); under Program Files no user may write there (#953): a
   // link is removed before, and after the update task moved the records to
@@ -937,18 +938,18 @@ for (const [label, version, code] of [
     writeFileSync(join(stubs, "curl"), '#!/usr/bin/env bash\necho called > "$HOME/curl-called"\nexit 1\n', { mode: 0o755 });
     const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
       env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, STUB_VERSION: version, STUB_CODE: String(code),
-        ORION_INSTALL_DIR: join(directory, "app"), ORION_BIN_DIR: join(directory, "bin") } });
+        GIZMO_INSTALL_DIR: join(directory, "app"), GIZMO_BIN_DIR: join(directory, "bin") } });
     const message = result.stdout + result.stderr;
     assert.equal(result.status, 1, message);
-    assert.match(message, /Orion needs Node\.js 24 or newer/);
+    assert.match(message, /Gizmo needs Node\.js 24 or newer/);
     if (version === "22.13.0") assert.match(message, /\(found 22\.13\.0\)/);
     assert.match(message, /https:\/\/nodejs\.org|brew install node/);
     assert.equal(existsSync(join(directory, "curl-called")), false, "nothing is downloaded");
-    assert.equal(existsSync(join(directory, "bin", "orion")), false);
+    assert.equal(existsSync(join(directory, "bin")), false, "no launcher is created");
   });
 }
 
-test("install.sh writes absolute paths into the edith command when given relative folders", unixOnly, (t) => {
+test("install.sh gives gizmo and every earlier command the same absolute path with relative folders", unixOnly, (t) => {
   const directory = folder(t);
   const stubs = join(directory, "node tools");
   mkdirSync(stubs);
@@ -961,15 +962,17 @@ fi
   const result = spawnSync("bash", [unixInstaller], { cwd: directory, encoding: "utf8",
     env: { PATH: `${stubs}:${process.env.PATH}`, HOME: directory, EDITH_INSTALL_DIR: "./edith", EDITH_BIN_DIR: "bin" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /Orion is installed\./);
-  // Start it elsewhere without the stub on PATH. Bash resolves a linked
+  assert.match(result.stdout, /Gizmo is installed\./);
+  // Start each one elsewhere without the stub on PATH. Bash resolves a linked
   // working folder (on macOS /var is /private/var) and quotes spaces.
   const args = ["two words", "$HOME", ""];
-  const launched = spawnSync(join(directory, "bin", "edith"), args, {
-    cwd: stubs, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
-  });
-  assert.equal(launched.status, 0, launched.stderr);
-  assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync.native(directory), "edith", "src", "main.js"), ...args, ""]);
+  for (const name of ["gizmo", "orion", "wingman", "edith"]) {
+    const launched = spawnSync(join(directory, "bin", name), args, {
+      cwd: stubs, encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: directory },
+    });
+    assert.equal(launched.status, 0, `${name}: ${launched.stderr || launched.error}`);
+    assert.deepEqual(launched.stdout.split("\0"), [join(realpathSync.native(directory), "edith", "src", "main.js"), ...args, ""], name);
+  }
 });
 
 for (const host of everyPowerShell()) {
@@ -998,6 +1001,48 @@ test(`install.ps1 says in a few lines when the network refuses the download, and
 // --- The live demo ----------------------------------------------------------
 
 const recording = JSON.parse(readFileSync(new URL("../site/demo/recorded.json", import.meta.url), "utf8"));
+
+test("the comparison prices EU hosting conditionally and only the explicit preference is saved", () => {
+  const research = SCENARIOS.find(item => item.id === "research");
+  const reply = research.rounds.at(-1).content;
+  assert.match(reply, /If EU hosting is required.*Contoso Relate.*\$45 per seat/);
+  assert.match(reply, /Otherwise.*Fabrikam Cloud.*\$38 per seat.*three-year/);
+  assert.match(reply, /Northwind CRM.*\$42.*\$6 extra \(\$48 total\)/);
+  const saves = SCENARIOS.flatMap(({ id, rounds }) => rounds.filter(round => round.tool?.name === "memory_save")
+    .map(({ tool }) => [id, tool.args.provenance]));
+  assert.deepEqual(saves, [["remember", "user-explicit"]]);
+  const run = { id: "research", events: [{ event: { type: "finished", outcome: "Finished" } }], effects: { memories: [{}] } };
+  assert.throws(() => assertRecordingOutcomes([run]), /must not save a preference/);
+});
+
+test("the invoice replay catches duplicate, missing or unchanged rows even when the task finished", () => {
+  const check = rows => assertRecordingOutcomes([{ id: "invoices", events: [
+    { event: { type: "step-finish", ok: true, detail: "exit 0\n\n" + rows.join("\r\n") } },
+    { event: { type: "finished", outcome: "Finished" } },
+  ] }]);
+  const rows = Array.from({ length: 5 }, (_, n) => "scan " + n + ".pdf    -> vendor-" + n + ".pdf   $1.00");
+  assert.doesNotThrow(() => check(rows));
+  for (const invalid of [rows.slice(1), [...rows, rows[0]], [...rows.slice(1), rows[1]],
+    [...rows.slice(1), "vendor-0.pdf -> vendor-0.pdf   $1.00"]]) {
+    assert.throws(() => check(invalid), /five distinct invoice renames/);
+  }
+});
+
+test("the cleanup fixture keeps the recursive deletion warning and refuses unexpected approvals", () => {
+  const home = "C:\\Users\\alex";
+  const builds = home + "\\builds";
+  const args = SCENARIOS.find(item => item.id === "cleanup").rounds[0].tool.args;
+  const cwd = args.cwd.replaceAll("{HOME}", home);
+  assert.equal(cwd, builds);
+  const risk = classifyCommand(args.command.replaceAll("{HOME}", home), { shell: "powershell", cwd, workspace: home });
+  const effect = { kind: "delete", where: builds, count: 3, undoable: "no" };
+  const prompt = { kind: "confirm", tool: "run_shell", effect, risk };
+  assert.doesNotThrow(() => assertCleanupPrompt(prompt, builds));
+  for (const unexpected of [
+    { effect: { ...effect, count: 4 } }, { effect: { ...effect, where: home } }, { effect: { ...effect, undoable: "yes" } },
+    { risk: { findings: [] } }, { risk: { findings: [...risk.findings, { label: "Unexpected warning" }] } },
+  ]) assert.throws(() => assertCleanupPrompt({ ...prompt, ...unexpected }, builds), /three sample builds/);
+});
 
 test("a shortened shell preview replaces only the known fixture command on long Windows paths", async () => {
   const { toolLocation } = await import("../src/agent/tool-dispatch.js");
@@ -1038,6 +1083,16 @@ test("the demo recording covers every scenario and holds no local details", () =
       const recorded = recording.scenarios.find((item) => item.id === scenario.id && item.branch === branch);
       assert.ok(recorded, `${scenario.id} ${branch ?? ""} is recorded`);
       assert.equal(recorded.request, scenario.request, `${scenario.id} was recorded from the current request; run npm run site:record`);
+      if (scenario.id === "research") {
+        const details = recorded.events.filter(({ event }) => event.type === "step-finish").map(({ event }) => event.detail).join("\n");
+        assert.match(details, /Northwind CRM,42,10,12,.*\$6/, "the sample quote includes the EU surcharge");
+        assert.doesNotMatch(details, /memory_(created|updated)/);
+      }
+      if (scenario.id === "cleanup") {
+        const prompts = recorded.events.filter(({ event }) => event.type === "prompt");
+        assert.equal(prompts.length, 1);
+        assertCleanupPrompt(prompts[0].event, "C:\\Users\\alex\\builds");
+      }
     }
   }
   const text = JSON.stringify(recording);
@@ -1054,9 +1109,9 @@ test("the recorder refuses a blocked task even when the renderer finished the tu
 });
 
 // Replays every scenario through the backend into the renderer's own store.
-async function play(text, answer) {
+async function play(text, answer, now = Date.now) {
   const timers = new Set();
-  const backend = createDemoBackend(recording, { schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
+  const backend = createDemoBackend(recording, { now, schedule: (fn) => { const timer = setImmediate(() => { timers.delete(timer); fn(); }); timers.add(timer); return timer; }, cancel: clearImmediate });
   const api = backend.api;
   let store = createStore();
   api.chats.onEvent((event) => { store = receiveEvents(store, [event]); });
@@ -1072,6 +1127,41 @@ async function play(text, answer) {
   }
   return { store: () => store, chat: store.chats[activeChatId], api, backend };
 }
+
+test("the website lists the real apps without collecting credentials or accepting sign-ins", async () => {
+  const { api } = createDemoBackend(recording);
+  const { apps, demo, pending, storage } = await api.connections.apps.status();
+  assert.equal(demo, true);
+  assert.equal(pending, null);
+  assert.equal(storage, null);
+  assert.equal(apps.length, 37);
+  assert.match(apps.find(app => app.id === "tanium").actions.join(" "), /patch deployment/);
+  assert.match(apps.find(app => app.id === "google").actions.join(" "), /Gmail.*Calendar/);
+  assert.match(apps.find(app => app.id === "slack").actions.join(" "), /public channels/);
+  for (const app of apps) {
+    assert.deepEqual(Object.keys(app).sort(), ["actions", "category", "description", "id", "name"]);
+  }
+  await assert.rejects(api.connections.apps.connect("slack", "fixture", false, false), /demo/);
+  await assert.rejects(api.connections.apps.google(["gmail"], false, false), /demo/);
+  await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
+});
+
+test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
+  const { api } = createDemoBackend(recording);
+  const specialist = (await api.bots.view()).bots[0].id;
+  const enabled = async botId => (await api.skills(botId)).filter(skill => skill.optional).map(skill => skill.name);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual(await enabled(specialist), []);
+  await api.setOptionalSkill(specialist, "network-engineering", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  assert.deepEqual(await enabled(null), []);
+  assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
+  await assert.rejects(api.setOptionalSkill(null, "unknown", true));
+  await assert.rejects(api.setOptionalSkill("deleted", "network-engineering", true));
+  await assert.rejects(api.setOptionalSkill(null, "network-engineering", "false"));
+  await api.setOptionalSkill(specialist, "network-engineering", false);
+  assert.deepEqual(await enabled(specialist), []);
+});
 
 test("demo shortcuts open the selected bot’s Tasks and Help without replaying a request", async () => {
   const { api } = createDemoBackend(recording);
@@ -1101,10 +1191,36 @@ test("every demo scenario replays into the renderer's store and finishes", async
     assert.equal(Boolean(turn.hasActions), history.actions.length > 0, "the replay shows receipts when available");
     assert.deepEqual(history.files, [], "a recording cannot offer a real Undo");
     assert.equal(chat.entries.find((entry) => entry.role === "YOU").text, scenario.request);
-    assert.ok(chat.entries.some((entry) => isReplyRole(entry.role) && entry.text.length > 20), `${scenario.id} answered`);
+    assert.equal(chat.entries.findLast(entry => isReplyRole(entry.role))?.text, scenario.rounds.at(-1).content,
+      `${scenario.id} needs the current scripted answer; run npm run site:record`);
     assert.ok(chat.entries.filter((entry) => entry.role === "STEP").every((step) => step.status === "done"), `${scenario.id} steps done`);
     assert.equal(store.list[0].status, "idle");
   }
+});
+
+test("the demo uses local calendar times for Tasks and the expanded scheduling step", async () => {
+  // Friday afternoon before the US switches to daylight saving time.
+  const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
+  const original = JSON.stringify(recording);
+  const scenario = SCENARIOS.find(item => item.id === "schedule");
+  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks.*Gizmo’s menu/);
+  const now = Date.parse(local(6, 17, 14));
+  const { api, chat } = await play(scenario.request, null, () => now);
+  const { jobs } = await api.schedule();
+  const job = schedule => jobs.find(item => item.schedule === schedule);
+  assert.equal(job("0 8 * * 1-5").lastRunAt, local(6, 8));
+  assert.equal(job("0 8 * * 1-5").nextRunAt, local(9, 8));
+  assert.equal(job("0 16 * * 5").lastRunAt, local(6, 16));
+  assert.equal(job("0 16 * * 5").nextRunAt, local(13, 16));
+  const interval = recording.data.schedule.jobs.find(item => item.schedule === "every 1d");
+  assert.deepEqual(job("every 1d"), shiftDates(interval, now - Date.parse(recording.recordedAt)));
+  const digest = job("30 7 * * 1-5");
+  assert.equal(digest.lastRunAt, null);
+  assert.equal(digest.nextRunAt, local(9, 7, 30));
+  const { events } = await api.chats.snapshot(chat.id);
+  const step = events.find(event => event.type === "step-finish" && event.detail?.includes("task_scheduled"));
+  assert.equal(JSON.parse(step.detail).next_run_at, digest.nextRunAt);
+  assert.equal(JSON.stringify(recording), original, "the recording remains reusable");
 });
 
 test("a demo approval follows the user's choice", async () => {
@@ -1161,6 +1277,9 @@ test("the demo answers requests it has no recording for, and refuses what it can
   assert.match(chat.entries.findLast((entry) => entry.role === "ORION").text, /replays a few recorded tasks/);
   await assert.rejects(api.saveMemory({ name: "x" }), /demo/);
   await assert.rejects(api.learning.undo("x"), /demo/);
+  assert.deepEqual(await api.searchHistory(chat.id, "budget", "all", 0), { items: [], next: null });
+  await assert.rejects(api.historyDetail("x"), /demo/);
+  await assert.rejects(api.revealHistoryFile("x"), /demo/);
   assert.equal(matchScenario("please remember my seat preference")?.id, "remember");
   assert.equal(matchScenario("hello"), null);
   assert.equal(titleFor("a".repeat(80)).length, 60);
@@ -1193,29 +1312,44 @@ test("every demo button on the home page names a scenario, and every scenario ha
 });
 
 // The website goes live with 27.1 (#999): it describes what 27.1 does, not 6.4.
-test("the landing page describes Orion bots, scopes, commands and supported platforms", () => {
+test("the landing page describes Gizmo bots, scopes, commands and supported platforms", () => {
   const page = readFileSync(new URL("../site/public/index.html", import.meta.url), "utf8");
   const script = readFileSync(new URL("../site/public/site.js", import.meta.url), "utf8");
   for (const text of [page, script]) {
     assert.doesNotMatch(text, /desktop apps|your apps|one exact window/i, "27.1 does not control desktop apps (#828)");
     assert.doesNotMatch(text, /Node\.js 22/, "the installers need Node.js 24");
-    assert.doesNotMatch(text, /(?:the|an) (?:<code>)?edith(?:<\/code>)? command/i, "the command is orion, with edith beside it");
+    assert.doesNotMatch(text, /(?:the|an?) (?:<code>)?(?:orion|wingman|edith)(?:<\/code>)? command/i, "the command is gizmo");
   }
   assert.doesNotMatch(page + script, /wingman/i);
-  assert.match(page, /<title>Orion /);
+  assert.doesNotMatch(page + script, /\bOrion\b|\bORION_/);
+  assert.match(page, /<title>Gizmo /);
+  assert.match(page, /property="og:title" content="Gizmo /);
+  assert.match(page, /title="Gizmo interactive replay"/);
+  assert.match(page, /<h1[^>]*>Know what needs your attention\.<\/h1>/);
+  assert.match(page.split("<iframe")[0], /Interactive replay[\s\S]*real Gizmo interface with sample data, scripted responses and simulated search results/);
+  assert.match(page, /can’t access your accounts or change your files/);
   assert.match(page, /Schedules by bot/);
+  assert.match(page, /Microsoft 365, Google Workspace, Slack or Notion in Settings → Accounts/);
   assert.match(page, /All bots run under your computer account/);
   assert.doesNotMatch(page, /Ask, Auto or Plan/);
   assert.doesNotMatch(page, /Asks first|Plans first/);
-  assert.match(page, /Orion works on its own/);
+  assert.match(page, /approve or decline it\. Set rules for future requests/);
+  assert.match(page, /Needs review/);
   assert.match(page, /Node\.js 24 or newer/);
-  assert.match(page, /<code>orion<\/code> command/);
+  assert.match(page, /<code>gizmo<\/code> command/);
+  assert.match(page, /<code>gizmo uninstall<\/code>/);
+  assert.match(page, /GIZMO_CHANNEL=beta/);
+  assert.match(page, /~\/\.orion/);
+  assert.match(script, /Adds the gizmo command/);
 });
 
 // 27.1 keeps its data in ~/.orion (#765). The recording's only ~/.edith is
 // text a built-in skill itself says.
-test("the demo uses the Orion identity and data folder", async () => {
+test("the demo uses Gizmo for the main bot and keeps the existing data folder", async () => {
   const text = JSON.stringify(recording);
+  assert.equal(titleFor(""), "Gizmo");
+  assert.match(SIDE_ANSWER, /In Gizmo/);
+  assert.match(text, /Gizmo/, "run npm run site:record after a name change");
   assert.doesNotMatch(text, /wingman/i);
   assert.doesNotMatch(text, /\\\\\.edith\\\\/, "no C:\\Users\\alex\\.edith path");
   const skills = readdirSync(new URL("../src/skills/", import.meta.url)).filter((name) => name.endsWith(".md"))

@@ -1,4 +1,4 @@
-Orion checks the stored key against its address record after an interrupted
+Gizmo checks the stored key against its address record after an interrupted
 save, even if a restored file keeps its original date. Cancelling setup
 leaves the previous connection intact. A different provider address set in
 the environment needs its own key. Terminal setup works even if an older

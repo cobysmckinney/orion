@@ -47,19 +47,19 @@ test('vendored release contains committed source and runtime, never untracked lo
   assert.equal(result.status, 0, result.stderr);
   const directory = join(root, 'release/vendored');
   const [name] = readdirSync(directory);
-  assert.match(name, /^Orion-1\.2\.3-vendored-[a-f0-9]+\.zip$/);
+  assert.match(name, /^Gizmo-1\.2\.3-vendored-[a-f0-9]+\.zip$/);
   const archive = readFileSync(join(directory, name));
   assert.ok(archive.includes(Buffer.from('committed-source-fixture')));
   assert.ok(archive.includes(Buffer.from('vendored-electron-fixture')));
-  assert.ok(archive.includes(Buffer.from(`Orion/vendor/electron/${ARCHIVE}`)), 'the archive sits where the launcher looks for a local copy');
-  assert.ok(archive.includes(Buffer.from('Orion/src/desktop/electron-runtime.json')));
-  assert.ok(!archive.includes(Buffer.from('Orion/release/')), 'the download cache itself is not bundled');
+  assert.ok(archive.includes(Buffer.from(`Gizmo/vendor/electron/${ARCHIVE}`)), 'the archive sits where the launcher looks for a local copy');
+  assert.ok(archive.includes(Buffer.from('Gizmo/src/desktop/electron-runtime.json')));
+  assert.ok(!archive.includes(Buffer.from('Gizmo/release/')), 'the download cache itself is not bundled');
   assert.ok(!archive.includes(Buffer.from('untracked-secret-fixture')));
   assert.match(result.stdout, /SHA-256: [a-f0-9]{64}/);
   // The commands it prints can be pasted into PowerShell as they are.
   assert.ok(result.stdout.includes(`(Get-FileHash .\\${name} -Algorithm SHA256).Hash`), result.stdout);
   assert.ok(result.stdout.includes(`Expand-Archive .\\${name} -DestinationPath .`), result.stdout);
-  assert.ok(result.stdout.includes('.\\Orion\\scripts\\install-orion.cmd'), result.stdout);
+  assert.ok(result.stdout.includes('.\\Gizmo\\scripts\\install-orion.cmd'), result.stdout);
 });
 
 test('vendored release rejects edits that would be silently omitted', t => {

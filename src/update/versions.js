@@ -90,9 +90,9 @@ function readSaved(root, forUpdate) {
   } catch (error) {
     if (!forUpdate || error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     const recovery = error instanceof SyntaxError
-      ? "Close Orion, rename this file to keep a backup, then run the installer again for the same channel."
+      ? "Close Gizmo, rename this file to keep a backup, then run the installer again for the same channel."
       : "Check read access to the file and try again, or ask your administrator.";
-    throw new Error(`Orion could not read the release selection in versions/active.json. The selection was left unchanged. ${recovery}`, { cause: error });
+    throw new Error(`Gizmo could not read the release selection in versions/active.json. The selection was left unchanged. ${recovery}`, { cause: error });
   }
 }
 

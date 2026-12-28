@@ -39,9 +39,18 @@ test("Markdown the app, the tests or the evals read runs the suite", () => {
   assert.equal(classifyChanges(["docs/deploying.md", "AGENTS.md", "site/README.md"]).linux, false);
 });
 
-test("a documentation-only pull request runs nothing on Windows", () => {
-  assert.deepEqual(classifyChanges(["docs/providers.md", "README.md", "design/review.html", "docs/releases/unreleased/x.md", "site/index.html"]),
+test("documentation, artwork and static pages run nothing on Windows", () => {
+  assert.deepEqual(classifyChanges(["docs/providers.md", "README.md", "design/orion.png", "docs/releases/unreleased/x.md", "site/public/index.html"]),
     { linux: true, windows: false, powershell: false });
+});
+
+test("the Windows smoke tests check the gallery when its controls or sample data change", () => {
+  for (const path of ["design/review.js", "design/review.html", "design/sample-work.js", "site/demo/backend.js", "site/public/demo/index.html"]) {
+    assert.deepEqual(classifyChanges([path]), { linux: true, windows: true, powershell: false }, path);
+  }
+  for (const file of ["ci.yml", "nightly.yml"]) {
+    assert.ok(read(file).includes("run: npm run design:review -- --check"), file);
+  }
 });
 
 test("a renderer-only pull request runs the Windows tests but not the 5.1 lane", () => {

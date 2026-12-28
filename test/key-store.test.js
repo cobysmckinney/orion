@@ -67,7 +67,7 @@ test("under the test runner there is no store unless a test gives one, and keys 
   assert.equal(keys.keySavedNote(), "saved in plain text on disk");
 });
 
-test("the first read moves config keys into the store; while copies are kept the file still has them for an older Orion", () => {
+test("the first read moves config keys into the store; while copies are kept the file still has them for an older Gizmo", () => {
   const backend = useStore();
   const config = readSavedConfig();
   assert.equal(config.API_KEY, "sk-config-fixture");
@@ -138,7 +138,7 @@ test("without copies, a migrated key leaves the file and is read back from the s
   assert.equal(config.API_KEY, "sk-config-fixture");
   assert.equal(config.SEARCH_API_KEY, "search-fixture");
   assert.ok(backend.calls.get > 0);
-  // A key saved through Orion goes only to the store.
+  // A key saved through Gizmo goes only to the store.
   saveConfig({ API_KEY: "sk-new-config" });
   assert.doesNotMatch(configText(), /sk-new-config/);
   assert.equal(readSavedConfig().API_KEY, "sk-new-config");
@@ -208,7 +208,7 @@ test("a migrated config key is used only for the address it was saved for", () =
   assert.equal(readSavedConfig().API_KEY, "sk-config-fixture");
 });
 
-test("a key changed in the file by an older Orion wins, and a copy it removed means the key was deleted", () => {
+test("a key changed in the file by an older Gizmo wins, and a copy it removed means the key was deleted", () => {
   const backend = useStore();
   readSavedConfig();
   writeFileSync(CONFIG_PATH, configText().replace("sk-config-fixture", "sk-changed-by-6.4"));
@@ -321,7 +321,7 @@ test("a store that cannot be read just now never loses a provider's key on the n
   assert.equal(providers.readProviders().providers[0].apiKey, "sk-provider-fixture");
 });
 
-test("an older Orion after a migration without copies finds no key and asks for it again", () => {
+test("an older Gizmo after a migration without copies finds no key and asks for it again", () => {
   useStore({ keepPlainCopies: false });
   writeProvidersFile([provider()]);
   readSavedConfig(); providers.readProviders();
@@ -458,7 +458,7 @@ test("DPAPI: keys cross to PowerShell on stdin, never on its command line", () =
   assert.throws(() => backends.dpapiFile(fixture, "../escape"), /Invalid saved key name/);
 });
 
-test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+function keychainFixture(override = () => null) {
   const calls = [];
   const items = new Map();
   const run = (command, args, options) => {
@@ -470,14 +470,20 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
       }
       return { status: 0, stdout: "", stderr: "" };
     }
+    const account = args[args.indexOf("-a") + 1];
+    const response = override(args[0], account);
+    if (response) return response;
     if (args[0] === "find-generic-password") {
-      const account = args[args.indexOf("-a") + 1];
       return items.has(account) ? { status: 0, stdout: `${items.get(account)}\n`, stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
     }
-    if (args[0] === "delete-generic-password") { items.delete(args[args.indexOf("-a") + 1]); return { status: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "delete-generic-password") return { status: items.delete(account) ? 0 : 44, stdout: "", stderr: "" };
     throw new Error(`unexpected ${args[0]}`);
   };
-  const backend = backends.keychainBackend({ run });
+  return { backend: backends.keychainBackend({ run }), calls, items };
+}
+
+test("Keychain: written through security's interactive mode on stdin, in parts for long values", () => {
+  const { backend, calls, items } = keychainFixture();
   const long = `refresh-${"x".repeat(4000)}`;
   backend.put([{ name: "config:API_KEY", value: "sk-keychain-fixture" }, { name: "graph:signin", value: long }]);
   for (const call of calls) assert.equal(call.args.some((arg) => arg.includes("sk-keychain") || arg.includes("refresh-")), false);
@@ -488,6 +494,69 @@ test("Keychain: written through security's interactive mode on stdin, in parts f
   assert.equal(backend.get(["provider:p-1"]).has("provider:p-1"), false);
   backend.remove(["graph:signin"]);
   assert.equal(items.size, 1);
+});
+
+test("Keychain: a locked, timed-out or damaged header is not a missing key", () => {
+  const name = "config:API_KEY";
+  for (const response of [
+    { status: 36, stderr: "denied private-fixture", stdout: "private-fixture" },
+    { status: null, signal: "SIGTERM", error: new Error("timeout private-fixture") },
+    { status: 44, error: new Error("interrupted private-fixture") },
+    { status: 0, stdout: "" },
+    { status: 0, stdout: "broken.private-fixture" },
+    { status: 0, stdout: "101.private-fixture" },
+  ]) {
+    const { backend, calls } = keychainFixture(() => response);
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not be read." });
+    assert.deepEqual(calls.map(({ args }) => args[0]), ["find-generic-password", "find-generic-password"]);
+  }
+});
+
+test("Keychain: failed commands never expose a child error or an echoed chunk", () => {
+  const name = "config:API_KEY";
+  const backend = backends.keychainBackend({ run(command, args, options) {
+    if (args[0] === "-i") return { status: 0, stderr: `error: ${options.input.split("\n")[0]}` };
+    throw new Error("private-fixture");
+  } });
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  assert.throws(() => backend.put([{ name, value: "x".repeat(2000) }]), { message: "The Keychain did not save the key." });
+});
+
+test("Keychain: existing encoded keys still read, but a corrupt value or unreadable part fails", () => {
+  const name = "graph:signin";
+  const { backend, items } = keychainFixture((operation, account) =>
+    account === `${name}#1` && operation === "find-generic-password" ? { status: 1, stderr: "denied private-fixture" } : null);
+  items.set(name, "1.Zml4dHVyZQ==");
+  assert.equal(backend.get([name]).get(name), "fixture");
+  items.set(name, "1.not-base64!");
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+  backend.put([{ name, value: "x".repeat(2000) }]);
+  assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+});
+
+test("Keychain: interrupted removal keeps the count until every part is gone and can be retried", () => {
+  const name = "graph:signin";
+  for (const blocked of [`${name}#2`, name]) {
+    const deletes = [];
+    let locked = true;
+    const { backend, items } = keychainFixture((operation, account) => {
+      if (operation !== "delete-generic-password") return;
+      deletes.push(account);
+      if (locked && account === blocked) return { status: 1, stderr: "denied private-fixture" };
+    });
+    backend.put([{ name, value: "x".repeat(4000) }]);
+    assert.throws(() => backend.remove([name]), { message: "The Keychain could not remove the key." });
+    assert.ok(items.has(name) && items.has(blocked));
+    assert.ok(!items.has(deletes[0]), "at least one secondary part was removed");
+    assert.throws(() => backend.get([name]), { message: "The Keychain could not be read." });
+    locked = false;
+    backend.remove([name]);
+    assert.equal(deletes.at(-1), name);
+    assert.equal(items.size, 0);
+    backend.remove([name]);
+    assert.equal(backend.get([name]).has(name), false);
+  }
 });
 
 test("Secret Service: secret-tool reads the key from stdin and is found only at a fixed path", () => {
@@ -512,6 +581,24 @@ test("Secret Service: secret-tool reads the key from stdin and is found only at 
   assert.equal(backends.systemSecretBackend({ platform: "linux", exists: (path) => path === "/usr/local/bin/secret-tool" }).kind, "secret-service");
   assert.equal(backends.systemSecretBackend({ platform: "darwin", exists: () => true }).kind, "keychain");
   assert.equal(backends.systemSecretBackend({ platform: "freebsd" }), null);
+});
+
+test("Secret Service: disconnect tolerates a missing key but reports a locked, interrupted or failed keyring", () => {
+  const name = "app:slack-test";
+  const use = result => backends.secretServiceBackend({ command: "/usr/bin/secret-tool", run: () => result });
+  const absent = use({ status: 1, stdout: "", stderr: "" });
+  assert.equal(absent.get([name]).size, 0);
+  assert.doesNotThrow(() => absent.remove([name]));
+  for (const result of [
+    { status: null, signal: "SIGTERM", error: new Error("timeout") },
+    { status: 1, stderr: "locked private data" },
+    { status: 1, stdout: "unexpected private data" },
+    { status: 2, stderr: "" },
+  ]) {
+    const backend = use(result);
+    assert.throws(() => backend.get([name]), { message: "The keyring could not be read." });
+    assert.throws(() => backend.remove([name]), { message: "The keyring could not remove the saved key." });
+  }
 });
 
 test("Windows: a key sealed with DPAPI reads back exactly, and the file does not hold it", { skip: !windows && "DPAPI is Windows only" }, () => {

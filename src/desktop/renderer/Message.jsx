@@ -7,7 +7,7 @@ import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
 import { Button, CopyButton, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { Icon, IconButton } from './Icons.jsx';
 import { useChatActions } from './chat-actions.js';
-import { repeatDraft } from './bot-editor.js';
+import { repeatDraft, skillDraft } from './bot-editor.js';
 
 function ReplyMenu({ request }) {
   const actions = useChatActions();
@@ -18,6 +18,9 @@ function ReplyMenu({ request }) {
     {open && <div className="tool-menu reply-menu" role="menu" aria-label="Reply actions" onKeyDown={onMenuKeys}>
       <MenuItem autoFocus onClick={act(() => actions.taskDraft(bot, repeatDraft(request)))}>
         <Icon name="clock" size={16} />Repeat on a schedule
+      </MenuItem>
+      <MenuItem onClick={act(() => actions.draftSkill(bot, skillDraft(request)))}>
+        <Icon name="layers" size={16} />Draft a skill
       </MenuItem>
     </div>}
   </div>;
@@ -53,7 +56,7 @@ function SessionNote({ text }) {
   </div>;
 }
 
-// "Orion learned a new skill: X" with View and Undo. Plain text only.
+// "Gizmo learned a new skill: X" with View and Undo. Plain text only.
 function LearnedNotice({ entry, onAction }) {
   const { learned } = entry;
   return <article className="message message-notice message-learned" aria-label="Learning">
@@ -81,7 +84,7 @@ function ProblemActions({ entry, onRetry, onHelp }) {
 
 // A message outside a reply: the user's own, an error, or a notice.
 // Memoized so a streamed token re-renders only the message it belongs to.
-// author: who replies in this chat when it is not Orion itself (a bot's name).
+// author: who replies in this chat when it is not Gizmo itself (a bot's name).
 // onRetry, onHelp: a problem's actions (ProblemActions).
 export const Message = memo(function Message({ entry, request, onLearnedAction, author, onRetry, onHelp }) {
   if (entry.role === 'LEARNED' && entry.learned) return <LearnedNotice entry={entry} onAction={onLearnedAction} />;

@@ -26,7 +26,7 @@ const PANEL_KEY = 'orion.panel';
 // through readStoredText's fallback): the panel starts from the browser's
 // place in them until it has a saved state of its own.
 const LEGACY_TABS_KEY = 'orion.tabs';
-// '0' once the user closes the browser: Orion opening a page then no longer opens it.
+// '0' once the user closes the browser: Gizmo opening a page then no longer opens it.
 const BROWSER_FOLLOW_KEY = 'orion.browserFollow';
 
 // When a panel or a page gives way, a waiting question has priority over
@@ -169,7 +169,7 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
     const current = panelRef.current;
     if (!(current.open && current.kind === 'browser' && shownNow())) openPanel('browser');
   }, []);
-  // Orion opened a page in the chat in view (the main process never asks
+  // Gizmo opened a page in the chat in view (the main process never asks
   // for another chat's): the browser shows unless the user closed it; a
   // page that needs the user always shows.
   const followBrowser = useCallback(requested => {
@@ -227,7 +227,7 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
-  // Orion made or showed a document in the chat on screen.
+  // Gizmo made or showed a document in the chat on screen.
   const artifactSeen = useRef(null);
   const artifactRequest = page === 'chat' ? chat?.artifactRequest ?? null : null;
   useEffect(() => {
@@ -264,7 +264,7 @@ export function useWorkspaceLayout({ store, storeRef, dispatch, report, windowWi
   });
   // Clicking a notification already selected its chat in the main process.
   useEffect(() => { if (store.showChatRequest) showChatInView(null); }, [store.showChatRequest]);
-  // A link a document asked to open goes to Orion's browser.
+  // A link a document asked to open goes to Gizmo's browser.
   const openLink = useStableCallback(url => { api.browser.open(url, storeRef.current.selectedChatId).then(showBrowser, report); });
 
   return {

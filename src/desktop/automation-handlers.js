@@ -9,22 +9,22 @@ export function installAutomationHandlers({ handle, chats, clearBotProfile, open
   handle('outlook-threads', subject => picker.threads(subject));
   handle('outlook-watch', async (...args) => {
     await picker.watch(...args);
-    return withBackground(data.scheduleView());
+    return withBackground(await data.scheduleViewAsync());
   });
   handle('review-list', reviewList);
   handle('review-detail', reviewDetail);
   handle('review-mark', setReviewed);
-  handle('schedule', () => withBackground(data.scheduleView()));
+  handle('schedule', async () => withBackground(await data.scheduleViewAsync()));
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
     const view = await data.jobActionFromDesktop(id, action, payload);
     return withBackground(view);
   });
   // Detach deleted bots and deliver outstanding reports to open bot chats.
-  handle('bots', () => {
+  handle('bots', async () => {
     chats.forgetMissingBots();
     chats.deliverBotReports();
-    return withBackground(bots.botsView());
+    return withBackground(await bots.botsViewAsync());
   });
   handle('bot-create', async fields => withBackground(await bots.createBotFromDesktop(fields, process.cwd())));
   handle('bot-notebook-history', id => bots.notebookHistoryView(id));

@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { isMainThread } from "node:worker_threads";
 import { removeTreeSync } from "../../src/core/remove-tree.js";
+import { clearProductEnv } from "../../src/env-names.js";
 import { useFixtureHome } from "../../scripts/fixture-environment.js";
 
 export const GUARD = Symbol.for("wingman.machineGuard");
@@ -33,6 +34,7 @@ function isolateTestHome() {
   const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "wingman-test-home-")));
   process.once("exit", () => removeTreeSync(home, { maxRetries: 5, retryDelay: 100 }));
   if (process.platform === "win32") fs.mkdirSync(join(home, "AppData", "Local"), { recursive: true });
+  clearProductEnv(process.env);
   useFixtureHome(home);
 }
 

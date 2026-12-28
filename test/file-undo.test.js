@@ -64,7 +64,7 @@ test("a real turn associates private changes with evidence, and only this conver
   await agent.quit();
 });
 
-test("a scheduled specialist leaves no unreachable undo copy, while Orion's own run can be reopened and undone", async t => {
+test("a scheduled specialist leaves no unreachable undo copy, while Gizmo's own run can be reopened and undone", async t => {
   const { createHeadlessUI } = await import("../src/headless-ui.js");
   const bot = createBot({ name: "Reports", mission: "Edit reports." });
   t.after(() => deleteBotAsync(bot.id));
@@ -247,7 +247,7 @@ test("undo checks the move destination, the original folder and both paths under
   assert.equal(existsSync(source), false);
 });
 
-test("undo preserves an editor save made as Orion removes the moved name", async t => {
+test("undo preserves an editor save made as Gizmo removes the moved name", async t => {
   const source = file("undo-before.txt"), destination = file("undo-after.txt");
   writeFileSync(source, "original");
   assert.equal((await move(source, destination)).action, "moved");

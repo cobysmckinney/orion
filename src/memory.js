@@ -237,13 +237,13 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   if (typeof description !== "string" || !description.trim()) throw new Error("description must be a one-line summary.");
   if (holdsControlCharacters(content)) throw new Error("content holds control characters (such as terminal color codes); remove them and save again.");
   // Checked on the text as given, before the description is cut to one line.
-  if (holdsSecret(content) || holdsSecret(description)) throw new Error("This looks like a credential. Orion does not store secrets in memory.");
+  if (holdsSecret(content) || holdsSecret(description)) throw new Error("This looks like a credential. Gizmo does not store secrets in memory.");
   const memories = listMemories();
   const existing = memories.find((memory) => memory.name === name) ?? null;
   // A memory saved before this check may still hold a secret, which the
   // model only ever sees as <redacted>. Saving that copy back would erase it.
   if (existing && (holdsSecret(existing.content) || holdsSecret(existing.description)) && (content.includes(REDACTED) || description.includes(REDACTED)))
-    throw new Error(`${name} holds text that looks like a credential, which Orion hides from the model. The user can edit or forget it on the Memory page.`);
+    throw new Error(`${name} holds text that looks like a credential, which Gizmo hides from the model. The user can edit or forget it on the Memory page.`);
   if (provenance !== undefined && !['user-explicit', 'inferred'].includes(provenance)) throw new Error('Invalid memory provenance; verified observation cannot be declared by a model.');
   scope(project); scope(application); observedDate(observed_at);
   if (learnedFrom !== undefined && (typeof learnedFrom !== 'string' || !CONVERSATION_PATTERN.test(learnedFrom))) throw new Error('Invalid conversation id.');
@@ -505,7 +505,7 @@ function indexText(memories, scopes) {
 // prefix that carries it stays the same (and prompt caches keep hitting)
 // when memories are saved mid-conversation. memoryChangesText lists what
 // was added since, for the varying end of the request. Once an entry it
-// lists is edited, replaced, deleted or moved to another scope, in Orion or
+// lists is edited, replaced, deleted or moved to another scope, in Gizmo or
 // by hand, the snapshot no longer holds (memorySnapshotHolds) and the caller
 // takes a new one, so the old entry is not sent again.
 export function memorySnapshot(memories = listMemories(), context = {}) {

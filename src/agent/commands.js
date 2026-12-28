@@ -6,7 +6,7 @@ import { allTopics, findTopic, MAX_HELP_QUERY_CHARS } from "../help-topics.js";
 import { DOCS_DIR, CONFIG_PATH, SUBAGENTS_DIR } from "../constants.js";
 import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { findProfile, profileLine } from "../subagents/profiles.js";
-import { readBuiltInSkills } from "../extensions.js";
+import { readBundledSkills } from "../extensions.js";
 import { createTaskEvidence, openActions, uncheckedActions, describeAction } from "../task-evidence.js";
 import { checkAttachmentFiles, describeAttachments, MAX_ATTACHMENTS } from "../attachments.js";
 import { undoSkillChange } from "../learning/skill-store.js";
@@ -17,7 +17,7 @@ import { endsWithPost } from "./host-posts.js";
 import { runFeatureAction } from "../features/index.js";
 import { MAX_TASK_TEXT_CHARS, parseInput } from "../message-input.js";
 
-// A task id as Orion makes them (randomUUID).
+// A task id as Gizmo makes them (randomUUID).
 const TASK_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // What /continue sends when it is given no message.
 const CONTINUE_TEXT = "Continue.";
@@ -251,7 +251,7 @@ export function installCommands(ctx) {
     // or take the files staged there while extensions were loading.
     if (ctx.closed || generation !== ctx.generation) return;
     const arg = (argument || "list").toLowerCase();
-    if (arg === "path") return display("Skills Path", `Built-in skills ship with Orion. User skills: ${botKnowledge().skills}`);
+    if (arg === "path") return display("Skills Path", `Built-in skills ship with Gizmo. User skills: ${botKnowledge().skills}`);
     if (/^run\s/.test(arg)) return runSkillCommand(argument, offered);
     if (arg === "curate") return curateSkillsCommand(raw);
     if (arg === "undo" || arg.startsWith("undo ")) return undoSkillCommand(argument.slice(4).trim());
@@ -287,14 +287,19 @@ export function installCommands(ctx) {
       const { path } = createCustomToolFile(name);
       await ctx.refreshExtensions();
       const loaded = ctx.userTools.find((tool) => tool.path === path);
-      return display("Tools", `Created ${path}\nEdit its description, parameters and execute, then save; Orion reloads it.` +
+      return display("Tools", `Created ${path}\nEdit its description, parameters and execute, then save; Gizmo reloads it.` +
         (loaded?.error ? `\nIt did not load: ${loaded.error}` : `\nLoaded as ${loaded?.name ?? name}.`));
     } catch (err) { return display("Tools", err.message); }
   }
 
-  function toolsCommand(argument, { raw }) {
+  async function toolsCommand(argument, { raw }) {
     const arg = argument.toLowerCase();
-    if (!argument || arg === "status") return display("Tools", ctx.toolsStatusText());
+    if (!argument || arg === "status") {
+      const generation = ctx.generation;
+      if (!ctx.operation) await ctx.refreshExtensions();
+      if (!ctx.closed && generation === ctx.generation) return display("Tools", ctx.toolsStatusText());
+      return;
+    }
     if (arg === "new" || arg.startsWith("new ")) return newToolCommand(argument.slice(3).trim());
     if (!["native", "bridge", "text", "test"].includes(arg)) {
       return display("Tools", "Usage: /tools [bridge|native|test|status|new <name>]");
@@ -314,7 +319,7 @@ export function installCommands(ctx) {
     if (!LEARNED_NAME.test(skillName)) {
       return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
     }
-    if (readBuiltInSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
+    if (readBundledSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;
@@ -333,7 +338,7 @@ export function installCommands(ctx) {
         "  /learn the SOPs in C:\\Company\\SOPs\n" +
         "  /learn https://docs.example.com/returns-policy\n" +
         "  /learn how I just filed that expense report\n" +
-        `Orion reads the source and saves one skill per procedure in ${skillFolderLabel()}.`);
+        `Gizmo reads the source and saves one skill per procedure in ${skillFolderLabel()}.`);
     }
     if (source.length > MAX_TASK_TEXT_CHARS) return display("Learn", "The /learn request exceeds the 50000-character limit; nothing was sent.");
     if (ctx.refuseWhenBusy(raw, true)) return;
@@ -341,7 +346,7 @@ export function installCommands(ctx) {
       run: (current, files) => ctx.learnCommand(source, current, files) });
   }
 
-  // /exit ends this agent, unless its host decides whether Orion closes
+  // /exit ends this agent, unless its host decides whether Gizmo closes
   // (requestExit, src/agent.js): the desktop may ask first, and a chat must
   // still work when the answer is to stay open.
   function exitCommand() {
@@ -349,9 +354,9 @@ export function installCommands(ctx) {
   }
 
   // name -> handler(argument, { raw, offered, command, quiet }). beforeReady
-  // handlers also run while Orion is still starting.
+  // handlers also run while Gizmo is still starting.
   const HANDLERS = {
-    "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Orion help", HELP_TEXT)),
+    "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Gizmo help", HELP_TEXT)),
     "/new": newCommand,
     "/task": taskCommand,
     "/continue": continueCommand,

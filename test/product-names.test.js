@@ -13,6 +13,7 @@ const fixture = mkdtempSync(join(tmpdir(), "edith-names-"));
 const home = join(fixture, "home");
 mkdirSync(home);
 process.env.HOME = home; process.env.USERPROFILE = home;
+delete process.env.GIZMO_HOME;
 delete process.env.ORION_HOME;
 delete process.env.WINGMAN_HOME;
 after(() => removeTreeSync(fixture));
@@ -27,7 +28,7 @@ const { parseSkillMetadata } = await import("../src/skill-metadata.js");
 const { bodyDescription } = await import("../src/learning/skill-file.js");
 const { extractToolInvocations, prepareToolCalls, validateToolArguments, BridgeProtocolError } = await import("../src/protocol.js");
 const { readStoredText } = await import("../src/desktop/renderer/stored-flag.js");
-const { isInternalUserMessage } = await import("../src/context.js");
+const { isInternalUserMessage, modelHistoryEntry } = await import("../src/context.js");
 const { postedLabel } = await import("../src/agent/host-posts.js");
 const { modelReason } = await import("../src/approval-effect.js");
 const { withoutDoneText } = await import("../src/agent/mark-done.js");
@@ -72,9 +73,10 @@ test("the resolver recognizes only marked Orion data and protects both configure
   assert.equal(dataDir({ home, env: {} }), join(home, ".edith"), "unrelated folder");
   writeFileSync(join(moved, ".orion-data"), "");
   assert.equal(dataDir({ home, env: {} }), moved);
-  const env = { ORION_HOME: join(home, "current"), WINGMAN_HOME: join(home, "previous") };
-  assert.equal(dataDir({ home, env }), env.ORION_HOME);
-  assert.equal(dataDir({ home, env: { ...env, ORION_HOME: "relative" } }), env.WINGMAN_HOME);
+  const env = { GIZMO_HOME: join(home, "current"), ORION_HOME: join(home, "orion-override"), WINGMAN_HOME: join(home, "previous") };
+  assert.equal(dataDir({ home, env }), env.GIZMO_HOME);
+  assert.equal(dataDir({ home, env: { ...env, GIZMO_HOME: "" } }), env.ORION_HOME);
+  assert.equal(dataDir({ home, env: { ...env, GIZMO_HOME: "relative", ORION_HOME: "relative" } }), env.WINGMAN_HOME);
   const protectedPaths = dataDirModule.dataDirCandidates({ current: moved, home, env });
   for (const path of [moved, join(home, ".wingman"), join(home, ".edith"), ...Object.values(env)]) assert.ok(protectedPaths.includes(path));
 });
@@ -160,12 +162,19 @@ test("an Orion preference wins even when blank, then the most recent older value
   assert.equal(data.get("wingman.introVersion"), "middle");
 });
 
-test("saved reports and internal markers keep their roles through both renames", () => {
-  for (const name of ["ORION", "WINGMAN", "EDITH"]) {
+test("saved reports and internal markers keep their roles through all renames", () => {
+  for (const name of ["GIZMO", "ORION", "WINGMAN", "EDITH"]) {
     for (const kind of ["HOST RESULT", "CONVERSATION SUMMARY", "HOST PROTOCOL ERROR", "CLIENT NOTE"]) {
       assert.equal(isInternalUserMessage(`${name} ${kind}\nfixture`), true);
     }
     const content = `${name} CLIENT NOTE\nMESSAGE PLACED BY ${name}, SHOWN AS: RUN REPORT\nfixture`;
+    const saved = { role: "user", content };
+    assert.equal(modelHistoryEntry(saved).content, "GIZMO CLIENT NOTE\nMESSAGE PLACED BY GIZMO, SHOWN AS: RUN REPORT\nfixture");
+    assert.equal(saved.content, content);
+    const quoted = { role: "user", content: "Explain this old header\n" + content };
+    assert.equal(modelHistoryEntry(quoted), quoted);
+    assert.equal(modelHistoryEntry({ role: "assistant", content }).content, content);
+    assert.equal(modelHistoryEntry({ role: "user", content: name + " HOST RESULT\n" + name }).content, "GIZMO HOST RESULT\n" + name);
     assert.equal(postedLabel({ role: "user", content }), "RUN REPORT");
     assert.equal(postedLabel({ role: "assistant", content }), null);
     assert.equal(isInternalUserMessage(`Please show me the ${name} HOST RESULT`), false);
@@ -173,7 +182,7 @@ test("saved reports and internal markers keep their roles through both renames",
 });
 
 test("the parser, approval, stream and completion checks agree on every bridge prefix", () => {
-  for (const prefix of ["orion", "Orion", "wingman", "edith", "tool", "Wingman", "EDITH"]) {
+  for (const prefix of ["gizmo", "Gizmo", "orion", "Orion", "wingman", "edith", "tool", "Wingman", "EDITH"]) {
     const reply = `Reading it.\n${prefix}: read_file({"path":"a.txt"})`;
     assert.equal(modelReason(reply), "Reading it.");
     assert.equal(mayStartHostRequest(prefix.slice(0, 3)), true);
@@ -182,12 +191,14 @@ test("the parser, approval, stream and completion checks agree on every bridge p
     assert.equal(isHostRequestStart(`\`${prefix}: read_file({})\``), true, prefix);
   }
   // A line of prose that opens with the name is not a request.
+  assert.equal(isHostRequestStart("Gizmo: done for today"), false);
+  assert.deepEqual(extractToolInvocations("Gizmo: done for today"), []);
   assert.equal(isHostRequestStart("Orion: done for today"), false);
   assert.deepEqual(extractToolInvocations("Orion: done for today"), []);
   assert.equal(isHostRequestStart("Wingman: done for today"), false);
   assert.deepEqual(extractToolInvocations("Wingman: done for today"), []);
   // The name is a stop word in local searches, under either spelling.
-  assert.deepEqual(tokenize("orion wingman edith"), []);
+  assert.deepEqual(tokenize("gizmo orion wingman edith"), []);
 });
 
 test("every BridgeProtocolError the parser throws is recorded as protocol_error", () => {
@@ -221,7 +232,7 @@ test("skill metadata and the safety check recognize all three fences", () => {
   const metadata = { version: 1, summary: "Files invoices", prerequisites: ["Mail is open"], parameters: {}, applications: [],
     steps: ["Open the folder"], verification: ["The folder is empty"], failureRecovery: ["Ask the user"],
     provenance: { level: "proposed", source: "user-reviewed" } };
-  for (const fence of ["edith-skill-metadata", "wingman-skill-metadata", "orion-skill-metadata"]) {
+  for (const fence of ["edith-skill-metadata", "wingman-skill-metadata", "orion-skill-metadata", "gizmo-skill-metadata"]) {
     const text = `\`\`\`${fence}\n${JSON.stringify(metadata)}\n\`\`\`\n# File invoices\n\nFiles the invoices in the mailbox.\n`;
     assert.equal(parseSkillMetadata(text).metadata.summary, "Files invoices", fence);
     assert.equal(bodyDescription(text), "Files the invoices in the mailbox.", fence);
@@ -239,13 +250,16 @@ test("skill metadata and the safety check recognize all three fences", () => {
   for (const reason of ["orion_settings", "metadata_block"]) assert.ok(checked.reasons.includes(reason), reason);
 });
 
-test("bot notebook versions are read under all three headers", () => {
+test("bot notebook versions are read under every header", () => {
   const bot = bots.createBot({ name: "Inbox", mission: "Sort my inbox." });
   bots.writeNotebook(bot.id, "## Steps\n- one\n");
   const history = join(home, ".edith", "bots", `${bot.id}.history`);
   writeFileSync(join(history, "2.md"), `<!-- wingman-notebook ${JSON.stringify({ at: "2026-12-11T10:00:00.000Z", by: "user" })} -->\n## Steps\n- two\n`);
   writeFileSync(join(history, "3.md"), `<!-- orion-notebook ${JSON.stringify({ at: "2026-12-11T11:00:00.000Z", by: "user" })} -->\n## Steps\n- three\n`);
-  const [current, newest, oldest] = bots.notebookHistory(bot.id);
+  writeFileSync(join(history, "4.md"), `<!-- gizmo-notebook ${JSON.stringify({ at: "2026-12-11T12:00:00.000Z", by: "user" })} -->\n## Steps\n- four\n`);
+  const [fourth, current, newest, oldest] = bots.notebookHistory(bot.id);
+  assert.equal(fourth.version, 4);
+  assert.equal(fourth.text, "## Steps\n- four");
   assert.equal(current.version, 3);
   assert.equal(current.text, "## Steps\n- three");
   assert.equal(newest.version, 2);
@@ -256,11 +270,11 @@ test("bot notebook versions are read under all three headers", () => {
 });
 
 test("the UI recognizes replies from every release", () => {
-  for (const role of ["EDITH", "WINGMAN", "ORION"]) {
+  for (const role of ["EDITH", "WINGMAN", "ORION", "GIZMO"]) {
     assert.equal(isReplyRole(role), true);
     assert.ok(TURN_ROLES.has(role));
     assert.equal(replyMarkdown([{ role, text: "Done." }]), "Done.");
-    assert.equal(conversationMarkdown([{ entry: { role, text: "Hello." } }]), "### Orion\n\nHello.");
+    assert.equal(conversationMarkdown([{ entry: { role, text: "Hello." } }]), "### Gizmo\n\nHello.");
     const ui = createHeadlessUI();
     ui.message(role, "Finished the report.");
     assert.equal(ui.finalReply, "Finished the report.");
@@ -279,7 +293,8 @@ function writeExport(folder, { manifestName, dataFolder, format, release }) {
 test("imports recognize new and existing export names, including 6.4", () => {
   const cases = [
     ["6.4", { manifestName: "edith-export.json", dataFolder: "edith-data", format: "edith-export", release: { edith: "6.4.0" } }, "6.4.0"],
-    ["current", { manifestName: "orion-export.json", dataFolder: "orion-data", format: "orion-export", release: { orion: "fixture" } }, "fixture"],
+    ["current", { manifestName: "gizmo-export.json", dataFolder: "gizmo-data", format: "gizmo-export", release: { gizmo: "fixture" } }, "fixture"],
+    ["orion", { manifestName: "orion-export.json", dataFolder: "orion-data", format: "orion-export", release: { orion: "fixture" } }, "fixture"],
     ["old", { manifestName: "wingman-export.json", dataFolder: "wingman-data", format: "wingman-export", release: { wingman: "27.1.0" } }, "27.1.0"],
   ];
   for (const [label, shape, release] of cases) {
@@ -302,13 +317,13 @@ test("debug packs are read, listed and pruned under every name, and a 6.4 pack s
   const pack = debug.buildDebugPack();
   const debugDir = join(home, ".edith", "debug");
   mkdirSync(debugDir, { recursive: true });
-  // A pack as this release writes it (#764): Orion names, schema v3, data_dir.
+  // A pack as this release writes it (#764): Gizmo names, schema v3, data_dir.
   const saved = debug.saveDebugPack(pack);
-  assert.match(saved, /[\\/]orion-debug-[^\\/]+-manual\.txt$/);
+  assert.match(saved, /[\\/]gizmo-debug-[^\\/]+-manual\.txt$/);
   const savedText = readFileSync(saved, "utf8");
-  assert.ok(savedText.includes("-----BEGIN ORION DEBUG PACK-----"));
+  assert.ok(savedText.includes("-----BEGIN GIZMO DEBUG PACK-----"));
   const decoded = debug.parseDebugPackFile(savedText);
-  assert.equal(decoded.schema, "orion-debug-v3");
+  assert.equal(decoded.schema, "gizmo-debug-v3");
   assert.ok(decoded.data_dir && !("edith_dir" in decoded), "the data folder's counts are data_dir");
   // A 6.4 pack, as 6.4 saved it: EDITH markers, schema v2, edith_dir.
   const old = { ...pack, schema: "edith-debug-v2", edith_dir: pack.data_dir };
@@ -332,17 +347,17 @@ test("debug packs are read, listed and pruned under every name, and a 6.4 pack s
   writeFileSync(join(debugDir, name), text);
   assert.ok(debug.listDebugPacks().some((entry) => entry.name === name && entry.trigger === "manual"));
   const summary = debug.savedDebugPackText(name, "contents");
-  assert.match(summary, /Orion debug pack \(wingman-debug-v3\)/);
+  assert.match(summary, /Gizmo debug pack \(wingman-debug-v3\)/);
   assert.equal(debug.savedDebugPackText(name, "file"), text);
   // The pruner counts all prefixes against its bound.
   const at = Date.parse("2020-01-01T00:00:00.000Z") / 1000;
   for (let index = 0; index < 50; index++) {
-    const file = join(debugDir, `${["orion", "wingman", "edith"][index % 3]}-debug-old-${String(index).padStart(2, "0")}-manual.txt`);
+    const file = join(debugDir, `${["gizmo", "orion", "wingman", "edith"][index % 4]}-debug-old-${String(index).padStart(2, "0")}-manual.txt`);
     writeFileSync(file, text);
     utimesSync(file, at + index, at + index);
   }
   debug.saveDebugPack({ ...pack, created_at: new Date(Date.parse(pack.created_at) + 1000).toISOString() });
-  const left = readdirSync(debugDir).filter((file) => /^(?:orion|wingman|edith)-debug-.*\.txt$/.test(file));
+  const left = readdirSync(debugDir).filter((file) => /^(?:gizmo|orion|wingman|edith)-debug-.*\.txt$/.test(file));
   assert.equal(left.length, 40);
   assert.ok(left.includes(name), "the newest packs stay");
   assert.ok(!left.some((file) => /-old-0[0-9]-/.test(file)), "the oldest of both names go");

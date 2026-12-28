@@ -19,7 +19,7 @@
 // macOS and Linux keep the record in the Keychain or the desktop's keyring
 // (Secret Service) where there is one (src/key-backends.js), with the same
 // account.json beside a stamp file. Elsewhere the sign-in lives in memory
-// and ends when Orion closes. Access tokens are never written anywhere.
+// and ends when Gizmo closes. Access tokens are never written anywhere.
 import { mkdirSync, rmSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -40,7 +40,7 @@ const MAX_RECORD_CHARS = 100_000;
 const DATA_MARKER = "edith-data:";
 
 // Reads { path, directory, data (base64), entropy } as JSON from stdin and
-// writes the sealed record to path, a new file beside token.bin that Orion
+// writes the sealed record to path, a new file beside token.bin that Gizmo
 // then moves into place under the lock.
 const PROTECT_SCRIPT = writeSecretScript(String.raw`
   $plain = [Convert]::FromBase64String([string]$request.data)
@@ -81,7 +81,7 @@ function validRecord(value) {
 }
 
 function memoryOnlyStore() {
-  return { persistent: false, description: "kept in memory until Orion closes (no encrypted store on this computer)", readAccount: () => null, version: () => 0, load: async () => null, save: async () => {}, clear: () => false };
+  return { persistent: false, description: "kept in memory until Gizmo closes (no encrypted store on this computer)", readAccount: () => null, version: () => 0, load: async () => null, save: async () => {}, clear: () => false };
 }
 
 function failure(prefix, result) {
@@ -106,7 +106,7 @@ function readAccountFile(path) {
   } catch { return null; }
 }
 
-// Writes the sign-in while no other Orion process saves or removes it.
+// Writes the sign-in while no other Gizmo process saves or removes it.
 // `over`, when given, is the store version the write must replace: once
 // another process saved or removed the sign-in, nothing is written and the
 // result is null. Otherwise the version written.

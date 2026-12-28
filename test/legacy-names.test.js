@@ -1,12 +1,12 @@
 // Keep legacy spellings limited to data, installed versions and external
 // identifiers (#764). To refresh after reviewing a deliberate change,
-// set UPDATE_EDITH_MENTIONS or UPDATE_WINGMAN_MENTIONS to 1 for this test.
+// set UPDATE_EDITH_MENTIONS, UPDATE_WINGMAN_MENTIONS or UPDATE_ORION_MENTIONS to 1 for this test.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BEFORE_ORION, DUAL_READ, KEPT, PRE_5_5_MARKERS, PREVIOUS_INSTALL, WRITTEN_FOR_64, legacyStorageKey } from "../src/legacy-names.js";
+import { BEFORE_GIZMO, BEFORE_ORION, DUAL_READ, KEPT, PRE_5_5_MARKERS, PREVIOUS_INSTALL, WRITTEN_FOR_64, legacyStorageKey } from "../src/legacy-names.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SOURCE = /\.(?:js|jsx|mjs|cjs)$/;
@@ -30,7 +30,7 @@ function withoutComments(text) {
     .map((line) => line.replace(/\s\/\/\s.*$/, "")).join("\n");
 }
 
-const mentions = { edith: {}, wingman: {} };
+const mentions = { edith: {}, wingman: {}, orion: {} };
 for (const file of sourceFiles().sort()) {
   const code = withoutComments(readFileSync(join(root, file), "utf8"));
   for (const [name, counts] of Object.entries(mentions)) {
@@ -49,12 +49,20 @@ for (const [name, counts] of Object.entries(mentions)) {
     const frozen = JSON.parse(readFileSync(path, "utf8"));
     const grown = Object.entries(counts).filter(([file, count]) => count > (frozen[file] ?? 0))
       .map(([file, count]) => `${file}: ${count} (frozen at ${frozen[file] ?? 0})`);
-    assert.deepEqual(grown, [], `List new compatibility uses of ${name} in src/legacy-names.js or use Orion`);
+    assert.deepEqual(grown, [], `List new compatibility uses of ${name} in src/legacy-names.js or use Gizmo`);
   });
 }
 
 // Each listed name, and a file that still uses it.
 const WHERE = [
+  [BEFORE_GIZMO.environmentPrefix, "src/env-names.js"],
+  [BEFORE_GIZMO.dataFolder, "src/data-dir.js"],
+  [BEFORE_GIZMO.folderMarker, "src/data-dir.js"],
+  [BEFORE_GIZMO.schedulerEntry, "src/desktop/autostart.js"],
+  [BEFORE_GIZMO.managedBotRoot, "src/bot-computer.js"],
+  [BEFORE_GIZMO.reportMarker, "src/agent/host-posts.js"],
+  [BEFORE_GIZMO.launcherQuit, "src/desktop/launch.js"],
+  [BEFORE_GIZMO.terminalCommand, "src/desktop/app-identity.js"],
   [KEPT.appUserModelId, "src/desktop/app-identity.js"],
   [PREVIOUS_INSTALL.environmentPrefix, "src/env-names.js"],
   [PREVIOUS_INSTALL.schedulerEntry, "src/desktop/autostart.js"],
@@ -98,7 +106,7 @@ test("every kept name is still where src/legacy-names.js says", () => {
   assert.deepEqual(missing, []);
 });
 
-test("all earlier installer names forward to Orion", () => {
+test("all earlier installer names forward to the current installer", () => {
   for (const { installerForwarder } of [KEPT, PREVIOUS_INSTALL]) {
     for (const extension of ["ps1", "sh", "cmd"]) {
       const path = join(root, "scripts", `${installerForwarder}.${extension}`);
@@ -108,6 +116,7 @@ test("all earlier installer names forward to Orion", () => {
 });
 
 test("window preferences step back one name at a time", () => {
+  assert.equal(legacyStorageKey("gizmo.sidebarCollapsed"), "orion.sidebarCollapsed");
   assert.equal(legacyStorageKey("orion.sidebarCollapsed"), "wingman.sidebarCollapsed");
   assert.equal(legacyStorageKey("wingman.sidebarCollapsed"), "edith.sidebarCollapsed");
   assert.equal(legacyStorageKey("other.key"), null);
@@ -115,5 +124,5 @@ test("window preferences step back one name at a time", () => {
 });
 
 test("the lists cannot be changed at run time", () => {
-  for (const list of [KEPT, DUAL_READ, BEFORE_ORION, PREVIOUS_INSTALL, WRITTEN_FOR_64, PRE_5_5_MARKERS]) assert.ok(Object.isFrozen(list));
+  for (const list of [KEPT, DUAL_READ, BEFORE_GIZMO, BEFORE_ORION, PREVIOUS_INSTALL, WRITTEN_FOR_64, PRE_5_5_MARKERS]) assert.ok(Object.isFrozen(list));
 });

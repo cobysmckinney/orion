@@ -16,6 +16,7 @@ export const v = Object.freeze({
   bounds: () => ['bounds'],
   bookmarkFields: () => ['bookmarkFields'],
   signIn: () => ['signIn'],
+  appScopes: () => ['appScopes'],
   credential: () => ['credential'],
   errorReport: () => ['errorReport'],
   samples: () => ['samples'],
@@ -34,7 +35,7 @@ export function arg(name, check = null, options = {}) {
 
 // The chat a call addresses: checked last, refused as "Invalid chat.".
 export const chat = (options = {}) => arg('chatId', v.string({ pattern: 'CHAT_ID' }), { message: 'Invalid chat.', last: true, ...options });
-// A tab of Orion's browser: checked last, refused as "Invalid tab.".
+// A tab of Gizmo's browser: checked last, refused as "Invalid tab.".
 export const tab = () => arg('tabId', v.string({ pattern: 'TAB_ID' }), { message: 'Invalid tab.', last: true });
 // An artifact of the chat named before it.
 export const artifact = () => arg('id', v.string({ pattern: 'ARTIFACT_ID' }), { message: 'Invalid artifact.' });

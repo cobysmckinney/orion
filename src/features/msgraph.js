@@ -41,9 +41,19 @@ const REQUEST_PARAMETERS = {
   body_text: param.string("A text request body instead of JSON, e.g. the content of a text file to PUT to OneDrive. Set headers Content-Type when it is not text/plain."),
   body_file: param.string(`Local file sent as the request body, e.g. PUT /me/drive/root:/Reports/q3.xlsx:/content. Up to ${megabytes(MAX_UPLOAD_BYTES)}.`),
   attachment_file: param.string(`Local file to attach, with POST /me/messages/{id}/attachments on a draft (or an event's attachments). Up to ${megabytes(MAX_ATTACHMENT_BYTES)}.`),
-  headers: { type: "object", description: "Optional headers: Prefer (an entry replaces Orion's default of the same name: outlook.body-content-type, outlook.timezone, IdType), If-Match, If-None-Match, ConsistencyLevel, Content-Type, Accept." },
+  headers: { type: "object", description: "Optional headers: Prefer (an entry replaces Gizmo's default of the same name: outlook.body-content-type, outlook.timezone, IdType), If-Match, If-None-Match, ConsistencyLevel, Content-Type, Accept." },
   version: param.string("Default v1.0.", { enum: GRAPH_VERSIONS }),
 };
+
+function readOnlyView(tool) {
+  const { path, query, headers, version } = REQUEST_PARAMETERS;
+  return definition("graph_request", "Read Microsoft 365 as the signed-in user. Use GET for mail and calendar lists. " +
+    "POST is limited to read-only queries and batches. A list returns items and an optional next_link. Report permission or sign-in gaps.", {
+    method: param.string("Default GET.", { enum: ["GET", "POST"] }), path, query, headers, version,
+    body: { type: "object", description: "JSON for a read-only query or batch." },
+  }, ["path"], { effect: args => args.body_file || args.attachment_file || args.body_text ? "mutating" : tool.effect(args),
+    inspectionKey: tool.inspectionKey });
+}
 
 const GUIDANCE = "Microsoft 365: when the user is signed in (graph_status), graph_request is their mail, calendar, contacts, To Do tasks and OneDrive; " +
   "prefer it to driving Outlook or a browser. If a call returns sign_in_required, call graph_sign_in (ask which cloud when unknown) and retry. " +
@@ -101,7 +111,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     return {
       signed_in: signedIn, account: account.username, name: account.name, cloud: publicCloudName(account.cloud), tenant: account.tenant,
       permissions: account.permissions, signed_in_at: account.signed_in_at,
-      storage: storage || (persistent ? "saved encrypted for this Windows account (DPAPI); kept across restarts" : "kept in memory until Orion closes (no encrypted store on this platform yet)"),
+      storage: storage || (persistent ? "saved encrypted for this Windows account (DPAPI); kept across restarts" : "kept in memory until Gizmo closes (no encrypted store on this platform yet)"),
       ...(problem ? { problem, sign_in_required: true } : {}),
     };
   }
@@ -111,7 +121,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     return (step) => {
       const text = step.method === "device_code"
         ? `To sign in to Microsoft 365, open ${step.verificationUri} and enter the code ${step.userCode}`
-        : "The Microsoft sign-in page opened in your browser. Finish signing in there; Orion is waiting.";
+        : "The Microsoft sign-in page opened in your browser. Finish signing in there; Gizmo is waiting.";
       try { onOutput?.(`${text}\n`); } catch { /* display only */ }
       if (step.method === "device_code") { try { ui?.message?.("SYSTEM", text); } catch { /* display only */ } }
     };
@@ -119,14 +129,14 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
 
   async function graphSignIn(args = {}, { signal, ui, headless, onOutput } = {}) {
     if (headless?.()) {
-      return { error: "No one is here to sign in (unattended run). Ask the user to sign in to Microsoft 365 from an interactive Orion chat.", not_executed: true };
+      return { error: "No one is here to sign in (unattended run). Ask the user to sign in to Microsoft 365 from an interactive Gizmo chat.", not_executed: true };
     }
     const method = args.method ?? "browser";
     try {
       const outcome = await connection.signIn({ cloud: args.cloud, tenant: args.tenant, permissions: args.scopes ?? [], grantedOnly: args.granted_only === true,
         method, signal, announce: announcer({ ui, onOutput }) });
       return { action: "graph_signed_in", ...statusView(),
-        ...(outcome.saveError ? { warning: `Signed in for now, but the sign-in could not be saved and will end when Orion closes: ${outcome.saveError}` } : {}) };
+        ...(outcome.saveError ? { warning: `Signed in for now, but the sign-in could not be saved and will end when Gizmo closes: ${outcome.saveError}` } : {}) };
     } catch (error) {
       if (signal?.aborted) throw error;
       return signInFailure(error);
@@ -199,7 +209,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
   }
 
   const definitions = [
-    definition("graph_status", "Whether Orion is signed in to Microsoft 365 (Microsoft Graph): the account, cloud, granted permissions and how the sign-in is stored. Never shows tokens."),
+    definition("graph_status", "Whether Gizmo is signed in to Microsoft 365 (Microsoft Graph): the account, cloud, granted permissions and how the sign-in is stored. Never shows tokens."),
     definition("graph_sign_in",
       "Sign the user in to Microsoft 365 so graph_request can work with their mail, calendar, contacts, tasks and files. Opens Microsoft's sign-in page in " +
       "the user's own browser and waits for them to finish (up to 10 minutes); passwords, smart cards, MFA and Windows Security prompts happen there, never " +
@@ -221,6 +231,7 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
       "to full_output_path; downloaded file content is saved to saved_path.",
       REQUEST_PARAMETERS, ["path"], {
         effect: (args) => classifyGraphRequest(args).effect === "read" ? "read-only" : "mutating",
+        readOnlyView,
         inspectionKey: args => graphInspectionKey(args, session.status().account),
         approvalDetail,
       }),
@@ -251,12 +262,13 @@ export function createGraphFeature({ connection = sharedGraphConnection(), looku
     assess: { graph_request: assessRequest },
     // One line, and only while signed in, so the model knows the account is
     // reachable without a status call. The address stays out of the prompt.
-    context() {
+    context({ allows } = {}) {
+      if (allows && !allows("graph_status")) return null;
       const { signedIn, account } = session.status();
       return { title: "Microsoft 365", text: signedIn ? `Signed in (${publicCloudName(account.cloud)}). The user's mail, calendar, contacts, tasks and OneDrive are available through the graph tools (load_tools graph).` : "" };
     },
     guidance: GUIDANCE,
-    // Long-lived Orion processes keep the sign-in fresh while they run.
+    // Long-lived Gizmo processes keep the sign-in fresh while they run.
     background: () => connection.start(),
   };
 }

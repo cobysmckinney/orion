@@ -1,5 +1,5 @@
 // The chat's working folder: the folder its file tools, shell and approvals
-// use instead of the directory Orion was started from
+// use instead of the directory Gizmo was started from
 // (src/workspace.js). null means that default. Only the user sets it; it is
 // saved with the conversation and kept across /new.
 import { checkDirectory, normalizeDirectory, isExistingDirectory, runInWorkspace } from "../workspace.js";

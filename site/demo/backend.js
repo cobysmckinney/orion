@@ -5,17 +5,21 @@
 // them. Anything the demo cannot do rejects with a short explanation, which
 // the renderer shows like any other refused request.
 import { matchScenario, SCENARIOS } from './scenarios.js';
+import { APP_INFO, directoryEntry, GOOGLE_SCOPES } from '../../src/apps/directory.js';
+import { OPTIONAL_SKILL_NAMES } from '../../src/optional-skills/catalog.js';
+import { activeWorkflows } from '../../src/optional-skills/workflows.js';
+import { nextRunAfter, parseSchedule } from '../../src/schedule-spec.js';
 
 const ISO_DATE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 // Pauses between recorded events are stretched so a run can be followed, and
 // capped so nothing stalls.
 const PACE = 1.7;
 const MAX_GAP_MS = 1400;
-const READ_ONLY = 'This is a demo with recorded data, so it cannot change that. Install Orion to use it for real.';
+const READ_ONLY = 'This is a demo with recorded data, so it cannot change that. Install Gizmo to use it for real.';
 // What a side question (/btw) is answered with: the real panel, a fixed text.
-export const SIDE_ANSWER = 'In Orion, a side question is answered here from the conversation so far, while the task keeps running, ' +
+export const SIDE_ANSWER = 'In Gizmo, a side question is answered here from the conversation so far, while the task keeps running, ' +
   'and the answer never joins the conversation.\n\nThis demo replays recorded tasks, so it has no model to ask. ' +
-  'Install Orion and connect your own model to try it.';
+  'Install Gizmo and connect your own model to try it.';
 
 // The Help page's topics in the demo: a short stand-in for the manual the
 // app reads from its own docs folder. Searched like the app's (title, headings, text).
@@ -23,12 +27,12 @@ export const DEMO_HELP = [
   { id: 'commands', title: 'Commands', markdown: [
     '### /help', 'Opens this Help page on the commands.', '',
     '### /docs [topic]', 'Opens Help on a topic, or searches it.', '',
-    '### /btw <question>', 'Ask a side question while Orion works.', '',
+    '### /btw <question>', 'Ask a side question while Gizmo works.', '',
     '### /schedule', 'Opens Tasks for the selected bot. In the desktop app, each bot can run several scheduled tasks.'].join('\n') },
   { id: 'about-the-demo', title: 'About this demo', markdown: [
-    'This page replays tasks recorded from the real app. In Orion, Help holds the whole manual: ' +
-    'the desktop, bots, scheduled tasks, Microsoft 365, approvals and every setting.', '',
-    '### Scheduled tasks', 'Open Tasks beside a bot to see its schedule. Upcoming shows the next runs for all bots.'].join('\n') },
+    'This interactive replay uses the real Gizmo interface with sample data, scripted replies and simulated search results. ' +
+    'It cannot run commands or connect to your accounts.', '',
+    '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
 ];
 const helpHeadings = markdown => [...markdown.matchAll(/^### (.+)$/gm)].map(match => match[1]);
 export function demoHelpTopics(query = '') {
@@ -51,6 +55,38 @@ export function shiftDates(value, delta) {
   return value;
 }
 
+// Relative ages work for messages and intervals. A weekday morning in the
+// recording must still be a weekday morning on the visitor's local clock.
+function alignSchedules(items, now) {
+  for (const item of items ?? []) {
+    if (!item.enabled || !item.nextRunAt || !item.schedule) continue;
+    const spec = parseSchedule(item.schedule);
+    if (spec.kind !== 'cron') continue;
+    // Every calendar example runs at least weekly. Include a day of margin
+    // for a clock change when finding the preceding run of an existing task.
+    let next = nextRunAfter(spec, item.lastRunAt ? now - 8 * 86_400_000 : now);
+    while (next !== null && next <= now) {
+      item.lastRunAt = new Date(next).toISOString();
+      next = nextRunAfter(spec, next);
+    }
+    item.nextRunAt = next === null ? null : new Date(next).toISOString();
+  }
+}
+
+// Keep the date in the expanded scheduling step in sync with the Tasks tab.
+function alignScheduledStep({ events, effects }, now) {
+  const jobs = effects?.jobs;
+  if (!jobs?.length) return;
+  alignSchedules(jobs, now);
+  for (const { event } of events) {
+    if (event.type !== 'step-finish' || typeof event.detail !== 'string' || !event.detail.includes('"next_run_at"')) continue;
+    let detail;
+    try { detail = JSON.parse(event.detail); } catch { continue; }
+    const job = jobs.find(item => item.id === detail?.id);
+    if (job && detail.action === 'task_scheduled') event.detail = JSON.stringify({ ...detail, next_run_at: job.nextRunAt }, null, 2);
+  }
+}
+
 // Recorded ids are per process; each replay in a chat gets fresh ones.
 export function offsetIds(event, base) {
   const next = { ...event };
@@ -67,7 +103,7 @@ function maxId(events) {
 
 // "Compare the three CRM vendors on our shortlist: price per..." like the app.
 export function titleFor(text) {
-  const line = String(text).split('\n').find(part => part.trim())?.trim().replace(/\s+/g, ' ') ?? 'Orion';
+  const line = String(text).split('\n').find(part => part.trim())?.trim().replace(/\s+/g, ' ') ?? 'Gizmo';
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}...` : line;
 }
 
@@ -76,7 +112,7 @@ export function titleFor(text) {
 export function genericTurn(text) {
   const reply = 'This demo replays a few recorded tasks, so it can\'t answer that one. Try one of these:\n\n' +
     SCENARIOS.map(item => `- ${item.request}`).join('\n') +
-    '\n\nInstall Orion and connect your own model to ask anything.';
+    '\n\nInstall Gizmo and connect your own model to ask anything.';
   const events = [
     { at: 0, event: { type: 'run-start' } },
     { at: 0, event: { type: 'state', phase: 'Thinking', busy: true } },
@@ -92,12 +128,45 @@ export function genericTurn(text) {
 }
 
 export function createDemoBackend(recording, { now = Date.now, schedule = (fn, ms) => setTimeout(fn, ms), cancel = clearTimeout, openLink } = {}) {
-  const data = shiftDates(recording.data, now() - Date.parse(recording.recordedAt));
-  const scenarios = recording.scenarios.map(item => ({ ...item, effects: shiftDates(item.effects ?? {}, now() - Date.parse(recording.recordedAt)) }));
+  const started = now();
+  const delta = started - Date.parse(recording.recordedAt);
+  const data = shiftDates(recording.data, delta);
+  alignSchedules(data.schedule?.jobs, started);
+  alignSchedules(data.bots?.bots, started);
+  const scenarios = shiftDates(recording.scenarios, delta);
+  for (const scenario of scenarios) alignScheduledStep(scenario, started);
   const startup = scenarios[0]?.startup ?? [];
   const version = data.tour?.version ?? '';
   const listeners = new Set();
   const chats = new Map();
+  // Let visitors explore the directory. Choices are local to this page,
+  // do not connect accounts, and never change the recorded chat replies.
+  const selections = new Map();
+  function optionalSkills(botId) {
+    if (botId !== null && !data.bots?.bots.some(bot => bot.id === botId)) throw new Error('That bot is unavailable.');
+    const enabled = [...(selections.get(botId) ?? [])];
+    const conflicts = botId ? [] : (data.skills ?? []).filter(skill => !skill.builtIn).map(skill => skill.name.toLowerCase());
+    return { enabled, conflicts: OPTIONAL_SKILL_NAMES.filter(name => conflicts.includes(name)), demo: true };
+  }
+
+  function setOptionalSkill(botId, name, enabled) {
+    const current = optionalSkills(botId);
+    if (!OPTIONAL_SKILL_NAMES.includes(name) || typeof enabled !== 'boolean' || current.conflicts.includes(name)) {
+      throw new Error('Invalid optional skill.');
+    }
+    const names = new Set(current.enabled);
+    if (enabled) names.add(name);
+    else names.delete(name);
+    selections.set(botId, names);
+    return optionalSkills(botId);
+  }
+
+  function skills(botId) {
+    const personal = (data.skills ?? []).filter(skill => !botId || skill.builtIn);
+    const added = activeWorkflows(optionalSkills(botId).enabled, personal)
+      .map(({ display, ...skill }) => ({ ...skill, ...display, learned: null, stats: null }));
+    return [...personal, ...added];
+  }
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
@@ -345,9 +414,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       }),
       close: guarded(close),
       rename: guarded((chatId, title) => { const chat = find(chatId); chat.customTitle = String(title).slice(0, 80); chat.title = chat.customTitle; emitStatus(); return summary(chat); }),
-      // Whether the chat view is showing (Done by Orion): nothing to do here.
+      // Whether the chat view is showing (Done by Gizmo): nothing to do here.
       inView: guarded(() => true),
-      // Done leaves Orion ready for another request.
+      // Done leaves Gizmo ready for another request.
       settle: guarded((chatId, settled = true) => {
         const chat = find(chatId);
         if (chat.play) throw new Error('Wait for the task to finish first.');
@@ -387,6 +456,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       routing: value(() => ({ ...data.routing, model })),
       onEvent: callback => { listeners.add(callback); return () => listeners.delete(callback); },
     },
+    // A replay has no saved conversations, reports or files to search.
+    searchHistory: value(() => ({ items: [], next: null })),
     historyStorage: value(() => ({ unreadable: { count: 0, folder: 'sessions/unreadable' }, conversations: 0, kept: 0, bytes: 0,
       limits: { conversations: 1000, bytes: 1_000_000_000 } })),
     // The demo shows usage figures, as an install that had them keeps them.
@@ -401,7 +472,9 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     relatedMemories: guarded(() => []), // The demo has no local embedding model.
     schedule: value(() => ({ ...data.schedule, background })),
     bots: { view: value(() => ({ ...data.bots, background })), create: refuse, openFolder: refuse, action: refuse, chat: guarded(openBotChat), notebookHistory: value(() => []) },
-    skills: guarded(botId => botId ? data.skills.filter(skill => skill.builtIn) : data.skills),
+    skills: guarded(skills),
+    optionalSkills: guarded(optionalSkills),
+    setOptionalSkill: guarded(setOptionalSkill),
     learning: { view: guarded(botId => botId ? { ...data.learning, suggestions: [], memorySuggestions: [], archived: [], skillWarnings: [] } : data.learning), history: value(() => []) },
     usageReport: guarded(period => data[`usage-${period}`] ?? data['usage-7d']),
     tour: { status: value(() => ({ version, seenVersion: version, notes: '' })), markSeen: value(() => ({ version, seenVersion: version, notes: '' })) },
@@ -412,6 +485,8 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // Settings, Accounts: the demo is not signed in anywhere, and signing in is refused like any other change.
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
+      apps: { status: value(() => ({ apps: Object.values(APP_INFO).map(app => directoryEntry(app)),
+        googleScopes: GOOGLE_SCOPES, pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),
@@ -428,7 +503,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     // The demo has no data folder to export or import into.
     dataExport: refuse, dataImportPreview: refuse, dataImport: refuse,
     subagents: { view: value(() => data.subagents) },
-    // Orion's browser is part of the desktop app: the demo's panel stays empty.
+    // Gizmo's browser is part of the desktop app: the demo's panel stays empty.
     browser: { state: value(() => ({ tabs: [], activeTabId: null, downloads: [] })), bookmarks: value(() => []), setBounds: value(() => true),
       history: value(() => []), timeline: value(() => []), clearHistory: value(() => true) },
     // Artifacts are shown in a page of the desktop app: the demo has none.
@@ -458,12 +533,13 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
 // test/desktop-ipc-parity.test.js fails on
 // one that is neither (#772).
 export const DEMO_REFUSES = Object.freeze([
+  'historyDetail', 'revealHistoryFile',
   'chats.openDirectory', 'chats.revealFile', 'chats.keep',
   ...['open', 'navigate', 'back', 'forward', 'reload', 'stop', 'close', 'activate', 'reloadFresh', 'zoom', 'historyMenu', 'tabMenu',
     'reopen', 'find', 'stopFind', 'answerDialog', 'chooseCertificate', 'handoff', 'takeOver', 'handBack', 'clearData', 'showDownload',
     'cancelDownload', 'addBookmark', 'updateBookmark', 'importBookmarks', 'removeBookmark', 'openBookmark'].map(name => `browser.${name}`),
   ...['show', 'reload', 'saveAs', 'open', 'reveal'].map(name => `artifacts.${name}`),
-  'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'refreshProviderCatalogs',
+  'saveSettings', 'saveProvider', 'deleteProvider', 'enableProvider', 'setModelWindow', 'setBalancing', 'setQuotaFallback', 'refreshProviderCatalogs',
   'addPermission', 'removePermission', 'movePermission', 'subagents.save', 'subagents.create', 'subagents.remove',
   'saveMemory', 'deleteMemory', 'undoMemory',
   ...['undo', 'restore', 'archive', 'unarchive', 'decide', 'source', 'edit', 'pstackCatalog', 'pstackPreview', 'pstackInstall'].map(name => `learning.${name}`),
@@ -471,6 +547,7 @@ export const DEMO_REFUSES = Object.freeze([
   ...['setChannel', 'install', 'turnOnAutomatic', 'restart', 'retry', 'dismissFallback'].map(name => `updates.${name}`),
   ...['signIn', 'cancelSignIn', 'signOut', 'refresh'].map(name => `connections.${name}`),
   ...['signIn', 'cancelSignIn', 'switchAccount', 'signOut'].map(name => `connections.github.${name}`),
+  ...['connect', 'google', 'tanium', 'cancel', 'refresh', 'disconnect', 'scheduled'].map(name => `connections.apps.${name}`),
   ...['download', 'cancel', 'remove', 'prepare', 'transcribe'].map(name => `dictation.${name}`),
 ]);
 

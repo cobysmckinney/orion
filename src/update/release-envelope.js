@@ -63,9 +63,9 @@ export function updateSources(baseUrl = DEFAULT_CONTENT_URL) {
 // The address of one asset. Throws when the tag or the name is not a single
 // safe path segment, or the address would leave the prefix.
 export function assetUrl(tag, name, prefix = RELEASE_ASSET_URL) {
-  if (!validTag(tag) || !validAssetName(name)) throw new Error("The release manifest names a file outside Orion's releases.");
+  if (!validTag(tag) || !validAssetName(name)) throw new Error("The release manifest names a file outside Gizmo's releases.");
   const url = new URL(`${tag}/${name}`, prefix);
-  if (!url.href.startsWith(prefix) || url.search || url.hash) throw new Error("The release manifest names a file outside Orion's releases.");
+  if (!url.href.startsWith(prefix) || url.search || url.hash) throw new Error("The release manifest names a file outside Gizmo's releases.");
   return url.href;
 }
 
@@ -90,7 +90,7 @@ function checkedAssets(assets) {
 // The address of the file a format-2 path names, from assets.
 function addressOf(path, assets, prefix) {
   const reference = Object.hasOwn(assets.files, path) ? assetReference(assets.files[path], assets.tag) : null;
-  if (!reference) throw new Error("The release manifest names a file outside Orion's releases.");
+  if (!reference) throw new Error("The release manifest names a file outside Gizmo's releases.");
   return assetUrl(reference.tag, reference.name, prefix);
 }
 
@@ -128,8 +128,8 @@ export function parseEnvelope(bytes) {
 export function readEnvelope(bytes, channel, { publicKeys, assetBase } = {}) {
   const { manifest, signature } = parseEnvelope(bytes);
   if (!verifyRelease(manifest, signature, publicKeys)) {
-    throw Object.assign(new Error("The release on the update server is not signed by the Orion release key, so it was not used. " +
-      "Ask whoever publishes Orion to republish it."), { unsigned: true });
+    throw Object.assign(new Error("The release on the update server is not signed by the Gizmo release key, so it was not used. " +
+      "Ask whoever publishes Gizmo to republish it."), { unsigned: true });
   }
   return parseReleaseManifest(manifest, channel, { assetBase });
 }

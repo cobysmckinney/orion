@@ -9,12 +9,12 @@ export function placeToShow(target) {
   return isPlace(target) ? target : null;
 }
 
-// Resuming a conversation can reuse a blank Orion session. A draft, including
+// Resuming a conversation can reuse a blank Gizmo session. A draft, including
 // a staged file, stays attached to its original session.
 export function reusableChat({ chats, list, selectedChatId }, draft) {
   const current = chats[selectedChatId];
   const listed = list.find(item => item.id === selectedChatId);
-  if (!current || current.entries.length || current.busy || current.prompt || current.restoreInput) return null;
+  if (!current || current.entries.length || current.busy || current.prompt || current.restoreInput || current.failedSends?.length) return null;
   return listed?.botId || listed?.sessionId || listed?.customTitle || draft?.text?.trim() || draft?.attachments?.length ? null : current;
 }
 
@@ -27,15 +27,15 @@ export function reviewDraft(task, started, sessionId) {
   return `Review the scheduled run from ${started}.\n> ${name}\n\nWhat succeeded and what still needs attention? Do not repeat or change anything yet.${source}`;
 }
 
-export function reviewDraftProblem(chat, summary, draft) {
+export function reviewDraftProblem(chat, summary, draft, action = 'drafting a review') {
   if (chat.busy || chat.prompt || summary.background || summary.status === 'awaiting_approval') {
-    return 'This chat is busy. Finish its current work before drafting a review.';
+    return 'This chat is busy. Finish its current work before ' + action + '.';
   }
   if (chat.continuation && !chat.continuation.manual) {
-    return 'This chat is continuing a task. Finish it or choose “Start a new task instead” before drafting a review.';
+    return 'This chat is continuing a task. Finish it or choose “Start a new task instead” before ' + action + '.';
   }
   if (chat.restoreInput || draft?.text?.trim() || draft?.attachments?.length) {
-    return 'Your existing draft is still here. Send or clear it before drafting a review.';
+    return 'Your existing draft is still here. Send or clear it before ' + action + '.';
   }
   return '';
 }

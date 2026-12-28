@@ -55,6 +55,9 @@ import { saveRestartRestore, takeRestartRestore, restartWaitsMessage } from './r
 import { createTourStore } from './tour.js';
 import { releaseNotesOf } from '../update/release.js';
 import { createConnectionsController } from './connections.js';
+import { createAppConnections, readGoogleClient } from './app-connections.js';
+import { appService } from '../apps/index.js';
+import { googleSignIn, GOOGLE_SCOPES } from '../apps/google.js';
 import { createGitHubAccounts } from '../github/accounts.js';
 import { createProvidersController, settingsGuards } from './providers-controller.js';
 import { startFeatureBackground } from '../features/index.js';
@@ -80,7 +83,7 @@ import { contextMenuTemplate } from './context-menu.js';
 import { createAttentionNotifier } from './attention.js';
 import { closePromptOptions, closePromptAnswer, onCloseSetting } from './close-prompt.js';
 import { createWindowStateStore } from './window-state.js';
-import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addOrionCommand } from './app-identity.js';
+import { APP_USER_MODEL_ID, ICON_ICO, ICON_PNG, STABLE_PNG_NAME, stableIconPath, refreshShortcuts, refreshMenuEntry, refreshLauncherCommands, refreshTerminalCommand, relaunchCommandLine, terminalCommandPaths, terminalCommandText, addGizmoCommand } from './app-identity.js';
 import { readEnv } from '../env-names.js';
 import { isElectronExecutable } from '../launcher-executable.js';
 import { notifyExecute } from '../notify.js';
@@ -88,7 +91,7 @@ import { createQuitTeardown, trackQuitRequests } from './quit-teardown.js';
 import { HOST_CHECK_MS, closeOutcome, createHostCheck, createTrayIcon, firstCloseToTray, hasScheduledWork, hasTray, quitPromptOptions,
   createResidentClaim, startsHidden, trayExplanation, trayMenuTemplate, trayPlace } from './tray-host.js';
 import { holdDaemon } from '../scheduler-daemon.js';
-import { readJobs } from '../schedule.js';
+import { readJobs, SCHEDULING_PAUSED } from '../schedule.js';
 import { checkRendererError, crashLoop, crashPageAction, createReportGate, rendererIncidentError } from './renderer-errors.js';
 import { startWatchdog } from '../watchdog.js';
 import { livePowerShellHosts } from '../ps-session.js';
@@ -106,12 +109,13 @@ const crashPage = new URL('./crashed.html', import.meta.url).href;
 // a size for each scaling; Linux and the macOS dock take the PNG. Without it
 // the window and taskbar show the Electron runtime's own icon.
 const appIcon = process.platform === 'win32' ? ICON_ICO : ICON_PNG;
-// inBackground: the window closed while chats were working; they finish
-// here, then Orion exits. stopEverything: a quit that must not leave work
-// running (Ctrl+C, the launcher, Force quit).
-let window, chats, updates, transfers, browser, artifacts, dictation, power, closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
+// inBackground: the window closed while chats or a scheduled task were
+// working. They finish here, then Gizmo exits. stopEverything: a quit that
+// must not leave work running (Ctrl+C, the launcher, Force quit).
+let window, chats, scheduler, updates, transfers, browser, artifacts, dictation, power;
+let closing = false, inBackground = false, stopEverything = false, relaunchRequested = false;
 // The tray host (./tray-host.js), on Windows and macOS: inTray while the
-// window is hidden and Orion goes on in the tray. STARTED_HIDDEN: the
+// window is hidden and Gizmo goes on in the tray. STARTED_HIDDEN: the
 // sign-in entry (or a hidden restart into an update) started it so.
 // relaunchHidden: the restart into an update starts the new release hidden.
 // trayIcon and hostCheck are set once Electron is ready. resident: the
@@ -130,7 +134,7 @@ const resident = createResidentClaim(() => holdDaemon());
 const quitRequests = trackQuitRequests(app);
 // The release this process runs, as the boot guard's launch record names it.
 const LAUNCHED_RELEASE = { install: installRoot(PACKAGE_ROOT), commit: releaseCommitOf(PACKAGE_ROOT) };
-// "Orion closed unexpectedly" (#774): the window's notice, when the run
+// "Gizmo closed unexpectedly" (#774): the window's notice, when the run
 // before this one ended without a clean quit (./unclean-exit.js).
 let uncleanNotice = null;
 // How often this process tells its launch record it is alive, so the next
@@ -149,7 +153,7 @@ function handle(name, handler) {
   ipcMain.handle(`${CHANNEL_PREFIX}${name}`, (event, ...args) => {
     // The page can still be on screen while we save a draft or quit chats.
     // Resolving with undefined would tell it that a rejected send succeeded.
-    if (closing || stopEverything || relaunchRequested || transfers?.pending || !window || window.isDestroyed()) throw new Error('Orion is closing.');
+    if (closing || stopEverything || relaunchRequested || transfers?.pending || !window || window.isDestroyed()) throw new Error('Gizmo is closing.');
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== page) {
       throw new Error('Untrusted desktop request.');
     }
@@ -180,13 +184,20 @@ function backgroundStatus() {
   }
   return signInStatus.value;
 }
-const withBackground = async view => ({ ...view, background: await backgroundStatus() });
+// Both task and bot rows use the same scheduling snapshot. Read the switch
+// once per view. A paused individual schedule can still run on request.
+async function withBackground(view) {
+  if (view.scheduler?.enabled === false && !view.scheduler.runsDisabled) {
+    for (const item of view.jobs ?? view.bots ?? []) item.runNowDisabled = SCHEDULING_PAUSED;
+  }
+  return { ...view, background: await backgroundStatus() };
+}
 
 // A run's notification, raised here while this window runs the scheduler, so
-// that a click brings Orion forward on that bot's chat or that task's run
+// that a click brings Gizmo forward on that bot's chat or that task's run
 // (the 'open-run' event). Where the system cannot show it, the run's own
 // kind of notification is shown instead, without the click: also on Windows
-// while no Start Menu shortcut carries Orion's ID (nativeNotifications).
+// while no Start Menu shortcut carries Gizmo's ID (nativeNotifications).
 const shownNotices = new Set();
 async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
@@ -205,7 +216,7 @@ async function notifyRun({ title, message, job, result }) {
   return { ok: true };
 }
 
-// Orion's own name and Electron profile (./profile.js, #763), before the
+// Gizmo's own name and Electron profile (./profile.js, #763), before the
 // single-instance lock, which follows the profile. A desktop of another
 // release still running from this install (a 6.x finishing chats) keeps the
 // old profile for this start, so the lock still finds it.
@@ -213,7 +224,7 @@ adoptOwnProfile(app, {
   otherReleaseRunning: () => [...runningCommits(LAUNCHED_RELEASE.install)].some(commit => commit !== LAUNCHED_RELEASE.commit),
   record: (outcome, error) => recordDiagnostic('desktop_profile', { outcome, ...(error ? { error } : {}) }),
 });
-// A second Orion desktop would run its own agent and scheduler against the
+// A second Gizmo desktop would run its own agent and scheduler against the
 // same data folder; it quits and the existing window comes forward.
 const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
@@ -231,7 +242,7 @@ else {
   // ready, so every process it starts is covered.
   startCrashDumps({ app, crashReporter, record: error => recordDiagnostic('crash_reporter_failed', { phase: 'desktop', error }) });
 }
-// Starting Orion again brings this window forward, also out of the tray.
+// Starting Gizmo again brings this window forward, also out of the tray.
 // Another sign-in start (--hidden) leaves it as it is.
 app.on('second-instance', (_event, argv) => {
   if (startsHidden(argv)) return;
@@ -303,12 +314,13 @@ function exitApp(code = 0) {
 const quitGracefully = () => {
   stopEverything = true;
   if (!inBackground) { app.quit(); return; }
+  scheduler.stop({ endRun: true });
   const exit = () => exitApp(0);
-  chats.quitAll({ timeoutMs: 5000 }).then(exit, exit);
+  Promise.allSettled([chats.quitAll({ timeoutMs: 5000 }), scheduler.idle({ timeoutMs: 5000 })]).then(exit);
 };
 process.on('SIGINT', quitGracefully);
 process.on('SIGTERM', quitGracefully);
-process.on('message', message => { if (message?.type === 'orion:quit' || message?.type === PREVIOUS_INSTALL.launcherQuit) quitGracefully(); });
+process.on('message', message => { if (message?.type === 'gizmo:quit' || message?.type === 'orion:quit' || message?.type === PREVIOUS_INSTALL.launcherQuit) quitGracefully(); });
 // Node removes these once it owns the launcher's IPC channel; never pass them
 // on to tool subprocesses.
 delete process.env.NODE_CHANNEL_FD;
@@ -319,15 +331,15 @@ function configuredMaxWorking() {
   try { return readSavedConfig().MAX_WORKING_CHATS; } catch { return undefined; }
 }
 
-// Windows: Orion's identity for the taskbar, pins and notifications, set
+// Windows: Gizmo's identity for the taskbar, pins and notifications, set
 // before any window exists (src/desktop/app-identity.js).
 if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_ID);
 // Whether Windows will show Electron's notifications: only once a Start Menu
-// shortcut carries Orion's ID (set in installAppIdentity).
+// shortcut carries Gizmo's ID (set in installAppIdentity).
 let nativeNotifications = process.platform !== 'win32';
 
 // A notification was clicked: bring the window forward on that chat. With
-// no window (chats finishing after it closed), open Orion again.
+// no window (chats finishing after it closed), open Gizmo again.
 function showChat(chatId) {
   if (!window || window.isDestroyed()) {
     const node = readEnv(process.env, 'NODE');
@@ -373,7 +385,7 @@ function raiseNotification({ title, body, chatId }) {
 }
 
 // Flashes the taskbar entry and notifies when a chat finishes or needs the
-// user while Orion is not in front (Settings, General can turn it off).
+// user while Gizmo is not in front (Settings, General can turn it off).
 const attention = createAttentionNotifier({
   attending: () => windowInFront(window),
   flash: () => { if (window && !window.isDestroyed()) window.flashFrame(true); },
@@ -413,7 +425,7 @@ function createChats() {
     // A chat made Done (settled) or closed: its browser tabs close (#810).
     onChatEnd: (chatId, options) => browser?.endChat(chatId, options),
     resetBrowser: chatId => browser?.endChat(chatId),
-    // Done by Orion (./chats/model-done.js): the setting, whether the
+    // Done by Gizmo (./chats/model-done.js): the setting, whether the
     // window is on screen (visible, not minimized, and focused), and the
     // chats whose browser waits on the user:
     // a hand-off, a dialog or certificate, or a tab the user has taken over.
@@ -633,7 +645,7 @@ function installAttachmentHandlers() {
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
-  installHistoryHandlers({ handle, chats, sessionList });
+  installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
 
@@ -675,6 +687,7 @@ function installSettingsHandlers() {
   handle('provider-models', id => providers.models(id));
   handle('provider-check', fields => providers.check(fields));
   handle('provider-balance', enabled => providers.setBalancing(enabled));
+  handle('provider-quota-fallback', (id, backupId) => providers.setQuotaFallback(id, backupId));
   handle('provider-refresh-catalogs', () => providers.refreshCatalogs());
   handle('use-model', (id, model, chatId) => providers.useModel(id, model, chatId));
 }
@@ -733,7 +746,7 @@ function installUpdateHandlers(scheduler) {
     onChange: view => sendEvent({ type: 'update-status', view }),
     prepareRuntime: (manifestPath, options) => prepareElectronRuntime(manifestPath, { ...options, downloads }),
     pruneRuntimes: manifestPaths => pruneElectronRuntimes(manifestPaths),
-    // Where a new runtime goes when Orion is installed under Program Files.
+    // Where a new runtime goes when Gizmo is installed under Program Files.
     machineRuntime: machineRuntimeDirectory() });
   handle('update-status', () => updates.view());
   handle('update-check', () => updates.checkNow());
@@ -743,7 +756,7 @@ function installUpdateHandlers(scheduler) {
   handle('update-retry', restore => restartFromWindow(scheduler, restore, () => updates.retryRelease()));
   handle('update-dismiss-fallback', () => updates.dismissFallbackNotice());
   handle('update-install', () => updates.install());
-  // Turns on the Orion Update task (src/update/system-task.js): Windows asks once.
+  // Turns on the Gizmo Update task (src/update/system-task.js): Windows asks once.
   handle('update-automatic', () => updates.turnOnAutomatic());
   // The feature tour: which release's tour was seen; marking records the installed one.
   const tour = createTourStore(join(CONFIG_DIR, 'desktop-tour.json'), updates.view().current.version, releaseNotesOf(PACKAGE_ROOT));
@@ -768,6 +781,25 @@ function installConnectionHandlers() {
   handle('github-cancel', () => github.cancelSignIn());
   handle('github-switch', (host, login) => github.switchAccount(host, login));
   handle('github-sign-out', (host, login) => github.signOut(host, login));
+  const apps = createAppConnections({
+    service: appService, googleScopes: GOOGLE_SCOPES, googleSignIn, openExternal: url => shell.openExternal(url),
+    async chooseClient() {
+      const choice = await dialog.showOpenDialog(window, {
+        title: 'Choose a Google desktop client JSON file', filters: [{ name: 'Google desktop client', extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+      return choice.canceled || choice.filePaths.length !== 1 ? null : readGoogleClient(choice.filePaths[0]);
+    },
+  });
+  onQuit(apps.dispose);
+  handle('apps-status', apps.view);
+  handle('apps-connect', apps.token);
+  handle('apps-tanium', apps.tanium);
+  handle('apps-google', apps.google);
+  handle('apps-cancel', apps.cancel);
+  handle('apps-refresh', apps.refresh);
+  handle('apps-disconnect', apps.disconnect);
+  handle('apps-scheduled', apps.allowScheduled);
 }
 
 // Where a native page (a browser tab, an artifact) is drawn: an area inside
@@ -834,7 +866,7 @@ function installArtifactHandlers() {
 // transcribing recordings. The speech model runs in a utility process, so
 // its native code and memory stay out of this one. Main re-checks the audio.
 function forkDictationWorker() {
-  const child = utilityProcess.fork(DICTATION_WORKER, [], { serviceName: 'Orion dictation', stdio: 'ignore', env: workerEnvironment() });
+  const child = utilityProcess.fork(DICTATION_WORKER, [], { serviceName: 'Gizmo dictation', stdio: 'ignore', env: workerEnvironment() });
   return { send: message => child.postMessage(message), onMessage: handler => child.on('message', handler),
     onExit: handler => child.on('exit', handler), kill: () => child.kill() };
 }
@@ -850,7 +882,7 @@ function installDictationHandlers() {
   app.on('will-quit', () => dictation.dispose());
 }
 
-// Orion's own browser: the Browser panel (the user's side) and the browser
+// Gizmo's own browser: the Browser panel (the user's side) and the browser
 // tool's host (the agent's side). Its pages never reach these handlers: only
 // the main window's own page passes `handle`.
 function installBrowserHandlers() {
@@ -905,7 +937,7 @@ function installDataHandlers(scheduler) {
     globalActivity(`Debug pack saved: ${path}`);
     return path;
   });
-  // Only Orion's own folders can be opened, by name.
+  // Only Gizmo's own folders can be opened, by name.
   const openFolder = async (name, botId = null) => {
     const folder = data.desktopFolder(name, botId);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -940,6 +972,8 @@ function installDataHandlers(scheduler) {
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
   installAutomationHandlers({ handle, chats, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
+  handle('optional-skills', data.forBot(data.optionalSkills));
+  handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
   const pstack = createPstackImporter();
   handle('pstack-catalog', () => pstackCatalog());
   handle('pstack-preview', data.forBot(pstack.preview));
@@ -971,7 +1005,7 @@ function installDataHandlers(scheduler) {
   });
   // A listed pack, by name: its plain-text summary or its file's text.
   handle('debug-pack', (name, view) => savedDebugPackText(name, view));
-  // "Orion closed unexpectedly" (./unclean-exit.js): the notice, until
+  // "Gizmo closed unexpectedly" (./unclean-exit.js): the notice, until
   // it is closed. Details opens its pack through debug-pack.
   handle('unclean-exit', () => uncleanNotice);
   handle('unclean-exit-dismiss', () => {
@@ -985,12 +1019,12 @@ function installDataHandlers(scheduler) {
     choose: async kind => {
       const { canceled, filePaths } = await dialog.showOpenDialog(window, kind === 'export'
         ? { title: 'Choose where to save the export', buttonLabel: 'Export here', properties: ['openDirectory', 'createDirectory'] }
-        : { title: 'Choose an Orion export', properties: ['openDirectory'] });
+        : { title: 'Choose a Gizmo export', properties: ['openDirectory'] });
       return canceled ? null : filePaths[0];
     },
     confirm: async options => (await dialog.showMessageBox(window, options)).response === 1,
     checkReady: () => {
-      if (closing || relaunchRequested || stopEverything || window.isDestroyed()) throw new Error('Orion is closing.');
+      if (closing || relaunchRequested || stopEverything || window.isDestroyed()) throw new Error('Gizmo is closing.');
       if (!readEnv(process.env, 'NODE')) throw new Error('This copy cannot restart itself. Use the terminal command below.');
       if (chats.anyWorking() || scheduler.runInFlight) throw new Error('Finish or stop ongoing work before importing.');
     },
@@ -1030,7 +1064,7 @@ function showTheme(theme) {
   if (window && !window.isDestroyed()) window.setBackgroundColor(windowBackground(nativeTheme));
 }
 
-// Right-click in the app's own page (Orion's browser pages are other
+// Right-click in the app's own page (Gizmo's browser pages are other
 // contents and keep their rules): copy, paste, spelling suggestions and Copy
 // link address (src/desktop/context-menu.js). Nothing in it navigates.
 function installContextMenu() {
@@ -1044,7 +1078,7 @@ function installContextMenu() {
   });
 }
 
-// Linux: the menu entry scripts/install-orion.sh made shows Orion's name
+// Linux: the menu entry scripts/install-orion.sh made shows Gizmo's name
 // and icon (an entry from before the rename said EDITH). Best effort.
 function refreshLinuxMenuEntry() {
   const applications = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications');
@@ -1063,7 +1097,7 @@ function refreshCommands(launcherRoot, executable) {
     }
   }
   const text = executable ? terminalCommandText({ executable, launcherRoot }) : null;
-  if (addOrionCommand({ paths, launcherRoot, text })) recordDiagnostic('desktop_identity', { outcome: 'terminal_command_added' });
+  if (addGizmoCommand({ paths, launcherRoot, text })) recordDiagnostic('desktop_identity', { outcome: 'terminal_command_added' });
 }
 
 // Keep the existing Windows notification ID, taskbar pins and launchers.
@@ -1075,7 +1109,7 @@ function installAppIdentity() {
   const node = readEnv(process.env, 'NODE');
   try {
     window.setAppDetails({ appId: APP_USER_MODEL_ID, ...(icon ? { appIconPath: icon, appIconIndex: 0 } : {}),
-      ...(node ? { relaunchCommand: relaunchCommandLine({ node, root: launcherRoot }), relaunchDisplayName: 'Orion' } : {}) });
+      ...(node ? { relaunchCommand: relaunchCommandLine({ node, root: launcherRoot }), relaunchDisplayName: 'Gizmo' } : {}) });
   } catch (error) { recordDiagnostic('desktop_identity_failed', { phase: 'app_details', error }); }
   const roaming = process.env.APPDATA ? join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs') : null;
   const common = process.env.ProgramData ? join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs') : null;
@@ -1095,20 +1129,39 @@ function installAppIdentity() {
   if (launcher) refreshCommands(launcherRoot, launcher);
 }
 
-// Closing the window while chats work: ask, unless the answer was saved
-// (Settings, General) or the close must not ask (quitting, restarting into
-// an update). Resolves "background", "stop" or null (cancelled).
+// An explicit Quit can interrupt a scheduled run even if no chat is working.
+// The hidden window cannot parent a dialog when the tray menu is open.
+let confirmingQuit = false;
+async function confirmQuit() {
+  if (confirmingQuit) return false;
+  confirmingQuit = true;
+  try {
+    const options = quitPromptOptions(chats.runningTasks().length, scheduler.runInFlight);
+    const answer = await (inTray ? dialog.showMessageBox(options) : dialog.showMessageBox(window, options));
+    return answer.response === 0;
+  } finally { confirmingQuit = false; }
+}
+
+// Closing the window normally lets a scheduled run finish. The saved
+// preference is about chats, so it alone must never stop a scheduled run.
+// Resolves "background", "stop" or null (cancelled).
 async function closeChoice() {
   if (stopEverything) return 'stop';
-  if (relaunchRequested || !chats.anyTaskRunning()) return 'background';
+  if (relaunchRequested) return 'background';
+  if (quitRequests.asked() && scheduler.runInFlight) return await confirmQuit() ? 'stop' : null;
+  if (!chats.anyTaskRunning()) return 'background';
   let saved = 'ask';
   try { saved = onCloseSetting(readSavedConfig()); } catch { /* ask */ }
-  if (saved !== 'ask') return saved;
+  if (saved !== 'ask' && !(saved === 'stop' && scheduler.runInFlight)) return saved;
   // A quit from the Dock while in the tray: the question needs the window.
   if (inTray) bringWindowForward();
   if (window.isMinimized()) window.restore();
-  const tray = TRAY && !quitRequests.asked() ? { trayPlace: trayPlace() } : {};
-  const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, closePromptOptions(chats.runningTasks(), tray)));
+  const runInFlight = scheduler.runInFlight;
+  const place = TRAY && !quitRequests.asked() ? trayPlace() : null;
+  const options = closePromptOptions(chats.runningTasks(), { trayPlace: place, runInFlight });
+  const { choice, remember } = closePromptAnswer(await dialog.showMessageBox(window, options));
+  // A scheduled run could have started while the chat question was open.
+  if (choice === 'stop' && !runInFlight && scheduler.runInFlight && !await confirmQuit()) return null;
   // Saved without holding up the window on another process's lock (#915).
   if (remember) saveConfigAsync({ ON_CLOSE: remember }).catch(() => { /* asks again next time */ });
   recordDiagnostic('desktop_close_choice', { outcome: choice ?? 'cancel', mode: remember ? 'remembered' : 'once' });
@@ -1128,13 +1181,13 @@ function scheduledWorkExists() {
   try { return hasScheduledWork(readJobs()); } catch { return false; }
 }
 
-// Hides the window in the tray (closing it while Orion has work, or a
+// Hides the window in the tray (closing it while Gizmo has work, or a
 // hidden start). Its chats, the scheduler, the browser and the updater go on
 // here. Meanwhile this process holds the background scheduler's place
 // (src/scheduler-daemon.js, #769's atomic claim), so the Node scheduler an
 // older sign-in entry starts exits at once; the scheduler lock decides who
 // runs tasks either way. explain: the window was closed, and the first such
-// close says where Orion went.
+// close says where Gizmo went.
 function enterTray({ explain = false } = {}) {
   inTray = true;
   hostCheck?.reset();
@@ -1164,12 +1217,12 @@ function installTrayHost(scheduler) {
     trayIcon.refresh();
     sendEvent({ type: 'schedule-changed' });
   }
-  // Quit asks only while chats are working. It stops every chat and a run in
-  // progress, and the scheduler lock is released before the window goes.
+  // Quit stops every chat and a run in progress. Cancel leaves the host,
+  // scheduler and tray claim intact.
   async function quitFromTray({ ask = true } = {}) {
     if (closing || stopEverything) return;
-    const working = chats.runningTasks().length;
-    if (ask && working && (await dialog.showMessageBox(quitPromptOptions(working))).response !== 0) return;
+    if (ask && (scheduler.runInFlight || chats.anyTaskRunning()) && !await confirmQuit()) return;
+    if (closing || stopEverything || relaunchRequested) return;
     stopEverything = true;
     recordDiagnostic('desktop_tray', { outcome: ask ? 'quit' : 'idle_quit' });
     scheduler.stop({ endRun: true });
@@ -1179,10 +1232,10 @@ function installTrayHost(scheduler) {
   }
   // Hidden with nothing working: restart into a staged update through the
   // same path as Restart to update (the launcher and its boot guard start
-  // the active release), hidden; or quit when nothing keeps Orion here.
+  // the active release), hidden; or quit when nothing keeps Gizmo here.
   // Never while the window is shown.
   hostCheck = createHostCheck({
-    hidden: () => inTray && !closing,
+    hidden: () => inTray && !closing && !stopEverything && !confirmingQuit,
     chatsWorking: () => chats.anyWorking(),
     runInFlight: () => scheduler.running,
     updateReady: () => Boolean(updates?.view().ready),
@@ -1219,7 +1272,7 @@ app.whenReady().then(async () => {
   const windowState = createWindowStateStore(join(CONFIG_DIR, 'desktop-window.json'));
   const { maximized, ...placement } = windowState.load(screen.getAllDisplays());
   window = new BrowserWindow({
-    ...placement, minWidth: 480, minHeight: 480, title: 'Orion',
+    ...placement, minWidth: 480, minHeight: 480, title: 'Gizmo',
     backgroundColor: windowBackground(nativeTheme), show: false, icon: appIcon,
     webPreferences: { preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
       nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: false, zoomFactor: 1.2 ** textZoom.level() },
@@ -1254,7 +1307,10 @@ app.whenReady().then(async () => {
     const action = crashPageAction(url, window.webContents.getURL(), crashPage);
     if (action) recordDiagnostic('renderer_crash_page', { outcome: action });
     if (action === 'reload') { recentCrashes.length = 0; reloadPage(); }
-    else if (action === 'quit') quitGracefully();
+    else if (action === 'quit') {
+      if (scheduler?.runInFlight) app.quit(); // Let the user cancel before stopping this run.
+      else quitGracefully();
+    }
   });
   // Only the microphone, for dictation; every other permission is refused.
   const permissions = microphonePermissions({ contents: () => window?.webContents, page,
@@ -1262,7 +1318,7 @@ app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler(permissions.request);
   window.webContents.session.setPermissionCheckHandler(permissions.check);
   window.on('focus', () => { window.flashFrame(false); attention.focused(); chats?.windowShown(); });
-  // Back on screen: the shown chat's finished reply is seen (Done by Orion).
+  // Back on screen: the shown chat's finished reply is seen (Done by Gizmo).
   for (const name of ['show', 'restore']) window.on(name, () => chats?.windowShown());
   windowState.track(window);
   window.on('close', () => windowState.saveNow(window));
@@ -1299,7 +1355,7 @@ app.whenReady().then(async () => {
     }
   }
   // A run that needs the model waits for the network after sleep (#777).
-  const scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
+  scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   // Waking from sleep: a run waiting for the network counts its wait from now.
@@ -1320,7 +1376,7 @@ app.whenReady().then(async () => {
   power = installPowerAwareness({ powerMonitor, powerSaveBlocker,
     isBusy: () => scheduler.runInFlight || chats.anyWorking(),
     onLockChange: (locked) => globalActivity(locked
-      ? 'Screen locked. Orion can keep working in the background.'
+      ? 'Screen locked. Gizmo can keep working in the background.'
       : 'Screen unlocked.') });
   onQuit(() => power.dispose());
   // Stalls and process health of this process (../watchdog.js). A computer
@@ -1346,34 +1402,47 @@ app.whenReady().then(async () => {
   // Offered when a stop does not finish: release the scheduler lock and every
   // chat's checkpoint (agent.quit does that first, synchronously), then exit
   // without waiting on the stuck work.
-  handle('force-quit', () => {
-    scheduler.stop();
+  handle('force-quit', async () => {
+    if (scheduler.runInFlight && !await confirmQuit()) return false;
+    if (closing || stopEverything || relaunchRequested) return false;
+    scheduler.stop({ endRun: true });
     closing = true;
     stopEverything = true;
     const exit = () => exitApp(0);
-    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle()]).then(exit);
+    Promise.allSettled([chats.quitAll({ timeoutMs: 1500 }), transfers.whenIdle(), scheduler.idle({ timeoutMs: 1500 })]).then(exit);
     return true;
   });
-  // Closing the window while chats work keeps them going without a window
-  // when the user chooses so (closeChoice), and always when restarting into
-  // an update; Orion exits once they finish. On Windows and macOS the
-  // window is hidden in the tray instead while Orion has work (closeOutcome).
-  // Opening Orion again shows them as finishing in the background.
+  // A scheduled run and any chats the user kept working (closeChoice)
+  // finish without a window, then Gizmo exits. On Windows and macOS the
+  // window is hidden in the tray instead while Gizmo has work (closeOutcome).
+  // Opening Gizmo again shows them as finishing in the background.
   // relaunching: Restart to update starts the new release, whose window runs
   // the scheduler; the background scheduler is not started besides it (#914).
-  // Restart waits while chats work (restartFromWindow), so this is only a
-  // chat that started working as the window closed: the new release starts
+  // Restart waits for work (restartFromWindow), so this is only work
+  // that started as the window closed. The new release starts
   // once it has finished, never beside this process while it still holds the
   // window's storage and the browser's profile (#998).
-  const continueInBackground = ({ relaunching = false } = {}) => {
+  const continueInBackground = ({ relaunching, trayClosed }) => {
     inBackground = true;
     scheduler.stop();
     if (!relaunching) handOverScheduler();
-    // Another window may now start and take over the scheduler and updates.
-    app.releaseSingleInstanceLock();
-    const count = chats.drain({ onDone: () => { if (relaunching) startNewWindow(); app.quit(); } });
+    // A restart holds the place for its new window until it can start.
+    if (!relaunching) app.releaseSingleInstanceLock();
+    // drain can finish synchronously with no busy chats. Keep the owner
+    // and its browser alive until the current run has reported and released
+    // the lock, even if it takes longer than a normal shutdown timeout.
+    const drained = Promise.withResolvers();
+    const count = chats.drain({ onDone: drained.resolve });
+    Promise.all([drained.promise, scheduler.idle({ timeoutMs: null }), trayClosed]).then(() => {
+      if (relaunching) {
+        browser.dispose();
+        artifacts.dispose();
+        startNewWindow();
+      }
+      app.quit();
+    });
     recordDiagnostic('desktop_background', { count });
-    // Pages nobody can see any more: the user's close, Orion's go quiet.
+    // Pages nobody can see any more: the user's close, Gizmo's go quiet.
     browser.continueWithoutWindow();
     window.destroy();
   };
@@ -1401,7 +1470,7 @@ app.whenReady().then(async () => {
     choosing = true;
     closeChoice().catch(error => {
       recordDiagnostic('desktop_close_failed', { error });
-      globalActivity('Orion could not ask how to close. The window stayed open.', 'error');
+      globalActivity('Gizmo could not ask how to close. The window stayed open.', 'error');
       return null;
     }).then(choice => {
       choosing = false;
@@ -1412,12 +1481,12 @@ app.whenReady().then(async () => {
   // choice: "background" keeps chats with a task working without the
   // window (in the tray where there is one); "stop" stops them and quits.
   const closeWindow = choice => {
-    // The user left the shown chat: Orion may mark it Done now, before
+    // The user left the shown chat: Gizmo may mark it Done now, before
     // the chats quit (./chats/model-done.js).
     try { chats.windowLeft(); } catch { /* best effort */ }
     // Only a task goes on without the window; an open picker or setup prompt does not.
     const outcome = closeOutcome({ tray: TRAY && !quitRequests.asked(), choice: stopEverything ? 'stop' : choice, relaunching: relaunchRequested,
-      tasksRunning: chats.anyTaskRunning(), scheduledWork: scheduledWorkExists() });
+      tasksRunning: chats.anyTaskRunning(), runInFlight: scheduler.runInFlight, scheduledWork: scheduledWorkExists() });
     if (outcome === 'tray') { enterTray({ explain: true }); return; }
     closing = true;
     clearInterval(autoDoneTimer);
@@ -1431,16 +1500,16 @@ app.whenReady().then(async () => {
     dictation.dispose();
     if (outcome === 'background') {
       if (transfers.pending) transfers.finish(false).catch(error => dialog.showErrorBox('Import cancelled', error.message));
-      continueInBackground({ relaunching });
+      continueInBackground({ relaunching, trayClosed });
       return;
     }
     // Restart to update starts the new release only once this one has let go
     // of what the two would share: its chats, the scheduler lock, the
     // background scheduler's place and the browser profile (#914). The
-    // browser's hidden window goes first, so closing this one ends Orion.
+    // browser's hidden window goes first, so closing this one ends Gizmo.
     const finish = async chatsClosed => {
       try {
-        const idle = relaunching && await scheduler.idle({ timeoutMs: 10_000 });
+        const idle = (relaunching || stopEverything) && await scheduler.idle({ timeoutMs: 10_000 });
         await trayClosed;
         browser.dispose();
         artifacts.dispose();
@@ -1451,13 +1520,13 @@ app.whenReady().then(async () => {
         }
       } catch (error) {
         if (error.incomplete) relaunchRequested = false;
-        if (transfers.pending || relaunching) dialog.showErrorBox('Orion could not finish restarting', error.message);
+        if (transfers.pending || relaunching) dialog.showErrorBox('Gizmo could not finish restarting', error.message);
       } finally {
         startNewWindow();
         if (!window.isDestroyed()) window.destroy();
       }
     };
-    scheduler.stop();
+    scheduler.stop({ endRun: stopEverything });
     if (!relaunching) handOverScheduler();
     chats.quitAll({ timeoutMs: 15_000 }).then(finish, finish).catch(() => {});
   };
@@ -1488,6 +1557,6 @@ app.whenReady().then(async () => {
   setTimeout(() => { try { pruneRetiredCuaFolders(); } catch { /* the next start tries again */ } }, 5_000).unref?.();
 
 }).catch(error => {
-  dialog.showErrorBox('Orion could not start', error.message);
+  dialog.showErrorBox('Gizmo could not start', error.message);
   exitApp(1);
 });

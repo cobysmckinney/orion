@@ -3,7 +3,7 @@ import React from 'react';
 export function ManagedNotice({ policy }) {
   if (!policy?.managed) return null;
   if (policy.invalid) return <div className="managed-notice" role="alert">
-    Orion couldn’t read the administrator policy. Tools and scheduled runs are paused. Contact your administrator.
+    Gizmo couldn’t read the administrator policy. Tools and scheduled runs are paused. Contact your administrator.
   </div>;
   const off = [
     policy.disableScheduledRuns && 'Scheduled tasks and bot runs',

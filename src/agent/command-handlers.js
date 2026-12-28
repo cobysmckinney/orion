@@ -11,7 +11,7 @@ import {
   CONFIG_PATH, DEFAULT_MAX_TOOL_ROUNDS, HARD_MAX_TOOL_ROUNDS,
   SHELL_TOOL_NAME, SHELL_DESCRIPTION, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL_TIMEOUT_MS, LOG_DIR, DEBUG_DIR,
 } from "../constants.js";
-import { TOOL_DEFINITIONS } from "../tool-definitions.js";
+import { isReservedToolName } from "../tool-definitions.js";
 import { probeToolCalls, probeRequestOptions, probeDefinitions } from "../tool-probe.js";
 import { toolGroupOf, toolGroupStatusLines } from "../toolsets.js";
 import { readTunables } from "../config.js";
@@ -127,14 +127,14 @@ export function installCommandHandlers(ctx) {
     if (machinePolicy().disableScheduledRuns) return SCHEDULE_BLOCKED;
     if (status.blocked) return `Scheduling is blocked: ${status.reason ?? `the scheduler lock at ${DATA_DIR_LABEL}/scheduler.lock could not be checked.`}`;
     return status.running ? `Scheduler running (pid ${status.pid}${status.self ? ", this window" : ""}).`
-      : "No scheduler is running; tasks run while Orion is open or `npm start scheduler` runs.";
+      : "No scheduler is running; tasks run while Gizmo is open or `npm start scheduler` runs.";
   }
 
   // A damaged schedule.json that was set aside (#778): one line before the list.
   function scheduleFileText() {
     let notice = null;
     try { notice = scheduleFileNotice(); } catch { /* nothing to say */ }
-    return notice ? "The scheduled tasks file could not be read, so Orion carried on from its last good copy. " +
+    return notice ? "The scheduled tasks file could not be read, so Gizmo carried on from its last good copy. " +
       `The damaged file is kept as ${notice.kept} in ${DATA_DIR_LABEL}.\n\n` : "";
   }
 
@@ -144,7 +144,7 @@ export function installCommandHandlers(ctx) {
     try { jobs = readJobs().filter(job => owner === undefined || (ownerOf(job) === owner && (!isBotJob(job) || job.schedule))); }
     catch (err) { return `Scheduled tasks could not be read: ${err.message}\n\n${runner}`; }
     const listing = jobs.length ? jobs.map(describeJob).join("\n\n")
-      : "No scheduled tasks. Ask Orion to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
+      : "No scheduled tasks. Ask Gizmo to schedule one, e.g. \"every weekday at 8, summarize my unread email\".";
     return `${scheduleFileText()}${listing}\n\n${runner}\n/schedule pause|resume|run|remove <id>`;
   }
 
@@ -161,7 +161,7 @@ export function installCommandHandlers(ctx) {
     return `Removed ${removed.name}.`;
   }
 
-  // In the desktop the selected bot owns this list, including Orion
+  // In the desktop the selected bot owns this list, including Gizmo
   // (null). The standalone terminal can manage tasks across all bots.
   function scheduleCommand(argument) {
     const [action = "list", id] = argument.split(/\s+/).filter(Boolean);
@@ -219,7 +219,7 @@ export function installCommandHandlers(ctx) {
     const packs = listDebugPacks().slice(0, 10);
     const listing = packs.length
       ? packs.map((pack) => `${pack.modified}  ${pack.trigger}${pack.kind ? ` (${pack.kind})` : ""}\n  ${pack.path}`).join("\n")
-      : "No debug packs yet. Orion saves one automatically whenever something goes wrong.";
+      : "No debug packs yet. Gizmo saves one automatically whenever something goes wrong.";
     return display("Debug", `${listing}\n\nDebug packs: ${DEBUG_DIR}\nEvent log: ${LOG_DIR}\n/debug save takes a snapshot now.`);
   }
 
@@ -297,7 +297,8 @@ export function installCommandHandlers(ctx) {
   }
 
   function toolsStatusText() {
-    const builtInNames = TOOL_DEFINITIONS.filter((tool) => !toolGroupOf(tool.function.name)).map((tool) => tool.function.name).join(", ");
+    const builtInNames = ctx.combinedToolDefinitions.map(tool => tool.function.name)
+      .filter(name => isReservedToolName(name) && !toolGroupOf(name)).join(", ");
     const groups = toolGroupStatusLines(ctx.activeToolGroups).map((line) => `  ${line}`).join("\n");
     const customActive = ctx.userTools.filter((t) => !t.error).map((t) => t.name);
     const customErrors = ctx.userTools.filter((t) => t.error).map((t) => `${t.filename} (${t.error})`);
@@ -314,12 +315,12 @@ export function installCommandHandlers(ctx) {
       `Tool rounds per request: ${ctx.maxToolRounds} (MAX_TOOL_ROUNDS in ${CONFIG_PATH}; default ${DEFAULT_MAX_TOOL_ROUNDS}, cap ${HARD_MAX_TOOL_ROUNDS})\n` +
       (customErrors.length ? `Tool load errors: ${customErrors.join("; ")}\n` : "") +
       `Skills (built in, plus ${skillFolderLabel()}): ${ctx.userSkills.length ? ctx.userSkills.map((s) => s.name).join(", ") : "none installed"}\n\n` +
-      "Orion's instructions, the runtime environment and skills go in a system message " +
+      "Gizmo's instructions, the runtime environment and skills go in a system message " +
       "(a developer message for OpenAI's reasoning models; user text for a provider that refuses both), " +
       "and in the final message of a text-bridge request to an API address.\n\n" +
       "Bridge mode: the model emits machine-readable " +
-      "orion: tool_name({JSON}) requests, and Orion executes them locally.\n\n" +
-      "Native mode: Orion sends OpenAI-style tools/tool_choice and expects tool_calls.\n\n" +
+      "gizmo: tool_name({JSON}) requests, and Gizmo executes them locally.\n\n" +
+      "Native mode: Gizmo sends OpenAI-style tools/tool_choice and expects tool_calls.\n\n" +
       "/tools bridge | /tools native | /tools test | /skills"
     );
   }
@@ -354,7 +355,7 @@ export function installCommandHandlers(ctx) {
     const definitions = probeDefinitions();
     // Laid out as this chat's requests are, without cache markers.
     const profile = ctx.requestProfile(mode, { ...tunables, promptCaching: false });
-    // The probe's history, fitted to the budget, in Orion's request format.
+    // The probe's history, fitted to the budget, in Gizmo's request format.
     const probeMessages = (history, tools) => {
       const build = (items) => buildRequestMessages({ history: items, profile, skills: [], toolDefinitions: definitions,
         categories: { "Tool approval": ctx.approvalPolicy() } });
@@ -385,7 +386,7 @@ export function installCommandHandlers(ctx) {
     if (!probe.ok) {
       throw new Error("The listing worked, but the tool-result round trip did not return final text.");
     }
-    return display("Tool check", `Passed (${mode}). The endpoint requested list_files, Orion listed ${probe.result.files.length} entries, and the endpoint accepted the result.\n\nReply:\n${probe.answer.text.slice(0, 1200)}`);
+    return display("Tool check", `Passed (${mode}). The endpoint requested list_files, Gizmo listed ${probe.result.files.length} entries, and the endpoint accepted the result.\n\nReply:\n${probe.answer.text.slice(0, 1200)}`);
   }
 
   async function authorSkillCommand(argument, current, files) {
@@ -401,7 +402,7 @@ export function installCommandHandlers(ctx) {
     const skillPath = join(botKnowledge().skills, `${name}.md`);
 
     const seedMessage =
-      `I want to teach Orion a new reusable skill named "${name}", to be saved at ${skillPath}.` +
+      `I want to teach Gizmo a new reusable skill named "${name}", to be saved at ${skillPath}.` +
       (description ? ` Here is my first description of the task:\n\n${description}\n\n` : "\n\n") +
       "Interview me conversationally before writing anything: ask focused follow-up questions, " +
       "a couple at a time, about the exact goal, the concrete steps, which applications or " +
@@ -413,10 +414,10 @@ export function installCommandHandlers(ctx) {
       "without asking first. Do not write " +
       "the skill file until you are confident you understand the whole task and I've confirmed it. " +
       "When ready, write a generalized, step-by-step skill (not a one-time transcript) in the same " +
-      "structure as Orion's built-in workflows: a title, a first paragraph saying what it does " +
-      "(Orion shows it in the skill index), then When to use (with Don't use for), Before starting " +
+      "structure as Gizmo's built-in workflows: a title, a first paragraph saying what it does " +
+      "(Gizmo shows it in the skill index), then When to use (with Don't use for), Before starting " +
       "(inputs and what I authorize), a numbered Procedure where each step ends with how to tell " +
-      "it is done, Pitfalls, Report, and Verification. Name Orion's real tools, keep it under " +
+      "it is done, Pitfalls, Report, and Verification. Name Gizmo's real tools, keep it under " +
       `about 5,000 characters, and save it with save_skill for the name ${name}, then show ` +
       "me the result and ask if it looks right.";
 
@@ -433,7 +434,7 @@ export function installCommandHandlers(ctx) {
 
   // /learn <source>: an ordinary turn whose message is what the user typed.
   // The standards for reading the source and writing its skills travel in
-  // ORION TURN CONTEXT while the task runs (src/learning/from-source.js).
+  // GIZMO TURN CONTEXT while the task runs (src/learning/from-source.js).
   async function learnCommand(source, current, files) {
     ctx.skillAuthoringName = "";
     ctx.skillLearning = null;

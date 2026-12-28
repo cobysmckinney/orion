@@ -22,7 +22,7 @@ test("only Windows and macOS have the tray; the sign-in entry's --hidden starts 
   assert.equal(tray.startsHidden(undefined), false);
 });
 
-test("a task or bot keeps Orion in the tray only while it will run by itself", () => {
+test("a task or bot keeps Gizmo in the tray only while it will run by itself", () => {
   const due = "2099-01-01T08:00:00.000Z";
   assert.equal(tray.hasScheduledWork([{ id: "a", enabled: true, next_run_at: due }]), true);
   assert.equal(tray.hasScheduledWork([{ id: "a", enabled: false, next_run_at: null }]), false, "paused");
@@ -43,6 +43,10 @@ test("closing the window: the tray while there is work, otherwise as before (D4)
   // No tray (Linux, or a quit the user asked for from the Dock): as before.
   assert.equal(tray.closeOutcome({ tray: false, tasksRunning: true, scheduledWork: true }), "background");
   assert.equal(tray.closeOutcome({ tray: false, scheduledWork: true }), "quit");
+  assert.equal(outcome({ runInFlight: true }), "tray", "the only run has no next slot");
+  assert.equal(outcome({ runInFlight: true, tray: false }), "background");
+  assert.equal(outcome({ runInFlight: true, relaunching: true }), "background");
+  assert.equal(outcome({ runInFlight: true, choice: "stop" }), "quit");
 });
 
 // A fake clock and the conditions the hidden host reads.
@@ -127,7 +131,7 @@ test("the hidden host's check does nothing when a condition throws, and decides 
   assert.equal(advance(0), null, "settles again after a reset");
 });
 
-test("the tray menu is Open, Pause scheduling and Quit; Quit asks only about working chats", () => {
+test("the tray menu is Open, Pause scheduling and Quit; Quit counts chats and the active run", () => {
   const clicked = [];
   const items = tray.trayMenuTemplate({ paused: true, open: () => clicked.push("open"), togglePause: () => clicked.push("pause"), quit: () => clicked.push("quit") });
   assert.deepEqual(items.filter((item) => item.label).map((item) => item.label), ["Open", "Pause scheduling", "Quit"]);
@@ -141,16 +145,22 @@ test("the tray menu is Open, Pause scheduling and Quit; Quit asks only about wor
   assert.match(asked.detail, /stops all work in progress, including scheduled tasks/);
   assert.deepEqual([asked.buttons[asked.cancelId], asked.defaultId], ["Cancel", 1]);
   assert.equal(tray.quitPromptOptions(1).message, "One task is still in progress.");
+  assert.equal(tray.quitPromptOptions(1, true).message, "2 tasks are still in progress.");
+  assert.match(tray.quitPromptOptions(0, true).message, /scheduled task/);
+  assert.match(tray.quitPromptOptions(0, true).detail, /won’t retry this run automatically/);
 });
 
-test("the close question says where Orion waits where it has a tray, and that a waiting chat waits", () => {
+test("the close question says where Gizmo waits where it has a tray, and that a waiting chat waits", () => {
   const tasks = [{ title: "Report", waiting: false }, { title: "Inbox", waiting: true }];
   const withTray = closePromptOptions(tasks, { trayPlace: "the notification area" }).detail;
   assert.match(withTray, /keeps working in the notification area/);
-  assert.match(withTray, /Reopen Orion to answer pending requests\.\n  • Inbox/);
+  assert.match(withTray, /Reopen Gizmo to answer pending requests\.\n  • Inbox/);
   const without = closePromptOptions(tasks).detail;
   assert.match(without, /finishes running tasks in the background, then closes/);
   assert.match(without, /stops work that needs your approval or answer/);
+  const mixed = closePromptOptions(tasks, { runInFlight: true });
+  assert.equal(mixed.message, "3 tasks are still in progress.");
+  assert.match(mixed.detail, /stops the scheduled task/);
 });
 
 test("the first close to the tray is explained once, and the record is a file of its own", () => {
@@ -189,7 +199,7 @@ function fakeElectron() {
   return { made, electron: { Tray, Menu: { buildFromTemplate: (template) => ({ template }) }, nativeImage: { createFromPath: () => image } } };
 }
 
-test("the tray icon: shown once, a click opens Orion on Windows, the explanation as a balloon, gone on destroy", () => {
+test("the tray icon: shown once, a click opens Gizmo on Windows, the explanation as a balloon, gone on destroy", () => {
   const { made, electron } = fakeElectron();
   const opened = [];
   let paused = false;
@@ -200,7 +210,7 @@ test("the tray icon: shown once, a click opens Orion on Windows, the explanation
   icon.show();
   icon.show();
   assert.equal(made.length, 1);
-  assert.equal(made[0].tooltip, "Orion");
+  assert.equal(made[0].tooltip, "Gizmo");
   made[0].emit("click");
   assert.equal(opened.length, 1);
   paused = true;
@@ -208,7 +218,7 @@ test("the tray icon: shown once, a click opens Orion on Windows, the explanation
   assert.equal(made[0].menu.template[1].checked, true, "the menu is built afresh");
   icon.explain(tray.trayExplanation("win32"));
   assert.equal(made[0].balloons.length, 1);
-  assert.equal(made[0].balloons[0].title, "Orion is still running");
+  assert.equal(made[0].balloons[0].title, "Gizmo is still running");
   icon.destroy();
   assert.equal(icon.shown, false);
   icon.show();

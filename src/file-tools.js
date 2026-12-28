@@ -554,14 +554,14 @@ export function movePathTool(args = {}, context = {}) {
     if (!entry) return { source, destination, error: `Source does not exist: ${source}` };
     const existing = lstatSync(destination, { throwIfNoEntry: false });
     if (existing && !isCaseOnlyRename(source, destination)) {
-      return { source, destination, error: `Destination already exists: ${destination}. Orion never overwrites on move.` };
+      return { source, destination, error: `Destination already exists: ${destination}. Gizmo never overwrites on move.` };
     }
     const change = signal && beforeFileChange(context, source);
     if (signal?.aborted) return { source, destination, error: MOVE_CANCELLED };
     if (!existing && entry.isFile()) {
       try { linkSync(source, destination); }
       catch (err) {
-        if (err.code === "EEXIST") return { source, destination, error: `Destination already exists: ${destination}. Orion never overwrites on move.` };
+        if (err.code === "EEXIST") return { source, destination, error: `Destination already exists: ${destination}. Gizmo never overwrites on move.` };
         // FAT volumes and some shares cannot create hard links. The copy
         // path also creates the file exclusively, even on the same drive.
         if (!["EXDEV", "ENOTSUP", "ENOSYS", "EISDIR", "EPERM", "UNKNOWN"].includes(err.code)) throw err;
@@ -615,7 +615,7 @@ function publishFolder(staging, destination) {
 // otherwise point a relative link into the source, which is then deleted.
 const COPY_TREE_OPTIONS = Object.freeze({ recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
 const COPY_CLEANUP = { maxRetries: 4, retryDelay: 50 };
-const PRIVATE_SOURCE = "Orion private configuration is not exposed to the model.";
+const PRIVATE_SOURCE = "Gizmo private configuration is not exposed to the model.";
 
 // A move that copies a hard link also creates an independent, readable
 // file. Apply the same per-entry checks as a folder copy.
@@ -762,7 +762,7 @@ export async function copyPathTool(args = {}, context = {}) {
     if (!existsSync(source)) return { source, destination, error: `Source does not exist: ${source}` };
     // lstat: a dangling link at the destination is still something there.
     if (lstatSync(destination, { throwIfNoEntry: false })) {
-      return { source, destination, error: `Destination already exists: ${destination}. Orion never overwrites on copy.` };
+      return { source, destination, error: `Destination already exists: ${destination}. Gizmo never overwrites on copy.` };
     }
     const stats = statSync(source);
     if (stats.isFile()) {
@@ -771,7 +771,7 @@ export async function copyPathTool(args = {}, context = {}) {
     }
     if (!stats.isDirectory()) return { source, destination, error: "Only regular files and folders can be copied." };
     if (holdsConfigDirectory(source)) {
-      return { source, destination, error: "This folder contains Orion's own directory, which holds private configuration. Copy a narrower folder." };
+      return { source, destination, error: "This folder contains Gizmo's own directory, which holds private configuration. Copy a narrower folder." };
     }
     await copyTree(source, destination, { isPrivate, signal: context.signal, mode: stats.mode });
     return { source, destination, action: "copied", type: "dir" };

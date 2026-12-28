@@ -252,7 +252,7 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     ...(validOpenTask(openTask, evidence?.taskId) ? { openTask: validOpenTask(openTask, evidence.taskId) } : {}),
     toolGroups: validToolGroupIds(toolGroups), ...(["ask", "auto", "plan"].includes(approvalMode) ? { approvalMode } : {}),
     // The folder the chat chose to work in (src/workspace.js); absent when it
-    // worked in `workspace`, the directory Orion was started from.
+    // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,
   };
@@ -344,7 +344,7 @@ function placeSession(id, temporary, payload, { serial, ownerToken, expectedKey,
     requireUnchanged(file, expected);
     renameSync(temporary, file);
   });
-  // Serialize a first claim or a History edit with other Orion writers.
+  // Serialize a first claim or a History edit with other Gizmo writers.
   // Later checkpoints already have a single live owner.
   if (expected === null || expectedKey !== undefined) withStoreLock(file, place, { waitMs: 0 });
   else place();
@@ -473,7 +473,7 @@ function sessionFileNames() {
 }
 
 // New runs name the bot as well as the job, so cancelling the job cannot
-// reassign its conversation. Explicit null belongs to the main Orion bot.
+// reassign its conversation. Explicit null belongs to the main Gizmo bot.
 // Older records only have the job and need a schedule lookup for recall.
 function scheduledFields(scheduled, scheduledBot) {
   if (typeof scheduled !== "string" || !JOB_ID_PATTERN.test(scheduled)) throw new Error("Invalid scheduled job id.");
@@ -486,7 +486,7 @@ function scheduledFields(scheduled, scheduledBot) {
 // count: History's budget (pruneToBudget) removes the oldest conversations
 // that are not kept, and never one the user kept.
 // options.scheduledJob marks a scheduled run's session, pruned per job by
-// pruneScheduledSessions. options.automatic marks a save Orion made by itself
+// pruneScheduledSessions. options.automatic marks a save Gizmo made by itself
 // (a chat closing with recovery turned off): unlike a save the user asked
 // for, it is replaced by a later record that holds the same conversation
 // (removeRedundantCopies).
@@ -682,7 +682,7 @@ const metadataCache = new Map();
 const listedKey = id => metadataCache.get(`${id}.json`)?.key;
 
 // The cache outlives the process (session-listing-store.js), so a listing
-// reads only the files that changed since any Orion process last listed
+// reads only the files that changed since any Gizmo process last listed
 // them. Kept there: the records nobody is writing. A record a chat is still
 // working in is rewritten at every checkpoint and would rewrite the stored
 // listing as often; it is stored once the chat lets go of it. Files that
@@ -820,12 +820,12 @@ export function listSessions() {
   return listing(Infinity).sessions.map(metadata => structuredClone(metadata));
 }
 
-// Recall needs only identity, ownership and ordering, never the raw titles
-// in History. Bound the work to fill a cold listing as well as the index.
+// Recall and history need identity, ownership and ordering, never the raw
+// titles from a cache. Bound the work to fill a cold listing as well as the index.
 export function recallCandidates(maxReads) {
   const { sessions, incomplete } = listing(maxReads);
-  return { incomplete, sessions: sessions.map(({ id, conversationId, botChat, scheduled, scheduledBot }) =>
-    ({ id, conversationId, botChat, scheduled, scheduledBot, key: listedKey(id) })) };
+  return { incomplete, sessions: sessions.map(({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept }) =>
+    ({ id, conversationId, botChat, scheduled, scheduledBot, savedAt, kept, key: listedKey(id) })) };
 }
 
 // Records written by this build carry the owner's start time, so an owner
@@ -839,7 +839,7 @@ function ownerAlive(owner) {
 export function assertRecoveryAvailable(session, ownerToken) {
   const own = typeof ownerToken === "string" && session.owner?.token === ownerToken && session.owner?.pid === process.pid;
   if (session.recovery && !own && ownerAlive(session.owner)) {
-    throw new Error("Recovery belongs to a running Orion process or has unknown ownership. Close that conversation/process or inspect the record before resuming or deleting it.");
+    throw new Error("Recovery belongs to a running Gizmo process or has unknown ownership. Close that conversation/process or inspect the record before resuming or deleting it.");
   }
 }
 
@@ -869,7 +869,7 @@ function withoutKeptRecords(entries) {
 
 // The recovery records the desktop's open chats reopen from, read from the
 // saved chat list: that list is a chat's only link to its conversation. Any
-// Orion process may prune (the desktop quitting, a scheduled run, the
+// Gizmo process may prune (the desktop quitting, a scheduled run, the
 // terminal), so the list on disk is what all of them consult. Returns null
 // when the list exists but cannot be read; nothing is pruned then.
 function openChatRecords(path = OPEN_CHATS_PATH) {
@@ -890,7 +890,7 @@ function openChatRecords(path = OPEN_CHATS_PATH) {
 // automatic save is a new file. Each restart of the desktop app would so
 // leave one more full copy of every open chat's conversation behind.
 //
-// A record Orion wrote by itself is removed once nothing reopens from it and
+// A record Gizmo wrote by itself is removed once nothing reopens from it and
 // the newest record of the same conversation holds every message it holds,
 // in the same order. A save the user asked for, a record a process may still
 // be writing, the record an open chat reopens from, a feature's kept record
@@ -952,7 +952,7 @@ function removeRedundantCopies(openChats, sessions) {
 // files. Past either, the oldest conversations that may go are removed, whole,
 // until both hold again. One may go when it is not kept (Keep, or a save made
 // before Keep existed), does not belong to an existing job (pruned per job), and
-// none of its records is held by a running Orion, reopened by an open desktop
+// none of its records is held by a running Gizmo, reopened by an open desktop
 // chat or kept by a feature (a bot's chat conversation).
 
 // Conversation storage and limits (Settings, Data and transfer). Scheduled
@@ -1023,7 +1023,7 @@ function pruneToBudget(openChats, limits, sessions) {
 // Housekeeping at startup and whenever a chat lets go of its record: removes
 // temporary files of writers that died, copies made redundant (above) and,
 // past History's budget, the oldest conversations that may go. It runs in any
-// Orion process, the desktop app or not. The name is from when only the
+// Gizmo process, the desktop app or not. The name is from when only the
 // newest ten closed conversations survived it. limits: for tests.
 export function pruneRecoverySessions({ openChats = openChatRecords(), limits = { conversations: HISTORY_MAX_CONVERSATIONS, bytes: HISTORY_MAX_BYTES } } = {}) {
   pruneAbandonedTemps();
@@ -1040,7 +1040,7 @@ export function pruneRecoverySessions({ openChats = openChatRecords(), limits = 
 
 // Names a saved conversation or keeps it (History): changes { title } (a
 // name the user gave it) or { kept }. Each of the records `ids` that no
-// running Orion holds is rewritten with the change; its date and contents
+// running Gizmo holds is rewritten with the change; its date and contents
 // stay as they were. A record a running chat holds is that chat's to write:
 // the desktop gives the change to the chat. Returns { updated, held }: how
 // many records were rewritten and how many were left to the process holding them.
@@ -1073,7 +1073,7 @@ function assertRecoveryWritable(id, ownerToken) {
   const { session: existing, key } = readStoredSession(id);
   if (!existing.recovery) throw new Error("Refusing to replace a manual save with recovery data.");
   if (existing.owner?.pid !== process.pid || existing.owner?.token !== ownerToken) {
-    throw new Error("Recovery belongs to another instance (possibly a running Orion process). Use a fresh checkpoint ID; old files are never reclaimed.");
+    throw new Error("Recovery belongs to another instance (possibly a running Gizmo process). Use a fresh checkpoint ID; old files are never reclaimed.");
   }
   ownedRecoveries.set(id, { ownerToken, key });
 }

@@ -1,5 +1,5 @@
 @echo off
-rem Sets Orion up for every user of this computer: run it from an
+rem Sets Gizmo up for every user of this computer: run it from an
 rem administrator prompt. For yourself only, without one:
 rem scripts\install-orion.cmd -PerUser
 setlocal
@@ -12,7 +12,7 @@ rem which the user can set (#981).
 set "ORION_PROGRAM_FILES="
 for /f "tokens=2,*" %%A in ('""%SystemRoot%\System32\reg.exe" query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion" /v ProgramFilesDir /reg:64"') do if /i "%%A"=="REG_SZ" set "ORION_PROGRAM_FILES=%%B"
 if not defined ORION_PROGRAM_FILES (
-  echo Could not read the Program Files folder from the registry; Orion was not installed.
+  echo Could not read the Program Files folder from the registry. Gizmo was not installed.
   echo.
   pause
   exit /b 1

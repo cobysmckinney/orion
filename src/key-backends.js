@@ -1,6 +1,6 @@
-// The operating system's own stores for secrets, as Orion uses them for
-// saved API keys (src/key-store.js) and, outside Windows, for the Microsoft
-// 365 sign-in (src/graph/token-store.js). Each backend keeps named secrets:
+// The operating system's own stores for secrets, as Gizmo uses them for
+// saved API keys, connected apps and, outside Windows, the Microsoft 365
+// sign-in. Each backend keeps named secrets:
 //
 //   put([{ name, value }])  stores them (throws, naming no secret, on failure)
 //   get([name])             Map of name -> value for the ones found (throws on failure)
@@ -28,7 +28,7 @@ export const SECRET_NAME = /^[a-z]{1,16}:[A-Za-z0-9_-]{1,64}$/;
 // The Keychain and Secret Service entries carry this service name; their
 // account is the secret's name. People see it in Keychain Access and Seahorse.
 export const SERVICE = "Wingman";
-const LABEL = "Orion saved key"; // the Secret Service entry's label
+const LABEL = "Gizmo saved key"; // the Secret Service entry's label
 const ENTROPY = "Wingman saved key v1";
 const DATA_MARKER = "edith-key:";
 // The Keychain's interactive mode reads one command per line; long values
@@ -129,36 +129,56 @@ export function dpapiBackend({ directory, run = runWithStdinSync } = {}) {
 // --- macOS: the Keychain ----------------------------------------------------
 
 export const SECURITY_COMMAND = "/usr/bin/security";
+const KEYCHAIN_NOT_FOUND = 44; // security's exit status for errSecItemNotFound
+const KEYCHAIN_READ_ERROR = "The Keychain could not be read.";
 
 export function keychainBackend({ command = SECURITY_COMMAND, run = spawnSync } = {}) {
-  const exec = (args, input) => run(command, args, { encoding: "utf8", input, timeout: 30_000, windowsHide: true });
   const account = (name, part) => (part ? `${name}#${part}` : name);
+  // Both security's output and child-process errors can contain a key or
+  // part of one. Report only the operation that failed.
+  function exec(args, message, { input, allowMissing = false } = {}) {
+    let result;
+    try { result = run(command, args, { encoding: "utf8", input, timeout: 30_000, windowsHide: true }); }
+    catch { throw new Error(message); }
+    if (!result || result.error || result.signal) throw new Error(message);
+    if (allowMissing && result.status === KEYCHAIN_NOT_FOUND) return null;
+    if (result.status !== 0) throw new Error(message);
+    return result;
+  }
+  function readPart(name) {
+    const result = exec(["find-generic-password", "-s", SERVICE, "-a", name, "-w"], KEYCHAIN_READ_ERROR, { allowMissing: true });
+    if (!result) return null;
+    if (typeof result.stdout !== "string") throw new Error(KEYCHAIN_READ_ERROR);
+    return result.stdout.trim();
+  }
   // One value: "<parts>." then the first part; parts 1.. hold the rest.
-  function readParts(name) {
-    const first = exec(["find-generic-password", "-s", SERVICE, "-a", name, "-w"]);
-    if (first.status !== 0) return null;
-    const text = String(first.stdout).trim();
-    const dot = text.indexOf(".");
-    const count = Number(text.slice(0, dot));
-    if (dot < 1 || !Number.isInteger(count) || count < 1 || count > MAX_PARTS) return null;
-    let data = text.slice(dot + 1);
+  function readHeader(name) {
+    const text = readPart(name);
+    if (text === null) return null;
+    const match = /^([1-9]\d*)\.(.*)$/.exec(text);
+    if (!match || Number(match[1]) > MAX_PARTS) throw new Error(KEYCHAIN_READ_ERROR);
+    return { count: Number(match[1]), data: match[2] };
+  }
+  function readValue(name, { count, data }) {
+    if (count > 1 && !data) throw new Error(KEYCHAIN_READ_ERROR);
     for (let part = 1; part < count; part++) {
-      const next = exec(["find-generic-password", "-s", SERVICE, "-a", account(name, part), "-w"]);
-      if (next.status !== 0) return null;
-      data += String(next.stdout).trim();
+      const next = readPart(account(name, part));
+      if (!next) throw new Error(KEYCHAIN_READ_ERROR);
+      data += next;
     }
-    return { count, data };
+    // Buffer's base64 decoder silently skips invalid characters.
+    const value = decode(data);
+    if (encode(value) !== data) throw new Error(KEYCHAIN_READ_ERROR);
+    return value;
   }
   return {
     kind: "keychain",
     description: "in the macOS Keychain",
     put(items) {
       if (!items.length) return;
-      const values = [];
       const lines = [];
       for (const item of items) {
         const data = encode(item.value);
-        values.push(String(item.value), data);
         const parts = [];
         for (let start = 0; start < data.length || !parts.length; start += KEYCHAIN_PART_CHARS) parts.push(data.slice(start, start + KEYCHAIN_PART_CHARS));
         if (parts.length > MAX_PARTS) throw new Error("The key is too long to keep in the Keychain.");
@@ -167,21 +187,28 @@ export function keychainBackend({ command = SECURITY_COMMAND, run = spawnSync } 
           lines.push(`add-generic-password -U -s ${SERVICE} -a ${account(checkName(item.name), index)} -w ${value}`);
         });
       }
-      const result = exec(["-i"], `${lines.join("\n")}\n`);
-      if (result.status !== 0 || /error|fail/i.test(String(result.stderr))) throw failure("The Keychain did not save the key", result, values);
+      const message = "The Keychain did not save the key.";
+      const result = exec(["-i"], message, { input: `${lines.join("\n")}\n` });
+      if (/error|fail/i.test(String(result.stderr))) throw new Error(message);
     },
     get(names) {
       const found = new Map();
       for (const name of names) {
-        const parts = readParts(checkName(name));
-        if (parts) found.set(name, decode(parts.data));
+        const header = readHeader(checkName(name));
+        if (header) found.set(name, readValue(name, header));
       }
       return found;
     },
     remove(names) {
       for (const name of names) {
-        const parts = readParts(checkName(name));
-        for (let part = 0; part < (parts?.count ?? 1); part++) exec(["delete-generic-password", "-s", SERVICE, "-a", account(name, part)]);
+        const header = readHeader(checkName(name));
+        if (!header) continue;
+        // Keep the count until the last delete so a retry can finish even
+        // when some of the other parts have already gone.
+        for (let part = header.count - 1; part >= 0; part--) {
+          const args = ["delete-generic-password", "-s", SERVICE, "-a", account(name, part)];
+          exec(args, "The Keychain could not remove the key.", { allowMissing: true });
+        }
       }
     },
   };
@@ -195,6 +222,10 @@ export const SECRET_TOOL_PATHS = Object.freeze(["/usr/bin/secret-tool", "/usr/lo
 export function secretServiceBackend({ command, run = spawnSync } = {}) {
   const exec = (args, input) => run(command, args, { encoding: "utf8", input, timeout: 30_000, windowsHide: true });
   const attributes = (name) => ["service", SERVICE, "account", checkName(name)];
+  // A missing entry is status 1 with no output. A killed, locked or
+  // timed-out keyring must never look like a successful disconnect.
+  const absent = result => result.status === 1 && !result.error && !result.signal &&
+    !String(result.stderr ?? "").trim() && !String(result.stdout ?? "").trim();
   return {
     kind: "secret-service",
     description: "in the desktop's keyring (Secret Service)",
@@ -209,14 +240,17 @@ export function secretServiceBackend({ command, run = spawnSync } = {}) {
       const found = new Map();
       for (const name of names) {
         const result = exec(["lookup", ...attributes(name)]);
-        // secret-tool exits 1 with no output when there is no such secret.
-        if (result.status === 0 && String(result.stdout).trim()) found.set(name, decode(result.stdout));
-        else if (result.status !== 0 && String(result.stderr).trim()) throw failure("The keyring could not be read", result);
+        if (absent(result)) continue;
+        if (result.status !== 0) throw new Error("The keyring could not be read.");
+        if (String(result.stdout ?? "").trim()) found.set(name, decode(result.stdout));
       }
       return found;
     },
     remove(names) {
-      for (const name of names) exec(["clear", ...attributes(name)]);
+      for (const name of names) {
+        const result = exec(["clear", ...attributes(name)]);
+        if (result.status !== 0 && !absent(result)) throw new Error("The keyring could not remove the saved key.");
+      }
     },
   };
 }

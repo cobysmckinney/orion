@@ -1,4 +1,4 @@
-// What Orion's requests cost (#783): the terminal and desktop surfaces in
+// What Gizmo's requests cost (#783): the terminal and desktop surfaces in
 // native, bridge and the Claude Code and Codex runtimes, measured from real
 // requests of a scripted scenario and compared with the committed snapshot
 // test/fixtures/request-budget.json. Any change in size fails, so a prompt
@@ -65,8 +65,8 @@ test("no request uses an old product name, except the data folder's path", { ski
   const files = readdirSync(dump).filter((name) => name.endsWith(".txt"));
   assert.ok(files.length >= 16, `only ${files.length} requests were written`);
   const found = files.flatMap((name) => {
-    const text = readFileSync(join(dump, name), "utf8").replace(/(?:~|\\\\|\\|\/)\.(?:edith|wingman)(?=\\|\/|\b)/g, "<data folder>");
-    return [...text.matchAll(/.{0,40}(?:edith|wingman).{0,40}/gi)].map((match) => `${name}: ${match[0]}`);
+    const text = readFileSync(join(dump, name), "utf8").replace(/(?:~|\\\\|\\|\/)\.(?:edith|wingman|orion)(?=\\|\/|\b)/g, "<data folder>");
+    return [...text.matchAll(/.{0,40}(?:edith|wingman|orion).{0,40}/gi)].map((match) => `${name}: ${match[0]}`);
   });
   assert.deepEqual(found, []);
 });

@@ -1,1 +1,1 @@
-Orion no longer manages PowerShell script libraries or recorded system changes on Windows. Existing scripts and change records stay on disk. You can still ask Orion to check a PowerShell script or run a command.
+Gizmo no longer manages PowerShell script libraries or recorded system changes on Windows. Existing scripts and change records stay on disk. You can still ask Gizmo to check a PowerShell script or run a command.

@@ -1,0 +1,1 @@
+Choose History in a bot’s header or press Ctrl+K (Cmd+K on Mac) to find its conversations, reports, tasks and files on this computer. You can revisit work after choosing Mark done, or use Pin to protect a conversation from cleanup. The start screen puts unfinished work and upcoming tasks within reach. Choose Summarize a file to open the file picker.

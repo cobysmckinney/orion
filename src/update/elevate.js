@@ -1,5 +1,5 @@
 // Runs one program as an administrator on Windows: Windows asks (UAC), and
-// only that program runs elevated. Used where Orion is installed under
+// only that program runs elevated. Used where Gizmo is installed under
 // Program Files, which only administrators can change: installing an update
 // there (src/desktop/updates.js runs `src/main.js update`), and removing it
 // (src/update/uninstall.js).
@@ -232,7 +232,7 @@ export async function runElevated({ program, args = [], env = {}, after = [], sc
 export function lastLine(...texts) {
   for (const text of texts) {
     const line = String(text ?? "").split(/\r?\n/).map((entry) => entry.trim()).filter((entry) => entry && !isProgressLine(entry)).pop();
-    if (line) return line.replace(/^(EDITH|Wingman|Orion): /, "").slice(0, 300);
+    if (line) return line.replace(/^(EDITH|Wingman|Orion|Gizmo): /, "").slice(0, 300);
   }
   return "";
 }

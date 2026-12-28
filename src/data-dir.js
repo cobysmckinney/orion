@@ -10,8 +10,8 @@ const PREVIOUS_FOLDER = ".wingman";
 export const DATA_FOLDER_NAME = ".orion";
 export const DATA_FOLDER_MARKER = ".orion-data";
 export const DATA_FOLDER_NAMES = Object.freeze([LEGACY_DATA_FOLDER_NAME, PREVIOUS_FOLDER, DATA_FOLDER_NAME]);
-export const DATA_DIR_VARIABLE = "ORION_HOME";
-export const DATA_DIR_VARIABLES = Object.freeze([DATA_DIR_VARIABLE, "WINGMAN_HOME"]);
+export const DATA_DIR_VARIABLE = "GIZMO_HOME";
+export const DATA_DIR_VARIABLES = Object.freeze([DATA_DIR_VARIABLE, "ORION_HOME", "WINGMAN_HOME"]);
 
 // 6.4 never had a home override. A relative path is never an override.
 export function chosenDataVariable(env) {

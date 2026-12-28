@@ -1,8 +1,9 @@
 // Memories, skills and the learning loop. Main revalidates names and ids.
 import { arg, method, methodsFor, v } from './declare.js';
+import { OPTIONAL_SKILL_NAMES } from '../../optional-skills/catalog.js';
 
 const learning = methodsFor('learning');
-// Explicit null for the main Orion bot. An omitted owner is a stale or
+// Explicit null for the main Gizmo bot. An omitted owner is a stale or
 // incomplete request and must never save a different bot's knowledge.
 const bot = arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { message: 'Invalid bot.' });
 
@@ -23,6 +24,14 @@ export default [
     invalid: 'Invalid memory.',
   }),
   method('skills', 'skills', { params: [bot] }),
+  method('optionalSkills', 'optional-skills', {
+    params: [bot], returns: '`{ enabled, conflicts }`', notes: 'Bundled skill selections and personal name conflicts for this bot.',
+  }),
+  method('setOptionalSkill', 'optional-skill-set', {
+    params: [bot, arg('name', v.oneOf(...OPTIONAL_SKILL_NAMES)), arg('enabled', v.boolean())],
+    invalid: 'Invalid optional skill.', returns: '`{ enabled, conflicts }`',
+    notes: 'Enable or disable one packaged workflow for this bot. Account access stays unchanged.',
+  }),
   learning('pstackCatalog', 'pstack-catalog', {
     returns: 'skill names',
     notes: 'Only on request, from the public Cursor pstack repository.',
@@ -96,6 +105,6 @@ export default [
       arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid skill edit.',
     returns: '`{ action, name, version, previousVersion }`',
-    notes: 'Saves the edited Markdown as the skill\'s next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Orion\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
+    notes: 'Saves the edited Markdown as the skill\'s next version (Versions and Undo work as for any change). `version` is the one `source` returned; the edit is refused when the skill changed since. Main refuses text a learned skill may not contain (a credential, instructions to skip approvals, changes to Gizmo\'s settings), text over the size limit, and an `edith-skill-metadata` block added to a skill that had none. The renderer never writes skill files.',
   }),
 ];

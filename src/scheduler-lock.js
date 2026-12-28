@@ -18,7 +18,7 @@ export const LOCK_PATH = join(CONFIG_DIR, "scheduler.lock");
 export const DEFAULT_OWNER = randomUUID();
 const RECLAIM_MARKER_MAX_AGE_MS = 86_400_000;
 export const INTERRUPTED_STATUS = "Interrupted";
-export const INTERRUPTED_NOTE = "Orion's scheduler stopped while this task was running. It was not retried; check its effects before running it again.";
+export const INTERRUPTED_NOTE = "Gizmo's scheduler stopped while this task was running. It was not retried; check its effects before running it again.";
 
 function readLock(path) {
   const lock = JSON.parse(readFileSync(path, "utf8"));
@@ -255,8 +255,8 @@ function blockedReason(lock) {
   let orphan = null;
   try { orphan = liveOrphanChild(runningJobs()); }
   catch { return `The scheduled tasks file is unreadable, so the previous scheduler's work cannot be checked. Fix ${DATA_DIR_LABEL}/schedule.json.`; }
-  if (orphan) return `Interrupted task ${orphan.id} still has a running process (pid ${orphan.child_pid}). Stop it; Orion then clears the lock automatically.`;
-  return `The previous scheduler (pid ${lock.pid}) exited without releasing its lock. On its next check, Orion recovers any saved result or marks the unfinished run as interrupted. It does not repeat that run.`;
+  if (orphan) return `Interrupted task ${orphan.id} still has a running process (pid ${orphan.child_pid}). Stop it; Gizmo then clears the lock automatically.`;
+  return `The previous scheduler (pid ${lock.pid}) exited without releasing its lock. On its next check, Gizmo recovers any saved result or marks the unfinished run as interrupted. It does not repeat that run.`;
 }
 
 // { running, blocked, reason? , pid?, self?, since?, role? } where role is
@@ -267,7 +267,7 @@ export function schedulerStatus(path = LOCK_PATH) {
   try { lock = readLock(path); }
   catch (error) {
     if (error.code === "ENOENT") return { running: false, blocked: false };
-    return { running: false, blocked: true, reason: `The scheduler lock file is unreadable. Check that no Orion scheduler is running, then delete ${DATA_DIR_LABEL}/scheduler.lock.` };
+    return { running: false, blocked: true, reason: `The scheduler lock file is unreadable. Check that no Gizmo scheduler is running, then delete ${DATA_DIR_LABEL}/scheduler.lock.` };
   }
   if (lockOwnerAlive(lock, path)) {
     return { running: true, blocked: false, pid: lock.pid, self: lock.pid === process.pid, since: lock.started,

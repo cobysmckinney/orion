@@ -43,7 +43,7 @@ test("an update shows only the steps added since the seen release, up to the ins
   const tour = startupTour({ version: "5.0.1", seenVersion: "4.0.0" });
   assert.equal(tour.kind, "news");
   assert.equal(tour.steps[0].id, "news");
-  assert.match(tour.steps[0].title, /What's new in Orion 5\.0/);
+  assert.match(tour.steps[0].title, /What's new in Gizmo 5\.0/);
   assert.deepEqual(tour.steps[0].list, tour.steps.slice(1).map(step => step.title));
   assert.ok(tour.steps.slice(1).every(step => step.since !== BASELINE));
 });
@@ -73,8 +73,8 @@ test("every step has text, and every release step names a valid version", () => 
   }
 });
 
-test("Needs review and Usage are global and libraries have only bot entry points", () => {
-  assert.deepEqual(PLACES.map(page => page.id), ["review", "usage"]);
+test("the app directory is a global destination and personal libraries keep their bot entry points", () => {
+  assert.deepEqual(PLACES.map(page => page.id), ["review", "apps", "usage"]);
   assert.deepEqual(FOOT_PLACES.map(page => page.id), ["help", "settings"]);
   assert.deepEqual(BOT_PLACES.map(page => page.id), ["bots", "skills", "memory"]);
   for (const id of PLACE_IDS) assert.ok(isPlace(id));

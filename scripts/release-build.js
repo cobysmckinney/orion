@@ -58,7 +58,7 @@
 //   EDITH_UPDATE_URL      where the published release is read back from
 //                         without --state (notes, files already published);
 //                         default the public server
-//   ORION_RELEASE_MANIFESTS  the kept manifests without --state (default
+//   GIZMO_RELEASE_MANIFESTS  the kept manifests without --state (default
 //                         release/manifests; scripts/release-manifests.js)
 // A dependencies archive a published manifest lists for the same lockfile
 // and platform is reused, not built again (publishedModules).
@@ -94,7 +94,7 @@ const modulesCache = join(root, "release", "cache", "modules");
 // the recipe is in the name of the dependencies release too (depsTag).
 export const MODULES_RECIPE = "r4";
 const signedScriptsCache = join(root, "release", "cache", "signed");
-const historyDirectory = process.env.ORION_RELEASE_MANIFESTS || process.env.WINGMAN_RELEASE_MANIFESTS || join(root, "release", "manifests");
+const historyDirectory = process.env.GIZMO_RELEASE_MANIFESTS || process.env.ORION_RELEASE_MANIFESTS || process.env.WINGMAN_RELEASE_MANIFESTS || join(root, "release", "manifests");
 
 function argument(name, argv = process.argv) {
   const index = argv.indexOf(name);
@@ -266,7 +266,7 @@ export function isZipFile(path) {
 // exclude: paths inside the folder to leave out (zip only). A build for
 // another platform leaves out node_modules/.bin: its command shims are made
 // for the computer that ran npm (symlinks here, .cmd files on Windows), and
-// Orion runs none of them. archive must end in .zip: Windows' tar.exe -a
+// Gizmo runs none of them. archive must end in .zip: Windows' tar.exe -a
 // picks the format from the name, and writes a tar under any other.
 export function zipDirectory(parent, name, archive, exclude = []) {
   const tar = windowsSystemTool("tar.exe");

@@ -1,7 +1,7 @@
 {
-  "name": "orion",
+  "name": "gizmo",
   "version": "27.2.0-beta",
-  "description": "Orion: a general-purpose personal and workflow agent",
+  "description": "Gizmo: a general-purpose personal and workflow agent",
   "main": "src/main.js",
   "scripts": {
     "start": "node src/main.js",

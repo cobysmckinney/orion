@@ -10,7 +10,7 @@ fixtureHome("chat-store");
 for (const key of ["API_URL", "API_KEY", "MODEL", "MODEL_RUNTIME"]) delete process.env[key];
 const {
   createStore, createChat, receiveEvent, receiveEvents, hydrate, selectChat, localError, runInProgress, chatsNeedingSnapshot, unsentInput, pendingRestore,
-  applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
+  failedSend, resolveFailedSend, inputRestored, applyChatEvent, chatStatusView, chatTitle, relativeTime, foldSummary, outcomeView, turnDuration, stepParts,
   outputPreview, approvalView, liveLabel, RISK_CATEGORIES,
 } = await import("../src/desktop/renderer/chat-store.js");
 const { childSteps, groupByTurn, replyFlow, splitTurn } = await import("../src/desktop/renderer/turns.js");
@@ -41,6 +41,19 @@ test("events are routed by chatId; one chat's stream never touches another chat"
   assert.equal(store.chats[A].entries.at(-1).turnId, store.chats[A].currentTurn);
   assert.equal(store.chats[B], before, "chat B keeps the same object");
   assert.equal(store.chats[A].seq, 3);
+});
+
+test("the serving provider follows the active reply through fallback, completion and replay", () => {
+  const events = [ev(A, "run-start"), ev(A, "processing-provider", { provider: "First" })];
+  let store = receiveEvents(twoChats(), events);
+  const id = store.chats[A].currentTurn;
+  assert.equal(store.chats[A].turns[id].provider, "First");
+  events.push(ev(A, "processing-provider", { provider: "Second" }), ev(A, "finished"), ev(A, "processing-provider", { provider: "late" }));
+  store = receiveEvents(store, events.slice(2));
+  assert.equal(store.chats[A].turns[id].provider, "Second");
+  assert.deepEqual(store.chats[B].turns, {});
+  const replay = hydrate(twoChats(), A, { chatId: A, seq: events.at(-1).seq, events, truncated: false });
+  assert.equal(replay.chats[A].turns[id].provider, "Second");
 });
 
 test("events at or below a chat's seq are dropped; seq is per chat", () => {
@@ -86,6 +99,47 @@ test("staged files and returned text reach a hidden chat in either order, includ
       assert.equal(pendingRestore(store.chats[A]), null);
     }
   }
+});
+
+test("rejections stay intact and separate from the current draft, a late file and each other", () => {
+  const original = { text: "Read @Scout", attachments: [{ id: "a1", name: "agenda.txt" }], invitees: ["scout"] };
+  const onlyFile = { text: "", attachments: [{ id: "a2", name: "report.txt" }] };
+  const newer = { id: "a3", name: "other.txt" };
+  let store = receiveEvent(createStore(), status([summary(A), summary(B)], B));
+  const untouched = store.chats[B];
+  store = failedSend(store, A, original);
+  store = unsentInput(store, A, "Newer draft", 5);
+  store = failedSend(store, A, onlyFile);
+  store = unsentInput(store, A, "", 6, [newer]);
+  store = hydrate(store, A, { seq: 1, events: [{ type: "reset", seq: 1 }] });
+  assert.equal(store.chats[B], untouched);
+  assert.deepEqual(pendingRestore(store.chats[A]), { text: "Newer draft", nonce: 6, ifEmpty: true, attachments: [newer] });
+  store = inputRestored(store, A, 6);
+  const [first, second] = store.chats[A].failedSends;
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(first, { ...original, id: first.id });
+  assert.deepEqual(second, { ...onlyFile, id: second.id });
+  assert.equal(pendingRestore(store.chats[A]), null);
+  store = resolveFailedSend(store, A, first.id, "retry");
+  assert.equal(store.chats[A].failedSends[0].pending, "retry");
+  store = resolveFailedSend(store, A, first.id, null);
+  assert.deepEqual(store.chats[A].failedSends[0], { ...first, pending: null }, "a failed retry keeps just one copy");
+  store = resolveFailedSend(store, A, second.id, "done");
+  assert.deepEqual(store.chats[A].failedSends.map(item => item.id), [first.id]);
+  assert.equal(resolveFailedSend(store, A, second.id, "done"), store);
+  assert.equal(resolveFailedSend(store, B, first.id, "done"), store);
+  store = receiveEvent(store, status([summary(B)]));
+  assert.equal(failedSend(store, A, onlyFile), store);
+  assert.equal(resolveFailedSend(store, A, first.id, "done"), store);
+});
+
+test("handing back a complete message never exposes just its files to a newer draft", () => {
+  const store = unsentInput(twoChats(), A, "Unrelated draft", 7);
+  const file = { id: "bill", name: "bill.txt" };
+  const chat = unsentInput(store, A, "Read the bill", 8, [file]).chats[A];
+  assert.deepEqual(pendingRestore(chat), { text: "Unrelated draft", nonce: 7, ifEmpty: true });
+  assert.equal(chat.failedSends[0].text, "Read the bill");
+  assert.deepEqual(chat.failedSends[0].attachments, [file]);
 });
 
 test("replay and queued messages publish one history, stable as the next reply streams", () => {
@@ -289,6 +343,23 @@ test("risky approvals list each finding, hide the duplicated warning lines and d
   assert.deepEqual(Object.keys(RISK_CATEGORIES).sort(), Object.keys(CLASSIFIER_RISK_CATEGORIES).sort());
 });
 
+test('approval warnings avoid repeating a complete recursive delete summary without weakening the decision', () => {
+  const recursive = { category: 'destructive', label: 'Deletes files recursively', reason: 'a recursive delete can remove whole folder trees' };
+  const target = { category: 'destructive', label: 'Deletes outside the workspace', reason: 'a separate risk' };
+  const effect = { kind: 'delete', what: 'Delete every item matching "2024-*" and everything in them (3 found)', undoable: 'no', includesContents: true };
+  const prompt = { effect, label: '$ example', risk: { findings: [recursive, target, target] } };
+  const view = approvalView(prompt);
+  assert.deepEqual(view.findings.map(row => row.reason), [target.reason]);
+  const single = approvalView({ ...prompt, risk: { findings: [recursive] } });
+  assert.equal(single.findings.length, 0);
+  assert.equal(single.defaultAction, 'deny');
+  assert.equal(single.risky, true);
+  assert.equal(single.details, '$ example');
+  assert.equal(approvalView({ ...prompt, effect: { ...effect, includesContents: false } }).findings.length, 2);
+  assert.equal(approvalView({ ...prompt, effect: { ...effect, what: 'Delete '.repeat(100) } }).findings.length, 2);
+  assert.equal(approvalView({ ...prompt, risk: { findings: [{ ...recursive, reason: 'from a pipeline' }] } }).findings.length, 1);
+});
+
 // The model writes the command, so it also writes its second and later
 // lines. One written like a warning line of the approval text must still be
 // on the card: the shell runs what follows the `;` on it.
@@ -348,7 +419,8 @@ test("sidebar status, titles and relative times", () => {
   assert.equal(chatStatusView({ status: "error" }).tone, "error");
   assert.equal(chatStatusView({ status: "done" }).label, "Finished", "not Done: that is what the user marks a chat (#748)");
   assert.equal(chatStatusView({ status: "bogus" }).status, "idle");
-  assert.equal(chatTitle({ title: "  " }), "Orion");
+  assert.equal(chatTitle({ title: "  " }), "Gizmo");
+  assert.equal(chatTitle({ title: "Orion" }), "Orion", "keep an explicit title");
   assert.equal(chatTitle({ title: "x".repeat(200) }).length, 80);
   const now = new Date(2026, 10, 23, 15, 0).getTime();
   assert.equal(relativeTime(now - 10_000, now), "now");
@@ -409,6 +481,15 @@ function drawnSteps(chat) {
   return drawn;
 }
 const parts = (chat) => chat.groups.map((group) => (group.turnId ? "reply" : group.entry.role));
+
+test("a learning notice supplies the app name only when its original text is missing", () => {
+  const store = receiveEvents(twoChats(), [
+    ev(A, "learned", { notice: { id: 1 } }),
+    ev(A, "learned", { notice: { id: 2, text: "Orion learned a new skill: price-check" } }),
+  ]);
+  assert.deepEqual(store.chats[A].entries.map(entry => entry.text),
+    ["Gizmo learned something from this task.", "Orion learned a new skill: price-check"]);
+});
 
 test("a notice that arrives while a step is running follows it: the reply stays whole and a subagent's later steps are shown (#662)", () => {
   const rule = { entry: { id: 10, role: "SYSTEM", text: "Saved an approval rule: this prompt is skipped from now on for curl." } };

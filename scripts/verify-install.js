@@ -1,4 +1,4 @@
-// Checks a copy of Orion that site/public/install.mjs just installed. The
+// Checks a copy of Gizmo that site/public/install.mjs just installed. The
 // release workflow (.github/workflows/release.yml) runs it on the candidate
 // served from the runner, so a release that cannot be installed or started
 // fails the run before it is published, and again on the live release.
@@ -13,6 +13,7 @@
 //              warn when the site is behind. A warning never fails the run.
 // Node.js built-ins only. It needs no signing key: the installer has already
 // verified the manifest's signature and every file's SHA-256.
+import { clearProductEnv } from "../src/env-names.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { removeTreeSync } from "../src/core/remove-tree.js";
@@ -53,10 +54,10 @@ export function checkInstalledCommit(release, expected) {
 }
 
 // Imports the installed copy's main modules in a separate Node.js process
-// with an empty home folder, so nothing of this machine's Orion is read.
+// with an empty home folder, so nothing of this machine's Gizmo is read.
 export function loadInstalledCopy(directory, { run = spawnSync, node = process.execPath, env = process.env } = {}) {
   const home = mkdtempSync(join(tmpdir(), "orion-verify-home-"));
-  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:ORION|WINGMAN|EDITH)_/i.test(name)));
+  const clean = clearProductEnv({ ...env });
   const urls = LOAD_CHECK_MODULES.map((file) => pathToFileURL(join(directory, file)).href);
   const bundle = join(directory, "src", "orion.js");
   const script = existsSync(bundle)
@@ -128,7 +129,7 @@ export async function main(argv = process.argv.slice(2), steps = {}) {
   checkInstalledCommit(release, commit);
   const shown = displayVersion(release.version);
   const version = shown === release.version ? shown : `${shown} (${release.version})`;
-  console.log(`Installed from the live server on ${process.platform}-${process.arch}: Orion ${version}, commit ${release.commit}, channel ${release.channel ?? "unknown"}.`);
+  console.log(`Installed from the live server on ${process.platform}-${process.arch}: Gizmo ${version}, commit ${release.commit}, channel ${release.channel ?? "unknown"}.`);
   (steps.loadInstalledCopy ?? loadInstalledCopy)(target);
   console.log("The installed copy loads: " + LOAD_CHECK_MODULES.join(", ") + ".");
   if (argv.includes("--desktop")) console.log((steps.checkDesktopRuntime ?? checkDesktopRuntime)(target));

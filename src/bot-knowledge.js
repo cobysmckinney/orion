@@ -1,4 +1,4 @@
-// The main Orion bot owns the original library. Other bots start empty,
+// The main Gizmo bot owns the original library. Other bots start empty,
 // under a folder older releases do not scan. Bind the owner to the async
 // work, including tools and background learning, never to the focused tab.
 import { AsyncLocalStorage } from "node:async_hooks";

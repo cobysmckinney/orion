@@ -6,7 +6,7 @@ import { botRoster, welcomeSchedule } from './bots-view.js';
 import { scheduleLoadError } from './schedule-view.js';
 import { readStoredText, writeStoredText } from './stored-flag.js';
 import { receiveEvents, hydrate, selectChat, localError, setReasoning, chatsNeedingSnapshot, snapshotTargets, markLearnedUndone, dismissSide, inputRestored, unsentInput,
-  errorNeedsToast } from './chat-store.js';
+  errorNeedsToast, failedSend, resolveFailedSend } from './chat-store.js';
 
 const api = window.orion;
 const TOAST_MS = 6000;
@@ -24,6 +24,8 @@ export function storeReducer(store, action) {
     case 'side-dismiss': return dismissSide(store, action.chatId, action.id);
     case 'input-restored': return inputRestored(store, action.chatId, action.nonce);
     case 'restore-unsent': return unsentInput(store, action.chatId, action.text, action.nonce, action.attachments);
+    case 'send-failed': return failedSend(store, action.chatId, action.payload);
+    case 'resolve-send': return resolveFailedSend(store, action.chatId, action.id, action.state);
     default: return store;
   }
 }
@@ -41,7 +43,7 @@ export function useChatEvents(dispatch, setToast) {
       dispatch({ type: 'events', events, now: Date.now() });
     };
     const unsubscribe = api.chats.onEvent(event => {
-      if (event?.type === 'transfer-closing') { setToast('Orion will close when the setup transfer finishes.'); return; }
+      if (event?.type === 'transfer-closing') { setToast('Gizmo will close when the setup transfer finishes.'); return; }
       queue.push(event);
       if (event?.type === 'append') { if (!frame) frame = requestAnimationFrame(flush); return; }
       flush();
@@ -139,7 +141,7 @@ export function useOverview(refresh, { entries, profiles }) {
 }
 
 // A locked schedule returns empty lists with an error. A failed read must
-// not turn a specialist into Orion or make its scheduled work disappear.
+// not turn a specialist into Gizmo or make its scheduled work disappear.
 function useScheduleView(fetcher, refresh) {
   const request = useLoader(async () => {
     const view = await fetcher();

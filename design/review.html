@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Orion desktop review</title>
+<title>Gizmo desktop review</title>
 <style>
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
@@ -44,7 +44,7 @@ footer { gap: 4px 16px; margin-top: 10px; }
   <header>
     <nav id="step" aria-label="Screen navigation">
       <button id="prev" aria-label="Previous screen">‹</button>
-      <select id="scene" aria-label="Orion screen"></select>
+      <select id="scene" aria-label="Gizmo screen"></select>
       <button id="next" aria-label="Next screen">›</button>
     </nav>
     <nav id="tools" aria-label="Review controls">
@@ -91,6 +91,6 @@ document.addEventListener('keydown', event => {
 });
 if (screens.some(s => s.id === location.hash.slice(1))) scene.value = location.hash.slice(1);
 if (screens.length) show();
-else byId('caption').textContent = 'Run npm run design:review to capture the current Orion screens.';
+else byId('caption').textContent = 'Run npm run design:review to capture the current Gizmo screens.';
 </script>
 </html>

@@ -40,7 +40,7 @@ function procedure(name, raw) {
   }
   const body = text.slice(metadata[0].length).trim();
   if (!body) throw new Error('The pstack skill has no instructions.');
-  return { summary: firstProseParagraph(body, 240), content: `# pstack · ${name}\n\nUse this workflow only when explicitly requested. Follow Orion’s approval rules. Use only available tools and report any unsupported steps.\n\n${body}` };
+  return { summary: firstProseParagraph(body, 240), content: `# pstack · ${name}\n\nUse this workflow only when explicitly requested. Follow Gizmo’s approval rules. Use only available tools and report any unsupported steps.\n\n${body}` };
 }
 
 export function createPstackImporter(request = fetch) {

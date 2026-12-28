@@ -9,7 +9,7 @@ const FILE_MUTATIONS = new Set(['edit_file', 'delete_path', 'move_path', 'make_d
 // Actions of the computer tool (removed in 27.1) and their screen observations
 // (kind computer_state or computer_verified) are only ever restored from a
 // task saved by 6.4 or earlier: nothing records new ones.
-// Read-only calls that keep Orion's own notes and look at nothing.
+// Read-only calls that keep Gizmo's own notes and look at nothing.
 export const BOOKKEEPING_TOOLS = new Set(['update_plan', 'task_notes', 'use_skill', 'load_tools']);
 // file_info on a path that is not there: a definite answer about the target.
 const confirmsAbsence = result => result.exists === false && /ENOENT/.test(String(result.error));
@@ -153,7 +153,7 @@ export function taskOutcome(evidence) {
     ? 'Verified' : 'Finished';
 }
 
-// How a changing call's result ended, in Orion's words, from the result
+// How a changing call's result ended, in Gizmo's words, from the result
 // itself (never from the model's reply): denied, did not run, effect
 // unknown, failed with its exit code, or null when it ran.
 function resultEnding(result, state) {
@@ -184,6 +184,25 @@ export function describeActions(actions, limit = 3) {
   const more = actions.length - names.length;
   if (more > 0) return `${names.join(', ')} and ${more} more`;
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? '';
+}
+
+// Count the rolling archive once. A denial is reported separately and is
+// never an attempted change. Receipts from helpers belong to this task too.
+export function taskActionCounts(task) {
+  let attempted = 0, verified = 0;
+  function visit(record) {
+    const archived = record.verifiedCount ?? record.archived?.length ?? 0;
+    verified += archived;
+    attempted += archived;
+    for (const action of record.actions) {
+      if (action.state === 'not_executed' || record.excludedActionIds?.includes(action.id)) continue;
+      attempted++;
+      if (action.state === 'verified') verified++;
+    }
+    for (const helper of record.subrecords ?? []) visit(helper);
+  }
+  visit(task);
+  return { attempted, verified };
 }
 
 // Report only host IDs/states. Targets, revisions and predicates remain in the
@@ -436,7 +455,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // once, but a tool that ignores the stop can still be working: until it
   // returns it counts as running, so a look taken meanwhile does not release
   // it and the same change is not sent a second time beside it. Kept in
-  // memory only: a restarted Orion has no handler left running.
+  // memory only: a restarted Gizmo has no handler left running.
   const unreturned = new Set();
   const busy = id => inFlight.has(id) || unreturned.has(id);
   function noteInspection(inspects, observedAt) {

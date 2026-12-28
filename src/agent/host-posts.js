@@ -10,7 +10,9 @@
 import { CLIENT_NOTE_PREFIX, isMarkerLine } from "../context.js";
 import { oneLine } from "../plain-text.js";
 
+// Keep the stored marker readable by an installed version on rollback.
 const POST_MARK = "MESSAGE PLACED BY ORION, SHOWN AS: ";
+const GIZMO_POST_MARK = "MESSAGE PLACED BY GIZMO, SHOWN AS: ";
 // A saved note keeps the product name it was written with.
 const PREVIOUS_POST_MARK = "MESSAGE PLACED BY WINGMAN, SHOWN AS: ";
 const LEGACY_POST_MARK = "MESSAGE PLACED BY EDITH, SHOWN AS: ";
@@ -33,7 +35,7 @@ export function postNote(label, note) {
 export function postedLabel(message) {
   if (message?.role !== "user" || typeof message.content !== "string") return null;
   const lines = message.content.split("\n");
-  const mark = [POST_MARK, PREVIOUS_POST_MARK, LEGACY_POST_MARK].find((prefix) => lines[1]?.startsWith(prefix));
+  const mark = [GIZMO_POST_MARK, POST_MARK, PREVIOUS_POST_MARK, LEGACY_POST_MARK].find((prefix) => lines[1]?.startsWith(prefix));
   if (!isMarkerLine(lines[0], CLIENT_NOTE_PREFIX) || !mark) return null;
   const label = lines[1].slice(mark.length);
   return LABEL_PATTERN.test(label) ? label : null;

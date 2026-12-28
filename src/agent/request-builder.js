@@ -83,7 +83,7 @@ export function installRequestBuilder(ctx) {
       notes['Task correction (continuation note)'] = `An update was applied. Current correction: ${ctx.latestTaskUpdate.text.slice(0, 500)}${ctx.latestTaskUpdate.text.length > 500 ? ' [note abbreviated; consult saved task history before acting]' : ''}. Do not replay earlier proposed actions.`;
     }
     return [...Object.entries(notes).filter(([, text]) => text && String(text).trim()).map(([name, text]) => `\n${name.toUpperCase()}\n${text}`),
-      // What the task left unresolved, from Orion's record (#794).
+      // What the task left unresolved, from Gizmo's record (#794).
       ...unresolvedStepNotes(turn.taskEvidence, { mode: turn.mode, plan: ctx.plan })];
   }
 
@@ -100,7 +100,7 @@ export function installRequestBuilder(ctx) {
     // Feature blocks (schedules, hosts) are read once per turn:
     // not every round, and another chat's change does not alter the prefix
     // mid-turn (#532).
-    Object.assign(categories, turn.featureContext ??= featureContextCategories());
+    Object.assign(categories, turn.featureContext ??= featureContextCategories(ctx.featureAccess()));
     const notes = volatileNotes(turn, memory);
     if (memory.changes) notes.push(`\n${memory.changes}`);
     const turnState = { now: new Date(), plan: ctx.plan, taskNotes: ctx.taskNotes, activeSkills: [...activeSkills], currentImages: turn.currentImages,

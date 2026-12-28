@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Sets Orion up on this Windows computer to run from this folder on its
+Sets Gizmo up on this Windows computer to run from this folder on its
 desktop runtime. Node.js is not needed.
 
 .DESCRIPTION
@@ -17,19 +17,18 @@ src\main.js desktop (#565). The script
   3. test-starts the runtime the active release pins (src\main.js check, run
      by the runtime as Node), so a security policy that blocks it is
      reported now, with the reason;
-  4. creates Orion shortcuts on the Desktop and in the Start Menu, and the
-     orion command and its older aliases in %LOCALAPPDATA%\Microsoft\WindowsApps
+  4. creates Gizmo shortcuts on the Desktop and in the Start Menu, and the
+     gizmo command and its older aliases in %LOCALAPPDATA%\Microsoft\WindowsApps
      for terminal maintenance.
 
-Settings, as environment variables (ORION_X takes precedence over
-WINGMAN_X and EDITH_X):
-  ORION_ELECTRON_PATH   a desktop runtime to use as it is
-  ORION_BIN_DIR         where the terminal commands go
+Settings, in order of precedence: GIZMO_, ORION_, WINGMAN_, EDITH_.
+  GIZMO_ELECTRON_PATH   a desktop runtime to use as it is
+  GIZMO_BIN_DIR         where the terminal commands go
 
-It sets Orion up for every user of the computer: the desktop runtime goes
+It sets Gizmo up for every user of the computer: the desktop runtime goes
 under "Program Files\Wingman\electron" (where organizations that only allow
 programs from Program Files can run it) and the shortcuts are everyone's.
-That needs an administrator, and an Orion folder only administrators can
+That needs an administrator, and a Gizmo folder only administrators can
 change. -PerUser sets it up for you alone, with neither.
 
 Run it from an administrator PowerShell (PowerShell 7; powershell in place
@@ -44,7 +43,7 @@ a line that redraws (what it is doing, download progress, seconds so far);
 redirected output gets the finished steps only.
 
 .PARAMETER PerUser
-Sets Orion up for you alone, without an administrator: the desktop runtime
+Sets Gizmo up for you alone, without an administrator: the desktop runtime
 goes in %LOCALAPPDATA%\edith-electron (unless one is already under Program
 Files) and the shortcuts are yours. With -Remove: removes only your own
 shortcuts.
@@ -53,8 +52,8 @@ shortcuts.
 What the script does without it; accepted so earlier commands keep working.
 
 .PARAMETER Remove
-Deletes the shortcuts and the orion, wingman and edith commands this script created. In an
-installed copy (one the website installed: it has release.json and no .git),
+Deletes the shortcuts and the gizmo, orion, wingman and edith commands this
+script created. In a copy the website installed (release.json and no .git),
 runs src\main.js uninstall instead: it lists and asks, then also removes the
 desktop runtime it unpacked and the install folder. Your data is kept.
 
@@ -99,7 +98,7 @@ $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 started from it inherits them. 5.1 then loads pwsh's
 # copies of its built-in modules, which fail to load: Get-FileHash and Get-Acl
 # disappear. pwsh drops these folders only when it starts powershell.exe
-# itself, so a window opened from pwsh another way, or a child of Orion,
+# itself, so a window opened from pwsh another way, or a child of Gizmo,
 # keeps them. The Microsoft Store's PowerShell 7 keeps its folder under
 # WindowsApps. The same folders as src\windows-system.js.
 function Remove-PowerShell7ModulePaths([string]$ModulePath) {
@@ -130,16 +129,19 @@ function Remove-TreeNoFollow {
   Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue
 }
 # Match the precedence in src\env-names.js.
-function Get-OrionSetting([string]$Name) {
+function Get-OrionSetting([string]$Name, [switch]$Variable) {
   # The Env: drive, not [Environment]: Constrained Language Mode may refuse that.
-  foreach ($prefix in @('ORION_', 'WINGMAN_', 'EDITH_')) {
+  foreach ($prefix in @('GIZMO_', 'ORION_', 'WINGMAN_', 'EDITH_')) {
     $item = Get-Item -LiteralPath "Env:$prefix$Name" -ErrorAction SilentlyContinue
-    if ($item -and $item.Value) { return $item.Value }
+    if ($item -and $item.Value) {
+      if ($Variable) { return "$prefix$Name" }
+      return $item.Value
+    }
   }
   return $null
 }
 # Shortcuts created by every supported version.
-$ShortcutNames = @('Orion.lnk', 'Orion.cmd', 'Wingman.lnk', 'Wingman.cmd', 'EDITH.lnk', 'EDITH.cmd')
+$ShortcutNames = @('Gizmo.lnk', 'Gizmo.cmd', 'Orion.lnk', 'Orion.cmd', 'Wingman.lnk', 'Wingman.cmd', 'EDITH.lnk', 'EDITH.cmd')
 # The website's install.ps1 sets this: it prints the heading and the closing
 # lines itself and has already shown the desktop runtime, so this script adds
 # only steps.
@@ -222,7 +224,7 @@ function Write-Reason([string[]]$Lines) {
 
 function Write-Heading([string]$Text, [string]$Detail) {
   Write-Host ''
-  Write-Host '  O R I O N' -ForegroundColor White
+  Write-Host '  G I Z M O' -ForegroundColor White
   Write-Host "  $($Style.Rule * 9)" -ForegroundColor DarkGray
   Write-Host "  $Text"
   if ($Detail) { Write-Host "  $Detail" -ForegroundColor DarkGray }
@@ -308,7 +310,7 @@ function Invoke-Node([string]$Label, [string]$Waiting, [string]$Program, [string
       $status = $Waiting; $percent = -1
       $last = if ($Follow -and $Style.Live) { Get-Content -LiteralPath "$log.err" -Tail 1 -Encoding UTF8 -ErrorAction SilentlyContinue }
       if ($last) {
-        $status = "$last" -replace '^(EDITH|Wingman|Orion): ', '' -replace '\.+$', ''
+        $status = "$last" -replace '^(EDITH|Wingman|Orion|Gizmo): ', '' -replace '\.+$', ''
         if ($Omit) { $status = $status.Replace($Omit, '') }
         if ($status -match '(\d+)%') { $percent = [int]$Matches[1] }
       }
@@ -343,7 +345,7 @@ function Invoke-Node([string]$Label, [string]$Waiting, [string]$Program, [string
 function Get-RepoFolder {
   $repo = Split-Path -Parent $PSScriptRoot
   if (-not (Test-Path -LiteralPath (Join-Path $repo 'src\main.js'))) {
-    Stop-Setup "Run this script from inside the Orion folder ($repo has no src\main.js)."
+    Stop-Setup "Run this script from inside the Gizmo folder ($repo has no src\main.js)."
   }
   return $repo
 }
@@ -445,8 +447,8 @@ function Assert-AdminOnlyFolders([string[]]$Folders) {
     try { $others = @(Get-OtherWriters $folder $allowed) }
     catch { Stop-Setup "Could not read who may change $folder." @("$($_.Exception.Message)", $PerUserAdvice) }
     if ($others.Count) {
-      Stop-Setup "Setting Orion up for every user needs a folder only administrators can change, but $folder can be changed by $($others -join ', ')." @(
-        "Every user's shortcut would run what is there. Put Orion in a folder only administrators can change,",
+      Stop-Setup "Setting Gizmo up for every user needs a folder only administrators can change, but $folder can be changed by $($others -join ', ')." @(
+        "Every user's shortcut would run what is there. Put Gizmo in a folder only administrators can change,",
         "such as one under $ProgramFilesFolder, and run this from there.", $PerUserAdvice)
     }
   }
@@ -600,7 +602,7 @@ function Install-DesktopRuntime($Manifest, [string]$Directory, [string]$LocalArc
     $folder = Get-RuntimeFolder $Directory $Manifest
     if (Test-Path -LiteralPath $folder) {
       Remove-TreeNoFollow $folder
-      if (Test-Path -LiteralPath $folder) { Stop-Setup "Could not replace $folder. A running Orion may be using it: close every Orion window and run this again." }
+      if (Test-Path -LiteralPath $folder) { Stop-Setup "Could not replace $folder. Close any open Gizmo windows and run this again." }
     }
     Move-Item -LiteralPath $contents -Destination $folder
     return (Join-Path $folder 'electron.exe')
@@ -619,14 +621,14 @@ function Assert-RuntimeSignature([string]$Exe) {
   return 'its publisher'
 }
 
-# The runtime that runs setup: -Runtime, else ORION_ELECTRON_PATH (both taken
+# The runtime that runs setup: -Runtime, else GIZMO_ELECTRON_PATH (both taken
 # as they are), else the pinned one, found unpacked or unpacked now and
-# checked. { Path, Detail }. As an administrator, ORION_ELECTRON_PATH only
+# checked. { Path, Detail }. As an administrator, GIZMO_ELECTRON_PATH only
 # names one under Program Files\Wingman\electron: the variable may come from
 # the user's own environment, which programs running as the user can
 # change (#982).
 function Get-DesktopRuntime([string]$Repo) {
-  $electronPath = if ($env:ORION_ELECTRON_PATH) { 'ORION_ELECTRON_PATH' } elseif ($env:WINGMAN_ELECTRON_PATH) { 'WINGMAN_ELECTRON_PATH' } else { 'EDITH_ELECTRON_PATH' }
+  $electronPath = Get-OrionSetting 'ELECTRON_PATH' -Variable
   foreach ($given in @(@('-Runtime', $Runtime), @($electronPath, (Get-OrionSetting 'ELECTRON_PATH')))) {
     if (-not $given[1]) { continue }
     if (-not (Test-Path -LiteralPath $given[1] -PathType Leaf)) { Stop-Setup "$($given[0]) does not name a file: $($given[1])" }
@@ -649,11 +651,11 @@ function Get-DesktopRuntime([string]$Repo) {
 }
 
 # Files copied from another computer (a zip from a share, OneDrive or email)
-# carry a mark that makes PowerShell refuse Orion's own .ps1 helpers under
+# carry a mark that makes PowerShell refuse Gizmo's own .ps1 helpers under
 # the RemoteSigned policy. These are files you chose to install. Run by the
 # website's install.ps1 (nested), the files were written by install.mjs and
 # carry no mark. node_modules, versions and .git are never walked: the mark
-# matters only for Orion's own scripts, and a release's node_modules can be
+# matters only for Gizmo's own scripts, and a release's node_modules can be
 # a junction.
 function Clear-CopiedFileMark([string]$Repo) {
   if ($Nested) { return }
@@ -671,7 +673,7 @@ function Clear-CopiedFileMark([string]$Repo) {
 # which needs Node.js and npm (a developer's tools; setup never installs them).
 function Test-Dependencies([string]$Root) {
   if (Test-Path -LiteralPath (Join-Path $Root 'node_modules')) { return $true }
-  Write-Caution 'Dependencies' 'node_modules is missing: run "npm ci" in this folder (needs Node.js and npm); Orion will not start until then'
+  Write-Caution 'Dependencies' 'Gizmo needs its dependencies. Run "npm ci" in this folder (needs Node.js and npm).'
   return $false
 }
 
@@ -700,7 +702,7 @@ function Test-DesktopRuntime([string]$Root, [string]$Program) {
   }
   Write-Failed 'Desktop runtime' 'could not start'
   # What is left once the progress lines are gone is the reason Windows gave.
-  Write-Reason ($result.Errors | Where-Object { $_ -notmatch '^(EDITH|Wingman|Orion): (downloading|unpacking|starting) the desktop runtime' } | ForEach-Object { $_ -replace '^(EDITH|Wingman|Orion): ', '' })
+  Write-Reason ($result.Errors | Where-Object { $_ -notmatch '^(EDITH|Wingman|Orion|Gizmo): (downloading|unpacking|starting) the desktop runtime' } | ForEach-Object { $_ -replace '^(EDITH|Wingman|Orion|Gizmo): ', '' })
   return @{ Ok = $false; Executable = $null }
 }
 
@@ -713,7 +715,7 @@ function Get-LauncherState([string]$Path, [string]$MainJs, [switch]$Terminal) {
     if ($Terminal) {
       $lines = @(Get-Content -LiteralPath $Path -ErrorAction Stop)
       if ($lines -contains $TerminalCommandMark) {
-        foreach ($line in $lines) { if ($line -match '^"[^"]+" "([^"]+)" %\*$' -and $Matches[1] -eq $MainJs) { return 'ours' } }
+        foreach ($line in $lines) { if ($line -match '^"[^"]+\\(?:node|electron)\.exe" "([^"]+)" %\*$' -and $Matches[1] -eq $MainJs) { return 'ours' } }
       }
     } elseif ($item.Extension -eq '.lnk') {
       $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
@@ -731,7 +733,7 @@ function Get-LauncherState([string]$Path, [string]$MainJs, [switch]$Terminal) {
 # src\desktop\app-identity.js writes the same .cmd fallback after updates.
 function New-OrionShortcut([string]$Folder, [string]$Executable, [string]$MainJs, [string]$IconPath) {
   New-Item -ItemType Directory -Force -Path $Folder | Out-Null
-  $path = Join-Path $Folder 'Orion.lnk'
+  $path = Join-Path $Folder 'Gizmo.lnk'
   try {
     if ((Get-LauncherState $path $MainJs) -eq 'taken') { throw "$path is another program's" }
     $shell = New-Object -ComObject WScript.Shell
@@ -741,12 +743,12 @@ function New-OrionShortcut([string]$Folder, [string]$Executable, [string]$MainJs
     $link.WorkingDirectory = if ($ForAllUsers) { '%USERPROFILE%' } else { $HOME }
     $link.WindowStyle = 1
     $link.IconLocation = "$IconPath,0"
-    $link.Description = 'Orion desktop'
+    $link.Description = 'Gizmo desktop'
     $link.Save()
   } catch {
-    $path = Join-Path $Folder 'Orion.cmd'
-    if ((Get-LauncherState $path $MainJs) -eq 'taken') { Stop-Setup "Could not create an Orion shortcut in $Folder without replacing another program's files." }
-    $lines = @('@echo off', 'set ELECTRON_RUN_AS_NODE=', 'cd /d "%USERPROFILE%"', "start `"Orion`" `"$Executable`" `"$MainJs`" desktop")
+    $path = Join-Path $Folder 'Gizmo.cmd'
+    if ((Get-LauncherState $path $MainJs) -eq 'taken') { Stop-Setup "Could not create a Gizmo shortcut in $Folder without replacing another program's files." }
+    $lines = @('@echo off', 'set ELECTRON_RUN_AS_NODE=', 'cd /d "%USERPROFILE%"', "start `"Gizmo`" `"$Executable`" `"$MainJs`" desktop")
     Set-Content -LiteralPath $path -Value $lines -Encoding ASCII
   }
   foreach ($name in $ShortcutNames) {
@@ -756,11 +758,11 @@ function New-OrionShortcut([string]$Folder, [string]$Executable, [string]$MainJs
   return $path
 }
 
-# The terminal commands go into ORION_BIN_DIR or WindowsApps.
-# Keep both earlier names for scripts and existing users.
+# The terminal commands go into GIZMO_BIN_DIR or WindowsApps.
+# Keep the earlier names for scripts and existing users.
 # src\desktop\app-identity.js writes the same text when an update moves
-# Orion to another runtime.
-$TerminalCommandNames = @('orion', 'wingman', 'edith')
+# Gizmo to another runtime.
+$TerminalCommandNames = @('gizmo', 'orion', 'wingman', 'edith')
 # The mark names this script by its name before 27.1: every release's
 # installer knows its own command by this exact line (src\legacy-names.js).
 $TerminalCommandMark = "rem Wingman's terminal interface, on the desktop runtime's own Node.js (scripts\install-edith.ps1)."
@@ -816,7 +818,7 @@ function Remove-OrionShortcuts([string]$Root) {
       Remove-Item -LiteralPath $command -Force; Write-Done 'Removed' $command; $removed++
     }
   }
-  if (-not ($removed + $left)) { Write-Host '  No Orion shortcuts were found.' -ForegroundColor DarkGray }
+  if (-not ($removed + $left)) { Write-Host '  No Gizmo shortcuts were found.' -ForegroundColor DarkGray }
   if ($left) { exit 1 }
 }
 
@@ -843,11 +845,29 @@ function Set-OrionSignIn {
     if ($Root -ieq (Join-Path $ProgramFilesFolder 'Wingman\app')) { return }
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
   }
-  $name = 'Orion scheduler'
   $line = (@($Executable, $main) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
   $line += ' desktop --hidden'
   if (-not (Test-Path -LiteralPath $key)) { $null = New-Item -Path $key -Force }
-  $null = New-ItemProperty -LiteralPath $key -Name $name -Value $line -PropertyType String -Force
+  # Startup apps remembers each account's choice by value name. Update an
+  # owned entry in place, especially under HKLM where setup cannot migrate
+  # other users' settings. The desktop can migrate its own HKCU entry later.
+  $entries = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+  $name = 'Gizmo scheduler'
+  $owned = $false
+  foreach ($candidate in @($name, 'Orion scheduler', 'Wingman scheduler', 'EDITH scheduler')) {
+    $old = $entries.$candidate
+    if ($old -is [string] -and $old -match '^\s*("[^"]+"|[^\s"]+)\s+("[^"]+"|[^\s"]+)\s+(?:desktop\s+--hidden|scheduler(?:\s+--detach)?(?:\s+--sign-in)?)\s*$' -and
+        $Matches[2].Trim('"') -eq $main -and $Matches[1].Trim('"') -match '\\(?:node|electron)\.exe$') {
+      $name = $candidate
+      $owned = $true
+      break
+    }
+  }
+  if (-not $owned -and $null -ne $entries.$name) {
+    Write-Warning "Another program uses '$name'. Its sign-in entry was left unchanged."
+    return
+  }
+  $null = New-ItemProperty -LiteralPath $key -Name $name -Value $line -PropertyType String -Force:$owned
 }
 
 # Just the shared launchers, from the signed release installed by the website.
@@ -890,6 +910,7 @@ function Invoke-Uninstall([string]$Repo, [string]$Root) {
 $Style = Get-ConsoleStyle
 $repo = Get-RepoFolder
 $root = Get-InstallRoot $repo
+# Saved website installers check this exact success marker.
 if ($SharedLaunchersOnly) {
   Install-SharedLaunchers $root $repo $Runtime
   return 'Orion shared launchers installed'
@@ -899,10 +920,10 @@ if ($Remove) {
   Remove-OrionShortcuts $root; exit 0
 }
 if ($ForAllUsers -and -not (Test-Elevated)) {
-  Stop-Setup 'Setting Orion up for every user needs an administrator PowerShell (Run as administrator).' @($PerUserAdvice)
+  Stop-Setup 'Setting Gizmo up for every user needs an administrator PowerShell (Run as administrator).' @($PerUserAdvice)
 }
 
-if (-not $Nested) { Write-Heading 'Setting up Orion to run from this folder' $root }
+if (-not $Nested) { Write-Heading 'Setting up Gizmo to run from this folder' $root }
 if ($ForAllUsers) { Assert-AdminOnlyFolders @($root) }
 Clear-CopiedFileMark $root
 # The runtime of the copy this script belongs to: the active release when
@@ -947,12 +968,12 @@ if (-not $runtimeReady) {
   exit 2
 }
 if (-not $dependencies) {
-  if (-not $Nested) { Write-Closing 'Yellow' 'The shortcuts are in place, but Orion will not start until its dependencies are installed.' @('Run "npm ci" in the Orion folder (needs Node.js and npm).') }
+  if (-not $Nested) { Write-Closing 'Yellow' 'The shortcuts are in place, but Gizmo will not start until its dependencies are installed.' @('Run "npm ci" in the Gizmo folder (needs Node.js and npm).') }
   exit 0
 }
 if (-not $Nested) {
-  Write-Closing 'Green' 'Orion is ready.' @(
-    'Open it with the Orion shortcut on the Desktop or in the Start Menu.',
+  Write-Closing 'Green' 'Gizmo is ready.' @(
+    'Open it with the Gizmo shortcut on the Desktop or in the Start Menu.',
     "The shortcut runs: $launcher `"$mainJs`" desktop",
     $(if ($command) { "The terminal interface (a maintenance tool): $command" } else { "The terminal interface: set ELECTRON_RUN_AS_NODE=1, then run $launcher `"$mainJs`"" }),
     'Remove it later with: pwsh -ExecutionPolicy Bypass -File scripts\install-orion.ps1 -Remove',

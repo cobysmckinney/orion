@@ -1,17 +1,17 @@
 # User guide
 
-Short guides for the things people most often ask Orion to do. The desktop's Help page opens on them, in this order, and works without a network connection. The rest of the manual, in [docs/](../), is the reference.
+Short guides for the things people most often ask Gizmo to do. The desktop's Help page opens on them, in this order, and works without a network connection. The rest of the manual, in [docs/](../), is the reference.
 
 - [Getting started](getting-started.md): your first message and where things are
-- [Ask for research](research.md): have Orion read several sources and compare them
-- [Have Orion use a website](use-a-website.md): watch it work in its browser, and take over to sign in
+- [Ask for research](research.md): have Gizmo read several sources and compare them
+- [Have Gizmo use a website](use-a-website.md): watch it work in its browser, and take over to sign in
 - [Check my inbox every morning](inbox-every-morning.md): a bot that reads your mail and sends you a morning report
 - [Teach it a procedure](teach-a-procedure.md): point it at your SOPs with /learn
 - [Undo something](undo-something.md): what can be undone, and where to look
-- [What Orion can and cannot see](what-it-can-see.md): files, the browser, and what never leaves this computer
+- [What Gizmo can and cannot see](what-it-can-see.md): files, the browser, and what never leaves this computer
 - [Make documents and files](documents-and-files.md): reports, PDFs, slides and spreadsheets in the Files panel
-- [How much Orion asks](how-much-it-asks.md) explains required approvals and saved rules.
+- [How much Gizmo asks](how-much-it-asks.md) explains required approvals and saved rules.
 - [Do a task regularly](do-a-task-regularly.md): bots and scheduled tasks
 - [Work in Microsoft 365](connect-microsoft-365.md): mail, calendar, files and tasks
-- [Keep Orion up to date](keep-up-to-date.md): updates and the beta channel
+- [Keep Gizmo up to date](keep-up-to-date.md): updates and the beta channel
 - [When something goes wrong](when-something-goes-wrong.md): stop, try again, and debug packs that stay on this computer

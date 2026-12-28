@@ -93,7 +93,7 @@ export const SHELL_TOOL_DEFINITION = toolDefinition(SHELL_TOOL_NAME,
       (process.platform === "win32"
         ? "In the persistent session it sets the session's location, which later calls keep; " +
           "omitted, the command runs in the session's current location (initially the workspace)."
-        : "Defaults to the Orion workspace. Because every call is a new process, pass cwd " +
+        : "Defaults to the Gizmo workspace. Because every call is a new process, pass cwd " +
           "instead of relying on cd from an earlier call.")),
     timeout_ms: param.integer("Optional timeout in milliseconds. Defaults to 60000 and is capped at 300000. " +
       "When it elapses the command is stopped (with the processes it started) and the call " +
@@ -103,7 +103,7 @@ export const SHELL_TOOL_DEFINITION = toolDefinition(SHELL_TOOL_NAME,
       "state with the persistent session (and does not change it)."),
   }, ["command"]);
 
-export const TOOL_DEFINITIONS = withFeatureParameters([
+export const ALL_TOOL_DEFINITIONS = withFeatureParameters([
   toolDefinition("extract_document",
     "Read a local file or saved attachment as located items: text lines, CSV/TSV rows, PDF text-layer pages, DOCX paragraphs/table cells, XLSX rows ({sheet,row,cells by column}; formulas as {formula,cached_value}) or PPTX slide text/table cells/notes. Returns about 40,000 characters with SHA-256, warnings and a handle; if has_more, continue with read_document_excerpt. PDF: text layer only, no OCR. XLSX: cached formula values; formats not interpreted. Encrypted, malformed or unsafe files are refused; no PPTX layout or graphics.",
     {
@@ -244,10 +244,19 @@ export const TOOL_DEFINITIONS = withFeatureParameters([
     : READ_ONLY_TOOLS.has(definition.function.name) ? "read-only" : "mutating",
 }));
 
+// Helpers, probes, default protocol validation and fresh bots see only the
+// standard tools. Personal skills cannot opt into a tool by matching a name.
+export const TOOL_DEFINITIONS = ALL_TOOL_DEFINITIONS.filter(tool => !tool.optionalSkills);
+export function definitionsForSkills(skills) {
+  const enabled = new Set(skills.filter(skill => skill.optional).map(skill => skill.name));
+  return enabled.size ? ALL_TOOL_DEFINITIONS.filter(tool =>
+    !tool.optionalSkills || tool.optionalSkills.some(id => enabled.has(id))) : TOOL_DEFINITIONS;
+}
+
 // Previous approvals must never apply to a different tool using the same name.
 // Keep retired names reserved on every platform, even when no group is loaded.
 const RESERVED_TOOL_NAMES = new Set([
-  ...TOOL_DEFINITIONS.map((tool) => tool.function.name),
+  ...ALL_TOOL_DEFINITIONS.map((tool) => tool.function.name),
   // During a bot conversation or a subagent report the engine adds these
   // names to the active frame. A custom tool must never replace them.
   "ask_bot", "submit_report",

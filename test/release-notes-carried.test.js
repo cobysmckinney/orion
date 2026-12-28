@@ -24,13 +24,13 @@ function withFolder(run) {
 
 test("a stable's own notes file, without its title line", () => withFolder((folder) => {
   mkdirSync(join(folder, "docs", "releases", "unreleased"), { recursive: true });
-  writeFileSync(join(folder, "docs", "releases", "27.2.md"), "\uFEFF# Orion 27.2\r\n\r\n- Settings, regrouped.\r\n");
+  writeFileSync(join(folder, "docs", "releases", "27.2.md"), "\uFEFF# Gizmo 27.2\r\n\r\n- Settings, regrouped.\r\n");
   writeFileSync(join(folder, "docs", "releases", "unreleased", "later.md"), "Something for the next release.\n");
   writeReleaseStamp(folder, { ...manifest, notes: "From the manifest." });
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(folder, "release.json"), "utf8"))), ["version", "commit", "releasedAt", "channel"],
     "release.json keeps the shape 6.4 reads");
   assert.equal(releaseNotesOf(folder), "- Settings, regrouped.");
-  writeFileSync(join(folder, "docs", "releases", "27.2.1.md"), "# Orion 27.2.1\n\nOne fix.\n");
+  writeFileSync(join(folder, "docs", "releases", "27.2.1.md"), "# Gizmo 27.2.1\n\nOne fix.\n");
   writeReleaseStamp(folder, { ...manifest, version: "27.2.1" });
   assert.equal(releaseNotesOf(folder), "One fix.");
 }));

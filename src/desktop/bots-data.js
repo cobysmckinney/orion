@@ -9,11 +9,13 @@ import {
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
 import { ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, ORION_BOT, botRosterHandles, botMentions } from '../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions } from '../bot-mentions.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
+import { reportHistory, RECENT_REPORTS } from './run-summaries.js';
+import { reportView } from './run-summary-reader.js';
 
 export const validBotId = isBotId;
 export const computerFor = id => id == null ? null : botComputer(findBot(id));
@@ -22,7 +24,7 @@ function defaultFolder(bot) {
   const { folder } = botComputer(bot);
   if (folder) return checkBotFolder(folder);
   // An older bot's workspace was only for unattended runs. Its messages
-  // still use the folder the user selected, or Orion's default.
+  // still use the folder the user selected, or Gizmo's default.
   return bot.computer && bot.workspace !== process.cwd() ? bot.workspace : null;
 }
 
@@ -47,7 +49,7 @@ export function invitedBots(text, sender, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
-  const lead = roster.find(bot => bot.id === (sender ?? ORION_BOT.id));
+  const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const peers = roster.filter(member => member !== lead);
   const { invited } = botMentions(text, peers);
   if (!lead || invited.length !== ids.length || invited.some(({ id }, index) => id !== ids[index])) {
@@ -105,11 +107,19 @@ export function withoutBotSessions(sessions) {
 }
 
 // How many run reports wait for the bot's chat (0 when that cannot be read).
-function waitingReports(id, jobs) {
-  try { return unreportedRunCount(id, jobs); } catch { return 0; }
+function waitingReports(id, jobs, history) {
+  try { return unreportedRunCount(id, jobs, history); } catch { return 0; }
 }
 
-function botView(bot, jobs) {
+// The same merged mission and task timeline for any view of one specialist.
+// A directory refresh supplies the already checked histories for all bots.
+export function recentBotReports(id, jobs = readJobs(), history) {
+  if (!validBotId(id) || !listBots(jobs).some(bot => bot.id === id)) return [];
+  history ??= reportHistory(jobs.filter(job => ownerOf(job) === id));
+  return recentRuns(id, RECENT_REPORTS, jobs, undefined, history);
+}
+
+function botView(bot, jobs, history) {
   const notebook = notebookInfo(bot.id);
   let folderUnavailable = false;
   if (bot.computer?.ownFolder) {
@@ -119,27 +129,30 @@ function botView(bot, jobs) {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...jobTimingView(bot), computer: computerSettings(bot), ...(folderUnavailable ? { folderUnavailable } : {}),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
-    lastSession: bot.last_session ?? null, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
+    lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
     notebook: notebook.text, notebookRevision: notebook.revision, notebookUpdated: notebook.updated, notebookHasPrevious: notebook.hasPrevious,
-    recentRuns: recentRuns(bot.id, 8, jobs), teachPrompt: botTeachPrompt(),
+    recentRuns: recentBotReports(bot.id, jobs, history), teachPrompt: botTeachPrompt(),
     // Run reports the bot's chat has not been given yet (it gets them when it opens).
-    unreadReports: waitingReports(bot.id, jobs),
+    unreadReports: waitingReports(bot.id, jobs, history),
   };
 }
 
 // A corrupt or locked schedule file yields an empty list plus an `error`.
-export function botsView() {
+export function botsView(prepared) {
   const limits = { notebook: MAX_NOTEBOOK_CHARS, mission: MAX_MISSION_CHARS };
   // The bots first: reading them sets a damaged schedule file aside, which the scheduler view then reports.
   let bots;
   try {
     const jobs = readJobs();
-    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs)) };
+    const history = reportHistory(jobs.filter(ownerOf), prepared);
+    bots = { bots: listBots(jobs).map(bot => botView(bot, jobs, history)) };
   }
   catch (error) { bots = { bots: [], error: error.message }; }
   return { scheduler: schedulerView(), ...bots, limits, workspace: process.cwd() };
 }
+
+export const botsViewAsync = () => reportView(botsView, true);
 
 function checkFields(fields) {
   if (!record(fields) || !shortText(fields.name, 200) || !shortText(fields.mission, MAX_MISSION_CHARS) ||
@@ -156,7 +169,7 @@ export async function createBotFromDesktop(fields, workspace) {
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
   const bot = await createBotAsync({ name: fields.name, mission: fields.mission, schedule: fields.schedule, workspace,
     computer: fields.computer, approvalMode: 'auto', firstTask });
-  return { ...botsView(), created: bot.id };
+  return { ...await botsViewAsync(), created: bot.id };
 }
 
 // A task can arrive (or be replaced) while a profile is closing. Check
@@ -227,7 +240,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
     if (!Number.isSafeInteger(version) || version < 1) throw new Error('Invalid notebook version.');
     await restoreNotebookVersionAsync(id, version, notebookRevision(payload));
   } else throw new Error('Unknown bot action.');
-  return botsView();
+  return botsViewAsync();
 }
 
 // The notebook history of one bot, newest first (notebookHistory in

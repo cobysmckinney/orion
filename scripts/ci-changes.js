@@ -4,8 +4,8 @@
 //               without npm ci. Markdown the app, the tests or the evals
 //               read (skills, PROTOCOL.md, fixtures) runs them;
 //   windows     the Windows job (tests on the desktop runtime's Node and the
-//               desktop smoke tests): any change but documentation, designs
-//               and the website's pages;
+//               desktop smoke tests): any change but documentation, artwork
+//               and the website's static pages;
 //   powershell  the Windows PowerShell 5.1 lane (npm test -- --lane
 //               powershell): a change to what starts PowerShell (shell,
 //               PowerShell, update, install and Windows admin code), to the
@@ -25,9 +25,12 @@ import { POWERSHELL_LANE } from "../test/helpers/lanes.js";
 
 export const FULL_LABEL = "windows-full";
 
-// Changes no Windows test can see: Markdown, the docs and designs, and the
-// website's pages (its installers are tested on Windows).
-const WINDOWS_IRRELEVANT = [/\.md$/i, /^docs\//, /^design\//, /^site\/(?!public\/install\.)/];
+// The Windows smoke tests exercise the gallery and the built demo, and the
+// Windows installer tests use the scripts in site/public.
+const WINDOWS_IRRELEVANT = [
+  /\.md$/i, /^docs\//, /^design\/(?!review\.(?:html|js)$|sample-work\.js$)/,
+  /^site\/(?!demo\/|public\/(?:demo\/|install\.))/,
+];
 
 // Markdown that is an input of the app, its tests or its evals, not documentation.
 const MARKDOWN_INPUT = /^(?:src|test|eval|vendor)\//;
@@ -35,7 +38,7 @@ const MARKDOWN_INPUT = /^(?:src|test|eval|vendor)\//;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const lanePattern = new RegExp(`^test/(?:${POWERSHELL_LANE.map(escape).join("|")})$`);
 
-// What starts PowerShell or installs Orion, and what decides how the tests run.
+// What starts PowerShell or installs Gizmo, and what decides how the tests run.
 const POWERSHELL_RELEVANT = [
   /\.ps[dm]?1$/i,
   /^src\/(?:constants|debug|file-move|notify)\.js$/,

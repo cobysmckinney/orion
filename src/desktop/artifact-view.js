@@ -3,7 +3,7 @@
 // Chromium's PDF viewer, and a presentation or workbook as a preview page
 // built here from the file (src/artifacts/). All of it runs in the offline
 // artifact session (artifact-session.js): the page has no preload, no bridge
-// to Orion and no network, and it cannot navigate away or open a window.
+// to Gizmo and no network, and it cannot navigate away or open a window.
 //
 // The renderer names an artifact by chat and id; the file's path never
 // comes from it.
@@ -124,7 +124,7 @@ export function createArtifactManager({ send = () => {}, lookup, confirmationMs 
   }
 
   async function load(chatId, id) {
-    if (disposed) throw new Error("Orion is closing.");
+    if (disposed) throw new Error("Gizmo is closing.");
     if (typeof id !== "string" || !ARTIFACT_ID.test(id)) throw new Error("Invalid artifact.");
     const record = lookup(chatId, id);
     if (!record) throw new Error("That artifact is no longer listed in Files.");

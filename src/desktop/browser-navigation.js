@@ -56,7 +56,7 @@ export function showTabMenu(window, tabs, active, tabView, select) {
     const { title, url } = tabView(tab);
     const name = title || (url && url !== BLANK ? hostOf(url) : "") || "New tab";
     const host = hostOf(url);
-    const label = `${name}${host && host !== name ? ` — ${host}` : ""}${tab.owner === "agent" ? " · Orion" : ""}${tab.unloaded ? " (reloads when opened)" : ""}`;
+    const label = `${name}${host && host !== name ? ` — ${host}` : ""}${tab.owner === "agent" ? " · Gizmo" : ""}${tab.unloaded ? " (reloads when opened)" : ""}`;
     return { label: menuLabel(label), type: "checkbox", checked: tab.id === active, click: () => select(tab) };
   });
   if (template.length && window) Menu.buildFromTemplate(template).popup({ window });
@@ -64,7 +64,7 @@ export function showTabMenu(window, tabs, active, tabView, select) {
 }
 
 // The menu for the user's right-click on a page on display. Not for a
-// right-click Orion sent: that one is the page's.
+// right-click Gizmo sent: that one is the page's.
 export function showPageMenu(tab, params, window, open) {
   const contents = tab.view.webContents;
   const history = contents.navigationHistory;

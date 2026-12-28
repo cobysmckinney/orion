@@ -29,13 +29,13 @@
 // (src/desktop/launch.js --check); it is copied to where 6.4's installer
 // looks for an unpacked runtime, so nothing downloads it again.
 //
-// It changes this computer: it installs Wingman, upgrades it to Orion and removes Orion, makes
+// It changes this computer: it installs Wingman, upgrades it to Gizmo and removes Gizmo, makes
 // shortcuts in this account's Desktop and Start Menu and, per-machine, writes
 // Program Files\Wingman, ProgramData\Wingman, HKLM\SOFTWARE\Wingman and the
 // \Wingman\Update task. So it runs only on GitHub Actions (GITHUB_ACTIONS=true,
 // work folder inside RUNNER_TEMP), per-machine only with ORION_E2E_MACHINE=1
 // (set by the workflow job alone) and on a computer without Wingman under
-// Program Files. Every Orion process gets a home of its own in the work
+// Program Files. Every Gizmo process gets a home of its own in the work
 // folder (USERPROFILE, HOME, HOMEDRIVE, HOMEPATH) and its own AppData, so the
 // account's own ~/.edith, ~/.wingman and ~/.orion are never read or written. AppData is
 // beside that home, not in it: the job runs as an administrator, and an
@@ -43,6 +43,7 @@
 //
 // Prints each step and writes the results (steps, timings, outcome) to
 // --report and to the job summary (GITHUB_STEP_SUMMARY).
+import { childEnv, isProductEnvName } from "../src/env-names.js";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -94,7 +95,7 @@ export function refusal({ mode, work, env = process.env, platform = process.plat
   if (!MODES.includes(mode)) return `--mode must be ${MODES.join(" or ")}.`;
   if (platform !== "win32") return "The upgrade test is for Windows.";
   if (env.GITHUB_ACTIONS !== "true" || !env.RUNNER_TEMP || !win32.isAbsolute(env.RUNNER_TEMP)) {
-    return "The upgrade test runs only on GitHub Actions (GITHUB_ACTIONS=true and RUNNER_TEMP): it installs and removes both Wingman and Orion and changes this computer's shortcuts.";
+    return "The upgrade test runs only on GitHub Actions (GITHUB_ACTIONS=true and RUNNER_TEMP): it installs and removes both Wingman and Gizmo and changes this computer's shortcuts.";
   }
   if (!work || !insideFolder(work, env.RUNNER_TEMP) || lower(work) === lower(env.RUNNER_TEMP)) return "--work must be a folder inside RUNNER_TEMP.";
   if (mode === "per-machine") {
@@ -313,14 +314,14 @@ export function testFolders(work) {
       at("appdata", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs"), at("appdata", "Local", "Microsoft", "WindowsApps")] };
 }
 
-// The environment every Orion process of the test gets: its own home and
-// AppData, the test server, and no inherited Orion settings from this process.
+// The environment every Gizmo process of the test gets: its own home and
+// AppData, the test server, and no inherited Gizmo settings from this process.
 export function testEnvironment(env, folders, base) {
-  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(ORION_|WINGMAN_|EDITH_)/i.test(name) &&
+  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !isProductEnvName(name) &&
     !["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_TEST_CONTEXT", "ONEDRIVE", "ONEDRIVECONSUMER", "ONEDRIVECOMMERCIAL"].includes(name.toUpperCase())));
   const home = win32.resolve(folders.home);
   return { ...clean, USERPROFILE: home, HOME: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2), APPDATA: folders.appData,
-    LOCALAPPDATA: folders.localAppData, TEMP: folders.temp, TMP: folders.temp, EDITH_UPDATE_URL: base, WINGMAN_UPDATE_URL: base, ORION_UPDATE_URL: base };
+    LOCALAPPDATA: folders.localAppData, TEMP: folders.temp, TMP: folders.temp, ...childEnv("UPDATE_URL", base) };
 }
 
 async function runTest({ mode, sealed, deps, runtime, work, log = console.log }) {
@@ -389,11 +390,11 @@ async function runTest({ mode, sealed, deps, runtime, work, log = console.log })
   const shortcuts = () => {
     const script = "foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'), " +
       "[Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'))) { " +
-      "foreach ($name in @('Orion.lnk', 'Wingman.lnk', 'EDITH.lnk', 'Orion.cmd', 'Wingman.cmd', 'EDITH.cmd')) { $path = Join-Path $folder $name; if (Test-Path -LiteralPath $path) { $path } } }";
+      "foreach ($name in @('Gizmo.lnk', 'Orion.lnk', 'Wingman.lnk', 'EDITH.lnk', 'Gizmo.cmd', 'Orion.cmd', 'Wingman.cmd', 'EDITH.cmd')) { $path = Join-Path $folder $name; if (Test-Path -LiteralPath $path) { $path } } }";
     const result = spawnSync(powerShell.path, ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, env: powerShellChildEnv(powerShell, env) });
     return String(result.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   };
-  const terminalCommands = () => ["orion.cmd", "wingman.cmd", "edith.cmd"].map((name) => join(folders.localAppData, "Microsoft", "WindowsApps", name)).filter((path) => existsSync(path));
+  const terminalCommands = () => ["gizmo.cmd", "orion.cmd", "wingman.cmd", "edith.cmd"].map((name) => join(folders.localAppData, "Microsoft", "WindowsApps", name)).filter((path) => existsSync(path));
 
   let failed = null;
   const step = async (name, body) => {
@@ -478,7 +479,7 @@ async function runTest({ mode, sealed, deps, runtime, work, log = console.log })
       junctionIntact(check);
       dataIntact(check, folders.moved, "after the move");
       const version = await runCopy(["--version"]);
-      check.ok(version.code === 0 && version.stdout.includes("Orion ") && version.stdout.includes(candidate.commit), `orion --version names the candidate ${candidate.commit}`);
+      check.ok(version.code === 0 && version.stdout.includes("Gizmo ") && version.stdout.includes(candidate.commit), `gizmo --version names the candidate ${candidate.commit}`);
       if (machine) {
         // The one administrator approval: "Turn on automatic updates" in
         // Settings, Updates runs this as an administrator (src/desktop/updates.js).
@@ -542,7 +543,7 @@ async function runTest({ mode, sealed, deps, runtime, work, log = console.log })
         const args = [join(installRoot, "src", "main.js"), "update", "--channel", CHANNEL, ...(fallbackRoot === installRoot ? [] : ["--keep", running]), "--runtime-dir", runtimes];
         const result = await probeJson(["elevated", installRoot, electron, base, ...args]);
         check.ok(result.approved && result.exitCode === 0, `6.4's elevated update finished (exit code ${result.exitCode})`);
-        for (const line of `${result.errors}\n${result.output}`.split(/\r?\n/).filter((line) => /Orion:|Wingman:|Updated/.test(line)).slice(-4)) check.note(`update: ${line.trim()}`);
+        for (const line of `${result.errors}\n${result.output}`.split(/\r?\n/).filter((line) => /Gizmo:|Orion:|Wingman:|Updated/.test(line)).slice(-4)) check.note(`update: ${line.trim()}`);
       } else {
         const result = await runCopy(["update", "--channel", CHANNEL]);
         check.ok(result.code === 0, `wingman update finished (exit code ${result.code})`);
@@ -550,7 +551,7 @@ async function runTest({ mode, sealed, deps, runtime, work, log = console.log })
       }
       check.ok(checkActive(installRoot, CHANNEL, forward.commit), `versions/active.json names ${forward.commit}`);
       const version = await runCopy(["--version"]);
-      check.ok(version.code === 0 && version.stdout.includes("Orion ") && version.stdout.includes(forward.commit), `orion --version names ${forward.commit}`);
+      check.ok(version.code === 0 && version.stdout.includes("Gizmo ") && version.stdout.includes(forward.commit), `gizmo --version names ${forward.commit}`);
       const started = await runCopy([], { input: "/exit\n", timeoutMs: 180_000 });
       check.ok(started.code === 0 && !/did not start/.test(started.stderr + started.stdout), `the newer candidate starts (exit code ${started.code})`);
       junctionIntact(check);
@@ -563,15 +564,15 @@ async function runTest({ mode, sealed, deps, runtime, work, log = console.log })
 
     await step("Uninstall", async (check) => {
       const removed = await runCopy(["uninstall", "--yes"]);
-      check.ok(removed.code === 0, `orion uninstall finished (exit code ${removed.code})`);
+      check.ok(removed.code === 0, `gizmo uninstall finished (exit code ${removed.code})`);
       // The administrator's steps it started (a PowerShell of their own), seen at once.
       const admins = machine ? adminStepProcesses() : [];
       if (machine) check.note(`administrator's steps running after the uninstall ended: ${admins.length ? admins.join("; ") : "none"}`);
       const gone = (path) => () => !existsSync(path);
       check.ok(await waitFor(gone(installRoot)), `${installRoot} is removed`);
-      check.ok(await waitFor(() => terminalCommands().length === 0, { timeoutMs: 60_000 }), "orion and its earlier commands are removed");
+      check.ok(await waitFor(() => terminalCommands().length === 0, { timeoutMs: 60_000 }), "gizmo and its earlier commands are removed");
       const left = shortcuts().filter((path) => !shortcutsBefore.includes(path));
-      check.ok(left.length === 0, `no Orion or legacy shortcut is left${left.length ? `: ${left.join(", ")}` : ""}`);
+      check.ok(left.length === 0, `no Gizmo or legacy shortcut is left${left.length ? `: ${left.join(", ")}` : ""}`);
       if (machine) {
         // The administrator's steps run once the uninstall has ended; each
         // part is checked, and what is left is named, before any fails.

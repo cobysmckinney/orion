@@ -13,7 +13,7 @@ import { ArtifactCard } from './ArtifactPanel.jsx';
 import { artifactCards } from './artifact-view.js';
 import { foldSummary, liveLabel, outcomeView, outputPreview, stepParts } from './chat-store.js';
 
-// One reply of Orion. While it runs, a compact work block shows reasoning,
+// One reply of Gizmo. While it runs, a compact work block shows reasoning,
 // tool steps and a live status line as they happen, with the answer so far
 // below it. Once it finishes, the work folds into one summary line and the
 // answer stands on its own.
@@ -214,6 +214,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     : live && turn.outcome === 'Finished' ? 'done' : 'still';
   return <article className={`turn turn-${tone}`} aria-label={`${author} reply${active ? ', in progress' : ''}`} aria-busy={active || undefined}>
     <Author label={author} state={face}>
+      {turn.provider && <span className="turn-provider">via {turn.provider}</span>}
       {outcome && <span className={`outcome outcome-${tone}`}>{outcome.label}</span>}
       {summary && (listed ? <button type="button" className={summaryClass} aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <Disclosure open={open} />

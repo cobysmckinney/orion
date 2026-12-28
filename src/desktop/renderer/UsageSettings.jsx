@@ -101,7 +101,7 @@ export const UsageSettings = memo(function UsageSettings({ refresh }) {
   const usage = useLoader(() => api.usageReport(period), refresh, period);
   const report = usage.data;
   return <div id="usage-report">
-    <p className="settings-intro">Includes messages, helpers and scheduled runs. Orion estimates tokens when a provider omits them.</p>
+    <p className="settings-intro">Includes messages, helpers and scheduled runs. Gizmo estimates tokens when a provider omits them.</p>
     <div className="page-toolbar">
       <div className="segmented" role="group" aria-label="Period">
         {PERIODS.map(([id, label]) => <button key={id} type="button" aria-pressed={period === id} onClick={() => setPeriod(id)}>{label}</button>)}

@@ -1,6 +1,6 @@
-// The temporary folder of the steps Orion runs as an administrator or
+// The temporary folder of the steps Gizmo runs as an administrator or
 // SYSTEM (#974): the elevated update and what it runs (src/update/elevate.js),
-// the Orion Update task and `update-task on` (src/update/update-cli.js), and
+// the Gizmo Update task and `update-task on` (src/update/update-cli.js), and
 // the uninstaller's administrator steps (src/update/uninstall.js).
 //
 // An administrator's TEMP is still the user's own folder (UAC runs the
@@ -110,7 +110,7 @@ export function makeAdminTemp({ folders = null, run = spawnSync, owner = ADMINIS
   try {
     mkdirSync(parent, { recursive: true });
     plainFolder(parent);
-  } catch (error) { throw new Error(`Orion could not use ${parent} for its temporary files: ${error.message}`); }
+  } catch (error) { throw new Error(`Gizmo could not use ${parent} for its temporary files: ${error.message}`); }
   removeLeftovers(parent, isAlive);
   const folder = join(parent, `${ADMIN_TEMP_PREFIX}${process.pid}-${randomUUID()}`);
   try {
@@ -128,7 +128,7 @@ export function makeAdminTemp({ folders = null, run = spawnSync, owner = ADMINIS
     if (!adminOnlyDacl(dacl)) throw new Error(`its permissions are not administrators' only (${dacl.slice(0, 200) || "none read"})`);
   } catch (error) {
     try { removeTreeSync(folder); } catch { /* left for the next run */ }
-    throw new Error(`Orion could not make a temporary folder only administrators can change, so nothing was run: ${error.message}`);
+    throw new Error(`Gizmo could not make a temporary folder only administrators can change, so nothing was run: ${error.message}`);
   }
   return folder;
 }
@@ -159,7 +159,7 @@ export function useAdminTemp(options = {}, env = process.env) {
 // --- The same in an elevated PowerShell ------------------------------------
 
 // PowerShell lines that make the run's temporary folder in Program
-// Files\Orion ($elevatedTemp) as makeAdminTemp does, check it, and point
+// Files\Gizmo ($elevatedTemp) as makeAdminTemp does, check it, and point
 // TEMP and TMP at it, and remove the Node.js settings that load code
 // (NODE_CODE_SETTINGS). Program Files is found through Windows (#945). They
 // stop the script when the folder is not what it must be. $tempOwner is the
@@ -187,7 +187,7 @@ export function adminTempLines() {
     "if (((Get-Item -LiteralPath $elevatedTemp -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $tempCheck.AreAccessRulesProtected -or " +
       "$tempCheck.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $tempOwner -or $tempRules.Count -eq 0 -or " +
       "@($tempRules | Where-Object { $_.AccessControlType -ne 'Allow' -or @('S-1-5-32-544', 'S-1-5-18') -notcontains $_.IdentityReference.Value }).Count -ne 0) " +
-      "{ throw ('Orion could not limit ' + $elevatedTemp + ' to administrators, so nothing was run.') }",
+      "{ throw ('Gizmo could not limit ' + $elevatedTemp + ' to administrators, so nothing was run.') }",
     `foreach ($nodeSetting in @(${NODE_CODE_SETTINGS.map((name) => `'${name}'`).join(", ")})) { Remove-Item -LiteralPath ('Env:' + $nodeSetting) -ErrorAction SilentlyContinue }`,
     "$env:TEMP = $elevatedTemp",
     "$env:TMP = $elevatedTemp",

@@ -10,7 +10,7 @@
 import { batchRequests, isGraphBatch, normalizeMethod, parseGraphPath, segmentName } from "./policy.js";
 
 export const SHARED_LIST = "writes to a To Do list that is shared with other people or owned by someone else";
-export const UNCHECKED_LIST = "writes to a To Do list that Orion could not confirm is yours alone, which may be shared with other people";
+export const UNCHECKED_LIST = "writes to a To Do list that Gizmo could not confirm is yours alone, which may be shared with other people";
 const LOOKUP_TIMEOUT_MS = 8_000;
 
 // The key written in parentheses, lists('AAMk…') or lists(AAMk…), or null
@@ -24,7 +24,7 @@ function keyIn(segment) {
 }
 
 // The lists one request changes: the id after /me/todo/lists, null for one
-// Orion cannot read. A new list (POST /me/todo/lists) is the user's own.
+// Gizmo cannot read. A new list (POST /me/todo/lists) is the user's own.
 function listsChangedBy(method, { segments }) {
   if (normalizeMethod(method) === "GET") return [];
   const names = segments.map(segmentName);
@@ -34,7 +34,7 @@ function listsChangedBy(method, { segments }) {
 }
 
 // The To Do lists a request writes to, for the request and every request of
-// a $batch, each once. null stands for a list named in a way Orion cannot
+// a $batch, each once. null stands for a list named in a way Gizmo cannot
 // read. Throws, as the policy does, on a request that is not valid.
 function listChanges(args = {}) {
   const target = parseGraphPath(args.path, { version: args.version });

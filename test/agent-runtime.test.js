@@ -710,9 +710,9 @@ test("provider builder sanitizes fallback and probe definitions and preserves op
   const request = (value) => buildRequestMessages({ history: [{ role: "user", content: "hi" }], mode: "bridge", guidance: "", guidanceEnabled: false,
     skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: { "Tool approval": value }, turnState: { now: new Date(0) } }).at(-1).content;
   const required = request("required");
-  assert.match(required, /ORION TURN CONTEXT[^]*TOOL APPROVAL\nrequired\. [^\n]*approve each potentially mutating[^\n]*Shell execution requires host approval/);
+  assert.match(required, /GIZMO TURN CONTEXT[^]*TOOL APPROVAL\nrequired\. [^\n]*approve each potentially mutating[^\n]*Shell execution requires host approval/);
   assert(!required.includes("Run commands autonomously"));
-  assert.match(request("autonomous (no host confirmation)"), /ORION TURN CONTEXT[^]*TOOL APPROVAL\nautonomous [^\n]*Run commands autonomously/);
+  assert.match(request("autonomous (no host confirmation)"), /GIZMO TURN CONTEXT[^]*TOOL APPROVAL\nautonomous [^\n]*Run commands autonomously/);
 });
 
 test("buildRequestMessages only restructures the static preamble into a cacheable content block when PROMPT_CACHING is on", () => {
@@ -723,9 +723,9 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   const system = buildRequestMessages({ history, mode: "native", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: false, turnState: { now } });
   assert.deepEqual(system.map((message) => message.role), ["system", "user"]);
   assert.equal(typeof system[0].content, "string");
-  assert.match(system[0].content, /^ORION LOCAL CLIENT CONTEXT/);
+  assert.match(system[0].content, /^GIZMO LOCAL CLIENT CONTEXT/);
   assert.doesNotMatch(system[0].content, /Current local time/);
-  assert.match(system[1].content, /^\[User message\]\nhello\n\nORION TURN CONTEXT/);
+  assert.match(system[1].content, /^\[User message\]\nhello\n\nGIZMO TURN CONTEXT/);
   const systemCached = buildRequestMessages({ history, mode: "native", guidance: "", guidanceEnabled: false, skills: [], toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: true, turnState: { now } });
   assert.deepEqual(systemCached[0].content, [{ type: "text", text: system[0].content, cache_control: { type: "ephemeral" } }]);
   assert.deepEqual(systemCached[1], system[1]);
@@ -737,8 +737,8 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   assert.equal(withoutCaching.length, 1);
   const current = withoutCaching[0];
   assert.equal(typeof current.content, "string");
-  assert.match(current.content, /^ORION LOCAL CLIENT CONTEXT/);
-  assert.match(current.content, /\[User message\]\nhello\n\nORION TURN CONTEXT/);
+  assert.match(current.content, /^GIZMO LOCAL CLIENT CONTEXT/);
+  assert.match(current.content, /\[User message\]\nhello\n\nGIZMO TURN CONTEXT/);
   assert.match(current.content, /Current local time: .*2026/);
 
   // Explicitly passing false must produce the exact same request shape as
@@ -752,7 +752,7 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
   assert.equal(cachedCurrent.content.length, 2);
   assert.deepEqual(Object.keys(cachedCurrent.content[0]).sort(), ["cache_control", "text", "type"]);
   assert.deepEqual(cachedCurrent.content[0].cache_control, { type: "ephemeral" });
-  assert.match(cachedCurrent.content[0].text, /ORION LOCAL CLIENT CONTEXT/);
+  assert.match(cachedCurrent.content[0].text, /GIZMO LOCAL CLIENT CONTEXT/);
   assert.doesNotMatch(cachedCurrent.content[0].text, /Current local time/);
   assert.equal(cachedCurrent.content[1].type, "text");
   assert.equal(cachedCurrent.content[1].cache_control, undefined);
@@ -1755,8 +1755,8 @@ test("a repeated read-only result is flagged once before the third repeat stops 
   await agent.submit("read it");
   const results = agent.conversation.filter((m) => m.role === "tool").map((m) => JSON.parse(m.content));
   assert.equal(reads, 3);
-  assert.equal(results[0].orion_note, undefined);
-  assert.match(results[1].orion_note, /already returned this same result/);
+  assert.equal(results[0].gizmo_note, undefined);
+  assert.match(results[1].gizmo_note, /already returned this same result/);
   assert.equal(requests, 3, "the third identical result still stops the request");
 });
 
@@ -1779,8 +1779,8 @@ test("a bridge refusal for lack of local access is clarified once and the task c
 
   assert.equal(ran, 1);
   assert.equal(sent.length, 3);
-  assert.match(JSON.stringify(sent[1]), /ORION CLIENT NOTE/);
-  assert.match(JSON.stringify(sent[0]), /request TO THE USER-OPERATED ORION CLIENT/);
+  assert.match(JSON.stringify(sent[1]), /GIZMO CLIENT NOTE/);
+  assert.match(JSON.stringify(sent[0]), /request TO THE USER-OPERATED GIZMO CLIENT/);
   assert.doesNotMatch(JSON.stringify(sent[0]), /You remain a cloud service/);
   assert.match(JSON.stringify(sent[0].at(-1)), /you do not need direct access/);
   assert(ui.events.some((e) => e[0] === "activity" && /no local access/.test(e[1])));
@@ -2184,7 +2184,7 @@ test("an update_plan call after an edit still gets the read-back follow-up", asy
   const { agent } = await agentWith(async (messages) => {
     const text = JSON.stringify(messages);
     // The learning loop's own review after the task is not part of it.
-    if (text.includes("ORION LEARNING REVIEW")) return final("{}");
+    if (text.includes("GIZMO LEARNING REVIEW")) return final("{}");
     requests++;
     if (text.includes("one bounded follow-up")) offered = true;
     if (requests === 1) return callWith("edit_file", { path: target, old_str: "", new_str: "x" }, "e1");

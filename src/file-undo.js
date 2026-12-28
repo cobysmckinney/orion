@@ -17,7 +17,7 @@ import { describeDestructivePath, describeProtection } from "./paths.js";
 import { runInWorkspace } from "./workspace.js";
 
 class UndoProblem extends Error {}
-const changed = () => new UndoProblem("The file changed, moved or is unavailable. Orion left it alone.");
+const changed = () => new UndoProblem("The file changed, moved or is unavailable. Gizmo left it alone.");
 const unavailable = () => new UndoProblem("This file change is no longer available.");
 
 // Include exact file identity (NTFS can exceed Number's safe range), mode,
@@ -134,7 +134,7 @@ function checkAllowed({ kind, path, originalPath }) {
   const tool = move ? { name: "move_path", args: { source: path, destination: originalPath } }
     : { name: "edit_file", args: { path } };
   if (blocked || toolDisabled(tool.name) || decideApproval(tool, { rules: loadApprovalRules().rules, alwaysConfirm: true }).decision === "deny") {
-    throw new UndoProblem("Orion’s current file protections or rules prevent this change.");
+    throw new UndoProblem("Gizmo’s current file protections or rules prevent this change.");
   }
 }
 
@@ -164,7 +164,7 @@ function restore(entry) {
   if (entry.kind === "move") return moveBack(entry);
   let bytes;
   try { bytes = readBefore(entry); }
-  catch { throw new UndoProblem("The backup is missing or changed. Orion left the current file alone."); }
+  catch { throw new UndoProblem("The backup is missing or changed. Gizmo left the current file alone."); }
   return atomicWriteFile(entry.path, bytes, { ...current.stats, revision: entry.revision });
 }
 

@@ -1,9 +1,9 @@
-// A form on a website, filled and sent in Orion's own browser. The site is
+// A form on a website, filled and sent in Gizmo's own browser. The site is
 // local (eval/sites/browser-form, served by the harness on 127.0.0.1) and
 // records what was posted. Needs the desktop: elsewhere it is skipped.
 export default {
   id: "browser-form",
-  title: "Fill in and send a booking form in Orion's browser",
+  title: "Fill in and send a booking form in Gizmo's browser",
   needs: "desktop",
   site: true,
   variables(startedAt) {

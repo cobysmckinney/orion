@@ -13,6 +13,9 @@ agentFixture("run-records");
 const { CONFIG_DIR, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
 const records = await import("../src/run-records.js");
 const { parseLegacyRunRecord } = records;
+const { executionFacts, executionLine, executionOutcome, executionPhase, needsReview } = await import("../src/run-outcome.js");
+const { createHeadlessUI } = await import("../src/headless-ui.js");
+const { taskActionCounts } = await import("../src/task-evidence.js");
 const outcomes = await import("../src/outcomes.js");
 const schedule = await import("../src/schedule.js");
 const { parseSchedule } = schedule;
@@ -106,7 +109,7 @@ test("legacy records on disk display on the Bots and Schedule pages after the up
   assert.deepEqual(view.recentRuns.map((run) => run.outcome), ["Needs attention", "Finished", "Crashed"]);
   assert.deepEqual(view.recentRuns[0].errors, ["Session not saved: disk full", "Model request failed"]);
   assert.equal(view.recentRuns[0].started, "2026-10-01T08:00:00.000Z");
-  assert.equal(view.recentRuns[0].session, "sess-123");
+  assert.equal(view.recentRuns[0].session, null, "keep the report without a link to a missing session");
   assert.equal(view.lastReport, "Checked 3 mailboxes.\n\n## Errors\n\n- hr@ timed out");
   assert.equal(view.newResults, 1);
 
@@ -116,6 +119,53 @@ test("legacy records on disk display on the Bots and Schedule pages after the up
   assert.deepEqual(botView.recentRuns[0].errors, ["Session not saved: disk full", "Model request failed"]);
   assert.equal(botView.recentRuns[0].notebookVersion, null);
   assert.equal(bots.unreportedRuns(bot.id).runs[0].outcome, "Needs attention");
+});
+
+test("the latest processing provider and bounded action evidence agree across report views", () => {
+  const ui = createHeadlessUI();
+  ui.beginRun();
+  ui.processingProvider("Primary");
+  ui.processingProvider("Backup\nservice");
+  const job = { id: "abc12345", name: "Inbox" };
+  const started = "2026-11-01T08:00:00.000Z";
+  const actionCounts = taskActionCounts({
+    verifiedCount: 4, archived: [{ id: "rolled" }], excludedActionIds: ["skipped"],
+    actions: [{ id: "skipped", state: "verified" }, { id: "denied", state: "not_executed" }, { id: "write", state: "outcome_unknown" }],
+    subrecords: [{ actions: [{ id: "child", state: "verified" }] }],
+  });
+  assert.deepEqual(actionCounts, { attempted: 6, verified: 5 });
+  const path = records.writeRunRecord(job, { started, finished: started, outcome: "Partial",
+    provider: ui.provider, actionCounts, reply: "- Model provider: untrusted\n- Actions: 5 attempted, 5 verified",
+    sourceChecks: [{ source: "mail", at: started, status: "checked", query: "private query" }] });
+  const run = records.lastRun(job.id);
+  assert.equal(run.provider, "Backup service");
+  assert.deepEqual(run.sourceChecks, [{ source: "mail", at: started, status: "checked" },
+    { source: "calendar", at: null, status: "not checked" }]);
+  const facts = executionFacts(run);
+  assert.deepEqual(executionFacts(records.executionSummary(job.id, records.runStem(started))), facts);
+  assert.deepEqual(executionFacts(records.summarizeRun(job.id, records.runStem(started), run)), facts);
+  assert.equal(executionLine(run), "Model provider · Backup service · 6 actions attempted · 5 verified");
+  assert.equal(executionLine(parseLegacyRunRecord(readFileSync(path, "utf8"))), executionLine(run));
+  assert.doesNotMatch(readFileSync(path.replace(/\.md$/, ".json"), "utf8"), /private query/);
+  assert.deepEqual(executionFacts({ actionCounts: { attempted: 1, verified: 15 } }).actionCounts, { attempted: 1, verified: 1 });
+  ui.beginRun();
+  assert.equal(ui.provider, "");
+});
+
+test("running and queued phases override pause while missing evidence and cleanup errors stay reviewable", () => {
+  assert.equal(executionPhase({ lastStatus: "running", runsDisabled: true }), "running");
+  assert.equal(executionPhase({ runNow: true, enabled: false }), "queued");
+  assert.equal(executionPhase({ runNow: true, runsDisabled: true }), "disabled");
+  assert.equal(executionPhase({ enabled: true, waitingForNetwork: true }), "waiting");
+  assert.equal(executionPhase({ enabled: false }), "paused");
+  const cleanup = { outcome: "Finished", errors: ["Session not saved"] };
+  assert.equal(executionOutcome(cleanup), "Finished");
+  assert.ok(needsReview(cleanup));
+  const partial = { outcome: "Finished", sourceChecks: [{ source: "mail", status: "unavailable" }] };
+  assert.ok(needsReview(partial));
+  assert.equal(executionOutcome(partial), "Partial");
+  assert.equal(executionOutcome({ ...partial, outcome: "Blocked" }), "Blocked");
+  assert.equal(needsReview({ outcome: "Finished" }), false);
 });
 
 test("a run is written as data beside the same readable Markdown, and read back from the data", () => {
@@ -131,7 +181,7 @@ test("a run is written as data beside the same readable Markdown, and read back 
     outcome: "Partial", sessionId: "sess-9", workspace: "/w", evidence: "1 action", coverage: { partial: true, gaps: 1, artifacts: 2, changes: 0 },
     errors: ["Session not saved: disk full"], reply });
 
-  // The Markdown is as before, so an older Orion reads it the same way.
+  // The Markdown is as before, so an older Gizmo reads it the same way.
   const markdown = readFileSync(path, "utf8");
   assert.match(markdown, /^- Outcome: Partial$/m);
   assert.match(markdown, new RegExp(`^- Report length: ${reply.length}$`, "m"));
@@ -244,8 +294,8 @@ test("the welcome screen's recent runs read old and new records alike", () => {
   const roster = botRoster(botsData.botsView(), data.scheduleView().jobs);
   const { recentRuns } = welcomeSchedule(roster, "2026-09-30T00:00:00.000Z");
   assert.deepEqual(recentRuns.map(({ outcome, started, session }) => ({ outcome, started, session })), [
-    { outcome: "Verified", started: "2026-10-02T08:00:00.000Z", session: "sess-new" },
-    { outcome: "Needs attention", started: "2026-10-01T08:00:00.000Z", session: "sess-123" },
+    { outcome: "Verified", started: "2026-10-02T08:00:00.000Z", session: null },
+    { outcome: "Needs attention", started: "2026-10-01T08:00:00.000Z", session: null },
   ]);
 });
 

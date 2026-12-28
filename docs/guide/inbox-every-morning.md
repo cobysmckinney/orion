@@ -4,13 +4,13 @@ A bot can read your mail each weekday morning and report what needs you. You rea
 
 ## 1. Choose a bot
 
-Use **Orion** or choose **New bot → Inbox**. Give the new bot a name, check its instructions and choose **Create bot**. Select the bot you want to use for the morning report.
+Use **Gizmo** or choose **New bot → Inbox**. Give the new bot a name, check its instructions and choose **Create bot**. Select the bot you want to use for the morning report.
 
 ## 2. Connect and schedule
 
 For a Microsoft 365 mailbox, sign in under **Settings → Accounts** or say “Sign in to Microsoft 365.” This connection works across bots. See [Work in Microsoft 365](connect-microsoft-365.md).
 
-For other web mail, open **Browser** from the bot you chose and sign in to your mailbox. New bots have separate website sign-ins. See [Have Orion use a website](use-a-website.md).
+For other web mail, open **Browser** from the bot you chose and sign in to your mailbox. New bots have separate website sign-ins. See [Have Gizmo use a website](use-a-website.md).
 
 Send the bot a message.
 

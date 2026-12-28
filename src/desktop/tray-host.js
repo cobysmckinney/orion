@@ -1,21 +1,21 @@
 // The tray host (#775, #776). On Windows and macOS the desktop's main process
 // is the host for work that goes on while no window is shown:
 //
-//   - Closing the window keeps Orion in the tray (the notification area;
+//   - Closing the window keeps Gizmo in the tray (the notification area;
 //     the menu bar on macOS) while a scheduled task or bot will run, or a
 //     chat is working. Otherwise it quits as it always did (decision D4).
 //     The window is hidden, not destroyed, so its chats, the scheduler, the
 //     browser and notifications go on in this one process; Open shows it
 //     again as it was.
 //   - The sign-in entry starts the desktop hidden (`desktop --hidden`,
-//     src/desktop/autostart.js): Orion starts in the tray with no window
+//     src/desktop/autostart.js): Gizmo starts in the tray with no window
 //     and runs the scheduler.
 //   - A hidden host with nothing working restarts into a staged update by
-//     itself, still hidden. With the window shown Orion never restarts
+//     itself, still hidden. With the window shown Gizmo never restarts
 //     without a click.
 //
 // Linux keeps today's way: the window closes and the Node background
-// scheduler (src/scheduler-daemon.js) runs tasks while Orion is closed.
+// scheduler (src/scheduler-daemon.js) runs tasks while Gizmo is closed.
 //
 // This module holds the decisions and the tray icon; main.js wires them to
 // the window, the chats, the scheduler and the updater.
@@ -36,26 +36,28 @@ export const startsHidden = (argv = process.argv) => Array.isArray(argv) && argv
 // Where the icon is, as people read it.
 export const trayPlace = (platform = process.platform) => (platform === "darwin" ? "the menu bar" : "the notification area");
 
-// Whether a scheduled task or bot will run by itself: it is on and has a
-// next run. A paused task, or a bot that only runs when asked, does not keep
-// Orion in the tray.
+// Whether a scheduled task or bot will run by itself. The scheduler knows
+// separately whether this process is already running one: a claimed one-off
+// has no next run, and a "running" record can belong to another process.
 export function hasScheduledWork(jobs) {
   return Array.isArray(jobs) && jobs.some((job) => job?.enabled === true && typeof job.next_run_at === "string" && job.next_run_at !== "");
 }
 
 // What closing the window does:
-//   "tray"        hide the window; Orion goes on in the tray
-//   "background"  chats with a task finish without a window, then Orion
-//                 exits (src/desktop/background.js; also Restart to update)
+//   "tray"        hide the window; Gizmo goes on in the tray
+//   "background"  chats and the current scheduled run finish without a
+//                 window, then Gizmo exits (also Restart to update)
 //   "quit"        stop and quit
 // tray: this platform has one and the close is not part of a quit the user
 // asked for (the macOS Dock's Quit, logging out). choice: the close
 // question's answer about working chats ("background" or "stop").
 // relaunching: Restart to update, whose new window takes over.
-export function closeOutcome({ tray = false, choice = "background", relaunching = false, tasksRunning = false, scheduledWork = false } = {}) {
+export function closeOutcome({ tray = false, choice = "background", relaunching = false, tasksRunning = false,
+  runInFlight = false, scheduledWork = false } = {}) {
   if (choice === "stop") return "quit";
-  if (!relaunching && tray && (tasksRunning || scheduledWork)) return "tray";
-  return tasksRunning ? "background" : "quit";
+  const working = tasksRunning || runInFlight;
+  if (!relaunching && tray && (working || scheduledWork)) return "tray";
+  return working ? "background" : "quit";
 }
 
 // How often the hidden host checks whether it may restart or quit, and how
@@ -105,7 +107,7 @@ export function createHostCheck({ hidden, chatsWorking, runInFlight, updateReady
   };
 }
 
-// The background scheduler's place while Orion is in the tray. hold() is
+// The background scheduler's place while Gizmo is in the tray. hold() is
 // holdDaemon (src/scheduler-daemon.js): it takes the claim's lease first
 // (#779) and resolves its release function, or null when another process
 // holds the place. take() starts one claim; release() gives it up, also a
@@ -143,13 +145,14 @@ export function trayMenuTemplate({ paused = false, runsDisabled = false, open, t
   ];
 }
 
-// Quit from the tray asks only while chats are working: they stop. count:
-// how many. Chat titles are not shown here; the window lists them.
-export function quitPromptOptions(count) {
+// Explicit Quit stops the chats and any run this scheduler owns. The
+// scheduler runs one task at a time, regardless of the number of chats.
+export function quitPromptOptions(count, runInFlight = false) {
   return {
-    type: "question", title: "Orion",
-    message: workInProgress(count),
-    detail: "Quitting stops all work in progress, including scheduled tasks.",
+    type: "question", title: "Gizmo",
+    message: runInFlight && !count ? "A scheduled task is still in progress." : workInProgress(count + Number(runInFlight)),
+    detail: "Quitting stops all work in progress, including scheduled tasks." +
+      (runInFlight ? " Gizmo won’t retry this run automatically. Check what it did before running it again." : ""),
     buttons: ["Quit", "Cancel"], defaultId: 1, cancelId: 1, noLink: true,
   };
 }
@@ -157,8 +160,8 @@ export function quitPromptOptions(count) {
 // The one-time explanation shown the first time the window closes to the tray.
 export function trayExplanation(platform = process.platform) {
   return {
-    title: "Orion is still running",
-    content: `Orion stays in ${trayPlace(platform)} while a bot works or has a scheduled task. Select the icon to reopen Orion, or choose Quit from its menu.`,
+    title: "Gizmo is still running",
+    content: `Gizmo stays in ${trayPlace(platform)} while a bot works or has a scheduled task. Select the icon to reopen Gizmo, or choose Quit from its menu.`,
   };
 }
 
@@ -199,7 +202,7 @@ export function createTrayIcon({ electron, iconPath, platform = process.platform
     show() {
       if (tray && !tray.isDestroyed()) { refresh(); return; }
       tray = new electron.Tray(image());
-      tray.setToolTip("Orion");
+      tray.setToolTip("Gizmo");
       if (platform === "win32") tray.on("click", () => open());
       refresh();
     },

@@ -23,7 +23,7 @@ export default [
   chats('create', 'chats:create', {
     params: [arg('options', null, { default: {} })],
     returns: '`ChatSummary`',
-    notes: 'Starts the agent once Orion is configured. Up to 24 general sessions can be open, plus one for each specialist.',
+    notes: 'Starts the agent once Gizmo is configured. Up to 24 general sessions can be open, plus one for each specialist.',
     signature: 'create({ title?, activate? = true })',
   }),
   chats('close', 'chats:close', {
@@ -42,15 +42,15 @@ export default [
     params: [chat(), arg('settled', v.boolean(), { default: true })],
     invalid: 'Invalid settle request.',
     returns: '`{ settled, activeChatId }`',
-    notes: 'Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Orion. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Orion needs room for more work, the oldest finished session closes if it is idle and off screen.',
+    notes: 'Marks the work Done or, with `false`, brings it back (Undo). Completing the active session opens an empty one with Gizmo. Rejects for a specialist, while the session is busy or when it has no conversation. Sending a message in a finished session brings it back. When Gizmo needs room for more work, the oldest finished session closes if it is idle and off screen.',
   }),
   // Whether the chat on screen is in view (false while a page such as Settings or Usage covers
-  // it): leaving it may let Orion mark it Done.
+  // it): leaving it may let Gizmo mark it Done.
   chats('inView', 'chats:in-view', {
     params: [arg('showing', v.boolean())],
     invalid: 'Invalid view state.',
     returns: '`showing`',
-    notes: 'Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Orion mark it Done (see Done by Orion).',
+    notes: 'Whether the window shows the chat (`true`) or a page over it, such as Settings or Usage (`false`): a boolean, validated in the preload and main. Showing a page leaves the chat, which may let Gizmo mark it Done (see Done by Gizmo).',
   }),
   // Delete in the chat's menu, once the user has confirmed: closes the chat and deletes its
   // conversation.
@@ -102,7 +102,7 @@ export default [
   chats('clearDirectory', 'chats:clear-directory', {
     params: [chat()],
     returns: '`string | null`',
-    notes: 'Back to the bot’s working folder, or the default workspace if it uses Orion’s folder. Same rules as `pickDirectory`.',
+    notes: 'Back to the bot’s working folder, or the default workspace if it uses Gizmo’s folder. Same rules as `pickDirectory`.',
   }),
   // Opens the chat's folder (or the default workspace) in the file manager.
   chats('openDirectory', 'chats:open-directory', {

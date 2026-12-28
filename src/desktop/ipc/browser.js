@@ -1,4 +1,4 @@
-// window.orion.browser: Orion's browser (the Browser panel). Tab ids,
+// window.orion.browser: Gizmo's browser (the Browser panel). Tab ids,
 // addresses and bounds are checked here and again in main; a page in the
 // browser has no bridge at all.
 import { arg, chat, methodsFor, tab, v } from './declare.js';
@@ -23,7 +23,7 @@ export default [
     params: [arg('address', v.string({ max: 4096 }), { default: '' }), inView],
     invalid: 'Invalid address.',
     returns: 'tab id',
-    notes: 'A new tab, shown. Empty: a blank tab. `address` is a web address or text to search for (at most 4,096 characters). It belongs to the chat in view. The user\'s tabs have no per-chat limit (Orion\'s 8 per chat do not count them).',
+    notes: 'A new tab, shown. Empty: a blank tab. `address` is a web address or text to search for (at most 4,096 characters). It belongs to the chat in view. The user\'s tabs have no per-chat limit (Gizmo\'s 8 per chat do not count them).',
   }),
   // A web address, or text to search for.
   browser('navigate', 'browser:navigate', {
@@ -53,7 +53,7 @@ export default [
     params: [tab(), arg('direction', v.oneOf('in', 'out', 'reset'))],
     invalid: 'Invalid page zoom.',
     returns: 'percent',
-    notes: 'Zooms the page `\'in\'`, `\'out\'` or `\'reset\'` (to 100 %), in the steps other browsers use (25 % to 500 %). Chromium keeps the level per site in the browser\'s profile while Orion runs, so every tab of that site follows; it is not kept after Orion quits. Ctrl+= / Ctrl+- / Ctrl+0 (and Ctrl with the mouse wheel) in a page zoom the page, not Orion\'s text.',
+    notes: 'Zooms the page `\'in\'`, `\'out\'` or `\'reset\'` (to 100 %), in the steps other browsers use (25 % to 500 %). Chromium keeps the level per site in the browser\'s profile while Gizmo runs, so every tab of that site follows; it is not kept after Gizmo quits. Ctrl+= / Ctrl+- / Ctrl+0 (and Ctrl with the mouse wheel) in a page zoom the page, not Gizmo\'s text.',
   }),
   // The tab's Back or Forward history as a native menu. Resolves how many pages it lists.
   browser('historyMenu', 'browser:history-menu', {
@@ -66,13 +66,13 @@ export default [
   browser('tabMenu', 'browser:tab-menu', {
     params: [inView],
     returns: 'number',
-    notes: 'Opens a native menu of every tab of the chat in view (title, host, `· Orion` for Orion\'s, "(reloads when opened)" for an unloaded one), the shown one checked; choosing one shows it. The panel opens it on a right-click of "+n" (a click opens the Library).',
+    notes: 'Opens a native menu of every tab of the chat in view (title, host, `· Gizmo` for Gizmo\'s, "(reloads when opened)" for an unloaded one), the shown one checked; choosing one shows it. The panel opens it on a right-click of "+n" (a click opens the Library).',
   }),
   // Opens the tab closed last again. Resolves its tab id, or null.
   browser('reopen', 'browser:reopen', {
     params: [inView],
     returns: 'tab id or `null`',
-    notes: 'Opens the tab closed last again (the last 10 closed are remembered while Orion runs). `null` when none is left.',
+    notes: 'Opens the tab closed last again (the last 10 closed are remembered while Gizmo runs). `null` when none is left.',
   }),
   // Finds text in a tab's page: a new search (next false), or the next match forward or back.
   // Matches arrive as browser-find events.
@@ -111,21 +111,21 @@ export default [
     returns: 'boolean',
     notes: 'Answers a site\'s request for a client certificate (a smart card\'s, or one installed on this computer): `index` is the chosen one\'s place in the request\'s `choices`, `null` continues without a certificate. `false` when that request is no longer waiting. Only the user answers; the browser tool cannot.',
   }),
-  // Hands back a tab Orion handed to the user: done (true) or "I can't do this" (false). Resolves
+  // Hands back a tab Gizmo handed to the user: done (true) or "I can't do this" (false). Resolves
   // false when no hand-off is waiting there.
   browser('handoff', 'browser:handoff', {
     params: [tab(), arg('done', v.boolean())],
     invalid: 'Invalid hand-off answer.',
     returns: 'boolean',
-    notes: 'Hands back a tab Orion handed to the user (`tab.handoff`): `done` `true` is "Done, continue", `false` is "I can\'t do this". `false` when no hand-off is waiting there.',
+    notes: 'Hands back a tab Gizmo handed to the user (`tab.handoff`): `done` `true` is "Done, continue", `false` is "I can\'t do this". `false` when no hand-off is waiting there.',
   }),
-  // The user takes a tab over: Orion's operations there wait (#848).
+  // The user takes a tab over: Gizmo's operations there wait (#848).
   browser('takeOver', 'browser:take-over', {
     params: [tab()],
     returns: 'boolean',
-    notes: 'Take over (#848): Orion pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user\'s or a hand-off waits there.',
+    notes: 'Take over (#848): Gizmo pauses in the tab; its next operations there (and `close_tab`, `show`) wait until `handBack`, the hand-off limit (10 minutes, then they report that nothing was done), the tab closing or Stop. Its other tabs go on. `false` when the tab is already the user\'s or a hand-off waits there.',
   }),
-  // The user hands it back, with an optional note for Orion (at most 500 characters).
+  // The user hands it back, with an optional note for Gizmo (at most 500 characters).
   browser('handBack', 'browser:hand-back', {
     params: [tab(), arg('note', v.string({ max: 500 }), { default: '' })],
     invalid: 'Invalid note.',
@@ -139,7 +139,7 @@ export default [
     returns: '`true`',
     notes: 'Clears the selected browser profile\'s site data, cache, history and timelines, then reloads its tabs. Other profiles are unaffected.',
   }),
-  // Orion's list of visited pages, newest first: [{ url, title, at, by, here }] (#848).
+  // Gizmo's list of visited pages, newest first: [{ url, title, at, by, here }] (#848).
   browser('history', 'browser:history', {
     params: [arg('query', v.string({ max: 200 }), { default: '' }), arg('limit', v.integer({ min: 1, max: 200 }), { default: 50 }), inView],
     invalid: 'Invalid history request.',
@@ -172,7 +172,7 @@ export default [
     returns: 'boolean',
     notes: 'Stops a download of this chat\'s that is still in progress. `false` when it had already ended.',
   }),
-  // Bookmarks: pages saved for later, by the user or by Orion, newest first: [{ id, url, title,
+  // Bookmarks: pages saved for later, by the user or by Gizmo, newest first: [{ id, url, title,
   // note, folder, by: 'user'|'agent' }].
   browser('bookmarks', 'browser:bookmarks', {
     returns: '`Bookmark[]`',
@@ -191,7 +191,7 @@ export default [
     returns: '`Bookmark`',
     notes: 'The star\'s editor: `fields` is `{ title?, note?, folder? }`, plain text of at most 200, 300 and 60 characters; one left out stays as it was, an empty title becomes the site\'s host, an empty folder is none.',
   }),
-  // Imports an exported bookmarks file the user chooses in Orion's file window. Resolves { added,
+  // Imports an exported bookmarks file the user chooses in Gizmo's file window. Resolves { added,
   // existing, unusable, over_limit }, or null.
   browser('importBookmarks', 'browser:bookmark-import', {
     returns: '`{ added, existing, unusable, over_limit }` or `null`',

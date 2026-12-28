@@ -19,12 +19,14 @@ import { slotAfterStart } from "./schedule-spec.js";
 import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-records.js";
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
+import { executionOutcome } from "./run-outcome.js";
+import { isDailyBrief } from "./daily-brief.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { reportIncident } from "./incidents.js";
-import { taskReceiptReport } from "./task-evidence.js";
+import { taskActionCounts, taskReceiptReport } from "./task-evidence.js";
 import { CLIPBOARD_TOOL_NAMES } from "./clipboard.js";
 import { processAlive } from "./process-owner.js";
 import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, acquireSchedulerLock, beatSchedulerLock,
@@ -284,7 +286,7 @@ function markStarted(job, now) {
     // end with it.
     const { last_error: _earlierError, pause_after_run: pauseAfterRun, run_now_at: _runNow,
       waiting_for_network: _waited, disabled_reason: stoppedFor, ...rest } = entry;
-    // Next run counts from now, so a job missed while Orion was closed runs
+    // Next run counts from now, so a job missed while Gizmo was closed runs
     // once on catch-up rather than once per missed slot.
     let next;
     try { next = entry.schedule && !pauseAfterRun ? nextSlotTime(entry, now) : null; }
@@ -346,7 +348,7 @@ async function keptFields(job, result) {
 // Used when the scheduler itself failed around a job it had claimed.
 function markFailed(job) {
   updateJobs((jobs) => jobs.map((entry) => entry.id === job.id && entry.last_status === "running"
-    ? { ...withoutChild(entry), last_status: "Failed", last_error: "Orion's scheduler hit an internal error while running this task." } : entry));
+    ? { ...withoutChild(entry), last_status: "Failed", last_error: "Gizmo's scheduler hit an internal error while running this task." } : entry));
 }
 
 function dueJobs(jobs, now = Date.now()) {
@@ -366,7 +368,7 @@ function dueJobs(jobs, now = Date.now()) {
 function silentRunNote(outcome, error, timeoutMs = scheduledRunTimeoutMs()) {
   const check = "Check what it changed before running it again.";
   if (outcome === "Timed out") {
-    return `Orion stopped this run after ${Math.round(timeoutMs / 60_000)} minutes, the limit for an unattended run, before it reported. ${check}`;
+    return `Gizmo stopped this run after ${Math.round(timeoutMs / 60_000)} minutes, the limit for an unattended run, before it reported. ${check}`;
   }
   if (outcome === "Crashed") return `The run's process ended unexpectedly before it reported. ${check}`;
   if (outcome === "Failed to start") return `The run could not be started${error ? `: ${error}` : "."}`;
@@ -390,14 +392,14 @@ async function reportSilentRun(job, run, notify) {
   return path;
 }
 
-// What a run's notification says. A notification is seen outside Orion (on
+// What a run's notification says. A notification is seen outside Gizmo (on
 // the lock screen, in the notification centre), so it carries the outcome
 // and only the opening of the report: its first sentences, at most
 // NOTICE_REPORT_CHARS, without Markdown. The report asks runs to lead with
 // what needs the user's attention, so that is what a failure shows. Subagent
 // coverage, when a run used helpers, follows it.
 const NOTICE_REPORT_CHARS = 200;
-const noticeTitle = (job) => `Orion · ${job.name}`.slice(0, 200);
+const noticeTitle = (job) => `Gizmo · ${job.name}`.slice(0, 200);
 const noticeJob = (job) => ({ id: job.id, name: job.name, kind: job.kind ?? null,
   ...(job.ownerBotId ? { ownerBotId: job.ownerBotId } : {}) });
 
@@ -597,9 +599,11 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   }
 
   async function tick() {
-    if (stopped || policy.disableScheduledRuns) return;
-    // Beat before the running check, so the lock stays fresh during a job.
+    if (policy.disableScheduledRuns || (stopped && !runInFlight)) return;
+    // Keep the lock fresh through the final run, including a long run
+    // finishing after the window closed and we stopped taking new work.
     beatSchedulerLock(LOCK_PATH, owner);
+    if (stopped) return;
     const time = now();
     if (lastTick !== null && time - lastTick > intervalMs * SLEEP_GAP_INTERVALS) resumed();
     lastTick = time;
@@ -632,7 +636,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
       }
     } finally {
       running = false;
-      if (stopped) await releaseLock();
+      if (stopped) { clearInterval(timer); await releaseLock(); }
       tellIdle();
     }
   }
@@ -661,12 +665,12 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     // its process tree is ended, and it is recorded as interrupted.
     stop({ endRun = false } = {}) {
       stopped = true;
-      clearInterval(timer);
+      if (!runInFlight) clearInterval(timer);
       clearTimeout(first);
       // A tick taking the lock right now gives it back itself.
       if (!running && !acquiring) { releaseLock(); return; }
       if (!running) return;
-      if (endRun && Number.isSafeInteger(runPid)) {
+      if (endRun && !runEnded && Number.isSafeInteger(runPid)) {
         const pid = runPid;
         runEnded = true;
         Promise.resolve(killRun(pid)).then((ended) => {
@@ -677,13 +681,14 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     },
     // Resolves true once no check is running or taking the lock (and, after
     // stop(), the lock file and its lease are released), or false after
-    // timeoutMs.
+    // timeoutMs. A windowless desktop finishing a run waits for the run's
+    // own time limit and final report (timeoutMs: null).
     idle({ timeoutMs = 10_000 } = {}) {
       if (!running && !acquiring) return Promise.resolve(released).then(() => true);
       return new Promise((resolve) => {
         const done = (value) => { clearTimeout(limit); idleWaiters.delete(done); resolve(value); };
-        const limit = setTimeout(() => done(false), timeoutMs);
-        limit.unref?.();
+        const limit = timeoutMs === null ? null : setTimeout(() => done(false), timeoutMs);
+        limit?.unref?.();
         idleWaiters.add(done);
       });
     },
@@ -697,12 +702,12 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
 // ---------------------------------------------------------------------------
 
 // A task or bot saved by 6.4 or earlier may have been allowed to control
-// desktop apps (allow_computer). Orion no longer can; its run is told so,
+// desktop apps (allow_computer). Gizmo no longer can; its run is told so,
 // so that a step needing a desktop app is reported plainly, not worked around.
 function desktopControlNote(job) {
   return job.allow_computer === true
-    ? "Note: this task was set up when Orion could control desktop apps. It no longer can (websites still work in its browser). " +
-      "If a step needs a desktop app, do not try another way: say plainly in your report that Orion no longer controls desktop apps, and which steps that leaves undone.\n\n"
+    ? "Note: this task was set up when Gizmo could control desktop apps. It no longer can (websites still work in its browser). " +
+      "If a step needs a desktop app, do not try another way: say plainly in your report that Gizmo no longer controls desktop apps, and which steps that leaves undone.\n\n"
     : "";
 }
 
@@ -712,7 +717,7 @@ function runPrompt(job, bots, exchanges) {
     if (!bot) throw new Error("The bot for this task no longer exists.");
     return bots.botRunPrompt(bot, new Date(), job, exchanges);
   }
-  return `SCHEDULED TASK "${job.name}" (id ${job.id}), started by Orion's scheduler at ${new Date().toLocaleString()}.\n` +
+  return `SCHEDULED TASK "${job.name}" (id ${job.id}), started by Gizmo's scheduler at ${new Date().toLocaleString()}.\n` +
     "Nobody is watching this run. Do not ask questions or wait for replies; operations that need approval are denied. " +
     "Do the task, then finish with a short report of what you found or did, leading with anything that needs the user's attention.\n\n" +
     job.prompt;
@@ -892,12 +897,20 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const ui = createHeadlessUI();
+  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job) : null;
+  const ui = createHeadlessUI({ onToolFinished: brief?.observe });
   // Nobody is at the computer during a run: it never gets the clipboard.
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
-    scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES });
+    scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
+    ...(brief && { readOnly: true, admitTool: brief.admit }) });
   let sessionId = null;
   let evidence = 'unavailable';
+  let actionCounts;
+  function captureActions(task) {
+    if (!task) return;
+    evidence = taskReceiptReport(task);
+    actionCounts = taskActionCounts(task);
+  }
   let coverage = null;
   const errors = [];
   let submitted = false;
@@ -915,7 +928,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges);
+    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + (brief ? `\n\n${brief.instruction}` : "");
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
       stoppedAtLimit = true;
@@ -925,8 +938,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
     if (stoppedAtLimit) errors.push(stoppedAtLimitNote(limitMs));
     const snapshot = agent.sessionSnapshot();
-    const task = snapshot.taskEvidence;
-    if (task) evidence = taskReceiptReport(task);
+    captureActions(snapshot.taskEvidence);
     coverage = helperCoverage(snapshot.messages);
     try { sessionId = await saveRunSession(agent, job); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
@@ -937,7 +949,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
       try {
         const snapshot = agent.sessionSnapshot();
         coverage ??= helperCoverage(snapshot.messages);
-        if (snapshot.taskEvidence) evidence = taskReceiptReport(snapshot.taskEvidence);
+        captureActions(snapshot.taskEvidence);
         sessionId = await saveRunSession(agent, job);
       } catch { errors.push('Interrupted session could not be saved.'); }
     }
@@ -961,18 +973,25 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.
-  const outcome = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
-  const reply = ui.finalReply ?? "";
-  errors.push(...ui.errors);
+  const reported = stoppedAtLimit ? "Timed out" : ui.outcome ?? (errors.length ? "Needs attention" : coverage?.partial ? "Partial" : "Finished");
+  const sources = brief?.report();
+  // Filter the complete text before an excerpt can split a page reference.
+  const reportText = brief?.reportText ?? (text => text);
+  const answer = reportText(ui.finalReply ?? "");
+  const reply = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
+  const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, errors, sessionId,
-    workspace: job.workspace, evidence, coverage, approval });
-  const message = runNoticeMessage(outcome, reply || (errors[0] ?? ""), coverage);
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
+  const outcome = executionOutcome({ ...facts, outcome: reported });
+  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, sessionId,
+    workspace: job.workspace, evidence, ...facts });
+  // Keep a complete brief's most important item in the notification.
+  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (reportErrors[0] ?? ""), coverage);
   if (notify) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: errors[0], notice: { message } };
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], notice: { message } };
 }
 
 async function useOwnersBrowser() {

@@ -1,4 +1,4 @@
-// Done by Orion (#748): a chat whose work the model marked finished moves
+// Done by Gizmo (#748): a chat whose work the model marked finished moves
 // to Done only after the user has seen the reply and left the chat, never
 // when it is pinned, a bot's, waiting, working or unread
 // (src/desktop/chats/model-done.js, src/desktop/chats.js). Real agents and
@@ -67,7 +67,7 @@ async function newChat(manager, { activate = true } = {}) {
 const summaryOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id);
 const doneEvents = (events) => events.filter((event) => event.type === "done-by-orion");
 
-test("a chat Orion marked done moves only after it was seen and left, with Undo", async () => {
+test("a chat Gizmo marked done moves only after it was seen and left, with Undo", async () => {
   const { manager, events, offered, saved, first } = await managerWith();
   await manager.submit(first, "Please finish the report").done;
   assert.deepEqual(offered, [true], "one request: the signal came with the final reply");
@@ -100,7 +100,7 @@ test("automatic Done leaves a draft attachment and a browser tab in the user's h
   const { staged } = manager.get(first);
   const file = stageAttachmentFromBytes(staged, "draft.txt", Buffer.from("new work"));
   await newChat(manager);
-  assert.equal(summaryOf(manager, first).settled, false, "an attached file prevents Done by Orion");
+  assert.equal(summaryOf(manager, first).settled, false, "an attached file prevents Done by Gizmo");
   clock += 8 * 24 * 60 * 60 * 1000;
   assert.deepEqual(manager.autoDone(7), [], "the same applies to the idle rule");
   unstageAttachment(staged, file.id);
@@ -265,14 +265,14 @@ test("Settings: the switch is on by default and saved as a boolean", () => {
   assert.throws(() => checkPreferenceChanges({ modelDone: "off" }), /Invalid Done setting/);
 });
 
-test("the Done by Orion notice reaches the window store", () => {
+test("the Done by Gizmo notice reaches the window store", () => {
   const store = receiveEvents(createStore(), [{ type: "done-by-orion", id: "chat-aaaaaaaaaaaa", title: "Report" }]);
   assert.deepEqual(store.doneByOrion, { chatId: "chat-aaaaaaaaaaaa", title: "Report", serial: 1 });
   assert.equal(receiveEvents(store, [{ type: "done-by-orion", id: "chat-aaaaaaaaaaaa", title: "Report" }]).doneByOrion.serial, 2);
 });
 
 // Owner decisions, #825 round 5: a chat counts as on screen only while the
-// window has focus, and Undo after Done by Orion leaves the user where they are.
+// window has focus, and Undo after Done by Gizmo leaves the user where they are.
 test("on screen means the window is visible, not minimized and focused", () => {
   const fake = (state = {}) => ({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => true, ...state });
   assert.equal(windowInFront(fake()), true);
@@ -300,7 +300,7 @@ test("a reply that finished while the window was not focused is seen once it get
   assert.deepEqual(settled, ["chat-a"]);
 });
 
-test("Undo shows the chat after the user's own Done, not after Done by Orion", () => {
+test("Undo shows the chat after the user's own Done, not after Done by Gizmo", () => {
   assert.equal(undoShowsChat({ chatId: "chat-a", title: "Report" }), true);
   assert.equal(undoShowsChat({ chatId: "chat-a", title: "Report", byOrion: true }), false);
   assert.equal(undoShowsChat(null), true);

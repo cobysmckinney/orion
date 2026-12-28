@@ -17,7 +17,7 @@ const regular = { id: "chat-a", lastActivity: 100, status: "idle", createdAt: 1 
 const newer = { ...regular, id: "chat-b", lastActivity: 110, createdAt: 2 };
 const specialist = { ...regular, id: "chat-c", botId: scout.id, lastActivity: 200 };
 
-test("the bot's library uses its own id and only Orion refreshes the main overview", () => {
+test("the bot's library uses its own id and only Gizmo refreshes the main overview", () => {
   let calls = 0;
   const changed = () => { calls++; };
   const main = libraryOwnerProps(MAIN_BOT, changed);
@@ -30,7 +30,7 @@ test("the bot's library uses its own id and only Orion refreshes the main overvi
   assert.equal(calls, 1);
 });
 
-test("Orion keeps the last general conversation while a specialist is selected", () => {
+test("Gizmo keeps the last general conversation while a specialist is selected", () => {
   const list = [newer, regular, specialist];
   assert.equal(mainConversation(list, bots, regular.id), regular);
   assert.equal(mainConversation(list, bots, specialist.id, regular), regular);
@@ -55,14 +55,24 @@ test("bot search ranks an exact name first and can select either duplicate by @h
   assert.deepEqual(ids(" SCOUT "), [scout.id, list[1].id, list[0].id]);
   assert.deepEqual(ids("@Scout-Team"), [list[1].id]);
   assert.deepEqual(ids("team compare"), [list[1].id]);
-  assert.deepEqual(ids("@orion"), [orion.id]);
+  assert.deepEqual(ids("@gizmo"), [orion.id]);
   assert.deepEqual(ids("missing"), []);
   list.push({ ...scout, id: "1234beef" });
   list[0].mission = "Ask @scout~1234beef to check the price";
   assert.deepEqual(ids("@scout~1234beef"), ["1234beef"]);
   assert.deepEqual(ids("ask @scout~1234beef"), [list[0].id], "plain text still searches instructions");
   assert.deepEqual(ids(""), [orion.id, ...list.map(bot => bot.id)]);
-  assert.deepEqual(findBots(orion, null, "Orion"), [orion]);
+  assert.deepEqual(findBots(orion, null, "Gizmo"), [orion]);
+});
+
+test("specialists named Gizmo or Orion keep their names and distinct handles", () => {
+  const saved = [{ ...bots[0], name: "Gizmo" }, { ...bots[1], name: "Orion" }];
+  const roster = botRoster({ bots: saved }, []);
+  assert.deepEqual(roster.bots.map(bot => bot.name), ["Gizmo", "Orion"]);
+  assert.equal(new Set(roster.profiles.map(bot => bot.handle.toLowerCase())).size, 3);
+  for (const bot of roster.bots) {
+    assert.deepEqual(findBots(roster.mainBot, roster.bots, "@" + bot.handle), [bot]);
+  }
 });
 
 test("the roster, task search, runs and Upcoming agree on ownership during a refresh", () => {
@@ -96,7 +106,7 @@ test("the roster, task search, runs and Upcoming agree on ownership during a ref
   const find = text => filterEntries(owned, text).map(row => row.id);
   assert.deepEqual(find(" @" + copies.bots[0].handle + " suppliers"), [first.id], "match only the owner, even if another prompt mentions it");
   assert.deepEqual(find("@SCOUT~0000AAAA"), [otherScout.id, tagged.id]);
-  assert.deepEqual(find("@orion mail"), [main.id]);
+  assert.deepEqual(find("@gizmo mail"), [main.id]);
 });
 
 test("number keys and cycling visit the same bots in roster order without stopping on older work", () => {
@@ -289,7 +299,8 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.deepEqual(BOT_STARTERS.map(s => s.name), ["Inbox", "Writing", "Research", "Briefing", ""]);
   const briefing = { ...fresh, ...BOT_STARTERS[3] };
   assert.equal(briefingTask(briefing).schedule, "0 8 * * *");
-  assert.equal(briefingTask(briefing).approvalMode, "auto");
+  assert.equal(briefingTask(briefing).approvalMode, "ask");
+  assert.equal(briefingTask(briefing).scope, "daily-brief-read-only");
   assert.equal(briefingTask({ ...briefing, time: "14:35" }).schedule, "35 14 * * *");
   assert.equal(briefingTask({ ...briefing, daily: false }), null);
   assert.equal(briefingTask({ ...briefing, ...BOT_STARTERS[0] }), null);

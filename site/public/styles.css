@@ -1,4 +1,4 @@
-/* agent.ascii.computer in the Orion brand: solid paper and ink (white and
+/* agent.ascii.computer in the Gizmo brand: solid paper and ink (white and
    near-black on a light system, black and near-white on a dark one), hairline
    rules and the system UI typeface. The only colour is one soft gradient
    glow, behind the install command at the top and the live demo frame.
@@ -83,17 +83,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* --- Layout ---------------------------------------------------------------------- */
 main { overflow-x: clip; }   /* the glows may reach past the page edge */
-main > section { padding-inline: var(--pad); padding-top: var(--section); }
+main > section { padding-inline: var(--pad); }
+/* Keep the gap outside anchor targets so the preceding section scrolls away. */
+main > section + section { margin-top: var(--section); }
 h2 { font-size: clamp(34px, 5vw, 56px); line-height: 1.05; }
 .chapter { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 48px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }
 .chapter p { flex: 0 1 32em; color: var(--muted); }
 
 /* --- Hero ------------------------------------------------------------------------ */
 main > .hero { padding-top: clamp(44px, 6vw, 88px); }
-.hero h1 { font-size: clamp(42px, 7.4vw, 92px); line-height: 1.04; letter-spacing: -.05em; }
+.hero h1 { font-size: clamp(42px, 6.1vw, 75px); line-height: 1.04; letter-spacing: -.05em; }
 .hero-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px clamp(28px, 5vw, 72px); align-items: start; padding-top: clamp(32px, 4vw, 56px); }
 .claim { font-size: clamp(19px, 1.9vw, 23px); line-height: 1.4; letter-spacing: -.01em; }
 .lead { max-width: 32em; margin-top: 16px; color: var(--muted); }
+.hero a { white-space: nowrap; }
 
 /* --- Install command ----------------------------------------------------------- */
 .install { min-width: 0; }
@@ -106,7 +109,7 @@ main > .hero { padding-top: clamp(44px, 6vw, 88px); }
 .detected::before { content: '\2190\00a0'; }
 .command { display: flex; align-items: baseline; gap: 14px; padding: 18px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
 .prompt { flex: none; font-family: var(--mono); font-size: 14px; color: var(--muted); user-select: none; }
-.command code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 14.5px; user-select: all; }
+.command code { flex: 1; min-width: 0; overflow-wrap: anywhere; text-wrap: balance; font-size: 13.5px; user-select: all; }
 .copy { min-width: 74px; margin-left: auto; padding: 5px 14px; border: 1px solid var(--button); border-radius: 8px; background: var(--button); color: var(--button-ink); font-size: 14px; font-weight: 600; }
 .copy:hover { opacity: .85; }
 .copy.copied { background: var(--paper); color: var(--ink); }
@@ -124,7 +127,7 @@ main > .hero { padding-top: clamp(44px, 6vw, 88px); }
 .tasks button:first-child { border-left: 0; }
 .tasks button:focus-visible { outline-offset: -4px; }
 .tasks strong { font-weight: 600; }
-.tasks span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; color: var(--muted); }
+.tasks span { font-size: 13.5px; color: var(--muted); }
 .tasks button:hover:not(:disabled) strong { text-decoration: underline; text-underline-offset: 3px; }
 .tasks button[aria-pressed='true'] { background: var(--button); color: var(--button-ink); }
 .tasks button[aria-pressed='true'] span { color: inherit; opacity: .7; }
@@ -178,6 +181,9 @@ main > .get { padding-bottom: var(--section); }
 }
 
 /* --- Narrower screens ------------------------------------------------------------ */
+@media (min-width: 901px) and (max-width: 1000px) {
+  .hero .detected { display: none; }
+}
 @media (max-width: 1000px) {
   .cells.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cells.four > :nth-child(odd) { padding-left: 0; border-left: 0; }
@@ -195,6 +201,7 @@ main > .get { padding-bottom: var(--section); }
 }
 @media (max-width: 640px) {
   body { font-size: 16px; }
+  .hero h1 { font-size: clamp(34px, 10.3vw, 42px); }
   .detected { display: none; }
   .top { gap: 6px 14px; padding-block: 12px; }
   .top nav { gap: 4px 13px; font-size: 14px; }
@@ -211,14 +218,20 @@ main > .get { padding-bottom: var(--section); }
   .tasks { flex-wrap: wrap; }
   .tasks button { flex: auto; padding: 10px 12px; font-size: 14px; text-align: center; border-left: 0; }
 }
+@media (max-width: 500px) {
+  .tasks button { flex-basis: 33%; padding-inline: 5px; }
+}
 @media (max-width: 450px) {
   .window { margin-inline: -12px; }
   .frame { height: clamp(500px, 73svh, 640px); }
   .install .prompt { display: none; }
   .install .command code { font-size: 12.5px; }
 }
-@media (max-width: 359px) {
+@media (max-width: 374px) {
   html { scroll-padding-top: 90px; }
+  .demo h2 { font-size: 30px; }
+}
+@media (max-width: 359px) {
   .window { margin-inline: -20px; }
   .tasks, .frame { border-inline: 0; border-radius: 0; }
 }

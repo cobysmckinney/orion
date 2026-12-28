@@ -90,11 +90,11 @@ function queryString(query = {}) {
 }
 
 // Files the model may send to Microsoft 365: anything file tools may read,
-// except Orion's own configuration (src/shareable-files.js).
+// except Gizmo's own configuration (src/shareable-files.js).
 function readUploadFile(path, limit) {
   if (typeof path !== "string" || !path.trim()) throw new Error("The file path is empty.");
   const full = resolveAbsPath(path.trim());
-  if (isOrionPrivateFile(full)) throw new Error("Orion's own configuration and session files are never uploaded.");
+  if (isOrionPrivateFile(full)) throw new Error("Gizmo's own configuration and session files are never uploaded.");
   let stats;
   try { stats = statSync(full); } catch { throw new Error(`No file at ${full}.`); }
   if (!stats.isFile()) throw new Error(`${full} is not a file.`);
@@ -261,7 +261,7 @@ function missingPermissionResult(required, cloudName) {
   const { permission } = required;
   const allows = permissionDescription(permission);
   return {
-    error: `Not sent: the Microsoft 365 sign-in does not include ${permission}, which this request needs${allows ? ` (it lets Orion ${allows})` : ""}. ` +
+    error: `Not sent: the Microsoft 365 sign-in does not include ${permission}, which this request needs${allows ? ` (it lets Gizmo ${allows})` : ""}. ` +
       "Tell the user what it is for, then call graph_sign_in with sign_in_arguments: the account stays the same and the user approves the new " +
       `permission in their browser. Then retry.${required.shared ? " A path under /users/{id} is taken as another person's or a shared mailbox; use /me for the user's own data." : ""}`,
     missing_permission: permission, ...(allows ? { permission_allows: allows } : {}),
@@ -554,14 +554,17 @@ export async function sendGraphRequest(args = {}, {
       ...(outcome.error ? { error: new Error("Incomplete Microsoft 365 batch") } : {}) });
     if (!response.ok) return failedResult(response, answer, { effect, permissions, required });
     // Internal metadata lookups never go to the model or an output file.
+    // Dropping a malformed continuation would make an incomplete read look
+    // complete, both in a daily brief and when checking a recipient list.
+    const next = answer.json?.["@odata.nextLink"];
+    const invalidPage = next != null && (typeof next !== "string" || !next.trim());
     // Review the full recipient list even when the tool's text budget is small.
     if (forReview && effect === "read") {
-      // Dropping a malformed continuation would make a partial check look complete.
-      const next = answer.json?.["@odata.nextLink"];
-      if (!answer.json || (next != null && (typeof next !== "string" || !next.trim()))) {
-        return { error: "The item could not be read for review." };
-      }
+      if (!answer.json || invalidPage) return { error: "The item could not be read for review." };
       return { status: response.status, ...shapeJson(answer.json) };
+    }
+    if (effect === "read" && Array.isArray(answer.json?.value) && invalidPage) {
+      return { status: response.status, error: "Microsoft 365 returned an invalid link to the next page. Narrow the search and try again." };
     }
     return { ...successResult(response, answer, { effect, url: request.url, saveOutput, saveDownload }), ...timeZoneNote, ...outcome };
   } catch (error) {

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Creates a shortcut that starts the Orion desktop app from this source folder
+# Creates a shortcut that starts the Gizmo desktop app from this source folder
 # with Node.js (`node src/main.js desktop`). Nothing is copied or compiled and
 # no installer or .exe is produced: the shortcut runs the code in place.
 # On Windows x64 the first desktop launch downloads and verifies the pinned
 # Electron runtime (see vendor/electron/README.md); elsewhere set
-# ORION_ELECTRON_PATH to an approved Electron executable. Every ORION_X
+# GIZMO_ELECTRON_PATH to an approved Electron executable. Every GIZMO_X
 # setting also accepts its older aliases, with the new name taking precedence.
 #
 # Windows (Git Bash): Desktop and Start Menu shortcuts (.lnk).
@@ -28,11 +28,18 @@ if [[ -t 1 && ${TERM:-} != dumb ]]; then
   esac
 fi
 # Read settings in the same order as src/env-names.js.
-setting() { local current="ORION_$1" previous="WINGMAN_$1" legacy="EDITH_$1"; printf '%s' "${!current:-${!previous:-${!legacy:-}}}"; }
+prefixes=(GIZMO ORION WINGMAN EDITH)
+setting() {
+  local prefix key
+  for prefix in "${prefixes[@]}"; do
+    key="${prefix}_$1"
+    if [[ -n ${!key:-} ]]; then printf '%s' "${!key}"; return; fi
+  done
+}
 # install.sh sets this: it prints the heading and the closing lines itself.
 nested=$(setting SETUP_NESTED)
 
-heading() { printf '\n  %sO R I O N%s\n  %s%s%s\n  %s\n  %s%s%s\n\n' "$bold" "$reset" "$dim" "$rule" "$reset" "$1" "$dim" "$2" "$reset"; }
+heading() { printf '\n  %sG I Z M O%s\n  %s%s%s\n  %s\n  %s%s%s\n\n' "$bold" "$reset" "$dim" "$rule" "$reset" "$1" "$dim" "$2" "$reset"; }
 step() { printf '  %s%s%s %s%s\n' "$green" "$ok" "$reset" "$1" "${2:+  $dim$2$reset}"; }
 # The reason, then any further lines under it (a failed command's own words).
 fail() {
@@ -68,7 +75,7 @@ usage() {
   cat <<'EOF'
 Usage: bash scripts/install-orion.sh [--remove [--data]] [--no-deps]
 
-Creates shortcuts that run Orion's desktop app with Node.js from this folder.
+Creates shortcuts that run Gizmo's desktop app with Node.js from this folder.
   --remove   Delete the shortcuts this script created. In an installed copy
              (release.json, no .git) this runs "node src/main.js uninstall",
              which also removes the terminal commands and the
@@ -76,9 +83,9 @@ Creates shortcuts that run Orion's desktop app with Node.js from this folder.
   --data     With --remove in an installed copy: also delete ~/.orion (and the ~/.edith link to it).
   --no-deps  Don't run "npm ci" when node_modules is missing.
 Environment overrides (mainly for tests):
-  ORION_NODE            Path to node (default: node on PATH, then the standard install folder)
-  ORION_SHORTCUT_DIRS   Folders for the shortcut, separated by ";" (default: Desktop and Start Menu / applications)
-  ORION_ELECTRON_PATH   The Electron the Linux menu entry starts Orion with
+  GIZMO_NODE            Path to node (default: node on PATH, then the standard install folder)
+  GIZMO_SHORTCUT_DIRS   Folders for the shortcut, separated by ";" (default: Desktop and Start Menu / applications)
+  GIZMO_ELECTRON_PATH   The Electron the Linux menu entry starts Gizmo with
 EOF
 }
 
@@ -96,7 +103,7 @@ for arg in "$@"; do
 done
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-[[ -f $repo/src/main.js && -f $repo/package.json ]] || fail "Run this script from inside the Orion folder ($repo has no src/main.js)."
+[[ -f $repo/src/main.js && -f $repo/package.json ]] || fail "Run this script from inside the Gizmo folder ($repo has no src/main.js)."
 
 case $(uname -s) in
   MINGW*|MSYS*|CYGWIN*) platform=windows ;;
@@ -135,7 +142,7 @@ default_dirs() {
   fi
 }
 
-shortcut_name() { if [[ $platform == windows ]]; then printf 'Orion.lnk'; else printf 'edith.desktop'; fi; }
+shortcut_name() { if [[ $platform == windows ]]; then printf 'Gizmo.lnk'; else printf 'edith.desktop'; fi; }
 
 # ";" separates folders because ":" appears in Windows drive paths (C:\...).
 shortcut_setting=$(setting SHORTCUT_DIRS)
@@ -146,6 +153,8 @@ if [[ $platform == windows ]]; then
   done
 fi
 
+# Earlier copies of install.sh pass the selected executable as ORION_NODE,
+# WINGMAN_NODE or EDITH_NODE. Keep using the same Node.js for the shortcut.
 find_node() {
   local chosen
   chosen=$(setting NODE)
@@ -175,10 +184,10 @@ windows_shortcuts() {
           return $link.TargetPath -match "\\(node|electron)\.exe$" -and $link.Arguments -in @($desktop, "$desktop --detach")
         } catch { return $false }
       }
-      $names = @("Wingman.lnk", "EDITH.lnk")
-      if ($env:ORION_REMOVE -eq "1") { $names += "Orion.lnk" }
+      $names = @("Orion.lnk", "Wingman.lnk", "EDITH.lnk")
+      if ($env:ORION_REMOVE -eq "1") { $names += "Gizmo.lnk" }
       else {
-        $path = Join-Path $env:ORION_DIR "Orion.lnk"
+        $path = Join-Path $env:ORION_DIR "Gizmo.lnk"
         if ((Test-Path -LiteralPath $path) -and -not (Owns-Link $path)) { throw "Another program uses $path" }
         $link = $shell.CreateShortcut($path)
         $link.TargetPath = $env:ORION_TARGET
@@ -186,7 +195,7 @@ windows_shortcuts() {
         $link.WorkingDirectory = $env:ORION_CWD
         $link.WindowStyle = 7
         $link.IconLocation = $env:ORION_ICON
-        $link.Description = "Orion desktop (runs from source with Node.js)"
+        $link.Description = "Gizmo desktop (runs from source with Node.js)"
         $link.Save()
       }
       foreach ($name in $names) {
@@ -218,7 +227,7 @@ owns_menu_entry() {
 if (( remove )); then
   # An installed copy is removed whole; it asks first and keeps ~/.orion.
   if [[ -f $repo/release.json && ! -e $repo/.git && -z $shortcut_setting ]]; then
-    node=$(find_node) || fail 'Node.js was not found. Set ORION_NODE to node, or run: node src/main.js uninstall'
+    node=$(find_node) || fail 'Node.js was not found. Set GIZMO_NODE to node, or run: node src/main.js uninstall'
     cd -- "${HOME:?HOME must be set}"
     if (( data )); then exec "$node" "$repo/src/main.js" uninstall --data; fi
     exec "$node" "$repo/src/main.js" uninstall
@@ -236,18 +245,18 @@ if (( remove )); then
       if owns_menu_entry "$target"; then rm -f -- "$target"; step 'Removed' "$target"; removed=1; fi
     fi
   done
-  (( removed )) || printf '  %sNo Orion shortcuts were found.%s\n' "$dim" "$reset"
+  (( removed )) || printf '  %sNo Gizmo shortcuts were found.%s\n' "$dim" "$reset"
   exit 0
 fi
 
 # Node.js is never installed for you: install it yourself, then run this again.
-node=$(find_node) || fail 'Orion needs Node.js 24 or newer, which was not found.' 'Install the LTS release from https://nodejs.org (or set ORION_NODE to node), then run this again.'
+node=$(find_node) || fail 'Gizmo needs Node.js 24 or newer, which was not found.' 'Install the LTS release from https://nodejs.org (or set GIZMO_NODE to node), then run this again.'
 [[ -x $node ]] || fail "Node.js is not executable: $node"
 version=$("$node" -p 'process.versions.node') || fail "Could not run $node"
 IFS=. read -r major _ <<< "$version"
-(( major >= 24 )) || fail "Orion needs Node.js 24 or newer; found $version." 'Install the LTS release from https://nodejs.org, then run this again.'
+(( major >= 24 )) || fail "Gizmo needs Node.js 24 or newer; found $version." 'Install the LTS release from https://nodejs.org, then run this again.'
 if [[ -z $nested ]]; then
-  heading 'Creating shortcuts that run Orion from this folder with Node.js' "$repo"
+  heading 'Creating shortcuts that run Gizmo from this folder with Node.js' "$repo"
   step "Node.js $version" "$node"
 fi
 
@@ -255,7 +264,7 @@ if [[ ! -d $repo/node_modules ]] && (( install_deps )); then
   # Windows keeps npm beside node.exe; Linux and macOS keep it under ../lib.
   npm_cli=$(dirname -- "$node")/node_modules/npm/bin/npm-cli.js
   [[ -f $npm_cli ]] || npm_cli=$(dirname -- "$node")/../lib/node_modules/npm/bin/npm-cli.js
-  [[ -f $npm_cli ]] || fail 'npm was not found next to node. Run "npm ci" in the Orion folder, then rerun this script.'
+  [[ -f $npm_cli ]] || fail 'npm was not found next to node. Run "npm ci" in the Gizmo folder, then rerun this script.'
   npm_ci() { cd -- "$repo" && "$node" "$npm_cli" ci --no-audit --no-fund; }
   run_step 'Dependencies' 'installing with npm ci (this can take a few minutes)' npm_ci || fail 'npm ci failed.' "$step_output"
   step 'Dependencies' 'installed with npm ci'
@@ -263,7 +272,7 @@ fi
 
 node_native=$(to_native "$node")
 main_native=$(to_native "$repo/src/main.js")
-# Orion's own icon, not node's: the .ico for a Windows shortcut, the PNG for
+# Gizmo's own icon, not node's: the .ico for a Windows shortcut, the PNG for
 # a Linux menu entry.
 icon_ico_native=$(to_native "$repo/src/desktop/icons/orion.ico")
 icon_png=$repo/src/desktop/icons/orion.png
@@ -272,7 +281,7 @@ icon_png=$repo/src/desktop/icons/orion.png
 home_native=$(to_native "${HOME:?HOME must be set}")
 
 write_linux_entry() {
-  local tmp runtime='' value electron
+  local tmp runtime='' value electron prefix
   electron=$(setting ELECTRON_PATH)
   for value in "$node" "$repo" "$electron"; do
     [[ $value != *[$'\n\r']* ]] || fail "A menu entry cannot hold a path with a line break in it: $value"
@@ -282,11 +291,16 @@ write_linux_entry() {
   # A menu entry starts without the shell's environment, so the Electron this
   # computer provides is written into the entry itself: under all names, so
   # a release before 27.1 (which reads only EDITH_) starts with it too.
-  if [[ -n $electron ]]; then runtime="env $(desktop_quote "ORION_ELECTRON_PATH=$electron") $(desktop_quote "WINGMAN_ELECTRON_PATH=$electron") $(desktop_quote "EDITH_ELECTRON_PATH=$electron") "; fi
+  if [[ -n $electron ]]; then
+    runtime="env "
+    for prefix in "${prefixes[@]}"; do
+      runtime+="$(desktop_quote "${prefix}_ELECTRON_PATH=$electron") "
+    done
+  fi
   cat > "$tmp" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Orion
+Name=Gizmo
 Comment=Personal and workflow assistant (runs from source with Node.js)
 Exec=$runtime$(desktop_quote "$node") $(desktop_quote "$repo/src/main.js") desktop
 Path=$HOME
@@ -309,7 +323,7 @@ if [[ $platform == linux ]] && command -v update-desktop-database >/dev/null 2>&
   update-desktop-database "${shortcut_dirs[@]}" 2>/dev/null || true
 fi
 if [[ -z $nested ]]; then
-  printf '\n  %sOrion is ready.%s\n  %s\n  %s\n\n' "$green" "$reset" \
+  printf '\n  %sGizmo is ready.%s\n  %s\n  %s\n\n' "$green" "$reset" \
     "The shortcut runs: $node_native \"$main_native\" desktop$([[ $platform == windows ]] && printf ' --detach')" \
     'Remove it later with: bash scripts/install-orion.sh --remove'
 fi

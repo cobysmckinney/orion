@@ -1,11 +1,11 @@
 // Keep both copies of the install command and the selected platform in sync.
 const COMMANDS = {
   windows: { prompt: 'PS>', command: 'irm https://agent.ascii.computer/install.ps1 | iex',
-    note: 'Run in PowerShell. Windows asks for administrator access once to install Orion in Program Files.' },
+    note: 'Run in PowerShell. Windows asks for administrator access once to install Gizmo in Program Files.' },
   macos: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the orion command.' },
+    note: 'Run in Terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
   linux: { prompt: '$', command: 'curl -q -fsSL https://agent.ascii.computer/install.sh | bash',
-    note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the orion command.' },
+    note: 'Run in a terminal. Requires Node.js 24 or newer. Adds the gizmo command.' },
 };
 
 function detectOs() {
@@ -36,6 +36,7 @@ function showOs(os) {
     card.querySelector('[data-prompt]').textContent = entry.prompt;
     // Prefer a break before the script name to splitting the host on phones.
     card.querySelector('[data-command]').replaceChildren(entry.command.slice(0, path), document.createElement('wbr'), entry.command.slice(path));
+    showCopyResult(card.querySelector('[data-copy]'));
     card.querySelector('[data-note]').textContent = entry.note;
     const badge = card.querySelector('[data-detected]');
     badge.hidden = os !== detected;
@@ -58,8 +59,9 @@ for (const list of document.querySelectorAll('[data-install] [role=tablist]')) {
 }
 showOs(detected ?? 'windows');
 
-async function copyCommand(code) {
-  try { await navigator.clipboard.writeText(code.textContent); return true; } catch { /* select it for manual copying */ }
+async function copyCommand(code, command) {
+  try { await navigator.clipboard.writeText(command); return true; } catch { /* select it for manual copying */ }
+  if (code.textContent !== command) return false;
   const selection = getSelection();
   selection.selectAllChildren(code);
   try {
@@ -68,15 +70,20 @@ async function copyCommand(code) {
   return false;
 }
 
+function showCopyResult(button, result) {
+  clearTimeout(button.resetTimer);
+  button.classList.toggle('copied', result === 'Copied');
+  button.querySelector('span').textContent = result ?? 'Copy';
+  button.setAttribute('aria-label', result ?? 'Copy the install command');
+  if (result) button.resetTimer = setTimeout(() => showCopyResult(button), 1800);
+}
+
 for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', async () => {
     const code = button.closest('[data-install]').querySelector('[data-command]');
-    const label = button.querySelector('span');
-    const done = await copyCommand(code);
-    button.classList.toggle('copied', done);
-    label.textContent = done ? 'Copied' : (detected === 'macos' ? 'Press ⌘C' : 'Press Ctrl+C');
-    clearTimeout(button.resetTimer);
-    button.resetTimer = setTimeout(() => { button.classList.remove('copied'); label.textContent = 'Copy'; }, 1800);
+    const command = code.textContent;
+    const done = await copyCommand(code, command);
+    if (code.textContent === command) showCopyResult(button, done ? 'Copied' : (detected === 'macos' ? 'Press ⌘C' : 'Press Ctrl+C'));
   });
 }
 

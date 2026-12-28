@@ -3,7 +3,7 @@
 // or queues it for review (suggest mode).
 import { saveMemory, listMemories, memoryRevision } from "../memory.js";
 import { oneLine } from "../plain-text.js";
-import { readBuiltInSkills } from "../built-in-skills.js";
+import { readBundledSkills } from "../extensions.js";
 import { checkSkillSafety, checkMemorySafety } from "./safety.js";
 import { saveLearnedSkill, readSkillFile, archiveSkill, skillHasSource, skillMatches, skillSnapshot, SKILL_FILE_NAME } from "./skill-store.js";
 import { reflectedSkillText } from "./digest.js";
@@ -37,7 +37,7 @@ export function mostSimilar(skill, skills) {
   return best;
 }
 
-const builtInNames = () => readBuiltInSkills().map((skill) => skill.name);
+const builtInNames = () => readBundledSkills().map((skill) => skill.name);
 
 // Decides create vs update for a proposal against the current skills.
 // Returns { mode: "create"|"update", skill, unseen? } or { rejected: reason }.
@@ -76,9 +76,9 @@ function resolveMode(proposal, skills) {
 }
 
 function noticeText(result) {
-  if (result.status === "queued") return `Orion suggests ${result.mode === "update" ? `an update to the skill ${result.name}` : `a new skill: ${result.name}`}. Review it on the Skills page.`;
-  if (result.kind === "memory") return `Orion ${result.action === "updated" ? "updated" : "saved"} a memory: ${result.name}`;
-  return result.action === "created" ? `Orion learned a new skill: ${result.name}` : `Orion updated the skill ${result.name} (version ${result.version})`;
+  if (result.status === "queued") return `Gizmo suggests ${result.mode === "update" ? `an update to the skill ${result.name}` : `a new skill: ${result.name}`}. Review it on the Skills page.`;
+  if (result.kind === "memory") return `Gizmo ${result.action === "updated" ? "updated" : "saved"} a memory: ${result.name}`;
+  return result.action === "created" ? `Gizmo learned a new skill: ${result.name}` : `Gizmo updated the skill ${result.name} (version ${result.version})`;
 }
 
 // A learned memory may not reuse an existing name unless it says it replaces
@@ -130,7 +130,7 @@ export function applyProposal(proposal, { mode, sessionId = "", skills = [], see
       const queued = queueSuggestion({ kind: "memory", memory: proposal.memory, sessionId, reason: "", expectedMemoryRevision: target.revision });
       if (!queued) return { status: "rejected", kind: "memory", reasons: ["memory_duplicate"] };
       const result = { status: "queued", kind: "memory", name: proposal.memory.name, suggestionId: queued.id };
-      return { ...result, text: `Orion suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
+      return { ...result, text: `Gizmo suggests remembering: ${proposal.memory.description}. Review it on the Memory page.` };
     }
     let saved;
     try {
@@ -268,7 +268,7 @@ export function applyMerge({ into, from, skill, expected }, sessionId = "", { re
     } catch { /* include this file in the warning below */ }
     unconfirmed.push(name);
   }
-  const warning = unconfirmed.length ? `Saved the merge into ${into}. Check the skill list because Orion could not confirm archiving ${unconfirmed.join(", ")}.` : "";
+  const warning = unconfirmed.length ? `Saved the merge into ${into}. Check the skill list because Gizmo could not confirm archiving ${unconfirmed.join(", ")}.` : "";
   return { status: "applied", kind: "merge", ...saved, archived, ...(warning ? { warning } : {}),
     text: warning || `Merged ${from.join(", ")} into ${into}.` };
 }

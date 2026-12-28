@@ -114,7 +114,7 @@ export function approvalText(tool, { allowAlways = false, alwaysScope, alwaysUna
 //   What   Delete "old" and everything in it
 //   Where  C:\Users\alex
 //   Undo   Cannot be undone: deleted files skip the Recycle Bin
-//   Why    "You asked to clear it out." (Orion's own explanation)
+//   Why    "You asked to clear it out." (Gizmo's own explanation)
 // "" without an effect.
 export function effectText(effect, reason) {
   const lines = effectLines(effect, reason);

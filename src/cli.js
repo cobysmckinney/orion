@@ -20,7 +20,7 @@ const QUIT_DEADLINE_MS = 5_000;
 async function main() {
   // Raised to 24 in the release after 27.1, which 27.1 holds on Node.js 22 (#833).
   if (nodeMajor(process.versions.node) < MINIMUM_NODE_MAJOR) {
-    throw new Error(`Orion requires Node.js ${MINIMUM_NODE_MAJOR} or newer.`);
+    throw new Error(`Gizmo requires Node.js ${MINIMUM_NODE_MAJOR} or newer.`);
   }
 
   // Loaded here so `npm start desktop` does not pull in a terminal UI. A
@@ -50,14 +50,14 @@ export async function runTerminalSession({ ui, agent, stdin, scheduler, stopBack
   let deadline, quitting;
   function quit() {
     deadline ??= setTimeout(() => {
-      console.error(`Orion: shutdown did not finish within ${QUIT_DEADLINE_MS / 1000}s; exiting.`);
+      console.error(`Gizmo: shutdown did not finish within ${QUIT_DEADLINE_MS / 1000}s; exiting.`);
       host.exit(host.exitCode ?? 0);
     }, QUIT_DEADLINE_MS);
     return quitting ??= agent.quit();
   }
   const terminate = () => quit().catch((error) => {
     recordDiagnostic("shutdown_failure", { error });
-    console.error(`Orion: ${error.message}`);
+    console.error(`Gizmo: ${error.message}`);
     host.exitCode = 1;
   });
   ui.onExit = terminate;
@@ -101,7 +101,7 @@ export function start() {
   return main().catch((err) => {
     recordDiagnostic("startup_failure", { error: err });
     reportIncident("startup_failure", { error: err, phase: "terminal" });
-    console.error(`Orion: ${err.message}`);
+    console.error(`Gizmo: ${err.message}`);
     process.exitCode = 1;
   });
 }
@@ -112,7 +112,7 @@ async function startProcessWatchdog(phase) {
   startWatchdog({ phase, facts: () => ({ shell_hosts: livePowerShellHosts() }) });
 }
 
-// How often a background scheduler started by "Run when Orion is closed"
+// How often a background scheduler started by "Run when Gizmo is closed"
 // checks that the switch is still on.
 const SIGN_IN_CHECK_MS = 30_000;
 
@@ -134,7 +134,7 @@ async function detachScheduler(options) {
 }
 
 // Headless scheduler: runs scheduled tasks until stopped. Started by the
-// desktop's "Run when Orion is closed" switch (with --sign-in), or by hand
+// desktop's "Run when Gizmo is closed" switch (with --sign-in), or by hand
 // (npm start scheduler, a systemd user service). options: argv after the mode.
 async function runSchedulerDaemon(options = []) {
   const { machinePolicy, SCHEDULE_BLOCKED } = await import("./machine-policy.js");
@@ -147,12 +147,12 @@ async function runSchedulerDaemon(options = []) {
   // An error nothing caught is recorded; the scheduler keeps running.
   daemon.keepDaemonRunning({ log });
   // The switch was turned off since this entry was written: nothing to run.
-  if (signIn && !daemon.backgroundWanted()) { log("Run when Orion is closed is off; exiting."); return; }
+  if (signIn && !daemon.backgroundWanted()) { log("Run when Gizmo is closed is off; exiting."); return; }
   const [{ startScheduler, schedulerStatus, sendRunNotification }, { providerReachable }, { startFeatureBackground }] =
     await Promise.all([import("./scheduler.js"), import("./provider-reachable.js"), import("./features/index.js")]);
   const releaseDaemon = await daemon.holdDaemon();
   if (!releaseDaemon) {
-    log(`Another Orion background scheduler (pid ${daemon.runningDaemon()?.pid}) is already running; exiting.`);
+    log(`Another Gizmo background scheduler (pid ${daemon.runningDaemon()?.pid}) is already running; exiting.`);
     return;
   }
 
@@ -189,13 +189,13 @@ async function runSchedulerDaemon(options = []) {
     await scheduler.tick();
     if (closing) return;
     const status = schedulerStatus();
-    log(status.self ? "Orion scheduler running. Ctrl+C stops it." : status.blocked
-      ? `Orion scheduler blocked: ${status.reason} Keeps checking; Ctrl+C stops it.`
-      : `Another Orion process (pid ${status.pid}) runs scheduled tasks; this daemon takes over if that process exits.`);
+    log(status.self ? "Gizmo scheduler running. Ctrl+C stops it." : status.blocked
+      ? `Gizmo scheduler blocked: ${status.reason} Keeps checking; Ctrl+C stops it.`
+      : `Another Gizmo process (pid ${status.pid}) runs scheduled tasks; this daemon takes over if that process exits.`);
     // Turned off from Settings: stop between runs, never in the middle of one.
     if (signIn) {
       signInCheck = setInterval(() => {
-        if (!daemon.backgroundWanted() && !scheduler.running) { log("Run when Orion is closed was turned off; exiting."); stop(); }
+        if (!daemon.backgroundWanted() && !scheduler.running) { log("Run when Gizmo is closed was turned off; exiting."); stop(); }
       }, SIGN_IN_CHECK_MS);
     }
   } catch (error) {
@@ -206,7 +206,7 @@ async function runSchedulerDaemon(options = []) {
 }
 
 function failed(error) {
-  console.error(`Orion: ${error.message}`);
+  console.error(`Gizmo: ${error.message}`);
   process.exitCode = 1;
 }
 
@@ -218,7 +218,7 @@ function runJob(argv) {
     process.exitCode = isSuccess(result.outcome) ? 0 : 1;
   }).catch((error) => {
     reportIncident("scheduled_job_crashed", { error, phase: "run-job" });
-    console.error(`Orion job: ${error.message}`);
+    console.error(`Gizmo job: ${error.message}`);
     process.exitCode = 1;
   }).finally(() => {
     // The result is already reported; a leftover handle must not hold the
@@ -245,7 +245,7 @@ const TERMINAL_MODULES = [() => import("./tui/index.js"), () => import("./agent.
 const MODES = {
   // node src/main.js scheduler [--detach] [--sign-in]
   scheduler: (argv) => loading(argv.includes("--detach") ? [] : [() => import("./scheduler-daemon.js"), () => import("./scheduler.js"), () => import("./features/index.js")],
-    () => runSchedulerDaemon(argv.slice(3)).catch((error) => { console.error(`Orion scheduler: ${error.message}`); process.exitCode = 1; }))(argv),
+    () => runSchedulerDaemon(argv.slice(3)).catch((error) => { console.error(`Gizmo scheduler: ${error.message}`); process.exitCode = 1; }))(argv),
   "run-job": loading([() => import("./scheduler.js")], runJob),
   desktop: loading([() => import("./desktop/launch.js")], () => import("./desktop/launch.js").then(({ launchDesktop }) => launchDesktop()).catch(failed)),
   // node src/main.js check [--runtime-dir <folder>] [--every-percent]
@@ -274,7 +274,7 @@ const MODES = {
 // interface (and, on a computer not set up yet, its setup questions).
 function unknownMode(mode) {
   return import("./cli-usage.js").then(({ USAGE }) => {
-    console.error(`Orion: unknown mode "${String(mode).replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}".\n\n${USAGE}`);
+    console.error(`Gizmo: unknown mode "${String(mode).replace(/[^\x20-\x7e]/g, "?").slice(0, 60)}".\n\n${USAGE}`);
     process.exitCode = 2;
   }).catch(failed);
 }
@@ -291,7 +291,7 @@ export function runCli(argv = process.argv, hooks = {}) {
   }
   // Read once, when the desktop runtime started as Node. Programs Orion
   // starts must not inherit it: another Electron app (an editor, a chat app)
-  // would start as Node too. Code that starts Orion again as Node sets it
+  // would start as Node too. Code that starts Gizmo again as Node sets it
   // itself (src/launcher-executable.js).
   delete process.env.ELECTRON_RUN_AS_NODE;
   const mode = argv[2];

@@ -1,4 +1,4 @@
-// One schedule store and runner for Orion and each bot's independent tasks.
+// One schedule store and runner for Gizmo and each bot's independent tasks.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { botRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
@@ -29,7 +29,7 @@ const task = (bot, name = "Digest") => schedule.addJob(fields(name, bot.id));
 test("the host checks every invite against the current names and supplies only those profiles", () => {
   const inbox = make("Inbox"), research = make("Research");
   bots.writeNotebook(research.id, "Cite sources.");
-  const text = "Ask @Research and @Orion.";
+  const text = "Ask @Research and @Gizmo.";
   const invited = ids => profiles.invitedBots(text, inbox.id, ids);
   const valid = [research.id, "main"];
   const board = invited(valid);

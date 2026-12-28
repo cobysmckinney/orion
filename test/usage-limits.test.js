@@ -1,9 +1,12 @@
 import test, { beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { isUsageLimitError, nextDayStart, unstatedLimitEnd, UNSTATED_LIMIT_MS, usageLimitResetAt } from "../src/usage-limits.js";
-import { executeLlmCall } from "../src/api.js";
-import { createBalancer, balancedLlmCall, recordUsageLimit } from "../src/load-balancer.js";
-import { balanceRoutes } from "../src/providers.js";
+import { fixtureHome } from "./helpers/fixture-home.js";
+
+fixtureHome("usage-limits");
+const { executeLlmCall } = await import("../src/api.js");
+const { createBalancer, balancedLlmCall, recordUsageLimit, routingView, requestPlan } = await import("../src/load-balancer.js");
+const { balanceRoutes } = await import("../src/providers.js");
 
 const http = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 
@@ -70,6 +73,17 @@ const routes = [
   { id: "b", name: "B", apiUrl: "https://b.invalid/v1", apiKey: "b-key", model: "m1" },
 ];
 
+test("processing labels are bounded, single-line names or hosts without credentials or request paths", async () => {
+  const labels = [];
+  globalThis.fetch = async () => reply("OK");
+  const ask = (name) => executeLlmCall([], undefined, null, { mode: "bridge", retries: 0, timeoutMs: 1000,
+    endpoint: { apiUrl: "https://unit.invalid/private/team/v1", apiKey: "fixture-token", model: "m1", name }, onProvider: (label) => labels.push(label) });
+  await ask(undefined);
+  await ask("  Team\n Workspace  ");
+  await ask("x".repeat(500));
+  assert.deepEqual(labels, ["unit.invalid", "Team Workspace", "x".repeat(80)]);
+});
+
 test("a usage limit moves the request to the next provider at once and reports the provider", async () => {
   const hosts = [], limited = [], retries = [];
   globalThis.fetch = async (url) => { hosts.push(new URL(url).host); return hosts.length === 1 ? quota() : reply("From B"); };
@@ -124,20 +138,35 @@ test("an exhausted quota with no reset time switches the provider off for an hou
     (error) => error.usageLimit === true && error.resumeAt === null && !/switched it off/.test(error.message));
 });
 
-function stateWith({ activeOff = false, otherServes = true, balance = false } = {}) {
+function stateWith({ activeOff = false, otherServes = true, balance = false, backup = "" } = {}) {
   const until = new Date(Date.now() + 3_600_000).toISOString();
   return {
     active: "a", balance: { enabled: balance },
     providers: [
       { id: "a", kind: "api", name: "A", apiUrl: "https://a.invalid/v1", apiKey: "a-key", toolMode: "bridge", models: ["m1"], catalog: [],
+        ...(backup && { quotaFallbackId: backup }),
         ...(activeOff ? { disabledUntil: until, disabledReason: "Usage limit reached" } : {}) },
       { id: "b", kind: "api", name: "B", apiUrl: "https://b.invalid/v1", apiKey: "b-key", toolMode: "bridge", models: otherServes ? ["vendor/m1"] : ["m9"], catalog: [] },
     ],
   };
 }
 
-test("with the active provider switched off, requests go to another provider that serves the model, even without balancing", async () => {
-  const state = stateWith({ activeOff: true });
+test("the default keeps the first quota failure and later requests on this provider even if another serves the model", async () => {
+  const state = stateWith();
+  const hosts = [], names = [];
+  globalThis.fetch = async (url) => { hosts.push(new URL(url).host); return quota(); };
+  const send = () => balancedLlmCall([], undefined, null, { mode: "bridge", retries: 2, onProvider: (name) => names.push(name) },
+    { read: () => state, record: (id, { resetAt }) => { state.providers.find((provider) => provider.id === id).disabledUntil = resetAt.toISOString(); return resetAt; } });
+  await assert.rejects(send(), (error) => error.usageLimit && /A reached its usage limit/.test(error.message));
+  assert.deepEqual(balanceRoutes(state, { model: "m1", toolMode: "bridge" }), []);
+  await assert.rejects(send(), (error) => error.usageLimit && /No permitted backup/.test(error.message));
+  assert.deepEqual(hosts, ["a.invalid"]);
+  assert.deepEqual(names, ["A"]);
+});
+
+test("only the chosen compatible backup can serve a switched-off provider, independently from load balancing", async () => {
+  const state = stateWith({ activeOff: true, backup: "b" });
+  state.providers.splice(1, 0, { ...state.providers[1], id: "c", name: "C", apiUrl: "https://c.invalid/v1" });
   assert.deepEqual(balanceRoutes(state, { model: "m1", toolMode: "bridge" }).map((route) => [route.id, route.model]), [["b", "vendor/m1"]]);
   assert.deepEqual(balanceRoutes(stateWith({ balance: true, activeOff: true }), { model: "m1", toolMode: "bridge" }).map((route) => route.id), ["b"],
     "a switched-off provider is skipped while balancing too");
@@ -147,13 +176,117 @@ test("with the active provider switched off, requests go to another provider tha
   assert.equal(result.text, "From B");
   assert.equal(result.provider, "B");
   assert.deepEqual(hosts, [["b.invalid", "vendor/m1"]]);
+  assert.deepEqual(routingView(null, { read: () => state }).providers, [{ id: "b", name: "B", model: "vendor/m1" }]);
+});
+
+test("a named backup receives the request only after quota, with its own key and no extra retry budget", async () => {
+  const state = stateWith({ backup: "b" });
+  state.providers.push({ ...state.providers[1], id: "c", name: "C", apiUrl: "https://c.invalid/v1" });
+  state.providers[1].quotaFallbackId = "c";
+  const requests = [], names = [], limited = [];
+  const options = { mode: "bridge", retries: 0, timeoutMs: 1000, onProvider: (name) => names.push(name),
+    balancer: { order: assert.fail, begin: assert.fail, hedgeDelay: assert.fail } };
+  const read = () => state;
+  const send = () => balancedLlmCall([], undefined, null, options, { read, record: (id) => { limited.push(id); return null; } });
+  assert.deepEqual(requestPlan(process.env, read).routes, [], "the backup never enters the balancer");
+  assert.equal(requestPlan(process.env, read).backup.id, "b");
+  assert.deepEqual(routingView(null, { read }).providers, [], "the standby is not presented as load balancing");
+  globalThis.fetch = async (url, init) => {
+    requests.push([new URL(url).host, new Headers(init.headers).get("authorization"), JSON.parse(init.body).model]);
+    return requests.length === 1 ? quota() : reply("From B");
+  };
+  const result = await send();
+  assert.deepEqual(requests, [["a.invalid", "Bearer a-key", "m1"], ["b.invalid", "Bearer b-key", "vendor/m1"]]);
+  assert.deepEqual(names, ["A", "B"]);
+  assert.deepEqual(limited, ["a"]);
+  assert.equal(result.provider, "B");
+  globalThis.fetch = async () => quota();
+  await assert.rejects(send(), (error) => error.usageLimit);
+  assert.deepEqual(limited, ["a", "a", "b"], "a backup cannot pass the chat on to its own backup");
+});
+
+test("a quota refusal after the first words cannot replay a request on the named backup", async () => {
+  const state = stateWith({ backup: "b" });
+  const hosts = [], words = [];
+  globalThis.fetch = async (url) => {
+    hosts.push(new URL(url).host);
+    const first = { choices: [{ index: 0, delta: { content: "Already shown" }, finish_reason: null }] };
+    const error = { error: { message: "You exceeded your current quota", code: "insufficient_quota" } };
+    return new Response(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(error)}\n\n`,
+      { headers: { "content-type": "text/event-stream" } });
+  };
+  await assert.rejects(balancedLlmCall([], (text) => words.push(text), null,
+    { mode: "bridge", retries: 2, timeoutMs: 1000 }, { read: () => state, record: () => null }));
+  assert.deepEqual(words, ["Already shown"]);
+  assert.deepEqual(hosts, ["a.invalid"]);
+});
+
+test("a local sign-in can use its named API backup on the first quota refusal, and never without permission", async () => {
+  const state = stateWith();
+  const attempts = [], requests = [], labels = [];
+  state.providers[0] = { ...state.providers[0], kind: "codex", name: "Local sign-in", apiUrl: "", apiKey: "" };
+  const read = () => state;
+  const runtimeSession = { codex: { run: async () => { attempts.push("local"); throw Object.assign(new Error("Usage limit reached"), { usageLimit: true }); } } };
+  const selection = { providerId: "a", model: "m1" };
+  const send = () => balancedLlmCall([{ role: "user", content: "Test" }], undefined, null, {
+    runtimeSession, selection, mode: "bridge", retries: 0, timeoutMs: 1000, onProvider: (label) => labels.push(label),
+  }, { read, record: () => null });
+  globalThis.fetch = async (url) => { requests.push(new URL(url).host); return reply("Backup answer"); };
+  await assert.rejects(send(), (error) => error.usageLimit);
+  assert.deepEqual(requests, []);
+  state.providers[0].quotaFallbackId = "b";
+  const result = await send();
+  assert.equal(result.provider, "B");
+  assert.equal(result.text, "Backup answer");
+  assert.deepEqual(attempts, ["local", "local"]);
+  assert.deepEqual(labels, ["Local sign-in", "Local sign-in", "B"]);
+  assert.deepEqual(requests, ["b.invalid"]);
+});
+
+test("a named backup is never used for waiting, a bad key, a missing model, temporary rate limits or server failures", async () => {
+  const state = stateWith({ backup: "b" });
+  const hosts = [];
+  const send = () => balancedLlmCall([], undefined, null, { mode: "bridge", retries: 1, timeoutMs: 1000,
+    balancer: { order: assert.fail, begin: assert.fail, hedgeDelay: assert.fail } }, { read: () => state, record: assert.fail });
+  for (const status of [401, 403, 404, 429, 503]) {
+    hosts.length = 0;
+    globalThis.fetch = async (url) => {
+      hosts.push(new URL(url).host);
+      return Response.json({ error: { message: status === 429 ? "Too many requests per minute" : "Refused" } },
+        { status, headers: { "retry-after": "0.01" } });
+    };
+    await assert.rejects(send());
+    assert.deepEqual(hosts, status >= 429 ? ["a.invalid", "a.invalid"] : ["a.invalid"]);
+  }
+});
+
+test("a quota choice is local to this provider and cannot apply to a different endpoint or an incompatible model", () => {
+  const state = stateWith({ backup: "b", activeOff: true });
+  const read = () => state;
+  for (const edit of [{ id: "missing" }, { apiKey: "" }, { toolMode: "native" }, { dialect: "google" }, { kind: "codex" },
+    { models: ["m2"] }, { disabledUntil: state.providers[0].disabledUntil }]) {
+    const changed = { ...state, providers: [state.providers[0], { ...state.providers[1], ...edit }] };
+    const plan = requestPlan(process.env, () => changed);
+    assert.equal(plan.blocked.id, "a");
+    assert.deepEqual(plan.routes, []);
+  }
+  for (const url of ["", "https://elsewhere.invalid/v1", "https://b.invalid/v1"]) {
+    const plan = requestPlan({ ...process.env, API_URL: url }, read);
+    assert.equal(plan.blocked, null);
+    assert.deepEqual(plan.routes, [], "an environment override does not inherit A's backup");
+    const available = requestPlan({ ...process.env, API_URL: url }, () => stateWith({ backup: "b" }));
+    assert.equal(available.backup, null, "a quota fallback requires the same endpoint as the saved provider");
+  }
+  state.active = "b";
+  assert.deepEqual(requestPlan(process.env, read, { providerId: "a", model: "m1" }).routes.map(({ id }) => id), ["b"]);
+  assert.deepEqual(requestPlan(process.env, read, { providerId: "b", model: "m1" }).routes, []);
 });
 
 test("with no other provider for the model, the request fails at once with when and how to continue", async () => {
   let calls = 0;
   globalThis.fetch = async () => { calls++; return reply("never"); };
   await assert.rejects(balancedLlmCall([], () => {}, undefined, { mode: "bridge" }, { read: () => stateWith({ activeOff: true, otherServes: false }) }),
-    (error) => error.usageLimit === true && /A reached its usage limit and is off until .*No other saved provider serves m1.*re-enable A/s.test(error.message));
+    (error) => error.usageLimit === true && /A reached its usage limit and is off until .*No permitted backup is available for m1.*re-enable A/s.test(error.message));
   assert.equal(calls, 0);
 });
 
@@ -162,7 +295,7 @@ test("hitting the limit switches the provider off and explains it", async () => 
   globalThis.fetch = async () => quota();
   await assert.rejects(balancedLlmCall([], () => {}, undefined, { mode: "bridge", retries: 2, timeoutMs: 1000 },
     { read: () => stateWith({ otherServes: false }), record: (id) => { recorded.push(id); return nextDayStart(); } }),
-    (error) => error.usageLimit === true && /A reached its usage limit, so Orion switched it off until/.test(error.message));
+    (error) => error.usageLimit === true && /A reached its usage limit, so Gizmo switched it off until/.test(error.message));
   assert.deepEqual(recorded, ["a"]);
   const disabled = [];
   const until = recordUsageLimit("a", { now: new Date(2026, 10, 24, 15, 0), disable: (id, date, reason) => disabled.push([id, date.getDate(), date.getHours(), reason]) });

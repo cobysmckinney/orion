@@ -204,6 +204,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     setMeta(value) { meta = value; emit('meta', { meta, model: value?.model || process.env.MODEL || '' }); },
     setState(value, running = false) { phase = value; emit('state', { phase, busy: running }); },
     beginRun() { files.startRun(); emit('run-start'); },
+    processingProvider(provider) { emit('processing-provider', { provider }); },
     setUsage(usage) { emit('usage', { text: usage.text || '', sessionText: usage.sessionText || '' }); },
     setPlan(plan) { emit('plan', { plan: plan.map(({ text, status }) => ({ text, status })) }); },
     // The chat's model does not report its context window (#742): the model
@@ -310,7 +311,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     async requestCredential({ host, address, signal } = {}) {
       return request('credential', { title: 'Credential for remote host', host: String(host ?? '').slice(0, 80),
         address: String(address ?? '').slice(0, 253),
-        label: 'Orion stores it encrypted for your Windows account (DPAPI). The model only sees the credential name.' }, signal);
+        label: 'Gizmo stores it encrypted for your Windows account (DPAPI). The model only sees the credential name.' }, signal);
     },
     async ask(label, secret = false, options = {}) {
       const answer = await request('input', { label, secret, title: options.title || 'Settings', initial: secret ? '' : options.initial || '' });
@@ -322,7 +323,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     // card was dismissed (or the task stopped).
     async askUser({ question, options = [], signal } = {}) {
       const items = (Array.isArray(options) ? options : []).slice(0, MAX_ASK_OPTIONS).map(label => ({ key: String(label).slice(0, 200), label: String(label).slice(0, 200) }));
-      return request('question', { title: 'Orion asks', label: String(question ?? '').slice(0, MAX_QUESTION_CHARS), items }, signal);
+      return request('question', { title: 'Gizmo asks', label: String(question ?? '').slice(0, MAX_QUESTION_CHARS), items }, signal);
     },
     // The unfinished task the next plain message continues ({ objective,
     // outcome }), or null: the chip over the message box.
@@ -349,7 +350,7 @@ export function createDesktopUI(send, onClose = () => {}) {
       const admin = elevated === true || tool?.elevated === true;
       if (admin) allowAlways = false;
       const hosts = approvalTargets(targets ?? tool?.targets);
-      // What the call will do (built by Orion's code) and the model's
+      // What the call will do (built by Gizmo's code) and the model's
       // reason, each as bounded plain data (src/approval-wording.js).
       const effect = effectView(tool?.effect);
       const reason = effect ? reasonView(tool?.reason) : '';

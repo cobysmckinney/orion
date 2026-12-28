@@ -3,6 +3,7 @@
 // not the work steps, reasoning or notices). Pure; unit-tested in Node.
 import { splitTurn } from './turns.js';
 import { isReplyRole } from '../../ui-roles.js';
+import { BRAND } from './brand.js';
 
 const joinTexts = entries => entries.map(entry => String(entry.text ?? '').trim()).filter(Boolean).join('\n\n');
 
@@ -15,7 +16,7 @@ export function replyMarkdown(entries) {
 const SPEAKERS = { YOU: 'You', HISTORY: 'You', 'RUN REPORT': 'Run report' };
 
 // groups: the chat's turn groups (chat.groups). author: who replies.
-export function conversationMarkdown(groups, { author = 'Orion' } = {}) {
+export function conversationMarkdown(groups, { author = BRAND } = {}) {
   const parts = [];
   for (const group of groups ?? []) {
     if (group.turnId) {

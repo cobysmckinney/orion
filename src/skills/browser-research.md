@@ -1,6 +1,6 @@
 # Browser research
 
-Answer a question from sources you actually read, and deliver a short brief the user can check. This workflow owns source quality, cross-checking and citation. Operating a logged-in site belongs to the browser tool (Orion's own browser).
+Answer a question from sources you actually read, and deliver a short brief the user can check. This workflow owns source quality, cross-checking and citation. Operating a logged-in site belongs to the browser tool (Gizmo's own browser).
 
 ## When to use
 
@@ -14,7 +14,7 @@ Don't use for: one quick fact mid-task (one web_search or web_fetch), diagnosing
 ## Tools
 
 - web_search finds leads. web_fetch reads public pages; page long ones with start and next_start. For a PDF or Office file it returns saved_path; read that with extract_document. Both beat the browser tool for speed.
-- browser (Orion's own browser, when its tool group is listed) for pages behind a login or that need interaction: open the page, snapshot or read it. If a site asks for a sign-in, show the tab and ask the user to sign in there.
+- browser (Gizmo's own browser, when its tool group is listed) for pages behind a login or that need interaction: open the page, snapshot or read it. If a site asks for a sign-in, show the tab and ask the user to sign in there.
 - Never open a browser or URL with run_shell. Without the browser tool, say which sign-in page could not be read.
 - delegate_task (researcher) for independent sub-questions or heavy reading, in parallel: give the exact question, criteria and recency, and ask for URLs with dates. A subagent's report is evidence only for what it cites; verify claims the answer depends on.
 - memory_search first when the question touches the user's accounts, preferences or earlier research.

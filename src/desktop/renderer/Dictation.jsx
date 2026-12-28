@@ -53,7 +53,7 @@ function DictationSetup({ view, onDownload, onCancel, onRemove }) {
 export function DictationSettings({ onError, requested }) {
   const { view, checking, download, cancel, remove } = useDictationStatus(onError);
   if (!view) return requested ? <SettingsGroup id="settings-dictation" title="Dictation">
-    <p className="subtext" role="status">{checking ? 'Checking speech support…' : 'Dictation needs a local speech module, which is unavailable in this copy of Orion.'}</p>
+    <p className="subtext" role="status">{checking ? 'Checking speech support…' : 'Dictation needs a local speech module, which is unavailable in this copy of Gizmo.'}</p>
   </SettingsGroup> : null;
   return <SettingsGroup id="settings-dictation" title="Dictation" description="The microphone button beside the message box.">
     <DictationSetup view={view} onDownload={download} onCancel={cancel} onRemove={remove} />
@@ -112,7 +112,7 @@ function DictationWave({ levels }) {
   </span>;
 }
 
-const notConnected = label => new Error(`${label || 'The microphone chosen in Settings'} is not connected, so Orion is listening with the system default microphone.`);
+const notConnected = label => new Error(`${label || 'The microphone chosen in Settings'} is not connected, so Gizmo is listening with the system default microphone.`);
 
 function cancelSession(active) {
   active.opening.abort();

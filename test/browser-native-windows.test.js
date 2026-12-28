@@ -1,4 +1,4 @@
-// Orion's browser opens no window for a page, and keeps what it writes and
+// Gizmo's browser opens no window for a page, and keeps what it writes and
 // holds to itself: what a page asked for and did not get, screenshots, the
 // profile. The tabs themselves are checked in Electron (test/desktop-smoke.js).
 import test from "node:test";
@@ -71,7 +71,7 @@ const emptyFolder = (name) => { const path = join(fixture, name); mkdirSync(path
 test("what a page asked for and did not get is told once each, in words", () => {
   assert.deepEqual(pageRequestNotes([]), []);
   const [limit] = pageRequestNotes(new Set(["tab_limit"]), { maxTabs: 8 });
-  assert.match(limit, /Orion already has 8 tabs open here, the most allowed, so none was opened/);
+  assert.match(limit, /Gizmo already has 8 tabs open here, the most allowed, so none was opened/);
   assert.match(pageRequestNotes(["loaded_limit"], { maxLoaded: 24 })[0], /already has 24 pages loaded, the most at once/);
   assert.match(limit, /close_tab/);
   const [address] = pageRequestNotes(["not_web", "not_web"]);
@@ -501,7 +501,7 @@ test("a read error is not evidence that the browser profile is free", t => {
   assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), owner);
 });
 
-test("one Orion process at a time holds the browser's profile", () => {
+test("one Gizmo process at a time holds the browser's profile", () => {
   const profile = join(emptyFolder("profiles"), "browser");
   const record = profileOwnerPath(profile);
   const NOW = 1_800_000_000_000;

@@ -52,7 +52,7 @@ test("parallel related-memory searches only return the selected bot's records", 
   assert.deepEqual(results, [[{ name: "weekly", revision: memoryRevision(saved) }], [], []]);
 });
 
-test("existing files stay with Orion and simultaneous desktop saves never depend on the active tab", async () => {
+test("existing files stay with Gizmo and simultaneous desktop saves never depend on the active tab", async () => {
   const a = bot("Research"), b = bot("Writing");
   assert.equal(saveMemory(memory("original")).path, join(MEMORY_DIR, "digest.md"));
   skill("Use the original procedure.");
@@ -169,7 +169,7 @@ test("memory replacements and deletions hold the owning library lock across nest
 
 test("recall ranks and opens only this bot's sessions, scheduled tasks and recovery checkpoints", () => {
   const a = bot("Research"), b = bot("Writing"), job = task(a);
-  const ordinary = saveSession(transcript("Digest for Orion"));
+  const ordinary = saveSession(transcript("Digest for Gizmo"));
   const chat = saveSession({ ...transcript("Digest for Research"), botChat: a.id });
   const other = saveSession({ ...transcript("Digest for Writing"), botChat: b.id });
   const legacy = saveSession(transcript("Digest legacy"), { scheduledJob: job.id });
@@ -304,7 +304,7 @@ test("deletion keeps saved conversations, rejects late writes and does not follo
   assert.match(readFileSync(original.path, "utf8"), /Writing/);
 });
 
-test("the original Orion library never follows a folder link into another bot", () => {
+test("the original Gizmo library never follows a folder link into another bot", () => {
   const a = bot("Research");
   withBotKnowledge(a.id, () => {
     saveMemory(memory("Private research"));

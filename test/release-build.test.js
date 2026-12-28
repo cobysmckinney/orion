@@ -68,8 +68,8 @@ function signedRelease(t, options) {
 }
 
 test("the signing catalog lists the release's PowerShell scripts, relative to itself", () => {
-  const catalog = signingCatalog(["install.ps1", "src/main.js", "scripts/Orion.psm1", "scripts/Orion.psd1", "site/public/install.sh"]);
-  assert.deepEqual(catalog.trim().split("\n"), [join("tree", "install.ps1"), join("tree", "scripts", "Orion.psm1"), join("tree", "scripts", "Orion.psd1")]);
+  const catalog = signingCatalog(["install.ps1", "src/main.js", "scripts/Gizmo.psm1", "scripts/Gizmo.psd1", "site/public/install.sh"]);
+  assert.deepEqual(catalog.trim().split("\n"), [join("tree", "install.ps1"), join("tree", "scripts", "Gizmo.psm1"), join("tree", "scripts", "Gizmo.psd1")]);
 });
 
 test("--seal writes the source asset, the new dependencies archive and the unsigned manifest with its assets", (t) => {
@@ -236,7 +236,7 @@ test("draft uploads every asset and the new dependencies archive to drafts, chec
   const body = join(release, "..", "body.md");
   writeFileSync(body, "- A change\n");
   const target = TARGET;
-  assert.deepEqual(draftRelease({ release, deps, target, title: "Orion 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
+  assert.deepEqual(draftRelease({ release, deps, target, title: "Gizmo 27.2 beta", bodyFile: body, gh: github.gh, log: quiet }),
     { tag: "nightly-20261212", depsTag: "deps-ffffffffffff-r4" });
   const nightly = github.releases.get("nightly-20261212");
   assert.equal(nightly.draft, true);

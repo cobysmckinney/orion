@@ -6,7 +6,7 @@ import { CONFIG_PATH } from "../constants.js";
 import { TASK_BUSY } from "../message-input.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { parseSetting } from "../settings-registry.js";
-import { TOOL_DEFINITIONS, isReadOnlyTool } from "../tool-definitions.js";
+import { ALL_TOOL_DEFINITIONS, definitionsForSkills, isReadOnlyTool } from "../tool-definitions.js";
 import { readSubagentProfiles, delegateTaskDefinition } from "../subagents/profiles.js";
 import { readSubagentSettings, applySubagentSettings } from "../subagents/settings.js";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../config.js";
 import { apiDialect, checkEnvisionToken } from "../envision.js";
 import { changeModel } from "../api.js";
-import { readBuiltInSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
+import { readBundledSkills, readUserSkillFiles, skillLoadWarnings, loadCustomTools, customToolLoadWarnings, customToolDefinitions } from "../extensions.js";
 import { TOOL_REGISTRY } from "../tools.js";
 import { updateActiveProvider, findProvider, providerConfigValues, providerToolMode, sameEndpoint, keyNeededMessage, offeredEnvisionModel } from "../providers.js";
 import { CLIPBOARD_TOOL_NAMES, clipboardAvailable } from "../clipboard.js";
@@ -28,11 +28,23 @@ export function installSettings(ctx) {
   const { ui, dependencies, agentToolHandlers, checkCurrent } = ctx;
   const managed = dependencies.machinePolicy ?? machinePolicy();
 
+  // Discovery should describe the same accounts this run may use. The
+  // dispatcher still enforces host policy for each actual tool call.
+  function featureAccess() {
+    return {
+      headless: () => ctx.isHeadless(),
+      allows: (name, args = {}) => ctx.combinedToolDefinitions.some(tool => tool.function.name === name)
+        && !dependencies.admitTool?.({ name, args }),
+    };
+  }
+
   async function refreshExtensions(current) {
     ensureExtensionDirs();
     const personal = readUserSkillFiles();
-    const skills = [...readBuiltInSkills(), ...personal.skills];
-    const tools = managed.disableCustomTools ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
+    const skills = [...readBundledSkills(personal.skills), ...personal.skills];
+    // An extension's effect is self-declared. A read-only run must not even
+    // execute the module to discover its tools.
+    const tools = managed.disableCustomTools || dependencies.readOnly ? [] : await (dependencies.loadCustomTools ?? loadCustomTools)();
     if (current) checkCurrent(current);
     if (ctx.closed) return;
     ctx.userSkills = skills;
@@ -50,11 +62,16 @@ export function installSettings(ctx) {
     // is left out when Settings switches delegation (or every subagent) off.
     const delegate = delegateTaskDefinition(ctx.subagentProfiles);
     if (!ctx.subagentProfiles.length) excluded.add(delegate.function.name);
-    ctx.combinedToolDefinitions = [
-      ...TOOL_DEFINITIONS.map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
+    const definitions = [
+      ...definitionsForSkills(skills).map((definition) => definition.function.name === delegate.function.name ? delegate : definition),
       ...customToolDefinitions(ctx.userTools),
     ].filter(({ function: fn }) => !excluded.has(fn.name) && !toolDisabled(fn.name, managed));
-    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, headless: () => ctx.isHeadless(),
+    // Mixed tools can offer a narrower schema. Their effect is checked
+    // again at dispatch, before any saved approval rule can allow a change.
+    ctx.combinedToolDefinitions = dependencies.readOnly ? definitions
+      .filter(({ effect }) => effect === "read-only" || typeof effect === "function")
+      .map(tool => tool.readOnlyView ? tool.readOnlyView(tool) : tool) : definitions;
+    ctx.combinedToolRegistry = { ...TOOL_REGISTRY, ...bindFeatureHandlers(ctx.featureStates, ctx.agentId, { ui, ...featureAccess(),
       taskId: () => ctx.activeTaskEvidence?.taskId ?? null, prompt: (show, options) => ctx.promptSerially(show, options),
       // A call waiting on the user outside a prompt (a browser hand-off)
       // drops a Done signal given before it, as a prompt does.
@@ -66,6 +83,8 @@ export function installSettings(ctx) {
         ctx.combinedToolRegistry[tool.name] = tool.execute;
       }
     }
+    const offered = new Set(ctx.combinedToolDefinitions.map(tool => tool.function.name));
+    for (const name of Object.keys(ctx.combinedToolRegistry)) if (!offered.has(name)) delete ctx.combinedToolRegistry[name];
   }
 
   // A file in ~/.edith/skills, ~/.edith/tools or ~/.edith/subagents that
@@ -80,17 +99,18 @@ export function installSettings(ctx) {
 
   // Personal subagents in ~/.edith/subagents, with the overrides from
   // Settings applied. A file's problems are reported once, not on every turn.
-  // subagentProfiles: the ones Orion may delegate to; allSubagentProfiles:
+  // subagentProfiles: the ones Gizmo may delegate to; allSubagentProfiles:
   // every one defined, for /subagents. A listed custom tool counts as
   // read-only when its file says so, like a built-in one.
   function refreshSubagents() {
-    const definitions = [...TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
+    const definitions = [...ALL_TOOL_DEFINITIONS, ...customToolDefinitions(ctx.userTools)];
     const { profiles, warnings } = readSubagentProfiles({ isReadOnlyTool: (name) => isReadOnlyTool(name, definitions) });
     const { settings, warning } = readSubagentSettings();
     if (warning) warnings.push(warning);
     ctx.allSubagentProfiles = profiles;
     ctx.subagentSettings = settings;
     ctx.subagentProfiles = applySubagentSettings(profiles, settings);
+    if (dependencies.readOnly) ctx.subagentProfiles = ctx.subagentProfiles.filter(profile => profile.readOnly);
     reportOncePerChange("subagentWarnings", warnings);
   }
 
@@ -199,7 +219,7 @@ export function installSettings(ctx) {
       if (key === "TOOL_MODE" && normalizeToolMode(value) !== "bridge") throw new Error("Envision uses the text bridge.");
     }
     if (key === 'TOOL_MODE' && process.env.MODEL_RUNTIME && process.env.MODEL_RUNTIME !== 'api' && normalizeToolMode(value) !== 'bridge') {
-      throw new Error('Local sign-in providers use Orion’s text bridge.');
+      throw new Error('Local sign-in providers use Gizmo’s text bridge.');
     }
     const normalized =
       key === "TOOL_MODE"
@@ -226,7 +246,7 @@ export function installSettings(ctx) {
     const provider = selectedProvider();
     if (provider) {
       // A chat's own provider: its tool mode is a provider setting.
-      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Orion’s text bridge.");
+      if ((provider.kind ?? "api") !== "api" && normalizeToolMode(value) !== "bridge") throw new Error("Local sign-in providers use Gizmo’s text bridge.");
       updateActiveProvider({ toolMode: value }, undefined, provider.id);
       ctx.toolMode = normalizeToolMode(value);
       publishMeta();
@@ -271,5 +291,5 @@ export function installSettings(ctx) {
     settingsChanged();
   }
 
-  return { refreshExtensions, refreshSubagents, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
+  return { featureAccess, refreshExtensions, refreshSubagents, refreshLimits, newConfigWarnings, settingsChanged, updateConfigValue, updateEndpoint, endpointNeedsKey, setToolMode, selectModel, useProvider, useChatModel, currentModel, syncSettings, selectedProvider };
 }

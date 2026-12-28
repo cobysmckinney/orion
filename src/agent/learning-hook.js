@@ -72,6 +72,9 @@ export function installLearningHook(ctx) {
   }
 
   function requestFinished(request, current, outcome) {
+    // Scheduled reflection can update memories and skills. A read-only
+    // task saves only its run records, independently of this hook.
+    if (ctx.dependencies.readOnly) return;
     // A /learn task writes its skills itself; a continuation of it (/continue
     // is an ordinary turn) is not reviewed for more.
     const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;

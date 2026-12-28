@@ -7,7 +7,7 @@
 //   const power = installPowerAwareness({ powerMonitor, powerSaveBlocker,
 //     isBusy: () => scheduler.runInFlight || chats.anyWorking(),
 //     onLockChange: (locked) => globalActivity(locked
-//       ? 'Screen locked. Orion can keep working in the background.'
+//       ? 'Screen locked. Gizmo can keep working in the background.'
 //       : 'Screen unlocked.') });
 //   app.on('before-quit', () => power.dispose());
 //
@@ -17,7 +17,7 @@
 // job children spawned by this app are covered because scheduler.runInFlight is
 // true while one runs. The readline REPL and the standalone scheduler daemon
 // have no Electron and keep no wake lock (SetThreadExecutionState needs native
-// code, which Orion does not ship).
+// code, which Gizmo does not ship).
 import { setScreenLocked } from "./screen-lock.js";
 import { recordDiagnostic } from "./diagnostics.js";
 
@@ -84,7 +84,7 @@ export function installPowerAwareness({ powerMonitor, powerSaveBlocker, isBusy, 
   const onUnlock = () => reportLock(false, "electron");
   powerMonitor?.on?.("lock-screen", onLock);
   powerMonitor?.on?.("unlock-screen", onUnlock);
-  // Orion may start while the session is already locked (no event comes
+  // Gizmo may start while the session is already locked (no event comes
   // then), and an event can be missed; the idle state reconciles both.
   function reconcileLock() {
     const state = idleLockState(powerMonitor, platform);

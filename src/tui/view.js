@@ -13,14 +13,14 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const MAX_COMPOSER_LINES = 8;
 
 const ROLE_STYLES = {
-  ORION: { glyph: "◆", label: "Orion", color: ACCENT, bold: true },
+  ORION: { glyph: "◆", label: "Gizmo", color: ACCENT, bold: true },
   THINKING: { glyph: "∴", label: "Thinking", dim: true },
   ERROR: { glyph: "✗", label: "Error", color: "red", bold: true },
   CANCELLED: { glyph: "■", label: "Cancelled", color: "red" },
   SYSTEM: { glyph: "•", label: "System", color: "yellow" },
   SETUP: { glyph: "•", label: "Setup", color: "yellow" },
   BTW: { glyph: "↳", label: "By the way", color: ACCENT },
-  "ORION ASKS": { glyph: "?", label: "Orion asks", color: ACCENT, bold: true },
+  "GIZMO ASKS": { glyph: "?", label: "Gizmo asks", color: ACCENT, bold: true },
   TOOL: { glyph: "·", label: "Tool", dim: true },
   "TOOL HISTORY": { glyph: "·", label: "Tool history", dim: true },
 };

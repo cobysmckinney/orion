@@ -1,7 +1,7 @@
-// One Orion process at a time has the browser's profile folder open.
+// One Gizmo process at a time has the browser's profile folder open.
 //
 // Two can run at once: a window that closed while chats were working keeps
-// its process until they finish (src/desktop/background.js), and Orion can
+// its process until they finish (src/desktop/background.js), and Gizmo can
 // be opened again meanwhile. Chromium does not share a profile between
 // processes. Checked with Electron 44: the second process to open the folder
 // sees none of the cookies stored there (every site looks signed out), and
@@ -24,9 +24,9 @@ export const PROFILE_REFRESH_MS = 15_000;
 const PROFILE_SILENT_MS = 90_000;
 
 // For a process with a window, and for one finishing chats without one.
-export const PROFILE_HELD_BY_BACKGROUND = "Orion is still using this browser profile in the background. "
+export const PROFILE_HELD_BY_BACKGROUND = "Gizmo is still using this browser profile in the background. "
   + "You can use it here when that work finishes.";
-export const PROFILE_HELD_BY_WINDOW = "Orion's browser is now open in another Orion window, and only one Orion process can use its sign-ins at a time. "
+export const PROFILE_HELD_BY_WINDOW = "Gizmo's browser is now open in another Gizmo window, and only one Gizmo process can use its sign-ins at a time. "
   + "This task continues without the browser.";
 
 export const profileOwnerPath = (profilePath) => `${profilePath}.owner`;

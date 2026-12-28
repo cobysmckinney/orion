@@ -3,7 +3,7 @@
 // approving it. Every one passes the checks a learned skill passes
 // (safety.js) and is saved as a new version, so History and Undo work as for
 // any other change. Built-in skills are never changed.
-import { readBuiltInSkills } from "../built-in-skills.js";
+import { readBundledSkills } from "../extensions.js";
 import { checkSkillText, safetyReasonText } from "./safety.js";
 import { readSkillFile, skillRevision, saveLearnedSkill, SKILL_FILE_NAME } from "./skill-store.js";
 import { bodyDescription, lineDiff, renderSkillBody } from "./skill-file.js";
@@ -21,7 +21,7 @@ export class SkillEditError extends Error {
   }
 }
 
-const isBuiltIn = (name) => readBuiltInSkills().some((skill) => skill.name.toLowerCase() === String(name).toLowerCase());
+const isBuiltIn = (name) => readBundledSkills().some((skill) => skill.name.toLowerCase() === String(name).toLowerCase());
 const unixLines = (text) => String(text ?? "").replace(/\r\n?/g, "\n");
 
 // The editable text of a personal skill: its Markdown without the learning

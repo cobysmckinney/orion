@@ -1,0 +1,470 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
+import { fixtureHome } from "./helpers/fixture-home.js";
+import { appRequest } from "../src/apps/request.js";
+import { createAppService } from "../src/apps/service.js";
+import { APP_INFO, directoryEntry } from "../src/apps/directory.js";
+import { createAppConnections } from "../src/desktop/app-connections.js";
+import { matchingApps, sortedApps } from "../src/desktop/renderer/app-directory.js";
+
+const { root } = fixtureHome("connected-apps");
+const { createAppAccounts } = await import("../src/apps/accounts.js");
+const { APP_CATALOG } = await import("../src/apps/index.js");
+const { GOOGLE_APP, GOOGLE_SCOPES, googleAccess } = await import("../src/apps/google.js");
+const { createAppsFeature } = await import("../src/features/apps.js");
+const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+const { methodForChannel } = await import("../src/desktop/ipc/index.js");
+const secret = "sample-sign-in-123";
+const app = {
+  id: "sample", name: "Sample", category: "Files", auth: "bearer", hosts: ["api.example.invalid"],
+  check: async request => (await request({ url: "https://api.example.invalid/me" })).name,
+  actions: {
+    find: { description: "Search documents", required: ["query"], run: (args, request) =>
+      request({ url: "https://api.example.invalid/search?" + new URLSearchParams({ q: args.query }) }) },
+    item: { description: "Get a document", required: ["id"], run: (args, request) =>
+      request({ url: "https://api.example.invalid/docs/" + encodeURIComponent(args.id) }) },
+  },
+};
+const args = { app: "sample", action: "find", query: "meeting notes" };
+const remember = { remember: true, scheduled: false };
+const session = { remember: false, scheduled: false };
+
+let serial = 0;
+function sample(options = {}) {
+  const secrets = new Map();
+  const directory = join(root, String(++serial));
+  const vault = {
+    description: "in the test vault",
+    put: async (name, value) => secrets.set(name, value),
+    get: async name => secrets.get(name),
+    remove: async name => secrets.delete(name),
+  };
+  const makeAccounts = () => createAppAccounts({ directory, vault });
+  const accounts = makeAccounts();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, ...init });
+    return Response.json(url.endsWith("/me") ? { name: "Pat" } : { items: [{ name: "Agenda" }] });
+  };
+  const service = createAppService({ accounts, catalog: [app], fetchImpl, ...options });
+  return { service, calls, directory, secrets, makeAccounts, accounts, vault };
+}
+
+test("a saved connection is verified, the UI never receives a key, and unattended access is opt-in", async () => {
+  const { calls, directory, service, makeAccounts, secrets } = sample();
+  await service.connect(app.id, secret, remember);
+  assert.equal(calls[0].headers.get("Authorization"), "Bearer " + secret);
+  assert.equal(calls[0].redirect, "error");
+  assert.equal(calls[0].credentials, "omit");
+  assert.equal(service.directory().apps[0].connection.account, "Pat");
+  assert.equal(JSON.stringify(service.directory()).includes(secret), false);
+  assert.equal(readFileSync(join(directory, "accounts.json"), "utf8").includes(secret), false);
+  assert.equal(secrets.size, 1);
+  assert.equal(service.connected({ unattended: true }).length, 0);
+  const feature = createAppsFeature(service);
+  assert.match(feature.context().text, /Sample/);
+  assert.equal(feature.context({ headless: () => true }).text, "");
+  assert.equal(feature.context({ allows: () => false }).text, "");
+  assert.equal((await service.read(args, { unattended: true })).reason, "disabled");
+  assert.equal(calls.length, 1);
+  await service.allowScheduled(app.id, true);
+  assert.match(feature.context({ headless: () => true }).text, /Sample/);
+  const result = await service.read(args, { unattended: true });
+  assert.equal(result.data.items[0].name, "Agenda");
+  assert.ok(Date.parse(result.checked_at));
+  assert.equal(calls[1].url, "https://api.example.invalid/search?q=meeting+notes");
+  const otherProcess = makeAccounts();
+  assert.equal(otherProcess.current(app.id).scheduled, true);
+  await otherProcess.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+  assert.equal((await service.read(args)).reason, "unconfigured");
+  assert.equal(service.connected().length, 0);
+  assert.equal(calls.length, 2);
+});
+
+test("temporary access ends with the process and cannot be granted to background jobs", async () => {
+  const { service, calls, makeAccounts, secrets } = sample();
+  await service.connect(app.id, secret, session);
+  assert.equal(makeAccounts().current(app.id), null);
+  assert.equal(service.directory().apps[0].connection.session, true);
+  assert.equal(secrets.size, 0);
+  await assert.rejects(service.allowScheduled(app.id, true));
+  for (const input of [
+    { ...args, url: "https://example.invalid" }, { ...args, headers: {} }, { ...args, limit: 26 },
+    { ...args, query: "\0" }, { ...args, action: "toString" }, { ...args, app: "__proto__" },
+    { app: "sample", action: "item", id: "../secret" }, { app: "sample", action: "item", id: ".." },
+    { ...args, query: " " }, { ...args, action: "__proto__" },
+  ]) assert.equal((await service.read(input)).reason, "invalid");
+  assert.equal(calls.length, 1);
+  assert.equal((await service.read(args)).data.items.length, 1);
+  await service.disconnect(app.id);
+  assert.equal(service.connected().length, 0);
+});
+
+test("app credentials are restricted to exact HTTPS hosts and a bounded, non-redirecting request", async () => {
+  const called = [];
+  const request = appRequest(app, { accessToken: secret }, {
+    fetchImpl: async url => { called.push(url); return Response.json({ ok: true }); },
+  });
+  for (const url of ["http://api.example.invalid", "https://api.example.invalid.trap.invalid",
+    "https://api.example.invalid@other.invalid/test", "https://api.example.invalid:9999", "https://someone@api.example.invalid"]) {
+    await assert.rejects(request({ url }));
+  }
+  const url = "https://api.example.invalid/check";
+  await assert.rejects(request({ url, method: "DELETE" }));
+  await assert.rejects(request({ url, headers: { Authorization: "value" } }));
+  await assert.rejects(request({ url, headers: { host: "another.invalid" } }));
+  await assert.rejects(request({ url, headers: { cookie: "a=b" } }));
+  assert.equal(called.length, 0);
+  assert.deepEqual(await request({ url }), { ok: true });
+  const cancel = new AbortController();
+  cancel.abort();
+  await assert.rejects(appRequest(app, { accessToken: secret }, { signal: cancel.signal })({ url }), { name: "AbortError" });
+});
+
+test("provider failure, echoed auth, malformed or oversized responses never escape to the caller or persist", async () => {
+  for (const fetchImpl of [
+    async () => { throw new Error(secret); }, async () => Response.json({ name: secret }),
+    async () => new Response(secret, { status: 401 }), async () => Response.json({ info: secret }, { status: 403 }),
+    async () => new Response("not-json"), async () => new Response("x".repeat(4 * 1024 * 1024 + 1)),
+  ]) {
+    const { service, secrets } = sample({ fetchImpl });
+    await assert.rejects(service.connect(app.id, secret, remember), error => !error.message.includes(secret));
+    assert.equal(secrets.size, 0);
+    assert.deepEqual(service.connected(), []);
+  }
+});
+
+test("app responses cannot echo a quoted credential, a secret property name or just the Basic payload", async () => {
+  const token = 'quoted-"fixture\\credential';
+  const basic = Buffer.from(token + ":api_token").toString("base64");
+  for (const data of [{ name: token }, { [token]: true }, { name: "value " + basic }]) {
+    const request = appRequest({ ...app, auth: "basic-token" }, { accessToken: token }, {
+      fetchImpl: async () => Response.json(data),
+    });
+    await assert.rejects(request({ url: "https://api.example.invalid/me" }), /unusable response/);
+  }
+});
+
+test("an account change in another process invalidates a pending result and an old refresh", async () => {
+  let answer;
+  const reply = new Promise(resolve => { answer = resolve; });
+  let dispatched;
+  const started = new Promise(resolve => { dispatched = resolve; });
+  const { service, accounts, makeAccounts, secrets } = sample({ fetchImpl: async url => {
+    if (url.endsWith("/me")) return Response.json({ name: "Pat" });
+    dispatched();
+    return reply;
+  } });
+  await service.connect(app.id, secret, remember);
+  const before = accounts.current(app.id);
+  const result = service.read(args);
+  await started;
+  await makeAccounts().disconnect(app.id);
+  await service.connect(app.id, "new-sample-token", remember);
+  answer(Response.json({ contacts: ["old-account"] }));
+  assert.equal((await result).reason, "changed");
+  await assert.rejects(accounts.rotate(before, { accessToken: "obsolete" }));
+  assert.equal(secrets.size, 1);
+  assert.equal((await accounts.load(accounts.current(app.id))).accessToken, "new-sample-token");
+});
+
+test("a failed key deletion revokes reads first and can be retried", async () => {
+  const { service, vault, secrets } = sample();
+  await service.connect(app.id, secret, remember);
+  const remove = vault.remove;
+  vault.remove = async () => { throw new Error("locked"); };
+  await assert.rejects(service.disconnect(app.id), /disabled/);
+  assert.equal(service.directory().apps[0].connection.removing, true);
+  assert.equal((await service.read(args)).reason, "unconfigured");
+  vault.remove = remove;
+  await service.disconnect(app.id);
+  assert.equal(secrets.size, 0);
+});
+
+test("a failed Google key rotation cleanup survives a restart and disconnect removes both keys", async () => {
+  const { accounts, makeAccounts, directory, vault, secrets } = sample();
+  const original = { accessToken: secret, refreshToken: "first-offline-token", granted: ["gmail", "drive"] };
+  const replacement = { ...original, refreshToken: "second-offline-token", granted: ["gmail"] };
+  await accounts.connect("google", original, "Pat", { ...remember, scheduled: true });
+  const before = accounts.current("google");
+  const [oldKey] = secrets.keys();
+  const remove = vault.remove;
+  vault.remove = async name => {
+    if (name === oldKey) throw new Error(original.refreshToken);
+    return remove(name);
+  };
+  await assert.rejects(accounts.rotate(before, replacement), error =>
+    error.reason === "storage" && !error.message.includes(original.refreshToken));
+  assert.equal(secrets.size, 2);
+  assert.deepEqual(makeAccounts().current("google").granted, ["gmail"]);
+  assert.doesNotMatch(readFileSync(join(directory, "accounts.json"), "utf8"), /offline-token|sample-sign-in/);
+  await assert.rejects(makeAccounts().disconnect("google"), /disabled/);
+  assert.equal(accounts.current("google").removing, true);
+  assert.equal(accounts.current("google").scheduled, false);
+  vault.remove = remove;
+  await makeAccounts().disconnect("google");
+  assert.equal(accounts.current("google"), null);
+  assert.equal(secrets.size, 0);
+});
+
+test("the next read retries old key removal and never falls back to the previous Google sign-in", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  await accounts.connect("google", { accessToken: secret }, "Pat", remember);
+  const before = accounts.current("google");
+  const remove = vault.remove;
+  vault.remove = async () => { throw new Error("locked"); };
+  const next = { accessToken: "new-access" };
+  await assert.rejects(accounts.rotate(before, next));
+  await assert.rejects(accounts.load(before));
+  vault.remove = remove;
+  const restarted = makeAccounts();
+  assert.deepEqual(await restarted.load(restarted.current("google")), next);
+  assert.equal(secrets.size, 1);
+  await assert.rejects(accounts.rotate(before, { accessToken: "stale" }));
+  assert.equal(secrets.size, 1);
+  await restarted.disconnect("google");
+  assert.equal(secrets.size, 0);
+});
+
+test("a restarted desktop removes the original offline grant when Google renews without a new refresh token", async () => {
+  const credential = { clientId: "gizmo-test.apps.googleusercontent.com", clientSecret: "test-client-secret",
+    accessToken: "old-access-token", refreshToken: "1//test-offline", granted: ["gmail"], expiresAt: 0 };
+  const options = { catalog: [GOOGLE_APP], googleAccess, fetchImpl: async url => {
+    if (url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json({ email: "pat@example.invalid", email_verified: true });
+    if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "new-access-token", expires_in: 3600 });
+    assert.fail("A failed cleanup must stop before reading mail.");
+  } };
+  const { service, secrets, vault, makeAccounts } = sample(options);
+  await service.connect("google", credential, remember);
+  const remove = vault.remove;
+  vault.remove = async () => { vault.remove = remove; throw new Error(credential.refreshToken); };
+  const failed = await service.read({ app: "google", action: "gmail_search", query: "meeting" });
+  assert.equal(failed.reason, "storage");
+  assert.doesNotMatch(JSON.stringify(failed), /test-offline/);
+  assert.equal(secrets.size, 2);
+  for (const saved of secrets.values()) assert.equal(JSON.parse(saved).refreshToken, credential.refreshToken);
+  const restarted = createAppService({ ...options, accounts: makeAccounts() });
+  const controller = createAppConnections({ service: restarted, googleScopes: GOOGLE_SCOPES });
+  const { apps: [entry] } = await controller.disconnect("google");
+  assert.equal(entry.problem, null);
+  assert.equal(entry.connection, null);
+  assert.equal(secrets.size, 0);
+});
+
+test("a vault that fails after writing leaves a recoverable, disabled connection", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  const remove = vault.remove;
+  vault.put = async (name, value) => { secrets.set(name, value); throw new Error(secret); };
+  vault.remove = async () => { throw new Error(secret); };
+  await assert.rejects(accounts.connect("google", { accessToken: secret }, "Pat", remember),
+    error => error.reason === "storage" && !error.message.includes(secret));
+  assert.equal(secrets.size, 1);
+  assert.equal(makeAccounts().current("google").removing, true);
+  vault.remove = remove;
+  await makeAccounts().disconnect("google");
+  assert.equal(secrets.size, 0);
+});
+
+test("disconnect during an in-flight refresh revokes reads and cannot strand a late key", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  await accounts.connect("google", { accessToken: secret }, "Pat", { ...remember, scheduled: true });
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  vault.put = async (name, value) => {
+    started.resolve();
+    await finish.promise;
+    secrets.set(name, value);
+  };
+  const before = accounts.current("google");
+  const rotating = accounts.rotate(before, { accessToken: "new-access" });
+  const other = makeAccounts();
+  await started.promise;
+  try {
+    await assert.rejects(other.rotate(before, { accessToken: "stale" }), { reason: "changed" });
+    await assert.rejects(other.disconnect("google"), /disabled/);
+    assert.equal(other.current("google").scheduled, false);
+    await assert.rejects(other.load(before), { reason: "changed" });
+  } finally {
+    finish.resolve();
+    await assert.rejects(rotating, { reason: "changed" });
+  }
+  assert.equal(other.current("google"), null);
+  assert.equal(secrets.size, 0);
+});
+
+test("a cancelled initial save hides the reservation and removes a late key", async () => {
+  const { accounts, makeAccounts, vault, secrets } = sample();
+  const controller = new AbortController();
+  const other = makeAccounts();
+  let visible;
+  vault.put = async (name, value) => {
+    visible = other.list().has("google");
+    controller.abort();
+    secrets.set(name, value);
+  };
+  await assert.rejects(accounts.connect("google", { accessToken: secret }, "Pat",
+    { ...remember, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(visible, false);
+  assert.equal(other.current("google"), null);
+  assert.equal(secrets.size, 0);
+});
+
+test("a Google connection uses only granted reads, renews the credential and refuses a late cancelled sign-in", async () => {
+  const google = { ...app, id: "google", actions: { find: { ...app.actions.find, scope: "drive" }, item: { ...app.actions.item, scope: "calendar" } } };
+  const { service, accounts, calls } = sample({ catalog: [google], googleAccess: async previous => ({ ...previous, refreshToken: "updated" }) });
+  const controller = createAppConnections({
+    service, googleScopes: [{ id: "drive", name: "Drive" }], chooseClient: async () => "{}",
+    googleSignIn: async () => ({ granted: ["drive"], accessToken: secret, refreshToken: "original" }),
+  });
+  assert.throws(() => controller.google(["other"], true, false), /Invalid/);
+  assert.throws(() => controller.token("google", secret, true, false), /Invalid/);
+  assert.throws(() => controller.token("unlisted", secret, true, false), /Invalid/);
+  assert.equal(controller.google(["drive"], true, false).pending.phase, "signing-in");
+  controller.cancel();
+  await setImmediate();
+  assert.deepEqual(service.connected(), []);
+  controller.google(["drive"], true, false);
+  while (controller.view().pending) await setImmediate();
+  assert.deepEqual(service.connected()[0].actions.map(item => item.name), ["find"]);
+  assert.equal((await service.read({ app: "google", action: "item", id: "abc" })).reason, "permissions");
+  assert.equal(calls.length, 1);
+  assert.equal((await service.read({ ...args, app: "google" })).data.items[0].name, "Agenda");
+  assert.equal((await accounts.load(accounts.current("google"))).refreshToken, "updated");
+  await controller.disconnect("google");
+  assert.equal(service.connected().length, 0);
+});
+
+test("a narrower Google grant after renewal immediately blocks the read and updates the directory", async () => {
+  const google = { ...app, id: "google", actions: { find: { ...app.actions.find, scope: "drive" } } };
+  const { service, calls } = sample({
+    catalog: [google],
+    googleAccess: async previous => ({ ...previous, granted: ["calendar"] }),
+  });
+  await service.connect("google", { accessToken: secret, granted: ["calendar", "drive"] }, remember);
+  assert.equal((await service.read({ ...args, app: "google" })).reason, "permissions");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(service.directory().apps[0].connection.granted, ["calendar"]);
+  assert.deepEqual(service.connected()[0].actions, []);
+});
+
+test("the whole directory connects through the real transport and exposes only granted operations to tools", async () => {
+  const identities = {
+    google: { email: "alex@example.org", email_verified: true },
+    slack: { ok: true, team_id: "T1", team: "Design" },
+    notion: { id: "bot-1", name: "Library" },
+    linear: { data: { viewer: { id: "A1", name: "Mina" } } },
+    asana: { data: { gid: "34", name: "Sam" } },
+    todoist: { id: "12", full_name: "Casey", token: secret },
+    clickup: { user: { id: 123, username: "Morgan" } },
+    airtable: { id: "usr12" },
+    dropbox: { account_id: "dbid:ID", name: { display_name: "Alex" } },
+    calendly: { resource: { uri: "https://api.calendly.com/users/USER-1", name: "Morgan" } },
+    gitlab: { username: "dev" }, figma: { handle: "artist" }, hubspot: { results: [] },
+    box: { name: "Box User" }, bitbucket: { display_name: "Coder" },
+    toggl: [{ name: "Studio", api_token: secret }], monday: { data: { me: { name: "Planner" } } },
+    webflow: { sites: [{ displayName: "Blog" }] }, miro: { data: [{ id: "abc=", team: { name: "Lab" } }] },
+    raindrop: { result: true, user: { fullName: "Reader" } },
+    coda: { name: "Casey" }, typeform: { items: [{ id: "ws1", name: "Studio" }] },
+    workflowy: { targets: [{ key: "inbox", type: "system", name: "Inbox" }] }, readwise: { results: [] },
+    contentful: { sys: { type: "User", id: "u1" }, firstName: "Alex", lastName: "Lee" },
+    storyblok: { spaces: [{ id: 42, name: "Studio", region: "eu" }] },
+    zeplin: { id: "5db81e73e1e36ee19f138c1a", username: "designer" },
+    datocms: { data: { type: "site", id: "155", attributes: { name: "Store" } } },
+    vercel: { projects: [] }, netlify: { id: "51f60d2d5803545326000005", full_name: "Alex" },
+    render: [], digitalocean: { apps: [] },
+    cloudflare: { success: true, result: { id: "0123456789abcdef0123456789abcdef", status: "active" } },
+    betterstack: { data: [] }, pagerduty: { services: [] },
+    sentry: { auth: { scopes: ["org:read", "event:read"] }, user: null },
+    tanium: { data: { currentUserContext: { user: { id: "123" } } } },
+  };
+  const auth = {
+    linear: ["Authorization", secret], clickup: ["Authorization", secret], monday: ["Authorization", secret],
+    gitlab: ["Private-Token", secret], figma: ["X-Figma-Token", secret],
+    storyblok: ["Authorization", secret], readwise: ["Authorization", "Token " + secret],
+    pagerduty: ["Authorization", "Token token=" + secret],
+    tanium: ["session", secret],
+    toggl: ["Authorization", "Basic " + Buffer.from(secret + ":api_token").toString("base64")],
+  };
+  const granted = GOOGLE_SCOPES.map(scope => scope.id);
+  let current;
+  const { service, secrets } = sample({
+    catalog: APP_CATALOG, googleAccess: async previous => previous,
+    fetchImpl: async (address, { headers, redirect, credentials }) => {
+      const { id, hosts } = current;
+      const url = new URL(address);
+      assert.equal(url.protocol, "https:");
+      if (id === "tanium") assert.equal(url.hostname, "gateway.example.org");
+      else assert.ok(hosts.includes(url.hostname), id);
+      const [name, value] = auth[id] ?? ["Authorization", "Bearer " + secret];
+      assert.equal(headers.get(name), value, id);
+      assert.equal(redirect, "error");
+      assert.equal(credentials, "omit");
+      if (url.pathname.endsWith("/conversations.history")) return Response.json({ ok: false, error: "not_in_channel" });
+      if (url.pathname.endsWith("/users.conversations")) return Response.json({ ok: true, channels: [{ id: "C42", name: "plans", token: secret }] });
+      return Response.json(identities[id]);
+    },
+  });
+  assert.deepEqual(APP_CATALOG.map(app => app.id).sort(), Object.keys(identities).sort());
+  for (current of APP_CATALOG) {
+    const input = current.id === "google" ? { accessToken: secret, granted }
+      : current.id === "tanium" ? { accessToken: secret, host: "gateway.example.org" } : secret;
+    await service.connect(current.id, input, remember);
+    await service.check(current.id);
+  }
+  assert.ok(service.directory().apps.every(app => app.connection?.account));
+  assert.equal(JSON.stringify(service.directory()).includes(secret), false);
+  const { handlers } = createAppsFeature(service);
+  const unattended = { headless: () => true };
+  assert.deepEqual(handlers.apps_list({}, unattended).apps, []);
+  const listing = handlers.apps_list().apps;
+  assert.deepEqual(listing.map(x => x.app), APP_CATALOG.map(app => app.id));
+  assert.equal(listing.flatMap(x => x.actions).length, 144);
+  current = APP_CATALOG.find(app => app.id === "slack");
+  await service.allowScheduled("slack", true);
+  assert.deepEqual(handlers.apps_list({}, unattended).apps.map(item => item.app), ["slack"]);
+  const details = handlers.apps_list({ app: "slack" }, unattended).apps[0].actions;
+  assert.deepEqual(details.find(a => a.name === "list_messages").required, ["parent"]);
+  const channels = await handlers.app_read({ app: "slack", action: "list_channels" }, unattended);
+  assert.equal(channels.data.items[0].name, "plans");
+  assert.ok(!JSON.stringify(channels).includes(secret));
+  const failure = await handlers.app_read({ app: "slack", action: "list_messages", parent: "C42" });
+  assert.match(failure.error, /Invite the Slack app/);
+  for (const entry of APP_CATALOG) await service.disconnect(entry.id);
+  assert.equal(secrets.size, 0);
+  assert.deepEqual(handlers.apps_list().apps, []);
+});
+
+test("the public directory matches installed adapters and uses account permissions, not API instructions", () => {
+  const { service } = sample({ catalog: APP_CATALOG });
+  const entries = service.directory().apps;
+  assert.deepEqual(entries.map(app => app.id).sort(), Object.keys(APP_INFO).sort());
+  for (const { id, setup, help, connection, ...fields } of entries) {
+    assert.deepEqual({ id, ...fields }, directoryEntry(APP_INFO[id]));
+    assert.ok(setup && help && !connection);
+    assert.ok(fields.actions.length);
+    assert.doesNotMatch(fields.actions.join(" "), /\b(?:parent|query|optional|omit)\b/i);
+  }
+  const calendarOnly = directoryEntry(APP_INFO.google, ["calendar"]);
+  assert.equal(calendarOnly.actions.length, 1);
+  assert.match(calendarOnly.actions[0], /Calendar/);
+  assert.deepEqual(directoryEntry(APP_INFO.google, []).actions, []);
+  assert.deepEqual(matchingApps(entries, "", "public channels").map(app => app.id), ["slack"]);
+});
+
+test("app IPC rejects unknown input shapes before use and app search stays local", () => {
+  for (const invalid of [[], ["drive", "drive"], ["https://other.invalid"], [{}], ["a".repeat(33)]]) {
+    assert.throws(() => checkArguments(methodForChannel("apps-google"), [invalid, true, false]));
+  }
+  assert.throws(() => checkArguments(methodForChannel("apps-connect"), ["abc", secret, "yes", false]));
+  assert.deepEqual(checkArguments(methodForChannel("apps-google"), [["gmail", "calendar"], false, false]), [["gmail", "calendar"], false, false]);
+  const apps = sortedApps([{ id: "test", name: "Folder", category: "Files", account: "Example", connected: true },
+    { id: "google", name: "Google Workspace", actions: ["Read Gmail"] }]);
+  assert.equal(apps[0].id, "google");
+  assert.deepEqual(matchingApps(apps, "", "GOOGLE gmail"), [apps[0]]);
+  assert.deepEqual(matchingApps(apps, "connected"), [apps[1]]);
+  assert.deepEqual(matchingApps(apps, "Files", "example"), [apps[1]]);
+});

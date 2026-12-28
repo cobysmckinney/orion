@@ -408,7 +408,7 @@ test('a released lock with an unfinished claim recovers the saved result or reco
 });
 
 // Quit from the tray (#775): the run in progress is ended and recorded as
-// interrupted, and the lock is released before Orion goes.
+// interrupted, and the lock is released before Gizmo goes.
 test('stop({ endRun }) ends the run in progress, records it as interrupted and releases the lock', async () => {
   schedule.updateJobs(() => [job('quit-run')]);
   const killed = [];

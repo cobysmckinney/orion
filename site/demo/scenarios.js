@@ -21,16 +21,13 @@ export const SCENARIOS = [
       call('web_search', { query: 'Northwind CRM EU data residency region' }),
       call('web_search', { query: 'Fabrikam Cloud CRM data processing EU hosting' }),
       call('web_search', { query: 'Contoso Relate data centers Frankfurt GDPR' }),
-      call('memory_save', { name: 'vendor-eu-residency', description: 'Vendor evaluations: EU data residency is a hard requirement', type: 'preference',
-        content: 'When comparing software vendors, EU data residency is a hard requirement; rule out vendors without an EU region.', provenance: 'inferred' },
-      { reasoning: 'Residency decides this one. Worth remembering for the next vendor comparison. ' }),
       plan([['Read the vendor quotes', 'done'], ['Check EU data residency for each vendor', 'done'], ['Compare and recommend', 'done']]),
-      { content: '**Contoso Relate** is the best fit: EU hosting in Frankfurt, monthly billing and the smallest commitment.\n\n' +
-        '| Vendor | Per seat | EU residency | Term |\n| --- | ---: | --- | --- |\n' +
-        '| Northwind CRM | $42 | Paid add-on (+$6) | 12 months |\n| Fabrikam Cloud | $38 | No, US only | 36 months |\n| Contoso Relate | $45 | Yes, Frankfurt | Monthly |\n\n' +
-        '- **Fabrikam** is cheapest per seat, but it has no EU region, so it is out.\n' +
-        '- **Northwind** comes to $48 a seat with the EU add-on, on a 12-month term.\n\n' +
-        'I noted that EU residency is a must-have, so I will check it first next time.', usage: [16400, 860] },
+      { content: 'If EU hosting is required, **Contoso Relate** costs the least at **$45 per seat**. ' +
+        'Otherwise, **Fabrikam Cloud** has the lowest price at **$38 per seat**, with a three-year commitment.\n\n' +
+        '| Vendor | Per seat | EU hosting | Contract |\n| --- | ---: | --- | --- |\n' +
+        '| Contoso Relate | $45 | Frankfurt included | Monthly, 5 seats minimum |\n' +
+        '| Northwind CRM | $42 | $6 extra ($48 total) | 12 months, 10 seats minimum |\n' +
+        '| Fabrikam Cloud | $38 | US only | 36 months, 25 seats minimum |', usage: [16400, 860] },
     ],
   },
   {
@@ -39,32 +36,32 @@ export const SCENARIOS = [
     request: 'Rename the invoices in Documents\\Invoices to vendor and date, and total October.',
     keywords: ['invoice', 'rename', 'file', 'folder', 'organize', 'documents', 'total', 'expense', 'receipt'],
     rounds: [
-      plan([['Find the invoices', 'in_progress'], ['Read vendor and date from each', 'pending'], ['Rename and total', 'pending']],
+      plan([['Find the invoices', 'in_progress'], ['Read each header and rename the files', 'pending'], ['Total October', 'pending']],
         { reasoning: 'List the folder first, so nothing is renamed blindly. ' }),
       call('list_files', { path: '{HOME}\\Documents\\Invoices' }),
-      plan([['Find the invoices', 'done'], ['Read vendor and date from each', 'done'], ['Rename and total', 'in_progress']],
-        { reasoning: 'Five PDFs with vendor, date and amount in their headers. Rename them in one pass and add up the amounts. ' }),
-      call('run_shell', { command: 'Get-ChildItem "{HOME}\\Documents\\Invoices" -Filter *.pdf | ForEach-Object { ' +
+      plan([['Find the invoices', 'done'], ['Read each header and rename the files', 'in_progress'], ['Total October', 'pending']],
+        { reasoning: 'Check the vendor, date and amount in each invoice header. ' }),
+      // Snapshot the source names before renaming. A live enumeration can visit the new names too.
+      call('run_shell', { command: '@(Get-ChildItem "{HOME}\\Documents\\Invoices" -Filter *.pdf) | ForEach-Object { ' +
         "$vendor, $date, $amount = ((Get-Content $_.FullName)[1] -replace '^% ') -split '\\|'; " +
         "$name = \"$($vendor -replace ' ', '-')-$date.pdf\"; Rename-Item $_.FullName $name; " +
         "\"{0,-18} -> {1,-32} {2,10:C}\" -f $_.Name, $name, [decimal]$amount; Start-Sleep -Milliseconds 650 }" }),
-      plan([['Find the invoices', 'done'], ['Read vendor and date from each', 'done'], ['Rename and total', 'done']]),
-      { content: 'Renamed five invoices to `vendor-date.pdf`. October comes to **$12,480.00**:\n\n' +
-        '| Vendor | Invoices | Amount |\n| --- | ---: | ---: |\n| Northwind Traders | 2 | $4,050.00 |\n| Litware | 1 | $4,270.00 |\n| Fabrikam | 1 | $3,200.00 |\n| Contoso Ltd | 1 | $960.00 |\n\n' +
-        'None is over $5,000, so none needs Priya\'s approval.', usage: [12100, 410] },
+      plan([['Find the invoices', 'done'], ['Read each header and rename the files', 'done'], ['Total October', 'done']]),
+      { content: 'Renamed five invoices to `vendor-date.pdf`. October comes to **$12,480.00**.\n\n' +
+        '| Vendor | Invoices | Amount |\n| --- | ---: | ---: |\n| Northwind Traders | 2 | $4,050.00 |\n| Litware | 1 | $4,270.00 |\n| Fabrikam | 1 | $3,200.00 |\n| Contoso Ltd | 1 | $960.00 |', usage: [12100, 410] },
     ],
   },
   {
     id: 'schedule',
     label: 'Scheduling',
-    request: 'Every weekday at 7:30, check my inbox for anything from finance or legal and send me a short digest.',
+    request: 'Every weekday at 7:30 AM, check my inbox for messages from finance or legal and post a short digest here.',
     keywords: ['every', 'schedule', 'daily', 'weekday', 'each morning', 'remind', 'briefing', 'digest', 'inbox', 'email'],
     rounds: [
       call('schedule_task', { name: 'Finance and legal digest', schedule: '30 7 * * 1-5',
-        prompt: 'Check the inbox for new messages from finance or legal since the last run and send a short digest: sender, subject, what they need, by when.' },
-      { reasoning: 'A recurring task on weekdays at 7:30. ' }),
-      { content: 'Scheduled **Finance and legal digest** for weekdays at 7:30. It runs while Orion is open and leaves its report in Schedule. ' +
-        'Change it or run it now from the Schedule page.', usage: [7400, 120] },
+        prompt: 'Check for new messages from finance or legal since the last run. Report the sender, subject, request and deadline in this chat. Say if you could not check the inbox.' },
+      { reasoning: 'A recurring task on weekdays at 7:30 AM. ' }),
+      { content: 'Scheduled **Finance and legal digest** for weekdays at **7:30 AM**. Connect your inbox before the first run. ' +
+        'Reports will appear in this chat. Open **Scheduled tasks** from Gizmo’s menu to change the time or run it now.', usage: [7400, 120] },
     ],
   },
   {
@@ -75,17 +72,17 @@ export const SCENARIOS = [
     rounds: [
       call('memory_save', { name: 'prefers-morning-meetings', description: 'Prefers morning meetings, never before 9:00', type: 'preference',
         content: 'Schedule meetings in the morning, but never before 9:00.', provenance: 'user-explicit' }),
-      { content: 'Noted: mornings, from 9:00. I will use it when I suggest or book meeting times. You can review or forget it in Memory.', usage: [6900, 60] },
+      { content: 'I’ll suggest morning meetings starting at 9:00 or later. You can edit or remove this preference in **Memory**.', usage: [6900, 60] },
     ],
   },
   {
     id: 'cleanup',
     label: 'Approvals',
-    request: 'Clear out last year\'s build folders under builds.',
+    request: 'Delete the 2024 build folders under builds.',
     keywords: ['delete', 'remove', 'clean', 'clear out', 'wipe', 'build'],
     branches: ['approve', 'deny'],
     rounds: [
-      call('run_shell', { command: 'Remove-Item -Recurse -Force "{HOME}\\builds\\2024-*"' },
+      call('run_shell', { cwd: '{HOME}\\builds', command: 'Remove-Item -Recurse -Force "{HOME}\\builds\\2024-*"' },
         { reasoning: 'This deletes folders recursively, so it asks first. ' }),
       { content: 'Deleted the three 2024 build folders (`2024-01-nightly`, `2024-06-release`, `2024-11-hotfix`).', usage: [6100, 70],
         denied: { content: 'Nothing was deleted. Tell me if you want to keep some of them and remove the rest.', usage: [6100, 40] } },

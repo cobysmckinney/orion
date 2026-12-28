@@ -265,7 +265,7 @@ test("a web sign-in shows gh's code and page, and can be cancelled", async () =>
   assert.throws(() => missing.signIn(), /not installed/);
 });
 
-test("closing Orion stops a pending GitHub sign-in without starting another process", async () => {
+test("closing Gizmo stops a pending GitHub sign-in without starting another process", async () => {
   let kills = 0, checks = 0;
   const child = Object.assign(new EventEmitter(), { kill() { kills++; this.emit("close", null); } });
   const accounts = createGitHubAccounts({ status: installed, launch: () => child, run: async () => { checks++; } });
@@ -275,7 +275,7 @@ test("closing Orion stops a pending GitHub sign-in without starting another proc
   assert.deepEqual({ kills, checks }, { kills: 1, checks: 0 });
 });
 
-test("closing Orion stops a pending GitHub status check before a fallback or account change", async () => {
+test("closing Gizmo stops a pending GitHub status check before a fallback or account change", async () => {
   const first = Promise.withResolvers();
   const calls = [];
   const accounts = createGitHubAccounts({ status: installed, run: async (_file, args, options) => {

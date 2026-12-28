@@ -1,11 +1,11 @@
-# Orion Development Guidelines
+# Gizmo Development Guidelines
 
-Orion was called Wingman and, before 5.5, EDITH. Names that installed
+Gizmo was previously called Orion, Wingman and, before 5.5, EDITH. Names that installed
 copies or saved data depend on keep the old name. src/legacy-names.js
 documents permanent compatibility names, accepted aliases and names
 still written for 6.4. List new uses there first. The tests in
 test/legacy-names.test.js count them. User interfaces, help and model
-instructions use Orion.
+instructions use Gizmo.
 
 Stored formats and exchanged names: a reader that accepts a new name lands
 before anything writes it, and every release must run on data the next
@@ -49,17 +49,17 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   in the Node/Electron main process. Preserve cancellation and validation of
   complete tool replies; do not add a second HTTP/SSE client or retry budget.
   The Codex and Claude Code providers run the user's own install, found where
-  its installers put it (src/model-runtimes/claude-code.js, #811): Orion
+  its installers put it (src/model-runtimes/claude-code.js, #811): Gizmo
   never bundles or downloads Claude Code, and the Claude Agent SDK is an
   optional dependency whose bundled Claude Code binaries are removed after
   npm ci (src/update/unused-modules.js).
-- Orion does not control desktop apps: no graphical driver, no clicks or
+- Gizmo does not control desktop apps: no graphical driver, no clicks or
   keystrokes in other programs' windows, and no screenshots of the screen. Web
   work goes to its own browser. The clipboard tools use Electron's clipboard
   in the desktop app's main process (src/clipboard.js); a process without it
   (the terminal, a scheduled run) leaves them out of its toolset. Validate
   operations before dispatch and report uncertain outcomes honestly.
-- Orion's own browser is embedded in the desktop app (src/desktop/browser-view.js,
+- Gizmo's own browser is embedded in the desktop app (src/desktop/browser-view.js,
   driven by src/desktop/browser-driver.js; the `browser` tool is the feature
   module src/features/browser.js, validated by src/browser/operations.js). Web
   work goes there, never to the user's own browser. The user watches and
@@ -79,10 +79,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   waits for the user to choose it in the Browser panel. Never choose one for
   them or let the browser tool answer, never send one without asking, and
   never give the model a certificate's details. The card's PIN is asked by
-  the operating system in its own window and never passes through Orion.
-- Artifacts are documents Orion creates as real files and shows beside the
+  the operating system in its own window and never passes through Gizmo.
+- Artifacts are documents Gizmo creates as real files and shows beside the
   chat. The `artifacts` feature (src/features/artifacts.js) writes HTML pages,
-  PDFs and PowerPoint files with the modules in src/artifacts/, in any Orion
+  PDFs and PowerPoint files with the modules in src/artifacts/, in any Gizmo
   process; check a request completely before writing, and never replace a
   file without `overwrite`. Word and Excel files stay write_document's
   (src/features/documents.js): do not add a second writer for them; a
@@ -116,9 +116,9 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   from folders only an administrator can change (Program Files\PowerShell\7,
   System32); never a pwsh from PATH, the Microsoft Store alias or the user's
   own folders. A Windows PowerShell 5.1 child gets PSModulePath without
-  PowerShell 7's module folders (powerShellChildEnv). Orion's .ps1
+  PowerShell 7's module folders (powerShellChildEnv). Gizmo's .ps1
   installers run in both 5.1 and 7 (test/site.test.js checks for 7-only
-  syntax); Orion never installs PowerShell 7.
+  syntax); Gizmo never installs PowerShell 7.
 - `npm run eval` (eval/, see eval/README.md) runs the real engine on tasks
   against a saved provider, each run in its own temporary home and
   workspace, never the user's data folder. Its results (eval/results/, not
@@ -142,7 +142,7 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   the native modules (sherpa-onnx,
   napi-windows-process-start-time) the same way
   until whitelisting is known not to cover them. Its Chromium ages, so pages
-  go without features Orion does not use (src/desktop/page-hardening.js).
+  go without features Gizmo does not use (src/desktop/page-hardening.js).
 - The React renderer is built with Vite into `src/desktop/dist` (fixed file
   names; Electron loads the built files directly); commit updated build output
   with renderer changes. `npm run build` rebuilds it and the site demo
@@ -183,12 +183,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   controller (src/tui/controller.js) holds all state and implements the UI
   contract, the view (src/tui/view.js, React.createElement, no build step)
   only draws its snapshot and forwards keys. Piped input, dumb terminals and
-  ORION_CLASSIC_CLI=1 keep the plain readline REPL in src/repl.js; both take
+  GIZMO_CLASSIC_CLI=1 keep the plain readline REPL in src/repl.js; both take
   the same UI contract, so a change to one usually belongs in the other.
   What both say and decide alike (approval wording and wait, tool and run
   lines, busy-time commands, ask_user answers, the external editor) lives
   once in src/terminal-ui-shared.js.
-  Orion runs from
+  Gizmo runs from
   source: no packaged installer or .exe. On Windows it runs on the Node.js
   inside the pinned, signed desktop runtime and needs no Node.js (#565):
   scripts/install-orion.ps1 (also checks the runtime starts; for every user
@@ -196,17 +196,17 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   Program Files\Wingman\electron) creates
   shortcuts that run `electron.exe src\main.js desktop` (the launcher then
   runs in Electron's main process, src/desktop/electron-launcher.js) and the
-  `orion` command (with `wingman` and `edith` beside it), which runs it with
+  `gizmo` command (with `orion`, `wingman` and `edith` beside it), which runs it with
   ELECTRON_RUN_AS_NODE=1; site/public/
   install.ps1 verifies that runtime in PowerShell (its pin must match
   src/desktop/electron-runtime.json; a test checks) before any JavaScript
   runs. It downloads the runtime to the temporary folder, unpacks it under
-  Program Files\Wingman\electron and installs Orion beside it in Program
-  Files\Wingman\app, so all of Orion is in Program Files\Wingman and no
+  Program Files\Wingman\electron and installs Gizmo beside it in Program
+  Files\Wingman\app, so all of Gizmo is in Program Files\Wingman and no
   program is kept in the user's own folders: only those
   steps run elevated (one prompt), and what they run must stand on its own
   and be checked by hash after it is copied into Program Files\Wingman
-  (ORION_PER_USER=1 keeps both per user, with no administrator). Updates
+  (GIZMO_PER_USER=1 keeps both per user, with no administrator). Updates
   there are applied by the scheduled update task (SYSTEM), which
   runs only code under Program Files\Wingman and accepts downloaded bytes
   only after checking them, in an admin-only folder, against the signed
@@ -243,10 +243,10 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   docs/releases/<X.Y>.md, and a stable without it is refused.
   Stored versions have three parts (`YY.Q.N`, stamped by the release
   scripts, scripts/release-version.js); never type or commit a release
-  version. People see "Orion 27.1"; read, show and compare versions
+  version. People see "Gizmo 27.1"; read, show and compare versions
   through src/update/version-scheme.js. Inside a channel releases are
   ordered by publish time (`releasedAt`), never by version.
-- The small files Orion keeps in ~/.orion are stores (src/core/store.js):
+- The small files Gizmo keeps in ~/.orion are stores (src/core/store.js):
   define one with defineStore and change it with update(), which reads and
   writes under the file's lock (updateAsync in the desktop's main process, so
   another process's lock never holds up the window). Never read, change and
@@ -267,7 +267,7 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   both hold the lock (test/scheduler-lease.test.js). Use leases nowhere
   else yet (#825).
 - Updates install side by side under <install>/versions (src/update/versions.js);
-  never modify files a running Orion uses. Chats still working when the window
+  never modify files a running Gizmo uses. Chats still working when the window
   closes finish in that process (src/desktop/background.js) and reopen in the
   next window.
 - One agent engine: src/agent/turn-loop.js runs a frame (history, toolset,
@@ -289,12 +289,12 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   bot for both conversations and unattended work.
 - Built-in tools live in src/ and user tools in ~/.orion/tools. Use
   src/bot-knowledge.js to resolve each bot’s skills, memory and learning
-  records. Orion retains the original folders. Specialists have their own
+  records. Gizmo retains the original folders. Specialists have their own
   libraries under ~/.orion/bots/<id>.
-- `/learn <source>` (src/learning/from-source.js) has Orion read a folder of
+- `/learn <source>` (src/learning/from-source.js) has Gizmo read a folder of
   SOPs, a document, a page or a described workflow and save skills from it. It
   is an ordinary turn of the one engine, not an importer: the chat shows what
-  the user typed and the standards travel in ORION TURN CONTEXT, so compaction
+  the user typed and the standards travel in GIZMO TURN CONTEXT, so compaction
   cannot drop them. `save_skill` takes model-chosen names only while that task
   is the active one, runs every skill through the learning safety checks, and
   writes through the versioned skill store (history, undo). Its saves follow

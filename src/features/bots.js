@@ -56,7 +56,7 @@ const definitions = [
     "preferences and corrections, and where the last run left off). Send the complete new text; keep what is still true. " +
     `At most ${MAX_NOTEBOOK_CHARS} characters, never secrets. The previous version is kept for undo.`,
     { ...ID, notebook: param.string("The complete notebook, as short Markdown headings and bullets.") },
-    // The notebook is Orion's own validated record of the bot's lessons, not a
+    // The notebook is Gizmo's own validated record of the bot's lessons, not a
     // task effect: writing it must not leave a bot run Partial. A bot run
     // saves its own notebook without asking; anywhere else the notebook is
     // the steps a bot will follow unattended, so a write follows approval
@@ -158,7 +158,7 @@ const handlers = {
     requireBot(args.id);
     const bot = queueBotRun(args.id);
     return { action: "bot_queued", id: bot.id, name: bot.name,
-      note: "Starts within a minute while Orion is open, or while it is closed when \"Run when Orion is closed\" is on. You’ll get a notification and a report from this bot." };
+      note: "Starts within a minute while Gizmo is open, or while it is closed when \"Run when Gizmo is closed\" is on. You’ll get a notification and a report from this bot." };
   }),
   bot_notebook: guarded((args) => {
     requireBot(args.id);
@@ -177,7 +177,7 @@ const handlers = {
   }),
 };
 
-// A specialist manages its own schedule. Orion can manage every task.
+// A specialist manages its own schedule. Gizmo can manage every task.
 handlers.schedule_task = scheduleTaskTool;
 handlers.update_scheduled_task = (args, context) => updateScheduledTaskTool(args, context.state?.botId);
 handlers.cancel_scheduled_task = (args, context) => cancelScheduledTaskTool(args, removeScheduledJob, context.state?.botId);

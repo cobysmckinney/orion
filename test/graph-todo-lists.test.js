@@ -39,7 +39,7 @@ test("the lists a To Do write changes are read from its path and from every requ
   assert.deepEqual(todoListsWritten({ method: "PATCH", path: "/me/todo/lists/L2" }), ["L2"], "renaming a list");
   assert.deepEqual(todoListsWritten({ method: "POST", path: "/me/todo/lists('L3')/tasks" }), ["L3"]);
   assert.deepEqual(todoListsWritten({ method: "POST", path: "/me/todo/lists(L4)/tasks" }), ["L4"]);
-  assert.deepEqual(todoListsWritten({ method: "POST", path: "/me/todo/lists(id='L5')/tasks" }), [null], "a key Orion cannot read");
+  assert.deepEqual(todoListsWritten({ method: "POST", path: "/me/todo/lists(id='L5')/tasks" }), [null], "a key Gizmo cannot read");
   // A new list is the user's own; reads and other areas change no list.
   assert.deepEqual(todoListsWritten({ method: "POST", path: "/me/todo/lists" }), []);
   assert.deepEqual(todoListsWritten({ method: "GET", path: "/me/todo/lists/L1/tasks" }), []);

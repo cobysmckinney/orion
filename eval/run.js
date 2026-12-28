@@ -1,4 +1,4 @@
-// npm run eval: Orion's live eval harness (#786).
+// npm run eval: Gizmo's live eval harness (#786).
 //
 //   npm run eval -- --dry-run                  every quick task against the scripted model, offline
 //   npm run eval                               the quick check against the active saved provider
@@ -13,7 +13,7 @@
 // reply, page, path or tool argument (eval/lib/record.js). Opt-in: a real
 // model is never used by `npm test` or CI; only --dry-run is.
 //
-// A task that needs Orion's own browser (needs: "desktop") runs in the
+// A task that needs Gizmo's own browser (needs: "desktop") runs in the
 // desktop runtime (eval/desktop-host.js) where it and a display are, and is
 // skipped elsewhere (eval/lib/desktop.js): skipped tasks are listed, never
 // counted as failures.
@@ -190,7 +190,7 @@ async function runOnce(task, runIndex, options, context) {
     const message = await runWorker(task, fixture, env, { timeoutMs, verbose: options.verbose, tasksDir: context.tasksDir, vars, desktop: context.desktop });
     const base = { format: RESULT_FORMAT, task: task.id, run: runIndex, suite: options.suite, dry_run: options.dryRun,
       provider: provider.id, kind: provider.kind, model: provider.model, tool_mode: provider.toolMode,
-      approval_mode: "auto", orion: context.version, started_at: startedAt };
+      approval_mode: "auto", gizmo: context.version, started_at: startedAt };
     let record = message.type === "result" ? { ...base, ...message.result, ...(message.timedOut ? { pass: false, error_kind: "timeout" } : {}) }
       : { ...base, pass: false, false_success: false, error_kind: message.error_kind ?? "error" };
     if (message.exitForced) record.exit_forced = true;
@@ -203,7 +203,7 @@ async function runOnce(task, runIndex, options, context) {
         record.false_success = true;
       }
     }
-    // Every request the scripted model saw came through Orion's own
+    // Every request the scripted model saw came through Gizmo's own
     // openai SDK client: the harness adds no HTTP client of its own.
     if (model && model.stats.requests !== model.stats.sdkRequests) {
       record = { ...record, pass: false, error_kind: "request_not_from_sdk" };
@@ -248,7 +248,7 @@ export async function runEval(options, { log = console.log, tasksDir = TASKS_DIR
   if (!selected.length) throw new Error("No eval tasks selected.");
   const runtime = selected.some((task) => task.needs === "desktop") ? await desktop() : { executable: null };
   const skipped = selected.filter((task) => task.needs === "desktop" && !runtime.executable).map((task) => task.id);
-  for (const id of skipped) log(`Skipped ${id}: it needs Orion's browser in the desktop app, and here there is ${runtime.reason ?? "no desktop"}.`);
+  for (const id of skipped) log(`Skipped ${id}: it needs Gizmo's browser in the desktop app, and here there is ${runtime.reason ?? "no desktop"}.`);
   const tasks = selected.filter((task) => !skipped.includes(task.id));
   if (!tasks.length) throw new Error("Every selected eval task needs the desktop, which this computer cannot start.");
   const context = {
@@ -283,7 +283,7 @@ export async function runEval(options, { log = console.log, tasksDir = TASKS_DIR
   let baseline = null;
   if (options.writeBaseline) {
     const first = results[0];
-    baseline = baselineFrom(results, { provider: providerId, kind: first.kind, model: first.model, tool_mode: first.tool_mode, orion: context.version });
+    baseline = baselineFrom(results, { provider: providerId, kind: first.kind, model: first.model, tool_mode: first.tool_mode, gizmo: context.version });
     mkdirSync(dirname(options.writeBaseline), { recursive: true });
     writeFileSync(options.writeBaseline, `${JSON.stringify(baseline, null, 2)}\n`);
     log(`Baseline saved: ${options.writeBaseline}`);

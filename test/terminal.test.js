@@ -30,7 +30,7 @@ function fakeHost() {
   return host;
 }
 
-// Both Orion and Node's readline check TERM. The fake terminal has cursor
+// Both Gizmo and Node's readline check TERM. The fake terminal has cursor
 // keys and supports erasing a line even when the test runner has neither.
 process.env.TERM = "xterm-256color";
 
@@ -355,7 +355,7 @@ test("piped input still answers prompts in order, with no delay", async () => {
 
 // --- #197: the shell gets its screen back however the process ends ---------
 
-test("a disconnected keyboard asks Orion to stop, while a finished pipe still drains", async () => {
+test("a disconnected keyboard asks Gizmo to stop, while a finished pipe still drains", async () => {
   for (const tty of [true, false]) for (const event of ["end", "close"]) {
     const { ui, stdin, host } = terminal({ tty });
     let exits = 0;
@@ -601,7 +601,7 @@ test("a signal the program handles shuts down its own way and restores once", po
   assert.equal(run.killedBy, null);
 });
 
-test("terminal output strips untrusted escape controls but keeps Orion colors", () => {
+test("terminal output strips untrusted escape controls but keeps Gizmo colors", () => {
   const input = "hello\x1b]0;malicious title\x07\x1b[2J\x1b[31mred\x1b[0m\x1b[999m";
   assert.equal(terminalText(input), "hellored".replace("red", "\x1b[31mred\x1b[0m"));
 });

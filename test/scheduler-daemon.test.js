@@ -13,12 +13,72 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 
 const { root: fixture, home } = fixtureHome("scheduler-daemon");
 const daemon = await import("../src/scheduler-daemon.js");
+const { createSignInStart, removeUserSignInEntry, signInCommand, windowsCommandLine, RUN_KEY, APPROVED_KEY,
+  MACHINE_RUN_KEY, MACHINE_APPROVED_KEY } = await import("../src/desktop/autostart.js");
 const { diagnosticEvents } = await import("../src/diagnostics.js");
 const daemonModule = pathToFileURL(fileURLToPath(new URL("../src/scheduler-daemon.js", import.meta.url))).href;
 const childEnv = { ...process.env, HOME: home, USERPROFILE: home };
 
 const events = (name) => diagnosticEvents().filter((entry) => entry.event === name);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Simulate the two startup scopes. A desktop repair may only write HKCU.
+function signInFixture() {
+  const values = new Map();
+  const reg = async ([verb, key, , name, , type, , data]) => {
+    const id = key + "|" + name;
+    if (verb === "query") {
+      const value = values.get(id);
+      return value ? { ok: true, stdout: "    " + name + "    " + value } : { ok: false, code: 1 };
+    }
+    assert.ok(key === RUN_KEY || key === APPROVED_KEY, key);
+    if (verb === "delete") return { ok: values.delete(id) };
+    assert.equal(verb, "add");
+    values.set(id, type + "    " + data);
+    return { ok: true };
+  };
+  const options = { platform: "win32", node: "C:\\Program Files\\Wingman\\electron\\pinned\\electron.exe",
+    root: "C:\\Program Files\\Wingman\\app", home, reg };
+  return { values, options, start: createSignInStart(options), command: "REG_SZ    " + windowsCommandLine(signInCommand(options)) };
+}
+
+test("a shared Orion startup keeps the machine and personal switches without a second Gizmo launcher", async () => {
+  const { start, command, values } = signInFixture();
+  const shared = MACHINE_RUN_KEY + "|Orion scheduler";
+  const personal = APPROVED_KEY + "|Orion scheduler";
+  const disabled = "REG_BINARY    030000000000000000000000";
+  const launch = ["main.js", "desktop", "--hidden"];
+  values.set(shared, command);
+  for (const key of [MACHINE_APPROVED_KEY + "|Orion scheduler", personal]) {
+    values.set(key, disabled);
+    assert.equal(await start.shouldSkipSignIn(launch), true);
+    assert.equal((await start.status()).switchedOffElsewhere, true);
+    assert.equal(await start.repair(), false);
+    values.delete(key);
+    assert.equal(await start.shouldSkipSignIn(launch), false);
+  }
+  values.set(RUN_KEY + "|Gizmo scheduler", command);
+  values.set(APPROVED_KEY + "|Gizmo scheduler", disabled);
+  assert.equal(await start.repair(), true);
+  assert.deepEqual(values, new Map([[shared, command], [personal, disabled]]));
+  assert.equal(await start.shouldSkipSignIn(launch), true);
+  assert.equal(await start.repair(), false);
+});
+
+test("startup repair and removal leave a conflicting Gizmo launcher alone", async () => {
+  const { start, options, command, values } = signInFixture();
+  const current = RUN_KEY + "|Gizmo scheduler";
+  for (const foreign of [command.replace("Wingman\\app", "Other\\app"), command.replace("electron.exe", "other.exe"), command + " --custom"]) {
+    values.set(current, foreign);
+    assert.equal(await start.repair(), false);
+    assert.equal((await start.status()).enabled, false);
+    values.set(RUN_KEY + "|Orion scheduler", command);
+    assert.equal(await start.repair(), false);
+    assert.equal((await start.status()).current, true);
+    assert.equal(await removeUserSignInEntry(options), true);
+    assert.deepEqual(values, new Map([[current, foreign]]));
+  }
+});
 
 test("releasing a daemon twice cannot give up a replacement's claim", async () => {
   const path = join(fixture, "repeated-release.lock");
@@ -74,7 +134,7 @@ test(`a daemon stop ${starting ? "during" : "after"} the first tick waits for bo
   `);
   assert.equal(code, 0, stdout);
   assert.match(stdout, /leases closed 2/);
-  assert.equal(stdout.includes("Orion scheduler running."), !starting);
+  assert.equal(stdout.includes("Gizmo scheduler running."), !starting);
   assert.equal(daemon.runningDaemon(), null);
 });
 }

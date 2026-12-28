@@ -28,7 +28,7 @@ import { CHANNELS, channelCommit, COMPLETE_MARKER, isCompleteVersion, isPlainDir
 import { readEnv } from "../env-names.js";
 import { launcherNodeVersion, releaseNodeHold } from "../node-floor.js";
 
-// The format-2 release tree on the Orion website (channels/, source/,
+// The format-2 release tree on the Gizmo website (channels/, source/,
 // objects/, modules/, models/). Releases are read first from the format-3
 // envelopes beside it, with their files on GitHub Releases, and from this
 // tree when there is none (updateSources, src/update/release-envelope.js).
@@ -49,7 +49,7 @@ export function updateBaseUrl(env = process.env) {
 // install folder's own release (currentRelease of the install root).
 export function installBlocker(install, env = process.env) {
   if (install.checkout) return "This copy is a git checkout. Update it with git pull instead.";
-  if (!readEnv(env, "NODE")) return "Start Orion from its shortcut to install updates.";
+  if (!readEnv(env, "NODE")) return "Start Gizmo from its shortcut to install updates.";
   return null;
 }
 
@@ -186,7 +186,7 @@ export async function extractZipAsync(archive, destination, { run = spawn, signa
   return tools.finish(await execute(tools.fallback()), tar);
 }
 
-// The lockfile's dependencies, without Orion's own version, so a version
+// The lockfile's dependencies, without Gizmo's own version, so a version
 // bump alone does not change which node_modules a release uses.
 export function lockFingerprint(path) {
   if (!existsSync(path)) return null;
@@ -253,7 +253,7 @@ async function downloadSigned(url, { download, maxBytes, publicKeys, signal, ret
     const signature = await download(`${url}.sig`, { maxBytes: MAX_SIGNATURE_CHARS, signal });
     if (verifyRelease(bytes, signature.toString("utf8"), publicKeys)) return bytes;
     if (attempt >= 2) {
-      throw new Error("The release on the update server is not signed by the Orion release key, so it was not used. Ask whoever publishes Orion to republish it.");
+      throw new Error("The release on the update server is not signed by the Gizmo release key, so it was not used. Ask whoever publishes Gizmo to republish it.");
     }
     await pause(retryMs, signal);
   }
@@ -292,7 +292,7 @@ export async function channelManifest(channel, { baseUrl = updateBaseUrl(), down
     }
   }
   if (isExpired(manifest, now)) {
-    throw Object.assign(new Error(`The ${channel} release information on the update server expired on ${manifest.expires.slice(0, 10)}, so it was not used. Ask whoever publishes Orion to republish it.`), { expired: true });
+    throw Object.assign(new Error(`The ${channel} release information on the update server expired on ${manifest.expires.slice(0, 10)}, so it was not used. Ask whoever publishes Gizmo to republish it.`), { expired: true });
   }
   return manifest;
 }
@@ -303,7 +303,7 @@ const releasedAt = (manifest) => Date.parse(manifest?.releasedAt ?? "") || 0;
 // other: a channel nothing was published to for a while does not stop the
 // other channel's releases. An expired manifest is never the answer itself.
 async function publishedReleases(channel, options) {
-  const unpublished = () => new Error(`No Orion release has been published at ${options.baseUrl ?? updateBaseUrl()} yet.`);
+  const unpublished = () => new Error(`No Gizmo release has been published at ${options.baseUrl ?? updateBaseUrl()} yet.`);
   if (channel !== "beta") {
     const stable = await channelManifest("stable", options);
     if (!stable) throw unpublished();
@@ -361,7 +361,7 @@ export function channelRoot(root, channel, active = readActive(root, { forUpdate
 
 // { latest, installed, available, held } for a channel of the install at
 // root. held: why a newer release is not staged, else null (available is
-// then false): it needs a newer Node.js than the one that starts Orion
+// then false): it needs a newer Node.js than the one that starts Gizmo
 // here (#833). options.nodeVersion: that Node.js (default
 // launcherNodeVersion; null when not known, which holds nothing).
 export async function checkChannel(root, channel, options = {}) {

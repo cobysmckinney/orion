@@ -28,7 +28,7 @@ function bridgeWith(answer) {
   return { api: exposed, calls };
 }
 
-test("a refused call shows only Orion's own sentence, without Electron's IPC wrapper", async () => {
+test("a refused call shows only Gizmo's own sentence, without Electron's IPC wrapper", async () => {
   const { api } = bridgeWith((channel) => {
     if (channel === "orion:learning-edit") throw new Error("Error invoking remote method 'orion:learning-edit': SkillEditError: Not saved: it is empty.");
     if (channel === "orion:sessions:storage") throw new Error("Error invoking remote method 'orion:sessions:storage': Error: Storage could not be read.");
@@ -144,7 +144,7 @@ test("only the crash page's own links reload or quit, and only while it is shown
   assert.equal(crashPageAction(`${crashPage}?action=quit`, shown, crashPage), "quit");
   assert.equal(crashPageAction(`${crashPage}?action=delete`, shown, crashPage), null);
   assert.equal(crashPageAction("https://example.com/crashed.html?action=quit", shown, crashPage), null);
-  // The app's own page cannot quit Orion by linking to the crash page.
+  // The app's own page cannot quit Gizmo by linking to the crash page.
   assert.equal(crashPageAction(`${crashPage}?action=quit`, "file:///C:/Program%20Files/Orion/app/src/desktop/dist/index.html", crashPage), null);
   assert.equal(crashPageAction("not a url", shown, crashPage), null);
 });

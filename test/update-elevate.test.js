@@ -200,7 +200,7 @@ test("progress lines: one per step and percent, read back as the latest complete
   await runUpdate([], { root: "/pf/Orion", write: (line) => lines.push(line), install, platform: "linux", progress: true });
   assert.deepEqual(lines, ["Progress: Downloading", "Progress 0%: Downloading", "Progress 1%: Downloading", "Progress 2%: Downloading",
     "Progress 50%: Downloading", "Progress 51%: Downloading", "Progress 100%: Downloading", "12 files, 3 MB  every file matches its signed SHA-256",
-    "Progress: Desktop runtime", "Progress 99%: Desktop runtime", "Updated Orion 6.2.0 to 6.3.0  stable channel"]);
+    "Progress: Desktop runtime", "Progress 99%: Desktop runtime", "Updated Gizmo 6.2.0 to 6.3.0  stable channel"]);
   const quiet = [];
   await runUpdate([], { root: "/pf/Orion", write: (line) => quiet.push(line), install, platform: "linux" });
   assert.ok(!quiet.some(isProgressLine), "at a terminal, only the finished steps");
@@ -217,7 +217,7 @@ test("update takes a channel, a runtime folder and releases to keep, and says wh
   const warnings = [];
   assert.deepEqual(parseUpdateArguments(["--future-flag", "1", "--channel", "beta", "--quiet", "--keep", "abcdef1234"], { warn: (line) => warnings.push(line) }),
     { channel: "beta", runtimeDirectory: null, keep: ["abcdef1234"] });
-  assert.deepEqual(warnings, ["Orion: ignoring --future-flag, which this release does not know.", "Orion: ignoring --quiet, which this release does not know."]);
+  assert.deepEqual(warnings, ["Gizmo: ignoring --future-flag, which this release does not know.", "Gizmo: ignoring --quiet, which this release does not know."]);
   const calls = [], lines = [];
   const install = async (options) => { calls.push(options); return { status: "updated", version: "6.3.0", from: "6.2.0", channel: "stable" }; };
   assert.equal(await runUpdate(["--runtime-dir", "/pf/Orion/electron", "--keep", "abcdef1234"], { root: "/pf/Orion", write: (line) => lines.push(line), install, platform: "linux" }), 0);
@@ -225,7 +225,7 @@ test("update takes a channel, a runtime folder and releases to keep, and says wh
   assert.equal(calls[0].installed, true);
   assert.equal(calls[0].runtimeDirectory, resolve("/pf/Orion/electron"), "made absolute");
   assert.deepEqual(calls[0].keep, ["abcdef1234"]);
-  assert.deepEqual(lines, ["Updated Orion 6.2.0 to 6.3.0  stable channel"]);
+  assert.deepEqual(lines, ["Updated Gizmo 6.2.0 to 6.3.0  stable channel"]);
   const current = async () => ({ status: "up-to-date", version: "6.2.0", channel: "beta" });
   assert.equal(await runUpdate([], { root: "/pf/Orion", write: () => {}, install: current, platform: "linux" }), UP_TO_DATE);
 });
@@ -246,7 +246,7 @@ test("runElevated reads the program's output from the elevated folder while it r
       mkdirSync(folder);
       writeFileSync(join(folder, "output.txt"), "Progress: Downloading\nProgress 40%: Downloading\n");
       return new Promise((done) => { release = () => {
-        writeFileSync(join(folder, "output.txt"), "Progress: Downloading\nProgress 40%: Downloading\nUpdated Orion 6.2.0 to 6.3.0  stable channel\n");
+        writeFileSync(join(folder, "output.txt"), "Progress: Downloading\nProgress 40%: Downloading\nUpdated Gizmo 6.2.0 to 6.3.0  stable channel\n");
         writeFileSync(join(folder, "exit-code.txt"), "0\r\n");
         done(0);
       }; });
@@ -265,7 +265,7 @@ test("runElevated reads the program's output from the elevated folder while it r
     const result = await running;
     assert.equal(result.approved, true);
     assert.equal(result.exitCode, 0);
-    assert.equal(lastLine(result.errors, result.output), "Updated Orion 6.2.0 to 6.3.0  stable channel");
+    assert.equal(lastLine(result.errors, result.output), "Updated Gizmo 6.2.0 to 6.3.0  stable channel");
     // The steps file in the temporary folder is input only, and is removed.
     const stepsPath = /Copy-Item -LiteralPath '([^']+)'/.exec(Buffer.from(ran.calls[0].args.at(-1), "base64").toString("utf16le").replaceAll("''", "'"))[1];
     assert.throws(() => readFileSync(stepsPath), /ENOENT/);

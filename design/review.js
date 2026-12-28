@@ -1,14 +1,16 @@
 // npm run design:review. Capture only the isolated demo, never an installed
-// copy or the screen. The self-contained review opens locally without Orion.
+// copy or the screen. The self-contained review opens locally without Gizmo.
 import { nativeTheme } from 'electron';
 import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as pause } from 'node:timers/promises';
 import { runDemo } from '../test/helpers/demo-window.js';
+import { SCENARIOS } from '../site/demo/scenarios.js';
 import { populate, postBoard, browserExamples } from './sample-work.js';
 
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const checkOnly = process.argv.includes('--check');
 
 // Keep only the demo's original animated SVG faces live above each capture.
 // Never serialize a message, a page, a whole window or arbitrary markup.
@@ -18,6 +20,8 @@ function takeFaces() {
   for (const face of root.querySelectorAll('svg.bot-avatar:not(.face-still)')) {
     const { x, y, width, height } = face.getBoundingClientRect();
     if (!width || x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight) continue;
+    const front = document.elementFromPoint(x + width / 2, y + height / 2);
+    if (!face.contains(front) && !front?.contains(face)) continue;
     if (face.closest('.avatar-expressions [aria-pressed=false]')) continue;
     const position = `left:${100 * x / innerWidth}%;top:${100 * y / innerHeight}%;width:${100 * width / innerWidth}%`;
     faces.push(`<span style="${position}">${face.outerHTML}</span>`);
@@ -30,27 +34,47 @@ runDemo(async window => {
   const page = window.webContents;
   const js = code => page.executeJavaScript(code, true);
   const run = (fn, ...args) => js(`(${fn})(...${JSON.stringify(args)})`);
-  const wait = async selector => {
+  const wait = async (selector, label) => {
     for (let i = 0; i < 160; i++) {
-      if (await js(`!!document.querySelector(${JSON.stringify(selector)})`)) return;
+      const found = await run((query, text) => {
+        const nodes = [...document.querySelectorAll(query)];
+        return nodes.findIndex(node => node.checkVisibility({ visibilityProperty: true }) && (!text || node.textContent.trim() === text));
+      }, selector, label);
+      if (found >= 0) return found;
       await pause(50);
     }
-    throw new Error(`Missing review control ${selector}`);
+    throw new Error(`Missing visible review control ${selector} ${label ?? ''}`);
   };
-  const click = async selector => {
-    await wait(selector);
-    await js(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    await pause(100);
+  const click = async (selector, label) => {
+    const index = await wait(selector, label);
+    await run((query, i) => document.querySelectorAll(query)[i].click(), selector, index);
   };
-  const type = (selector, value) => run((s, text) => {
-    const input = document.querySelector(s);
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, text);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  }, selector, value);
+  const type = async (selector, value) => {
+    const index = await wait(selector);
+    await run((s, i, text) => {
+      const input = document.querySelectorAll(s)[i];
+      input.focus();
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, selector, index, value);
+  };
+  const botSettings = async id => {
+    const row = `#bots-list [data-bot-id="${id}"]`;
+    await wait(row + ' .chat-open');
+    await run(query => document.querySelector(query).focus(), row + ' .chat-open');
+    await click(row + ' .chat-actions button');
+    await click(row + ' [role=menuitem]', 'Bot settings');
+    await wait('.bot-sections');
+  };
   const scenes = [];
   const capture = async (id, name, description, selector) => {
     await wait(selector);
     if (!['invite', 'search', 'switch'].includes(id)) await js('document.activeElement?.blur()');
+    if (await js("!!document.querySelector('.view-error, .load-error')")) throw new Error(`Could not load ${name}`);
+    if (checkOnly) {
+      console.log('Checked', name);
+      return;
+    }
     await pause(300);
     const faces = await run(takeFaces);
     const images = [];
@@ -78,34 +102,38 @@ runDemo(async window => {
   for (const type of ['rawKeyDown', 'keyUp']) {
     await page.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
   }
-  await run(populate);
-  await click('#bots-list .bot-item:nth-child(2) .chat-open');
-  await capture('research', 'Research', 'Switch bots from the sidebar. Each bot keeps its own work and draft.', '#input[placeholder*="Research"]');
-  await js("document.getElementById('sidebar-search').focus()");
-  await type('#sidebar-search', 'in');
-  await capture('switch', 'Switch bots', 'Ctrl+Shift+K finds a bot. Press Enter to open it or Escape to return to your draft. Use Command on Mac.', '#bots-list .bot-item');
+  const research = await run(populate);
+  await wait(`[data-bot-id="${research}"] .chat-title`, 'Research');
+  await capture('home', 'Gizmo', 'Start a request or catch up on scheduled work from the main chat.', '#welcome');
+  await click(`[data-bot-id="${research}"] .chat-open`);
+  await wait(`[data-bot-id="${research}"].selected`);
+  await capture('research', 'Research', 'Each specialist keeps its own work, reports and drafts.', '#input:not(:disabled)');
+  await type('#sidebar-search', 'Inbox');
+  await capture('switch', 'Switch bots', 'Find a bot by name or instructions. Press Enter to open the first match.', '#bots-list .bot-item:only-child');
   await type('#sidebar-search', '');
-  await click('#nav-bots');
-  await capture('manage', 'Manage bots', 'Edit a profile, check its next run or see the tasks across all bots.', '.bots-page .rows .row');
+  await botSettings(research);
+  await capture('manage', 'Bot settings', 'Edit the research instructions or switch to this bot’s tasks, notebook, skills and memory.', '.bots-page .bot-editor textarea');
+  await click('.bot-sections button', 'Tasks');
+  await capture('tasks', 'Scheduled tasks', 'Review upcoming checks and pause individual tasks for Research.', '.bots-page [data-task-id]');
+  await click('[data-task-id] .row-head');
+  await capture('reports', 'Recent reports', 'Open a task to inspect what happened on previous runs.', '[data-task-id] .bot-run');
+  await click('.bot-sections button', 'Computer');
+  await capture('computer', 'Local computer', 'Separate folders and browser profiles still use the same operating system permissions.', '#bot-computer');
   await click('#place-back');
   await click('#settings');
   await capture('appearance', 'Settings', 'Preview a theme, adjust text size or choose whether avatars move.', '#setting-theme');
-  await click('#settings-tab-bots');
-  await capture('defaults', 'Bots and tasks', 'The three buttons manage Research. The switches below apply across bots.', '#settings-current-bot');
-  await js("document.getElementById('settings-search').focus()");
-  await type('#settings-search', 'launch at login');
-  await capture('search', 'Find a setting', 'Use Ctrl+, or Command+, to search. Enter takes you to the matching setting.', '.settings-results button');
-  await type('#settings-search', '');
-  await click('#settings-current-bot button:nth-child(2)');
-  await capture('tasks', 'Scheduled tasks', 'Set schedules for this bot and pause individual tasks.', '.bots-page [data-task-id]');
-  await click('#place-back');
-  await click('#settings-current-bot button:nth-child(3)');
-  await capture('computer', 'Local computer', 'A separate folder and browser profile on the same computer, with the same operating system permissions.', '.bots-page');
-  await click('#place-back');
+  await type('#settings-search', 'scheduled tasks');
+  await capture('search', 'Find a setting', 'Search for scheduled tasks to find the switch that affects every bot.', '.settings-results button');
+  await click('.settings-results button');
+  await capture('defaults', 'Behavior', 'Pause all scheduled tasks or change how many requests can run at once.', '#settings-scheduling');
+  await click('#settings-tab-permissions');
+  await capture('rules', 'Rules', 'Review which actions Gizmo should allow, ask about or block.', '#settings-permissions');
   await click('#place-back');
   await click('#new-bot');
-  await click('.bot-starters button:nth-child(4)');
-  await capture('create', 'Create a bot', 'Briefing offers a daily summary. Adjust its schedule or leave it off.', '#schedule-brief');
+  await click('.bot-starters button', 'Briefing');
+  await capture('create', 'Create a bot', 'Choose what to include in a daily brief and when it should run.', '#schedule-brief');
+  await click('#place-back');
+  await botSettings('main');
   await click('.custom-shape');
   await type('[aria-label="Width"]', 110);
   await type('[aria-label="Slant"]', 34);
@@ -119,7 +147,7 @@ runDemo(async window => {
   await wait('#input');
   await js("document.getElementById('input').focus()");
   await page.debugger.sendCommand('Input.insertText', { text: 'Compare the latest offers with @Inbox and @' });
-  await capture('invite', 'Invite bots', 'Type @ to choose who can see this request and the board replies.', '#suggestions');
+  await capture('invite', 'Invite bots', 'Type @ to choose who can see this request and the board replies.', '#suggestions.bot-options');
   await type('#input', '');
   await js("document.getElementById('input').blur()");
   await run(postBoard);
@@ -131,18 +159,37 @@ runDemo(async window => {
   await click('#browser-toggle');
   await wait('#browser-panel .browser-empty');
   await run(browserExamples, false);
-  await capture('browser', 'Bot browser', 'The header shows which bot owns the tabs and whether it has a separate profile.', '.browser-empty');
+  await capture('browser', 'Bot browser', 'The header shows which bot owns the tabs and whether it has a separate profile.', '.browser-empty-bookmarks');
   await click('#browser-library-toggle');
   await capture('bookmarks', 'Bookmarks', 'Search every saved page by title, site or note. Filter by folder or see what your bots saved.', '.browser-bookmark-filter');
   await click('#browser-library-page');
   await run(browserExamples, true);
   await click('#browser-library-toggle');
-  await capture('tabs', 'Browser handoff', 'Find the tab waiting for you, take over, then hand it back to Research.', '#browser-panel');
+  await wait('#browser-attention');
+  await capture('tabs', 'Browser handoff', 'Find the tab waiting for you, take over, then hand it back to Research.', '#browser-library .browser-rows');
+  await click('#browser-toggle');
+  await click('[data-bot-id=main] .chat-open');
+  await wait('[data-bot-id=main].selected');
+  const cleanup = SCENARIOS.find(item => item.id === 'cleanup');
+  await run(async request => {
+    const api = window.orion.chats;
+    await api.submit((await api.list()).activeChatId, request);
+  }, cleanup.request);
+  await capture('approval', 'Approval', 'Check the affected files, whether deletion can be undone and the exact command.', '#approval-effect');
+  await click('#nav-review');
+  await capture('review', 'Needs review', 'Return to the request waiting for your decision.', '.review-wait button');
+  await click('#nav-apps');
+  await capture('apps', 'Apps & skills', 'Choose a bot before turning on a skill. Connected apps are shared.', '.optional-skill input:enabled');
 
   const style = source('../src/desktop/style.css').match(/\/\* Bot expressions\.[\s\S]*?(?=\.avatar-error \{)/)?.[0];
   if (!style) throw new Error('The bot expressions could not be found.');
-  const html = source('review.html').replace('/* EXPRESSIONS */', () => style).replace('<!-- SCENES -->', () => scenes.join('\n'));
-  const file = join(mkdtempSync(join(tmpdir(), 'orion-review-')), 'Orion.html');
+  const template = source('review.html');
+  if (!template.includes('/* EXPRESSIONS */') || !template.includes('<!-- SCENES -->')) {
+    throw new Error('The review template needs placeholders for the bot expressions and gallery scenes.');
+  }
+  if (checkOnly) return;
+  const html = template.replace('/* EXPRESSIONS */', () => style).replace('<!-- SCENES -->', () => scenes.join('\n'));
+  const file = join(mkdtempSync(join(tmpdir(), 'gizmo-review-')), 'Gizmo.html');
   writeFileSync(file, html, { flag: 'wx' });
-  console.log('Orion review saved to', file);
+  console.log('Gizmo review saved to', file);
 });

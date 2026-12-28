@@ -69,7 +69,7 @@ function serve(reply) {
 test("a chat becomes a Gemini request: system instruction, turns, images and function results", () => {
   const image = "data:image/png;base64,iVBORw0KGgo=";
   const body = googleRequest([
-    { role: "system", content: "Orion instructions" },
+    { role: "system", content: "Gizmo instructions" },
     { role: "developer", content: "More instructions" },
     user([{ type: "text", text: "What is here?" }, { type: "image_url", image_url: { url: image, detail: "high" } }]),
     { role: "assistant", content: "Looking.", extra_content: { google: { thought_signature: "dGV4dA==" } }, tool_calls: [
@@ -82,7 +82,7 @@ test("a chat becomes a Gemini request: system instruction, turns, images and fun
     { role: "assistant", content: null, tool_calls: [{ id: "call_c", type: "function", function: { name: "list_files", arguments: "{}" } }] },
     { role: "tool", tool_call_id: "call_c", content: "not json" },
   ], "bridge");
-  assert.deepEqual(body.systemInstruction, { parts: [{ text: "Orion instructions\n\nMore instructions\n\nA later note" }] });
+  assert.deepEqual(body.systemInstruction, { parts: [{ text: "Gizmo instructions\n\nMore instructions\n\nA later note" }] });
   assert.equal(body.tools, undefined, "the text bridge sends no tools");
   assert.deepEqual(body.contents.map((content) => content.role), ["user", "model", "user", "model", "user"]);
   assert.deepEqual(body.contents[0].parts, [{ text: "What is here?" }, { inlineData: { mimeType: "image/png", data: "iVBORw0KGgo=" } }]);
@@ -93,7 +93,7 @@ test("a chat becomes a Gemini request: system instruction, turns, images and fun
   ]);
   // Results travel together. Later instructions retain their priority.
   assert.deepEqual(body.contents[2].parts, [
-    // Only an ID the server gave goes back; call_b's is Orion's (or another provider's).
+    // Only an ID the server gave goes back; call_b's is Gizmo's (or another provider's).
     { functionResponse: { name: "list_files", id: "fc-1", response: { files: ["a.txt"] } } },
     { functionResponse: { name: "read_file", response: { result: "plain" } } },
   ]);
@@ -153,7 +153,7 @@ test("one streamed reply: key header, no bearer token, text, thoughts, a signed 
   assert.deepEqual(JSON.parse(JSON.stringify(reply.usage)), { prompt_tokens: 100, completion_tokens: 27, total_tokens: 127,
     prompt_tokens_details: { cached_tokens: 40 }, completion_tokens_details: { reasoning_tokens: 7 } });
 
-  // The saved reply goes back with its signature and the result's name, but not the ID Orion made.
+  // The saved reply goes back with its signature and the result's name, but not the ID Gizmo made.
   serve(() => textReply("Done"));
   const history = [user("hello"), reply.message, { role: "tool", tool_call_id: call.id, content: '{"files":[]}' }];
   const second = googleRequest(history, "native");
@@ -416,7 +416,7 @@ test("multiple Google calls keep separate IDs, arguments, signatures and results
   assert.deepEqual(requests[1].body.contents[2].parts, ["a", "b"].map(id => ({
     functionResponse: { id, name: "list_files", response: { path: id, files: [] } },
   })));
-  assert.match(requests[1].body.contents[0].parts.map(part => part.text).join(""), /List both[\s\S]*ORION TURN CONTEXT/);
+  assert.match(requests[1].body.contents[0].parts.map(part => part.text).join(""), /List both[\s\S]*GIZMO TURN CONTEXT/);
   assert.equal(history[0].content, "List both");
   const corrected = buildRequestMessages({ history: [...history, user("Stop here.")], profile });
   const { contents } = googleRequest(corrected, "native");
@@ -510,10 +510,10 @@ test("only Google native moves the step context, and only across the current exc
   assert.equal(contents[0].parts.length, 1);
   assert.match(contents[0].parts[0].text, /Earlier$/);
   assert.match(contents[4].parts[0].text, /Again$/);
-  assert.match(contents[4].parts[1].text, /^ORION TURN CONTEXT/);
+  assert.match(contents[4].parts[1].text, /^GIZMO TURN CONTEXT/);
   assert.deepEqual(contents.at(-1).parts, [{ functionResponse: { name: "list_files", response: {} } }]);
-  assert.match(build({ ...endpoint, dialect: "openai" }, "native").at(-1).content, /^ORION TURN CONTEXT/);
-  assert.match(build(endpoint, "bridge").at(-1).content, /ORION TURN CONTEXT/);
+  assert.match(build({ ...endpoint, dialect: "openai" }, "native").at(-1).content, /^GIZMO TURN CONTEXT/);
+  assert.match(build(endpoint, "bridge").at(-1).content, /GIZMO TURN CONTEXT/);
 });
 
 test("generation errors are distinct, safe to report, and never pass on HTTP 200 alone", async (t) => {
@@ -665,7 +665,7 @@ test("an Envision task keeps context and images before successive native tool ex
     assert.ok(requests.every(r => r.url.href.startsWith(proxy + "/models/" + neon + ":streamGenerateContent")));
     const { contents } = requests[2].body;
     assert.deepEqual(contents.map(c => c.role), ["user", "model", "user", "model", "user"]);
-    assert.equal(contents[0].parts.filter(part => part.text?.startsWith("ORION TURN CONTEXT")).length, 1);
+    assert.equal(contents[0].parts.filter(part => part.text?.startsWith("GIZMO TURN CONTEXT")).length, 1);
     assert.ok(contents[0].parts.some(part => part.inlineData?.data === png));
     assert.deepEqual([contents[2], contents[4]].map(c => c.parts.map(p => p.functionResponse.id)), [["1"], ["2"]]);
     const retry = requests[3].body;
@@ -673,7 +673,7 @@ test("an Envision task keeps context and images before successive native tool ex
     assert.deepEqual(retry.systemInstruction, requests[2].body.systemInstruction);
     assert.ok(retry.contents.slice(1).every(c => c.parts.every(p => typeof p.text === "string")));
     assert.deepEqual(agent.conversation.filter(m => m.role === "tool").map(m => m.tool_call_id), ["1", "2"]);
-    assert.equal(agent.conversation.some(m => String(m.content).includes("ORION TURN CONTEXT")), false);
+    assert.equal(agent.conversation.some(m => String(m.content).includes("GIZMO TURN CONTEXT")), false);
   } finally {
     await agent.quit();
   }

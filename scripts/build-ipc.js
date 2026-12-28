@@ -117,6 +117,7 @@ export function tableMarkdown(id, methods = IPC_METHODS) {
 const PATTERN_NAMES = {
   CHAT_ID: 'a chat id', BOT_ID: 'a bot id', TAB_ID: 'a tab id',
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
+  HISTORY_FILE_ID: 'a saved document or attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
   PERMISSION_RULE_ID: 'a rule id',
 };
@@ -143,13 +144,14 @@ export function describeCheck([check, options = {}]) {
     }
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
+    case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';
     case 'plainObject': return 'an object';
     case 'bounds': return `${code('{ x, y, width, height }')} (whole numbers from 0 to ${MAX_BOUNDS}) or ${code('null')}`;
     case 'bookmarkFields': return `${code('{ title?, note?, folder? }')}: text of at most ${Object.values(BOOKMARK_FIELDS).join(', ')} characters`;
     case 'signIn': return `${code('{ cloud, tenant?, method?, grantedOnly? }')}: cloud ${either(SIGN_IN_CLOUDS.map(code))}; tenant text of at most 253 characters; method ${either(SIGN_IN_METHODS.map(code))}; grantedOnly a boolean`;
     case 'credential': return `${code('{ username, password }')} (text) or ${code('null')}`;
     case 'errorReport': return `${code('{ kind, area, name, frames, components }')}: kind ${either(RENDERER_ERROR_KINDS.map(code))}, area ${code(ERROR_AREA)}, a name of at most 40 characters, at most 25 frames and components of at most 200 characters each`;
-    case 'botInvites': return `up to ${options} distinct bot ids (including ${code('main')} for Orion)`;
+    case 'botInvites': return `up to ${options} distinct bot ids (including ${code('main')} for Gizmo)`;
     case 'samples': return `a ${code('Float32Array')} of 1 to ${MAX_DICTATION_SAMPLES} samples`;
     case 'restartRestore': return `${code('{ chatId, text }')}: a chat id (${code(CHAT_ID)}) and text of at most ${MAX_RESTORE_TEXT} characters, or ${code('null')}`;
     default: throw new Error(`No description for check ${check}`);
