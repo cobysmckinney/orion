@@ -601,7 +601,7 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
   assert.match(app, /<div className="workspace" inert=\{sidebarOverlay\}>[\s\S]*?\{!covered && browserSolo && notices\}[\s\S]*?<div className="workspace-body">/);
   assert.match(app, /<div className="main-pane">\s*\{!covered && !browserSolo && notices\}/);
   assert.match(app, /<SectionPage notices=\{dialog && notices\}/);
-  assert.match(app, /<BotPanel [^\n]*notices=\{detailsDialog && notices\}/);
+  assert.match(app, /\{detailsDialog && <ErrorBoundary [^\n]*\s+<BotPanel [^\n]*notices=\{notices\}/);
   assert.match(css, /\.browser-toast-bar \{ flex: none; /, "a row above the panel");
 });
 

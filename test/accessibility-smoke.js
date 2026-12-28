@@ -236,55 +236,73 @@ async function checkBotMenuKeys() {
     'Escape returns focus to the bot without closing the sidebar');
 }
 
-// A centered composer has much less space below it at large text sizes.
-// Its menus must fit in the chat, even when the toolbar wraps.
 async function checkBotPanel() {
   const toggle = "document.getElementById('bot-panel-toggle')";
-  const docked = "!!document.querySelector('aside.bot-panel')";
-  await until(docked, 'bot details sit beside a wide chat');
+  const closed = `!document.querySelector('.bot-panel') && ${toggle}?.ariaExpanded === 'false'`;
+  const open = async () => {
+    await js(`${toggle}.focus()`);
+    await press(' ', 32);
+    await until(`${toggle}.ariaExpanded === 'true' && !!document.activeElement.closest('dialog.bot-panel:modal')`,
+      'Space opens bot details and moves focus inside');
+  };
+  const anchored = `(() => {
+    const name = ${toggle}.getBoundingClientRect();
+    const menu = document.querySelector('dialog.bot-panel').getBoundingClientRect();
+    return menu.top >= name.bottom && menu.top <= name.bottom + 18 && menu.bottom <= innerHeight &&
+      Math.abs(menu.left + menu.width / 2 - (name.left + name.width / 2)) < 2;
+  })()`;
+  await until(`${closed} && ${toggle}.ariaHasPopup === 'dialog'`, 'bot details start closed');
   const names = await js(`(() => {
     axe.setup(document);
     try { return ['#chat-title', 'main.chat'].map(selector => axe.commons.text.accessibleText(document.querySelector(selector))); }
     finally { axe.teardown(); }
   })()`);
   assert.deepEqual(names, ['Gizmo', 'Gizmo'], 'the heading and landmark name the bot independently of the details toggle');
+  const width = "document.querySelector('main.chat').clientWidth";
+  const before = await js(width);
+  await open();
+  await until(anchored, 'bot details drop down beneath the name');
+  assert.equal(await js(width), before, 'opening bot details leaves the chat at full width');
+  await check('bot details', { keys: false });
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 10, y: 10, button: 'left', clickCount: 1 });
+  }
+  await until(closed, 'clicking outside closes bot details');
   for (const kind of ['browser', 'files']) {
+    await open();
     if (kind === 'files') await click('.bot-panel-tabs button:last-child');
     const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind}'))`;
     await until(`!!${button}`, `the ${kind} shortcut`);
     await js(`${button}.focus()`);
     await press(' ', 32);
-    await until(`document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
-    await click('#panel-close');
-    await until(docked, 'bot details return after closing the panel');
+    await until(`${closed} && document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
   }
-  await click('.bot-panel-tabs button:last-child');
-  await until("!!document.querySelector('.bot-panel .bot-destination') && !document.querySelector('.bot-panel-heading')", 'the bot library opens');
+  await click('#panel-close');
+  await until(`${closed} && ${width} === ${before}`, 'closing the panel leaves bot details closed');
+  await open();
   await click('.bot-panel [aria-label="Close bot details"]');
-  await until(`document.activeElement === ${toggle} && ${toggle}.ariaExpanded === 'false'`, 'closing details focuses the bot name');
-  await press(' ', 32);
-  await until(docked, 'Space opens bot details');
+  await until(`${closed} && document.activeElement === ${toggle}`, 'closing details focuses the bot name');
+  await open();
   const size = window.getContentSize();
   window.setContentSize(880, 740);
   try {
-    await until(`!document.querySelector('.bot-panel') && ${toggle}.ariaExpanded === 'false'`, 'a smaller window keeps the chat visible');
-    await js(`${toggle}.focus()`);
-    await press(' ', 32);
-    await until("!!document.activeElement.closest('dialog.bot-panel[open]')", 'compact bot details take focus');
+    await until(`innerWidth <= 880 && ${anchored}`, 'bot details follow the name when the window shrinks');
     await check('compact bot details', { keys: false });
     await press('Escape', 27);
-    await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
-    await press(' ', 32);
-    await until("!!document.querySelector('dialog.bot-panel[open]')", 'compact details reopen');
+    await until(`${closed} && document.activeElement === ${toggle}`, 'Escape returns to the bot name');
+    await open();
     await js("orion.chats.list().then(({ activeChatId }) => a11yDemo.deliver({ type: 'show-chat', id: activeChatId }))");
     await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'input'", 'a notification uncovers and focuses the same chat');
   } finally { window.setContentSize(...size); }
-  await until(docked, 'viewing details in a small window preserves the wide layout');
+  await until(`${closed} && ${width} === ${before}`, 'the wide chat stays at full width');
 }
 
+// A centered composer has much less space below it at large text sizes.
+// Its menus must fit in the chat, even when the toolbar wraps.
 async function checkNewChat() {
-  await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
-  await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
+  await until("!!document.getElementById('mode-chip') && !!document.getElementById('bot-panel-toggle')", 'the chat controls load');
+  assert.equal(await js("document.querySelectorAll('#composer .model-trigger').length"), 0, 'the composer has no model picker');
+  await check('new chat', { from: 'settings', required: ['#history-toggle', '#bot-panel-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.starter', '.brief-row'] });
   await js("document.getElementById('attach').focus()");
   await press('Tab');
   await until("document.activeElement.id === 'input'", 'Tab follows the single-line composer from Add to the message box');
@@ -350,6 +368,11 @@ async function checkNewChat() {
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
       ['#chat-menu-toggle', '.header-menu', '#copy-conversation'],
     ]) {
+      if (button === '.model-trigger') {
+        await js("document.getElementById('bot-panel-toggle').focus()");
+        await press(' ', 32);
+        await until("!!document.querySelector('dialog.bot-panel:modal .model-trigger')", 'bot details contain the model picker');
+      }
       await js(`document.querySelector('${button}').focus()`);
       await press(' ', 32);
       await until(`!!document.querySelector('${popup}')`);
@@ -370,6 +393,8 @@ async function checkNewChat() {
         await js(`document.querySelector('${popup} ${selection}').focus()`);
         await press(' ', 32);
         await until(`!document.querySelector('${popup}') && document.activeElement.matches('${button}')`, `choosing returns to ${button}`);
+        await press('Escape', 27);
+        await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'bot-panel-toggle'", 'Escape closes bot details after choosing the current model');
       }
     }
     await js("document.getElementById('attach').focus()");
@@ -379,9 +404,8 @@ async function checkNewChat() {
     await until("document.activeElement.id === 'invite-bot' && !document.querySelector('.attach-menu')", 'Tab reaches Invite a bot');
     await press('Tab');
     await until("document.activeElement.id === 'mode-chip' && document.activeElement.textContent.trim() === 'Review rules'", 'Tab reaches Review rules');
-    await press('Tab');
-    await until("document.activeElement.matches('.model-trigger')", 'Tab reaches the model picker');
-    await js("document.getElementById('invite-bot').focus()");
+    await press('Tab', 9, 8);
+    await until("document.activeElement.id === 'invite-bot'", 'Shift+Tab returns to Invite a bot');
     await press(' ', 32);
     await until("document.activeElement.id === 'input' && !!document.querySelector('#suggestions.bot-options')", 'invite a bot by keyboard');
     await press('Escape', 27);
@@ -444,6 +468,15 @@ async function checkNewChat() {
   await js(`orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view,
     chats: view.chats.map(chat => chat.id === view.activeChatId ? { ...chat, background: true, status: 'working' } : chat) }))`);
   await until(`${field}.disabled && !!document.querySelector('.skip-link[href="#conversation"]')`, 'the background task has a disabled message box');
+  await js(`a11yDemo.savedRouting = orion.chats.routing;
+    orion.chats.routing = async id => ({ ...await a11yDemo.savedRouting(id), activeDisabled: true, providers: [{ name: 'Standby' }] }); true`);
+  try {
+    await click('#bot-panel-toggle');
+    await until("document.querySelector('dialog.bot-panel:modal .model-trigger:disabled .model-limited')?.textContent === 'via Standby'",
+      'a background task keeps the model fixed and shows its fallback provider');
+    await press('Escape', 27);
+    await until("!document.querySelector('.bot-panel')", 'bot details close while the task runs');
+  } finally { await js("orion.chats.routing = a11yDemo.savedRouting; delete a11yDemo.savedRouting"); }
   await js("document.querySelector('.skip-link').focus()");
   await press('Enter', 13);
   await until("document.activeElement.id === 'conversation' && getComputedStyle(document.activeElement).outlineStyle !== 'none'",
@@ -570,6 +603,15 @@ async function checkDictation() {
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording before opening bot details');
+  await js(`${mic}.speak()`);
+  await until(`${input}.value.includes('preview')`, 'dictation previews words in the draft');
+  await click('#bot-panel-toggle');
+  await until(`!!document.querySelector('dialog.bot-panel:modal') && ${mic}.stops === 6 && ${input}.value === ${expected}`,
+    'opening bot details stops the microphone and restores the typed draft');
+  await press('Escape', 27);
+  await until("!document.querySelector('.bot-panel')", 'return to the draft');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');

@@ -11,7 +11,7 @@ On first launch, choose a [model service](providers.md). Enter the address and k
 Start by messaging **Gizmo**. You can use this one bot for everything. If you want a specialist with its own instructions, notebook and optional schedule, choose **New bot** (Ctrl+N). See [Bots and scheduled tasks](bots-and-schedules.md).
 
 - Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches names, @handles and instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
-- Select the bot’s name above the conversation to show or hide its details. **Activity** lists scheduled tasks and links to the bot’s computer, browser and history. **Library** opens memory, skills, files and apps. In a wide window these details can sit beside the chat. Opening Browser or Files uses that space.
+- Select the bot’s name above the conversation to open its details directly below the name. **Activity** lists scheduled tasks and links to the bot’s computer, browser and history. **Library** opens memory, skills, files and apps. Press Escape or click outside to close the menu.
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with Gizmo. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
 - Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook** and **Duplicate bot**.
 - Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
@@ -73,7 +73,7 @@ In Settings, General, **Appearance**, choose System, Light or Dark, change text 
 
 After the first message, the composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
 
-The model picker beside Send switches provider and model for the next message (it is hidden only when there is one provider and its full model list, once loaded, has one model; a provider whose list was never loaded keeps it): it lists each provider's recent models, loads a provider's full list on request, and accepts a typed model ID. Each session keeps its own provider and model.
+To switch models, select the bot’s name above the conversation, then select the current model. Choose a recent model, load a provider’s full list or type a model ID. The picker is hidden when your only provider’s full list has just one model. Your choice applies to this session and becomes the default for new ones. Other open sessions keep their models.
 
 Use **+ → Attach files…** in the message box, drop files on it, or paste an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.orion/attachments` (day folders older than 90 days are removed).
 

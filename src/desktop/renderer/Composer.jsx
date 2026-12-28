@@ -159,14 +159,13 @@ function FolderChip({ folder, locked }) {
 // recipient: who the message goes to (a bot's name in the chat with that bot).
 // Sending a message resumes work marked Done.
 // folder: the chat's folder and its actions (AttachMenu, FolderChip).
-// model: the model picker, or null when there is nothing to choose.
 // sentHistory(): this chat's own sent messages, oldest first, for Up-arrow
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onUnsent: files finished staging after a chat switch. onFailed: a send
 // was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
   failedSends = [], onFailed, onResolve, turn, conversation, onRules,
-  done = false, folder = null, model = null }) {
+  done = false, folder = null }) {
   const [text, setText] = useState(saved?.text ?? '');
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
@@ -476,8 +475,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
       <FolderChip folder={folder} locked={waiting || busy} />
-      <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
-        {model}
+      <div className="composer-actions hstack">
         <DictationButton disabled={waiting} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
         <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={dictating || tooMany || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
         <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={dictating || !text.trim()}

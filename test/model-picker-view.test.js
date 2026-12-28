@@ -5,7 +5,7 @@ import { showsModelPicker } from "../src/desktop/renderer/model-picker-view.js";
 const provider = (fields) => ({ id: "p", name: "P", models: ["model-a"], catalogSize: 0, modelCount: null, ...fields });
 const view = (...providers) => ({ active: "p", model: "model-a", providers });
 
-test("the composer hides its model picker only when the one provider's full list has one model (#749)", () => {
+test("bot details hide the model picker only when the one provider's full list has one model (#749)", () => {
   assert.equal(showsModelPicker(view(provider({ catalogSize: 1, modelCount: 1 }))), false, "one provider, one model in all");
 });
 

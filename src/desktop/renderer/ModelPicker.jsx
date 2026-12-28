@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from './Icons.jsx';
 import { Button, MODE_LABEL, providerOff, offUntilLabel, useMenu, SearchField, savedWindow } from './ui.jsx';
 
@@ -37,12 +37,26 @@ function ProviderModels({ provider, current, loaded, query, onChoose, onLoad }) 
   </section>;
 }
 
+// Read the chat's routing even if details open mid-run. The model cannot
+// change then, but the user can still see which providers are serving it.
+function useRouting(chatId, selection, providers, busy) {
+  const [routing, setRouting] = useState(null);
+  const key = selection ? `${selection.providerId}|${selection.model}` : '';
+  useEffect(() => {
+    if (!chatId) return undefined;
+    let live = true;
+    api.chats.routing(chatId).then(value => { if (live) setRouting(value); }, () => { if (live) setRouting(null); });
+    return () => { live = false; };
+  }, [chatId, key, providers, busy]);
+  return routing;
+}
+
 // Chooses this chat's provider and model. selection: the chat's own choice
-// ({ providerId, model }); routing: the providers its requests use.
+// ({ providerId, model }).
 // unknownWindow: the chat's model does not report its context window
-// (#742), marked here with "Set context window" (onSetWindow) instead of a
-// message in the chat.
-export function ModelPicker({ view, selection, routing, busy, unknownWindow = null, onUse, onManage, onSetWindow, onError }) {
+// (#742). "Set context window" opens the same settings as "Manage providers".
+export function ModelPicker({ chatId, view, selection, busy, unknownWindow = null, onUse, onManage, onError }) {
+  const routing = useRouting(chatId, selection, view, busy);
   const { open, setOpen, root, trigger, act, close } = useMenu();
   const [query, setQuery] = useState('');
   const [loaded, setLoaded] = useState({});
@@ -91,7 +105,7 @@ export function ModelPicker({ view, selection, routing, busy, unknownWindow = nu
       <SearchField autoFocus value={query} onChange={setQuery} placeholder="Find a model, or type its ID" label="Find a model" />
       {windowNote && <div className="model-window-note wrap-row">
         <p>{windowNote}</p>
-        <Button small onClick={act(onSetWindow ?? onManage)}>Set context window</Button>
+        <Button small onClick={act(onManage)}>Set context window</Button>
       </div>}
       <p className="model-balance-note caption">This changes the current session and the default for new ones. Other open sessions keep their models.
         {balancing ? ' Load balancing allows any compatible API provider that offers this model.'

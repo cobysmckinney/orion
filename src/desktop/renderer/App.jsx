@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
-import { BotPanel, useBotPanel } from './BotPanel.jsx';
+import { BotPanel } from './BotPanel.jsx';
 import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
@@ -341,8 +341,6 @@ export function App() {
   const botId = summary?.botId ?? orion.id;
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
   const profile = shownBot ?? mainBot;
-  const detail = useBotPanel({ width, layout, chatId: selectedId, showChatRequest: store.showChatRequest,
-    available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
@@ -353,9 +351,16 @@ export function App() {
     requests.compose(text, { append: true });
     if (browserSolo) showChatInView(null);
   });
+  // Bot details belong to this visit. A notification can ask to see even
+  // the same chat that's currently behind the dialog.
+  const canShowDetails = Boolean(page === 'chat' && chat && !browserSolo);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const toggleDetails = useCallback(() => setDetailsOpen(open => !open), []);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  useLayoutEffect(closeDetails, [canShowDetails, selectedId, store.showChatRequest]);
+  const detailsDialog = canShowDetails && detailsOpen;
   // A modal makes the underlying chat inert. Keep notices and a route to
   // waiting requests inside it, or above a full-width native panel.
-  const detailsDialog = detail.open && detail.modal;
   const covered = dialog || detailsDialog;
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
@@ -369,7 +374,7 @@ export function App() {
         // Let the dialog restore its opener before the chat schedules
         // focus on the request. Opening the request never answers it.
         event.currentTarget.closest('dialog')?.close();
-        if (detailsDialog) detail.toggle();
+        if (detailsDialog) closeDetails();
         showChatInView(hiddenRequest.chatId);
       }}>View request</Button>
     </div>}
@@ -412,10 +417,10 @@ export function App() {
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
-              detailsOpen={detail.open} onDetails={detail.toggle} covered={covered}
+              detailsOpen={detailsDialog} onDetails={canShowDetails ? toggleDetails : null} covered={covered}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>
@@ -431,9 +436,10 @@ export function App() {
             unknownWindows={windowsUnknown} />
           </ErrorBoundary>
         </div>
-        {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
-          <BotPanel key={profile.id} bot={profile} modal={detail.modal} notices={detailsDialog && notices}
-            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
+        {detailsDialog && <ErrorBoundary area="bot-panel" resetKey={profile.id} overlay>
+          <BotPanel key={profile.id} bot={profile} notices={notices} onClose={closeDetails} onOpenPanel={switchPanel}
+            chatId={selectedId} providers={providers} selection={summary?.selection} unknownWindow={chat.unknownWindow}
+            busy={chat.busy || summary?.background === true} onTask={requests.showBots} onSchedule={changeSchedule} />
         </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}
