@@ -1223,14 +1223,18 @@ async function checkBotProfiles() {
     }
     if (section === 'Tasks') await checkTaskEditor(id, name);
     if (section === 'Notebook') {
-      await click('.notebook-header .primary-button');
+      await js("document.querySelector('.notebook-header .primary-button').focus()");
+      await press(' ', 32);
       await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
       await check('notebook editor', { from: 'place-back',
-        required: ['.notebook-header .segmented button:last-child', '.bot-notebook-editor', '.bot-notebook .row-actions .primary-button'] });
-      await click('.notebook-header .segmented button:last-child');
+        required: ['.notebook-header .segmented button:last-child', '.bot-notebook-editor',
+          '.bot-notebook .row-actions .outline-button', '.bot-notebook .row-actions .primary-button'] });
+      await js("document.querySelector('.notebook-header .segmented button:last-child').focus()");
+      await press(' ', 32);
       await until("document.querySelector('.notebook-sheet .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
       await check('notebook preview', { keys: false });
-      await click('.bot-notebook .row-actions .outline-button');
+      await js("document.querySelector('.bot-notebook .row-actions .outline-button').focus()");
+      await press(' ', 32);
       await until("document.activeElement.matches('.notebook-header .primary-button')", 'Cancel returns focus to Edit notebook');
     }
   }
