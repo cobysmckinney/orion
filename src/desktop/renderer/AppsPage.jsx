@@ -1,9 +1,9 @@
-import React, { memo, useEffect } from 'react';
+import React, { memo } from 'react';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
 import { ConnectionsSettings } from './ConnectionsSettings.jsx';
 import { useSubmission } from './EditorForm.jsx';
-import { Icon } from './Icons.jsx';
-import { Button, FormError, MenuItem, onMenuKeys, useLoader, useMenu } from './ui.jsx';
+import { DirectoryPicker } from './DirectoryPicker.jsx';
+import { Button, FormError, useLoader } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { libraryOwnerProps } from './bots-view.js';
 import { OPTIONAL_SKILLS } from '../../optional-skills/catalog.js';
@@ -27,55 +27,15 @@ export const AppsPage = memo(function AppsPage({ owner, profiles, onSelect, onCo
   </main>;
 });
 
-// Cycle through matching names by initial, including in a long roster.
-function onBotKeys(event) {
-  if (event.key.length !== 1 || !event.key.trim() || event.ctrlKey || event.altKey || event.metaKey) return onMenuKeys(event);
-  const items = [...event.currentTarget.children];
-  const start = items.indexOf(event.target) + 1;
-  const letter = event.key.toLocaleLowerCase();
-  const next = [...items.slice(start), ...items.slice(0, start)].find(item => item.textContent.toLocaleLowerCase().startsWith(letter));
-  next?.focus();
-}
-
 function SkillBotPicker({ owner, profiles, disabled, onChoose }) {
-  const { open, setOpen, root, trigger, act } = useMenu();
-  useEffect(() => {
-    if (!open) return;
-    const page = root.current.closest('.apps-page');
-    const dismiss = () => {
-      if (root.current?.contains(document.activeElement)) trigger.current.focus({ preventScroll: true });
-      setOpen(false);
-    };
-    page.addEventListener('scroll', dismiss);
-    return () => page.removeEventListener('scroll', dismiss);
-  }, [open]);
-
-  return <div ref={root} className="skill-bot-picker">
-    <button ref={trigger} type="button" className="skill-bot-trigger hstack" disabled={disabled}
-      aria-label={`Choose bot for skills, ${owner.qualifiedName ?? owner.name}`} aria-haspopup="menu" aria-expanded={open}
-      onClick={() => setOpen(!open)} onKeyDown={event => {
-        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-        event.preventDefault();
-        setOpen(true);
-      }}>
-      <BotAvatar id={owner.id} size={24} />
-      <BotOwner bot={owner} />
-      <Icon name="chevron" size={16} />
-    </button>
-    {open && <div className="header-menu" role="menu" aria-label="Choose bot for skills" onKeyDown={onBotKeys}
-      onFocus={event => event.target.scrollIntoView({ block: 'nearest', container: 'nearest' })}>
-      {profiles.map(bot => {
-        const selected = bot.id === owner.id;
-        return <MenuItem key={bot.id} role="menuitemradio" aria-checked={selected} autoFocus={selected}
-          aria-label={bot.qualifiedName} title={bot.qualifiedName ?? bot.name}
-          onClick={act(() => { if (!selected) onChoose(bot.id); })}>
-          <BotAvatar id={bot.id} size={26} />
-          <span className="roster-name"><span className="truncate">{bot.name}</span> <BotBadge bot={bot} /></span>
-          {selected && <Icon name="check" size={18} />}
-        </MenuItem>;
-      })}
-    </div>}
-  </div>;
+  return <DirectoryPicker kind="skill-bot" label="Choose bot for skills" current={owner} options={profiles}
+    disabled={disabled} onChoose={onChoose} renderOption={bot => <>
+      <BotAvatar id={bot.id} size={26} />
+      <span className="roster-name"><span className="truncate">{bot.name}</span> <BotBadge bot={bot} /></span>
+    </>}>
+    <BotAvatar id={owner.id} size={24} />
+    <BotOwner bot={owner} />
+  </DirectoryPicker>;
 }
 
 function Directory({ owner, botId, profiles, onSelect, onCompose, onError, onChanged }) {

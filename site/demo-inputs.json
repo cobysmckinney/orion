@@ -32,10 +32,10 @@
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
     "src/desktop/renderer/App.jsx": "09c07a2798efaa41feb6659915af0aa75b7bacdc0efb46a5d8a70c1fc78adb36",
-    "src/desktop/renderer/AppDirectory.jsx": "ab7801d918c3df15acb4368df29332b03840d5f182039197ae994bd94c4b6ff2",
+    "src/desktop/renderer/AppDirectory.jsx": "790674685e1f46a94f8f4664e842a706c60c72efafc8f5a425151cc446ce7225",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "2f475e6218668ece390b17930d932e2dc426d1d0f2762c41d26605aabcd7c100",
-    "src/desktop/renderer/AppsPage.jsx": "a366f263f55c9970e619d8e46fb5f3b85834c5f127be69793a03b843b9837fb3",
+    "src/desktop/renderer/AppsPage.jsx": "54c64427ff0e3fb3540c3bd290b8f6f40fb043c2bc76b59a734bbf09d85219d6",
     "src/desktop/renderer/ArtifactPanel.jsx": "f55fb63b19fc18a58480c4f364e9199f26cfda3e80b0e8ad5436b2b3a86a75d2",
     "src/desktop/renderer/AvatarCustomizer.jsx": "2ef2b11a2786e164098ca20a8f8e6137966bb20636aeda537f5299f70502f540",
     "src/desktop/renderer/AvatarPicker.jsx": "a07876c3757891a3f3bdda6f732a6c30c06715f8c0b5939ae89deed8cfbcc0e7",
@@ -53,6 +53,7 @@
     "src/desktop/renderer/DataTransferSettings.jsx": "f74091e8022bf16da9e04901396086b6d3995f5ee7d59401f22824bc018b4c55",
     "src/desktop/renderer/Dialogs.jsx": "f83d461c0382293360c5379de4f27144001254a2f193edcd74c3968d102f21c7",
     "src/desktop/renderer/Dictation.jsx": "f34c5b1335c6bec3aedda9582f98239404691d920b93e6f4d137f89cbe573925",
+    "src/desktop/renderer/DirectoryPicker.jsx": "ecaffc3f4ed10b7b04c873ae310d36f99e8f19737744bae771c78bf0c308682c",
     "src/desktop/renderer/EditorForm.jsx": "39fc539ffd9351fe0f3549dd6c3e12b63dd31d3288cb2a526491f93dc2272a45",
     "src/desktop/renderer/ErrorBoundary.jsx": "7662d60c3867e3dd0aac1b5347f42b79b33118a69fac87c36401288d4ef34490",
     "src/desktop/renderer/FirstRun.jsx": "5606dd30748c6b109da555d9f5face6973560c7efb1faba9138f55978a781bf4",
@@ -91,7 +92,7 @@
     "src/desktop/renderer/Welcome.jsx": "1f80cedb258e74b846e5feb344b1722ef51f385305fac8ddff748c167f811261",
     "src/desktop/renderer/activity-view.js": "e2f3e4d24d3ee41aaa002c8f4f7e73876f87369ffbbed6abe62c1974f5473760",
     "src/desktop/renderer/announce-view.js": "623e84f9257d0e4d2e6bac397d5b7ca4bf91964361167644c1920f037aadbd40",
-    "src/desktop/renderer/app-directory.css": "d2dd2e8608aa215a1e9ba399d22c01910f82f186d3fb81195fb8b07e6f5b4da6",
+    "src/desktop/renderer/app-directory.css": "7f49c381c7db25cc3a4ebb1a00c7c54039a704eaec2e09280feb78d20f0988a2",
     "src/desktop/renderer/app-directory.js": "ce3a35d09323ba91cf661f24a700bb9d1eb05e751da6b4a9a32a35e3f2dfb229",
     "src/desktop/renderer/app-shortcuts.js": "53c993bf046b825b074d530334fd77749a0e029b2121b79e34b325aaa243fc3b",
     "src/desktop/renderer/artifact-view.js": "20202e815d50792e6da741837b0151efb0fd2ac87c5c8300b02eeb5f9f962a79",
@@ -187,9 +188,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-B7vYsNJ0.js": "b57a65f7e9c6bc4e51c36d51a339ae1bce37649511a209be3818523a79a004d8",
-    "assets/index-Bm71mr-n.css": "8873ee8335a024844af33e4c5693f6cd98aa56a782929af3e2692f23f55042c1",
+    "assets/index-B8V8B-LI.js": "b6535099ba92cf10286a9fd36347c883fd5f944caadbd35c9353d3fef9d4ce08",
+    "assets/index-BV1vMU_6.css": "0ace24f61a4227b8b7dd566bd63c15da9455d146c425770839b7ff433f11d016",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "c952e791417791c11666589e6996142815c318841a2349c8b89ed091a797a48c"
+    "index.html": "0bccb9267cbb0ee62a2326ab1fed0481ae2343188347138ddc3d3fac0efb845a"
   }
 }

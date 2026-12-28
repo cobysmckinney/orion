@@ -1,8 +1,9 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, usePoll } from './ui.jsx';
+import { Button, ConfirmButton, FormError, SearchField, Toggle, useLoader, useOfferedFilter, usePoll } from './ui.jsx';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
 import { AppMark } from './AppMarks.jsx';
+import { DirectoryPicker } from './DirectoryPicker.jsx';
 import { OptionalSkillRow } from './OptionalSkillRow.jsx';
 import { useSubmission } from './EditorForm.jsx';
 import { matchingApps, sortedApps } from './app-directory.js';
@@ -162,13 +163,30 @@ function AppRow({ app, expanded, onSelect, demo, browse, children }) {
   </li>;
 }
 
+const categoryIcons = {
+  Business: 'chart', Communication: 'chat', Data: 'table', Design: 'layout', Development: 'code',
+  Engineering: 'network', Files: 'folder', 'Google Workspace': 'apps', Hosting: 'server', Operations: 'sliders',
+  Product: 'agents', Productivity: 'clock', Projects: 'pin', Windows: 'monitor', Writing: 'pencil',
+};
+
+function CategoryPicker({ categories, connected, filter, onChoose }) {
+  const options = [
+    { id: '', name: 'All categories', icon: 'layers' },
+    { id: 'connected', name: `In use (${connected})`, icon: 'pulse' },
+    ...categories.map(name => ({ id: name, name, icon: categoryIcons[name] ?? 'folder' })),
+  ];
+  return <DirectoryPicker kind="category" label="Filter directory" current={options.find(item => item.id === filter)}
+    options={options} onChoose={onChoose} renderOption={item => <>
+      <Icon name={item.icon} size={17} /><span>{item.name}</span>
+    </>} />;
+}
+
 export function AppDirectory({ nativeApps, onError, library }) {
   const request = useLoader(() => api.connections.apps.status());
   const { data, reload, setData } = request;
   const { saving, run, error } = useSubmission(async action => setData(await action()));
   usePoll(Boolean(data?.pending) && !saving, reload, 600);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('');
   const [open, setOpen] = useState(null);
   const [section, setSection] = useState('');
   const focusApp = useRef(null);
@@ -180,13 +198,6 @@ export function AppDirectory({ nativeApps, onError, library }) {
       focusApp.current = null;
     }
   }, [open]);
-  const showApp = app => {
-    focusApp.current = app.id;
-    setSearch(app.name);
-    setFilter('');
-    setSection('apps');
-    setOpen(app.id);
-  };
   const thirdParty = (data?.apps ?? []).map(app => ({
     ...app, account: app.connection?.account, connected: Boolean(app.connection && !app.connection.removing),
     waiting: app.id === data.pending?.app, problem: app.problem || (app.connection?.removing && 'Unlock secure storage to finish disconnecting.'),
@@ -197,10 +208,20 @@ export function AppDirectory({ nativeApps, onError, library }) {
   }));
   const catalog = section === 'apps' ? apps : section === 'skills' ? skills : [...apps, ...skills];
   const categories = [...new Set(catalog.map(app => app.category))].sort();
+  const connected = catalog.filter(app => app.connected).length;
+  const [filter, setFilter] = useOfferedFilter(['connected', ...categories]);
   const visible = section === 'skills' ? [] : matchingApps(apps, filter, search);
   const matching = section === 'apps' ? [] : matchingApps(skills, filter, search);
   const placeholder = library ? 'Search apps and skills' : 'Find an app';
-  const choose = (id, category = '') => { setSection(id); setSearch(''); setFilter(category); setOpen(null); };
+  const filterBy = value => { setFilter(value); setOpen(null); };
+  const choose = (id, category = '') => { setSection(id); setSearch(''); filterBy(category); };
+  const showApp = app => {
+    focusApp.current = app.id;
+    setSearch(app.name);
+    setFilter('');
+    setSection('apps');
+    setOpen(app.id);
+  };
   // In All, keep both apps and skills near the top without repeating an
   // account row. Searching and filtering show the complete matches.
   const browse = Boolean(library);
@@ -212,11 +233,12 @@ export function AppDirectory({ nativeApps, onError, library }) {
   return <div id="settings-apps" className="app-directory">
     <div className="app-search wrap-row">
       <SearchField inputRef={searchField} value={search} onChange={value => { setSearch(value); setOpen(null); }} label={placeholder} placeholder={placeholder} />
-      <select aria-label={library ? 'Filter directory' : 'Filter apps'} value={filter} onChange={event => { setFilter(event.target.value); setOpen(null); }}>
-        <option value="">{library ? 'All categories' : 'All apps (' + apps.length + ')'}</option>
-        <option value="connected">{library ? 'In use' : 'Connected'} ({catalog.filter(app => app.connected).length})</option>
-        {categories.map(category => <option key={category}>{category}</option>)}
-      </select>
+      {library ? <CategoryPicker categories={categories} connected={connected} filter={filter} onChoose={filterBy} />
+        : <select aria-label="Filter apps" value={filter} onChange={event => filterBy(event.target.value)}>
+            <option value="">All apps ({apps.length})</option>
+            <option value="connected">Connected ({connected})</option>
+            {categories.map(category => <option key={category}>{category}</option>)}
+          </select>}
     </div>
     {library && <div role="group" aria-label="Browse" className="directory-tabs wrap-row">
       {[['', 'All'], ['apps', 'Apps'], ['skills', 'Skills']].map(([id, label]) =>

@@ -236,6 +236,38 @@ async function checkBotMenuKeys() {
     'Escape returns focus to the bot without closing the sidebar');
 }
 
+async function checkCategoryPicker() {
+  const trigger = "document.querySelector('.category-trigger')";
+  const selected = "document.activeElement.matches('.category-picker [role=menuitemradio][aria-checked=true]')";
+  await js(`${trigger}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${selected} && document.activeElement.textContent === 'All categories'`, 'the current category takes focus');
+  await check('directory categories', { keys: false });
+  await press('End', 35);
+  await until("document.activeElement.matches('.category-picker [aria-checked=false]:last-child')", 'End moves to the last category');
+  await press('Escape', 27);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'All categories'`, 'Escape keeps the filter and restores focus');
+  await press(' ', 32);
+  await until(selected, 'Space opens the category menu');
+  await press('w', 87);
+  await until("document.activeElement.textContent === 'Windows'", 'initials find a category');
+  await press(' ', 32);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'Windows'
+    && document.querySelector('[data-optional-skill=windows-client]') && !document.querySelector('[data-optional-skill=front-end-design]')`,
+    'choosing a category filters the directory and returns focus');
+  await press('ArrowUp', 38);
+  await until(`${selected} && document.activeElement.textContent === 'Windows'`, 'the menu reopens on the selected category');
+  await press('Home', 36);
+  await press(' ', 32);
+  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('.shared-apps button')`, 'All categories restores the directory');
+  const page = "document.querySelector('.apps-page')";
+  await js(`${page}.scrollTop = 10; ${trigger}.click()`);
+  await nextPaint();
+  await until(selected, 'a queued scroll from before the click leaves the menu open');
+  await js(`${page}.scrollTop = 0`);
+  await until(`document.activeElement === ${trigger} && ${trigger}.getAttribute('aria-expanded') === 'false'`, 'scrolling the directory dismisses the menu');
+}
+
 async function checkSkillBotPicker() {
   const selected = '.skill-bot-picker [role=menuitemradio][aria-checked=true]';
   const closed = "document.activeElement.matches('.skill-bot-trigger[aria-expanded=false]')";
@@ -1681,6 +1713,7 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await checkCategoryPicker();
         await click('.shared-apps button');
         await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
@@ -1690,7 +1723,7 @@ async function run() {
         await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
         await check('apps and optional skills', { from: 'place-back', required: [
-          '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+          '.category-trigger', '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');

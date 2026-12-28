@@ -3612,7 +3612,15 @@ try {
   await clickBot(skillBotOption + ':first-child');
   await until(`${skillSwitch}?.checked && !${skillSwitch}.disabled`);
   assert.equal(await js(`${skillBot}.textContent`), 'Gizmo');
+  const category = "document.querySelector('.category-trigger')";
+  await clickBot('.category-trigger');
+  await clickBot('.category-picker [role=menuitemradio][value=connected]');
+  await until(`${category}.textContent === 'In use (1)' && ${skillSwitch}?.checked`);
+  assert.equal(await js("document.querySelector('.app-search input').value"), 'Network engineering');
   await js(`${skillSwitch}.click()`);
+  await until(`${category}.textContent === 'In use (0)' && !${skillSwitch}`);
+  await clickBot('.category-trigger');
+  await clickBot('.category-picker [role=menuitemradio]:first-child');
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   await clickBot('#place-back');
   await openPlace('skills');
