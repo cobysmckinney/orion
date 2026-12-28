@@ -37,9 +37,10 @@ function focusChatAfterRender() {
   requestAnimationFrame(() => {
     const active = document.activeElement;
     const prompt = document.getElementById('prompt');
-    // Closing the sidebar and mounting a request can move focus on their
-    // own. A direct jump to the chat takes priority over those defaults.
-    const returned = from?.closest('#sidebar') && active?.matches('.show-sidebar');
+    // Closing the sidebar or details dialog and mounting a request can move
+    // focus on their own. A direct jump to the chat takes priority.
+    const returned = (from?.closest('#sidebar') && active?.matches('.show-sidebar'))
+      || (from?.closest('dialog.bot-panel') && active?.id === 'bot-panel-toggle');
     const arrived = prompt !== previousPrompt && prompt?.contains(active);
     if (active !== from && active !== document.body && !returned && !arrived) return;
     // A task finishing in another process has a disabled composer.

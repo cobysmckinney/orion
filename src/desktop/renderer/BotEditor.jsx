@@ -34,6 +34,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
   const [initial] = useState(() => editorForm(entry, lookFor, duplicate, profiles));
   const [restored, setRestored] = useState(() => draft?.current?.form);
   const { values: form, setValues: setForm, input } = useFields(restored ?? initial);
+  const [saved, setSaved] = useState(null);
   useLayoutEffect(() => {
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
@@ -55,15 +56,17 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     const pending = {};
     if (draft) draft.current = pending;
     const { name, instructions, look, approvalMode, computer } = form;
-    try { await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer }); }
-    catch (error) {
+    try {
+      await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
+      if (!creating) setSaved(form);
+    } catch (error) {
       if (draft?.current === pending) draft.current = { form };
       throw error;
     }
   };
   return <>
     <EditorForm className="bot-editor" onSubmit={submit} style={botAccentStyle(form.look.color)} submitDisabled={!form.name.trim()}
-      onCancel={cancel} submitLabel={creating ? 'Create bot' : 'Save changes'}
+      onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
         <Button variant="text" icon="trash" className="delete-profile" onClick={onRemove}>Delete bot</Button>
@@ -94,6 +97,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
           </>}
         </div>
       </div>
+      {saved === form && <p role="status" className="page-note">Profile saved.</p>}
     </EditorForm>
     {expanded && <EditorDialog className="avatar-dialog" label="Bot appearance" onCancel={closePreview}>
       <AvatarEditor name={form.name} initial={form.look} onCancel={closePreview} onSave={look => { change({ look }); closePreview(); }} />

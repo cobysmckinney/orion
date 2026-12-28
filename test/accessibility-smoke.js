@@ -242,6 +242,22 @@ async function checkBotPanel() {
   const toggle = "document.getElementById('bot-panel-toggle')";
   const docked = "!!document.querySelector('aside.bot-panel')";
   await until(docked, 'bot details sit beside a wide chat');
+  const names = await js(`(() => {
+    axe.setup(document);
+    try { return ['#chat-title', 'main.chat'].map(selector => axe.commons.text.accessibleText(document.querySelector(selector))); }
+    finally { axe.teardown(); }
+  })()`);
+  assert.deepEqual(names, ['Gizmo', 'Gizmo'], 'the heading and landmark name the bot independently of the details toggle');
+  for (const kind of ['browser', 'files']) {
+    if (kind === 'files') await click('.bot-panel-tabs button:last-child');
+    const button = `[...document.querySelectorAll('.bot-panel .bot-destination')].find(item => item.textContent.toLowerCase().startsWith('${kind}'))`;
+    await until(`!!${button}`, `the ${kind} shortcut`);
+    await js(`${button}.focus()`);
+    await press(' ', 32);
+    await until(`document.activeElement.id === 'panel-${kind}'`, `the ${kind} panel takes focus`);
+    await click('#panel-close');
+    await until(docked, 'bot details return after closing the panel');
+  }
   await click('.bot-panel-tabs button:last-child');
   await until("!!document.querySelector('.bot-panel .bot-destination') && !document.querySelector('.bot-panel-heading')", 'the bot library opens');
   await click('.bot-panel [aria-label="Close bot details"]');
@@ -258,6 +274,10 @@ async function checkBotPanel() {
     await check('compact bot details', { keys: false });
     await press('Escape', 27);
     await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
+    await press(' ', 32);
+    await until("!!document.querySelector('dialog.bot-panel[open]')", 'compact details reopen');
+    await js("orion.chats.list().then(({ activeChatId }) => a11yDemo.deliver({ type: 'show-chat', id: activeChatId }))");
+    await until("!document.querySelector('.bot-panel') && document.activeElement.id === 'input'", 'a notification uncovers and focuses the same chat');
   } finally { window.setContentSize(...size); }
   await until(docked, 'viewing details in a small window preserves the wide layout');
 }
@@ -1601,7 +1621,8 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
-        await click('.directory-tabs button:nth-child(2)');
+        await click('.shared-apps button');
+        await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
         await click('.directory-tabs button:nth-child(3)');
         await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');

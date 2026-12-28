@@ -157,7 +157,8 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     bots.setData(next);
     const id = creating ? botChatAfterSave('new', next) : null;
     if (id || !creating) saveLook(id || target, look);
-    if (current.current === focus) {
+    // Saving one tab must leave the other tabs' drafts and pending saves in place.
+    if (creating && current.current === focus) {
       if (id) onChat(id);
       else onCancel();
     }
@@ -220,7 +221,10 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (!profile && target !== 'new') return bots.error ? null : <Empty title={bots.data ? 'This bot is no longer available.' : 'Loading…'} />;
     const main = target === orion.id;
     const form = main || section === 'appearance'
-      ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={look => { saveLook(target, look); onCancel(); }} onCancel={onCancel} />
+      ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={look => {
+        saveLook(target, look);
+        if (section === 'appearance') onCancel();
+      }} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
           onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;

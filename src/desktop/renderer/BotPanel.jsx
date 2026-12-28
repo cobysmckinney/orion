@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useState } from 'react';
+import React, { memo, useCallback, useLayoutEffect, useState } from 'react';
 import { BotAvatar } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { COMPACT_SIDEBAR_WIDTH, SIDEBAR_WIDTH } from './browser-panel-view.js';
@@ -7,22 +7,33 @@ import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { ScheduleSwitch } from './ScheduleParts.jsx';
 import { describeSchedule } from './schedule-view.js';
-import { FormError, useChange, useStoredFlag } from './ui.jsx';
+import { FormError, useStoredFlag } from './ui.jsx';
 
 // A small window borrows the panel as a dialog. Resizing never opens a
 // dialog or changes the user's choice for larger windows.
-export function useBotPanel({ width, layout, available }) {
+export function useBotPanel({ width, layout, available, chatId, showChatRequest }) {
   const sidebar = layout.collapsed || layout.sidebarOverlay ? 0 : layout.compact ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
   const beside = width - sidebar >= 940;
   const [hidden, setHidden] = useStoredFlag('gizmo.botPanelClosed', false);
   const [peek, setPeek] = useState(false);
   const small = available && !beside && layout.page === 'chat';
-  useChange(small, () => setPeek(false));
+  // A notification can ask to see even the chat already behind the dialog.
+  useLayoutEffect(() => { setPeek(false); }, [small, chatId, showChatRequest]);
   const toggle = useCallback(() => {
     if (beside) setHidden(value => !value);
     else setPeek(value => !value);
   }, [beside]);
   return { open: beside ? available && !hidden : small && peek, modal: !beside, toggle: available ? toggle : null };
+}
+
+// Opening Browser or Files replaces these controls. The address field or
+// a newer user action may already have taken focus by the next frame.
+function openPanel(open, kind) {
+  open();
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active === document.body || active?.id === 'bot-panel-toggle') document.getElementById('panel-' + kind)?.focus();
+  });
 }
 
 function Destination({ icon, label, detail, onClick }) {
@@ -61,7 +72,7 @@ function BotActivity({ bot, onManage, onTask, onSchedule }) {
       <Destination icon="monitor" label="This computer" detail={bot.computer?.ownFolder ? 'Separate working folder' : 'Shared workspace'}
         onClick={() => onManage('computer')} />
       <Destination icon="globe" label="Browser" detail={bot.computer?.ownBrowser ? 'Separate profile' : 'Shared profile'}
-        onClick={actions.toggleBrowser} />
+        onClick={() => openPanel(actions.toggleBrowser, 'browser')} />
     </div>
     <h3>History</h3>
     <div className="bot-panel-group">
@@ -82,7 +93,7 @@ function BotLibrary({ bot, onManage }) {
     </div>
     <h3>Workspace</h3>
     <div className="bot-panel-group">
-      <Destination icon="folder" label="Files" onClick={actions.toggleArtifacts} />
+      <Destination icon="folder" label="Files" onClick={() => openPanel(actions.toggleArtifacts, 'files')} />
       <Destination icon="apps" label="Apps & skills" onClick={() => onManage('apps')} />
     </div>
   </>;

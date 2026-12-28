@@ -104,12 +104,14 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
 
 export function AvatarEditor({ name, initial, onSave, onCancel, children }) {
   const [look, setLook] = useState(initial);
+  const [saved, setSaved] = useState(null);
   return <section className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}>
     <AvatarPicker name={name} look={look} onChange={setLook} />
     {children}
+    {saved === look && <p role="status" className="page-note">Appearance saved.</p>}
     <div className="editor-actions">
-      <Button variant="text" onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" onClick={() => onSave(look)}>Use this look</Button>
+      <Button variant="text" onClick={onCancel}>{saved === look ? 'Done' : 'Cancel'}</Button>
+      <Button variant="primary" onClick={() => { onSave(look); setSaved(look); }}>Use this look</Button>
     </div>
   </section>;
 }

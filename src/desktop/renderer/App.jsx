@@ -341,7 +341,8 @@ export function App() {
   const botId = summary?.botId ?? orion.id;
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
   const profile = shownBot ?? mainBot;
-  const detail = useBotPanel({ width, layout, available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
+  const detail = useBotPanel({ width, layout, chatId: selectedId, showChatRequest: store.showChatRequest,
+    available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
