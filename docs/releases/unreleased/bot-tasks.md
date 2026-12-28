@@ -1,1 +1,0 @@
-Right-click a bot and choose Scheduled tasks to add work. Give each task its own instructions and timing, then check the next start in local time. Briefing offers a daily summary. Removing a schedule keeps the bot.

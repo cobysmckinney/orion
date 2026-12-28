@@ -1,1 +1,0 @@
-In pre-release checks with Claude Code, two of three research replies omitted a source address despite reading all three pages. In one of three invoice lookups, the model wrote a tool session as text and missed the invoice numbers. Check the cited links and Gizmo’s tool steps before relying on a result.

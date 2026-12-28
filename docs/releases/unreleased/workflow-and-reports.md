@@ -1,1 +1,0 @@
-Use Reply actions → Draft a skill to turn a useful request into a reusable workflow. Review the draft before sending it. Scheduled reports show the model provider and how many actions Gizmo verified when available. File approvals group repeated warnings while keeping the exact operation visible.

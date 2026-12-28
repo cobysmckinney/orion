@@ -1,1 +1,0 @@
-Look for Gizmo’s violet face and orbit in the sidebar or choose a specialist. Switch with Ctrl+1 through Ctrl+9 or find a bot with Ctrl+Shift+K (Command on Mac). Each bot keeps your draft, text selection and reading position.
