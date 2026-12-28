@@ -47,7 +47,7 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
   };
   const dropArea = group => {
     const id = group?.id ?? 'other';
-    const full = group?.members.length >= MAX_INVITES;
+    const full = group?.botIds.length >= MAX_INVITES;
     return {
       'data-drop': over === id ? (full ? 'full' : 'move') : undefined,
       onDragOver(event) {
@@ -76,9 +76,9 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
     {!mainGrouped && row(mainBot)}
     <li className="group-heading spread subtext"><span>Groups</span><NewGroup onEdit={onEdit} full={groups.length >= MAX_GROUPS} /></li>
     {groups.map(group => {
-      const { id, name, handle, members } = group;
+      const { id, name, handle, members, unavailable, botIds } = group;
       const open = !closed.includes(id);
-      const full = over === id && members.length >= MAX_INVITES;
+      const full = over === id && botIds.length >= MAX_INVITES;
       return <li key={id} className="sidebar-group" data-group-id={id} {...dropArea(group)}>
         <div className="group-head hstack">
           <button type="button" className="group-toggle hstack" aria-controls={id} aria-expanded={open}
@@ -87,14 +87,17 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
             <Icon name="chevron" size={15} />
             <span className="truncate">{name}</span>
             <span className="caption">{full ? `Full · ${MAX_INVITES} bots` : <>
-              {members.length}<span className="sr-only">{members.length === 1 ? ' bot' : ' bots'}</span>
+              {botIds.length}<span className="sr-only">{botIds.length === 1 ? ' bot' : ' bots'}</span>
             </>}</span>
           </button>
           <IconButton icon="pencil" size={15} label={`Edit group ${name}`} onClick={() => onEdit(group)} disabled={!onEdit} />
         </div>
         <div id={id} hidden={!open}>
-          {members.length ? <ul className="side-list vstack" aria-label={name}>{members.map(bot => row(bot))}</ul>
-            : <button type="button" className="empty-group subtext" onClick={() => onEdit(group)} disabled={!onEdit}>Drag bots here or choose bots</button>}
+          {members.length > 0 && <ul className="side-list vstack" aria-label={name}>{members.map(bot => row(bot))}</ul>}
+          {(!members.length || unavailable > 0) && <button type="button" className="empty-group subtext"
+            onClick={() => onEdit(group)} disabled={!onEdit}>
+            {unavailable ? `${unavailable} unavailable · Edit group` : 'Drag bots here or choose bots'}
+          </button>}
         </div>
       </li>;
     })}

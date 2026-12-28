@@ -68,7 +68,8 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
       next.group === edit.group && edit.fields.every(key => Object.hasOwn(next.preview, key)))) return;
     if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botGroups')) {
       // The editor keeps its draft and reports its own save failure.
-      if (!edit.editor) report(new Error('Couldn’t move the bot. Try dragging it again.'));
+      if (edit.preview.botLooks) report(new Error('The bot was deleted. Remove its unavailable entry in Edit group.'));
+      else if (!edit.editor) report(new Error('Couldn’t move the bot. Try dragging it again.'));
       return;
     }
     if (edit.group === 'preferences' && Object.hasOwn(edit.preview, 'botLooks')) {

@@ -131,6 +131,8 @@ test("a group never authorizes a stale, partial or expanded recipient list", asy
   }
   await setGroup([a, c]);
   assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
+  await setGroup([a, "deadbeef"]);
+  assert.throws(() => invitedBots(text, null, [a]), /list changed/);
   await setGroup(["main"]);
   assert.throws(() => invitedBots(text + " @Inbox", null, [a]), /list changed/);
   await preferences.set({ botGroups: [] });

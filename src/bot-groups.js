@@ -52,11 +52,11 @@ export function groupRoster(groups, profiles) {
   if (!groups?.length) return [];
   const byId = new Map(profiles.map(bot => [bot.id, bot]));
   const handles = new Set(profiles.map(bot => botNameKey(bot.name)));
-  return groups.map(({ id, name, botIds }) => ({
-    id, name, botIds, handle: groupHandle(name, handles),
-    members: botIds.map(botId => byId.get(botId)).filter(Boolean)
-      .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN)),
-  }));
+  return groups.map(({ id, name, botIds }) => {
+    const members = botIds.map(botId => byId.get(botId)).filter(Boolean)
+      .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN));
+    return { id, name, botIds, handle: groupHandle(name, handles), members, unavailable: botIds.length - members.length };
+  });
 }
 
 // One home in the sidebar per bot. Moving a bot and removing it from its
@@ -81,6 +81,6 @@ export function moveToGroup(groups, botId, target) {
   if (!target) {
     return editGroup(groups, { ...source, botIds: source.botIds.filter(id => id !== botId) });
   }
-  if (target.members.length >= MAX_INVITES) throw new Error(`A group can have up to ${MAX_INVITES} bots.`);
-  return editGroup(groups, { ...target, botIds: [...target.members.map(bot => bot.id), botId] });
+  if (target.botIds.length >= MAX_INVITES) throw new Error(`A group can have up to ${MAX_INVITES} bots.`);
+  return editGroup(groups, { ...target, botIds: [...target.botIds, botId] });
 }

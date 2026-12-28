@@ -80,6 +80,23 @@ test("an edit preserves other groups' saved members while the directory is incom
   assert.deepEqual(moveToGroup(groups, inbox.id, null)[0].botIds, [research.id]);
 });
 
+test("a missing bot keeps its place through edits and drops but never leads to a partial invitation", () => {
+  const partial = roster.filter(bot => bot.id !== research.id);
+  const groups = groupRoster([admin, ops], partial);
+  assert.equal(groups[0].unavailable, 1);
+  const renamed = editGroup(groups, { ...groups[0], name: "Team" });
+  assert.deepEqual(renamed[0].botIds, admin.botIds);
+  const moved = moveToGroup(groups, calendar.id, groups[0]);
+  assert.deepEqual(moved[0].botIds, [...admin.botIds, calendar.id]);
+  const peers = invitationPeers(partial, groups);
+  assert.match(invitationProblem(botMentions("@Admin Team", peers)), /unavailable/);
+  assert.equal(invitationProblem(botMentions("@Admin Team", invitationPeers(roster, resolved(moved)))), "");
+  const full = groupRoster([{ ...admin, botIds: [inbox.id, research.id, sales.id, calendar.id] }], partial);
+  assert.throws(() => moveToGroup(full, projects.id, full[0]), /up to 4/);
+  // Confirmed bot deletion uses the saved preferences, even after the row is gone.
+  assert.deepEqual(moveToGroup([admin, ops], research.id, null), [{ ...admin, botIds: [inbox.id] }, ops]);
+});
+
 test("a group cannot take a bot's handle, including the lead and duplicate bot names", () => {
   const people = botRosterHandles([inbox, { ...sales, name: "INBOX" }, research]);
   for (const name of ["Gizmo", "Inbox", "Research"]) {
@@ -152,7 +169,7 @@ test("the current bot leads once and a message cannot silently skip a group or e
   assert.deepEqual(ids(own.recipients), [research.id, sales.id, calendar.id, projects.id]);
   assert.equal(invitationProblem(own), "");
   assert.match(invitationProblem(botMentions(message, invitationPeers(roster, groups))), /up to 4/);
-  for (const botIds of [[], [main.id], ["deadbeef"]]) {
+  for (const botIds of [[], [main.id]]) {
     const peers = invitationPeers(roster, resolved([{ ...admin, botIds }]));
     assert.match(invitationProblem(botMentions("@Inbox @Admin-Team", peers)), /has no other bots/);
     assert.deepEqual(matchingBots(peers, botMentions("@adm", peers, 4)), []);

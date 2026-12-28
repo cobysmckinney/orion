@@ -491,6 +491,21 @@ async function checkBotGroups() {
   await press('Tab');
   await until("document.querySelectorAll('.group-recipients li').length === 2", 'preview both recipients');
   await check('group invitation', { from: 'sidebar-search', required: ['.group-toggle', '.group-head .icon-button', '.invited-bots button'] });
+  // A partial directory must neither narrow the invitation nor silently
+  // remove the missing member when the user edits the group.
+  const missing = await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+    return view.bots[1].id;
+  })()`);
+  await until("document.getElementById('invite-scope')?.textContent.includes('unavailable') && document.getElementById('send').disabled", 'partial group cannot be sent');
+  await click('.sidebar-group .empty-group');
+  await until(`document.querySelector('.group-members input[value="${missing}"]')?.checked`, 'the unavailable member is still checked');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog')", 'save the group with the unavailable member');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until("document.querySelectorAll('.group-recipients li').length === 2 && !document.getElementById('send').disabled", 'both recipients return with the directory');
   await click('.invited-bots button');
   await until("!document.getElementById('input').value", 'removing a group removes the mention');
   await js("document.querySelector('.group-head .icon-button').focus()");

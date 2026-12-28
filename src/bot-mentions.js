@@ -114,6 +114,8 @@ export function botMentions(text, peers, caret = -1) {
 }
 
 export function invitationProblem({ invited, recipients }) {
+  const incomplete = invited.find(target => target.members && target.unavailable);
+  if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
   const empty = invited.find(target => target.members?.length === 0);
   if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
   if (recipients.length > MAX_INVITES) return `Choose up to ${MAX_INVITES} other bots per message.`;

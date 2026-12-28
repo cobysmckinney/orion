@@ -9,14 +9,17 @@ import { Button, Field } from './ui.jsx';
 // Only ids and the group name leave this editor.
 export function BotGroupEditor({ group, groups, profiles, notices, onSave, onClose }) {
   const [name, setName] = useState(group.name ?? '');
-  const [selected, setSelected] = useState(() => group.members?.map(bot => bot.id) ?? []);
+  const [members, setMembers] = useState(group.botIds ?? []);
   const [deleting, setDeleting] = useState(false);
   const creating = !group.id;
   const title = deleting ? 'Delete group?' : creating ? 'New group' : 'Edit group';
   const trimmed = name.trim();
   const problem = groupNameError(trimmed, groups, group.id);
   const handle = groupHandle(trimmed, new Set(profiles.map(bot => botNameKey(bot.name))));
-  const members = selected.filter(id => profiles.some(bot => bot.id === id));
+  // Keep a missing member checked until the user explicitly removes it.
+  // This also covers a directory refresh while the editor is open.
+  const missing = [...new Set([...(group.botIds ?? []), ...members])].filter(id => !profiles.some(bot => bot.id === id));
+  const choices = [...missing.map(id => ({ id, name: 'Unavailable bot', unavailable: true })), ...profiles];
   const save = async () => {
     if (!deleting && problem) throw new Error(problem);
     const id = group.id ?? 'group-' + crypto.randomUUID().slice(0, 8);
@@ -48,13 +51,14 @@ export function BotGroupEditor({ group, groups, profiles, notices, onSave, onClo
         </p>
         <div className="spread group-members-title"><strong>Bots</strong><span className="caption">{members.length} of {MAX_INVITES} selected</span></div>
         <div className="group-members vstack" role="group" aria-label="Bots in this group">
-          {profiles.map(bot => {
+          {choices.map(bot => {
             const owner = groups.find(item => item.id !== group.id && item.members.some(member => member.id === bot.id));
             const checked = members.includes(bot.id);
             return <label key={bot.id} className="hstack">
               <input type="checkbox" value={bot.id} checked={checked} disabled={!checked && members.length >= MAX_INVITES}
-                onChange={() => setSelected(checked ? members.filter(id => id !== bot.id) : [...members, bot.id])} />
+                onChange={() => setMembers(checked ? members.filter(id => id !== bot.id) : [...members, bot.id])} />
               <BotAvatar id={bot.id} size={26} /><BotOwner bot={bot} />
+              {bot.unavailable && <span className="caption">~{bot.id}</span>}
               {owner && <span className="caption truncate" title={owner.name}>{checked ? 'Move from' : 'In'} {owner.name}</span>}
             </label>;
           })}
