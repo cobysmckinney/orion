@@ -173,6 +173,45 @@ test("a denied authoring save leaves the task open for an approved retry without
   assert.deepEqual(events("endRun").at(-1), ["Finished", {}]);
 });
 
+for (const [i, retry] of ["Try again.", "Please try saving the skill again.", "Try the save again."].entries()) {
+  test("retrying a declined skill by saying “" + retry + "” still asks once", async t => {
+    const name = "retry-skill-" + i;
+    const { agent, ui, events } = await scriptedAgent(t, [
+      saveSkill(name), final("Skipped."), saveSkill(name), final("Saved after review."),
+    ], { approve: false });
+    await agent.submit("/author-skill " + name + " check the totals");
+    const path = join(SKILLS_DIR, name + ".md");
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(events("approval"), [["save_skill"]]);
+    let reviewed = 0;
+    ui.confirmTool = async (call, options) => {
+      reviewed++;
+      assert.equal(call.args.name, name);
+      assert.ok(!options.allowAlways && !options.allowBot && !options.allowTask);
+      return true;
+    };
+    await agent.submit(retry);
+    assert.equal(reviewed, 1);
+    assert.equal(existsSync(path), true);
+    assert.equal(events("endRun").at(-1)[0], "Finished");
+  });
+}
+
+test("a bare retry cannot authorize revised skill content or use it to replace the reviewed proposal", async t => {
+  const name = "retry-exact-content";
+  const { agent, ui, events } = await scriptedAgent(t, [
+    saveSkill(name), final("Skipped."), callsWith("save_skill", { name, content: "# Another procedure\n\nCheck the date." }),
+    saveSkill(name), final("Checked the draft."),
+  ], { approve: false });
+  await agent.submit("/author-skill " + name + " check the totals");
+  assert.deepEqual(events("approval"), [["save_skill"]]);
+  const offered = [];
+  ui.confirmTool = async call => { offered.push(call.args.content); return false; };
+  await agent.submit("Try again.");
+  assert.deepEqual(offered, ["# Weekly check\n\nCheck the totals."]);
+  assert.equal(existsSync(join(SKILLS_DIR, name + ".md")), false);
+});
+
 test("a failed authoring save cannot hide an earlier change with an unknown effect", async t => {
   const { agent, events } = await scriptedAgent(t, [callsWith("change", {}), saveSkill("different-name"), marked("Done.")], {
     tools: [tool("change", () => ({ error: "Disconnected", outcome_unknown: true }), "mutating")],

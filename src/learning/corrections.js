@@ -96,6 +96,12 @@ export function noteDirection(ctx, turn, text, update = false) {
     }
     return;
   }
+  // A bare retry may follow a declined skill save. Keep automatic
+  // learning suppressed, and never clear an earlier correction here.
+  if (turn.current?.reconsider && /^try\s+again[.!]*$/i.test(text.trim())) {
+    if (turn.reviewedDirection) return;
+    signal.retry = turn.current.reconsider;
+  }
   if (!ctx.ui.reviewCorrections && signal.direction) return;
   turn.reviewedDirection = { ...signal, ...(update && { at: turn.history.at(-1).sent_at }) };
 }

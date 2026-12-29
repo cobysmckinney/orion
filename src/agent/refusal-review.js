@@ -1,6 +1,8 @@
 // Reopening a refusal only permits a fresh one-time prompt. It never
 // grants permission, removes a saved refusal or applies to another turn.
 // Only the host's user instructions can reopen a question.
+import { basename, normalize } from "node:path";
+import { resolveAbsPath } from "../paths.js";
 import { isPlanRequest } from "./plan-controls.js";
 
 const editVerbs = new Set([
@@ -50,17 +52,36 @@ function words(parts) {
   return new Set(tokens.map(term).filter(word =>
     !/^(?:a|an|the|to|of|it|that|this|for|in|on|as|my|please|file|document|instead|change|edit|new|other|only|just)$/.test(word)));
 }
-// A named file can narrow the destination. Its name or extension must
-// never count as evidence that the user asked to change a specific line.
-function references({ parts, specific }) {
-  const files = [], labels = [];
-  for (const value of parts.join(" ").match(/"[^"]+"|'[^']+'|\S+/g) ?? []) {
-    const name = value.replace(/^[("'«“\x60]|[)"'»”\x60]$/g, "").replaceAll("\\", "/").replace(/^\.\//, "");
-    if (/.\.[a-z][a-z0-9]{0,9}$/.test(name)) files.push(name);
-    else labels.push(value);
-  }
-  const applies = file => !files.length || files.some(name => file === name || file.endsWith("/" + name));
-  return { applies, terms: words(labels), specific };
+// Read names before looking for instructions. A comma or "and" inside a
+// quoted name is part of the name, never a boundary between two requests.
+// Resolve explicit paths lexically in the workspace. No filesystem access.
+const fold = value => process.platform === "win32" ? value.toLowerCase() : value;
+const fullName = name => fold(normalize(resolveAbsPath(name)));
+const nameTokens = /"[^"\r\n]+"|'[^'\r\n]+'|“[^“”\r\n]+”|‘[^‘’\r\n]+’|«[^«»\r\n]+»|\x60[^\x60\r\n]+\x60|[^\s,;!?()"“”«»\x60]+/gu;
+
+function fileReferences(text) {
+  const names = [];
+  const value = text.replaceAll("\0", " ").replace(nameTokens, token => {
+    const quoted = /^["'“‘«\x60]/.test(token);
+    const name = quoted ? token.slice(1, -1) : token.replace(/[.:]$/, "");
+    if (!/\.\p{L}[\p{L}\p{N}_-]{0,12}$/u.test(name)) return token;
+    const key = basename(name) === name ? fold(name) : fullName(name);
+    const id = names.push(key) - 1;
+    return "\0" + id + "\0" + (quoted ? "" : token.slice(name.length));
+  });
+  return { names, value };
+}
+
+// Keep destinations separate from text matching. A shared extension or
+// a word from the file name never justifies a new prompt about a line.
+function references({ parts, specific }, names) {
+  const files = new Set();
+  const text = parts.join(" ").replace(/\0(\d+)\0/g, (_, i) => {
+    files.add(names[i]);
+    return " ";
+  });
+  const applies = file => !files.size || files.has(file) || files.has(basename(file));
+  return { applies, terms: words([text]), specific };
 }
 
 function mentions(text, terms) {
@@ -70,7 +91,7 @@ function mentions(text, terms) {
   return false;
 }
 
-function editRequest(value) {
+function editRequest(value, names) {
   const requested = [], kept = [];
   for (const clause of value.split(/[,;!?\n]|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
     if (chatOnly.test(clause)) continue;
@@ -92,12 +113,13 @@ function editRequest(value) {
     }
   }
   if (!requested.length) return null;
-  const changes = requested.map(references), protectedParts = kept.map(references);
+  const scopeFor = part => references(part, names);
+  const changes = requested.map(scopeFor), protectedParts = kept.map(scopeFor);
   // Keep destinations and selections separate. A user can preserve the
   // title in one file and change it in another. A request may identify
   // the old or new value. Do not retain any file contents.
   return (args, refusedSelection) => {
-    const file = args.path.replaceAll("\\", "/").toLowerCase();
+    const file = fullName(args.path);
     const old = typeof args.old_str === "string" ? args.old_str : "";
     if (protectedParts.some(scope => scope.applies(file) && mentions(old, scope.terms))) return false;
     return changes.some(scope => scope.applies(file) && (
@@ -112,14 +134,15 @@ function repeatLast(value, lastEdit) {
   // ("I now want a summary", "go ahead with the other steps") is not one.
   const changed = /^(?:please )?(?:go ahead with|try again with|i now want) (.*)$/.exec(value);
   if (changed) return !lastEdit && /^(?:this|that|it)\b/.test(changed[1]);
-  return /^(?:please\s+)?(?:retry|try (?:(?:that|this|it) )?again|ask (?:me )?again|reconsider|i (?:changed my mind|now allow|approve|authorize)|you (?:may|can) now)\b/.test(value);
+  return /^(?:please\s+)?(?:retry|try (?:.{1,160} )?again|ask (?:me )?again|reconsider|i (?:changed my mind|now allow|approve|authorize)|you (?:may|can) now)\b/.test(value);
 }
 
 export function reconsideration(evidence, text) {
   if (!evidence.denials.size || isPlanRequest(text)) return null;
-  const value = text.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
+  const { value: masked, names } = fileReferences(text);
+  const value = masked.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
   if (evidence.heldEditTargets.size) {
-    const revision = editRequest(value);
+    const revision = editRequest(value, names);
     if (revision) return { keys: new Set(evidence.heldEditTargets), revision };
   }
   const keys = evidence.refusedProposal();

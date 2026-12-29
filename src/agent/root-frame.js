@@ -16,7 +16,7 @@ import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
-import { createTaskEvidence, taskOutcome, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
@@ -208,6 +208,11 @@ export function installRootFrame(ctx) {
     admitProposal(turn, tool) {
       if (!turn.reviewedDirection || !["memory_save", "save_skill", "update_skill", "bot_notebook"].includes(tool.name)) return null;
       if (tool.name === "memory_save" && turn.reviewedDirection.explicitMemory) return null;
+      const retry = turn.reviewedDirection.retry;
+      // Permit only the same proposal to reach the normal, mandatory
+      // confirmation. A different skill or revised content stays blocked.
+      if (tool.name === "save_skill" && retry && retry === turn.current.reconsider &&
+          retry.keys.has(denialKey(tool.name, tool.args))) return null;
       return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {

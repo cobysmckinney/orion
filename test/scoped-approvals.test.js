@@ -429,6 +429,15 @@ for (const route of ['continue', 'update']) {
     }
   });
 
+  test('asking again in /' + route + ' reopens only the exact declined edit to that file', async () => {
+    const prompts = await afterRefusal(route, 'Please ask again.', [path], [
+      editNote(path, 'date', 'Friday'), editNote(path, 'title', 'Different'),
+      editNote(path, 'title', 'DRAFT'), editNote(path, 'title', 'DRAFT'),
+    ]);
+    assert.deepEqual(prompts, ['title']);
+    assert.equal(readFileSync(path, 'utf8'), 'title\ndate\nfooter\n');
+  });
+
   test('mixed instructions in /' + route + ' preserve the named selection and allow specific revisions', async () => {
     for (const message of [
       'Change the title to Final instead. Do not use capitals.', 'Use Final for the title, keep it short.',
@@ -492,6 +501,29 @@ for (const route of ['continue', 'update']) {
     assert.deepEqual(separate, ['title']);
     assert.match(readFileSync('a.txt', 'utf8'), /^title\n/);
     assert.match(readFileSync('b.txt', 'utf8'), /^Final\n/);
+  });
+
+  test('quoted names and explicit folders in /' + route + ' stay intact across instruction boundaries', async () => {
+    const pairs = [
+      ['notes.txt', 'my notes.txt', '“my notes.txt”'],
+      ['notes.txt', 'my notes.txt', '`my notes.txt`'],
+      ['budget.txt', 'plan and budget.txt', '"plan and budget.txt"'],
+      ['notes.txt', 'plan, notes.txt', '‘plan, notes.txt’'],
+      ['notes.txt', '.notes', '.notes'],
+      ['previous/current/notes.txt', 'current/notes.txt', './current/notes.txt'],
+    ];
+    if (process.platform === 'linux') pairs.push(['notes.txt', 'Notes.txt', 'Notes.txt']);
+    mkdirSync('previous/current', { recursive: true });
+    mkdirSync('current', { recursive: true });
+    for (const [other, file, reference] of pairs) {
+      const message = 'Keep the title and change only the date in ' + reference + '.';
+      const prompts = await afterRefusal(route, message, [other, file], [
+        editNote(other, 'date', 'Friday'), editNote(file, 'date', 'Monday'),
+      ]);
+      assert.deepEqual(prompts, ['date'], message);
+      assert.equal(readFileSync(other, 'utf8'), 'title\ndate\nfooter\n', message);
+      assert.equal(readFileSync(file, 'utf8'), 'title\nMonday\nfooter\n', message);
+    }
   });
 
   test('a revision in /' + route + ' can name a date without quoting its digits or authorizing other fields', async () => {

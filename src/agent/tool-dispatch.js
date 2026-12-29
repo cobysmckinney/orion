@@ -318,8 +318,11 @@ export function installToolDispatch(ctx) {
     // file was just granted access to the entire workspace. The durable
     // denial still protects later proposals, other frames and restarts.
     const review = current.reconsider;
-    const retry = review?.keys.size && denialKeys().some(key => review.keys.has(key)) &&
-      (!review.revision || editArgs && review.revision(editArgs, denials.has(selection)));
+    // “Ask again” is about the previous proposal, including its exact
+    // change. A different edit must be requested in its own right.
+    const retry = review?.keys.size && (review.revision
+      ? denialKeys().some(key => review.keys.has(key)) && editArgs && review.revision(editArgs, denials.has(selection))
+      : denialKeys().every(key => review.keys.has(key)));
     let confirmedRetry = false;
     const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
       denialKeys().some(key => set.has(key) && !exception?.has(key)));
