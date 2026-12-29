@@ -231,6 +231,21 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
+    // Preserve row ids and order, but keep a long resume to a few IPC
+    // messages. A single large entry travels whole, as it does in message().
+    restoreMessages(history) {
+      let entries = [], chars = 0;
+      for (const { role, text } of history) {
+        if (entries.length && (entries.length >= 1024 || chars + text.length > 256_000)) {
+          emit('history', { entries });
+          entries = [];
+          chars = 0;
+        }
+        entries.push({ id: ++serial, role: String(role), text: String(text) });
+        chars += text.length;
+      }
+      if (entries.length) emit('history', { entries });
+    },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };
@@ -334,6 +349,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
+    async confirmWorkspace() {
+      const answer = await request('choice', {
+        title: 'Continue in this folder?',
+        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+      });
+      return answer === 'here';
+    },
     // Resolves true (once), "always" (and remember a rule) or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety

@@ -12,7 +12,7 @@ const { CONFIG_PATH, CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { final } = await import("./helpers/model-replies.js");
 const sessions = await import("../src/sessions.js");
-const { historyEntries, interruptedOperations, replyProse, resumeSummary } = await import("../src/agent/history-view.js");
+const { historyEntries, interruptedOperations, replyProse, restoredMessages, resumeSummary, showHistory } = await import("../src/agent/history-view.js");
 const { sideQuestionMessage, MAX_SIDE_QUESTION_CHARS } = await import("../src/agent/side-question.js");
 const { createDesktopUI, APPEND_FLUSH_MS } = await import("../src/desktop/ui.js");
 const { createChatManager, createReplayBuffer } = await import("../src/desktop/chats.js");
@@ -71,14 +71,29 @@ test("a resumed history shows what was said and answered, not the host's own mes
   assert.equal(native.at(-1).text, "tool: the hammer is in the shed", "native replies are shown whole");
   assert.equal(replyProse("edith: list_files({})", true), "");
   assert.equal(replyProse(null, true), "");
+  const mixed = historyEntries([
+    { role: "assistant", content: "Trying.\n\ngizmo: list_files({bad})" },
+    { role: "user", content: "GIZMO HOST PROTOCOL ERROR\nInvalid arguments." },
+    { role: "assistant", content: "A native example:\n\ngizmo: list_files({})" },
+  ]);
+  assert.deepEqual(mixed.filter(entry => entry.role === "ORION").map(entry => entry.text),
+    ["Trying.", "A native example:\n\ngizmo: list_files({})"]);
 });
 
-test("the resume notice is one line unless the user needs to know more", () => {
+test("a restored attachment shows the original prompt and filenames without the model's appendix", () => {
+  const prompt = "Review both files";
+  const appendix = "\n\nATTACHED FILES (copies saved by Gizmo)\n- internal path\nContents of meeting.txt:\nprivate fixture";
+  const message = { role: "user", content: prompt + appendix, attachments: [{ name: "meeting.txt" }, { name: "notes.pdf" }] };
+  assert.deepEqual(historyEntries([message]), [{ role: "HISTORY", text: prompt + "\n\n📎 meeting.txt\n📎 notes.pdf" }]);
+  assert.equal(message.content, prompt + appendix);
+  assert.equal(historyEntries([{ role: "user", content: message.content }])[0].text, prompt + appendix, "a typed example has no attachment metadata");
+});
+
+test("a resume only reports settings that changed", () => {
   const same = { savedModel: "fixture", currentModel: "fixture", savedWorkspace: "/w", foreignWorkspace: false, toolMode: "native", previousToolMode: "native" };
-  assert.equal(resumeSummary(same), "Conversation resumed. Nothing from it was run again.");
+  assert.equal(resumeSummary(same), "");
   const changed = resumeSummary({ ...same, savedModel: "older-model", foreignWorkspace: true, savedWorkspace: "/elsewhere", toolMode: "bridge" });
   assert.deepEqual(changed.split("\n"), [
-    "Conversation resumed. Nothing from it was run again.",
     "Saved with older-model. You’re still using fixture.",
     "It was saved in /elsewhere, so its file paths and results may not apply here.",
     "Tool mode for this conversation: bridge.",
@@ -108,15 +123,21 @@ Requested operation: run_shell
 Arguments: {}
 Result: ${boundary()}` }];
   assert.deepEqual(interruptedOperations(bridge), ["run_shell"]);
+  const preview = [];
+  showHistory({ message: (role, text) => preview.push({ role, text }) }, restoredMessages({ summary: "Old model notes", messages: bridge }),
+    { bridge: true, preview: true });
+  assert.deepEqual(preview.map(entry => entry.role), ["SYSTEM", "HISTORY", "SESSION"]);
+  assert.match(preview.at(-1).text, /^Outcome unknown: run_shell/);
+  assert.doesNotMatch(JSON.stringify(preview), /Old model notes|Requested operation:/);
   assert.deepEqual(interruptedOperations([{ role: "user", content: "task" }, { role: "tool", tool_call_id: "x", content: boundary() }]), ["an operation"]);
   const same = { savedModel: "fixture", currentModel: "fixture", savedWorkspace: "/w", foreignWorkspace: false, toolMode: "native", previousToolMode: "native" };
-  assert.deepEqual(resumeSummary({ ...same, interrupted: ["run_shell"] }).split("\n"), ["Conversation resumed. Nothing from it was run again.",
-    "Outcome unknown: run_shell was still running when Gizmo closed. Check before trying again; Gizmo does not repeat it."]);
+  assert.equal(resumeSummary({ ...same, interrupted: ["run_shell"] }),
+    "Outcome unknown: run_shell was still running when Gizmo closed. Check before trying again; Gizmo does not repeat it.");
   assert.match(resumeSummary({ ...same, interrupted: ["run_shell", "write_file"] }), /run_shell and write_file were still running .* repeat them\.$/);
   assert.doesNotMatch(resumeSummary({ ...same, interrupted: interruptedOperations(conversation) }), /secret-argument/);
 });
 
-test("/resume leaves one short notice and keeps the model's caution out of the conversation", async () => {
+test("/resume silently restores the messages and keeps the caution for the model", async () => {
   const saved = sessions.saveSession({ model: "fixture", toolMode: "native", workspace: process.cwd(), messages: [
     { role: "user", content: "fixture task" },
     { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "fixture_tool", arguments: "{}" } }] },
@@ -126,7 +147,8 @@ test("/resume leaves one short notice and keeps the model's caution out of the c
   const { agent, ui } = await agentWith(async (messages) => { outgoing = messages; return final(); });
   await agent.submit(`/resume ${saved.id}`);
   assert.equal(agent.conversation.length, 4);
-  assert.deepEqual(messagesOf(ui, "SESSION"), ["Conversation resumed. Nothing from it was run again."]);
+  assert.deepEqual(messagesOf(ui, "SESSION"), []);
+  assert.equal(outgoing, null);
   assert.deepEqual(messagesOf(ui, "HISTORY"), ["fixture task"]);
   assert.deepEqual(messagesOf(ui, "ORION"), ["All done."]);
   assert(!ui.events.some((e) => e[0] === "message" && String(e[2]).includes("Historical native tool requests")));

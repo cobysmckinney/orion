@@ -84,9 +84,15 @@ Printing from a page prints nothing, and a file field shows a file window only f
 
 ## Documents and batches
 
-### extract_document(path, max_items), read_document_excerpt(handle, start, offset, max_items)
+### extract_document(path, query, max_items), read_document_excerpt(handle, start, offset, max_items)
 
-Read-only, bounded reading of text, CSV and TSV, the PDF text layer and strict subsets of DOCX, XLSX and PPTX, with the source hash and line, page, section, cell or slide locations. Handles belong to this Gizmo process; excerpts recheck the source. A page holds up to about 40,000 characters of items (`max_items` is an optional cap) and gives `next_start` when more follows. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only. An item larger than a page (a very wide row) comes as slices of its JSON text (`item_json`); `next_offset` continues inside it, so nothing is cut off or skipped. Scanned PDFs have no OCR; graphics and unsupported Office structures are partial or refused, not invented. The PDF worker limits its V8 heap and time, not the process's total memory; file reads and ZIP inflation cannot be interrupted.
+Read-only, bounded reading of text, CSV and TSV, the PDF text layer and strict subsets of DOCX, XLSX and PPTX, with the source hash and line, page, section, cell or slide locations. Handles belong to this Gizmo process. Each excerpt rechecks the whole file against its hash.
+
+To find a phrase in one call, give `query` (up to 200 characters). Matching ignores case and differences in spacing. The result includes snippets, locations and the total number of matches. Pass a match’s `start` and the document handle to `read_document_excerpt` for the surrounding text. `max_items` caps the matches shown (default 20).
+
+Without a query, each page holds up to about 40,000 characters of items before the model’s result limit is applied. `max_items` can cap the number of items. Follow `next_start` when more follows. An item too large to send in one piece comes as slices of its JSON text (`item_json`). Pass `next_offset` as `offset` along with `next_start` as `start` to continue inside it. A spreadsheet comes one row per item, `{sheet, row, cells}` with cells by column letter and formulas as `{formula, cached_value}`. The method and warnings are on the first page only.
+
+PDF pages without extractable text may be blank or scanned. Gizmo reports their page numbers and does not run OCR. Graphics and unsupported Office structures can leave a document partially read or prevent extraction. The PDF worker limits its V8 heap and time. Total process memory is outside that limit. PDF reads check for cancellation between chunks. Other file reads and ZIP inflation cannot be interrupted.
 
 ### batch_begin, batch_interpret, batch_read, batch_report
 

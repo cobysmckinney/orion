@@ -41,6 +41,8 @@ An empty message area shows the bot's face, a message box and a few ways to star
 
 The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** for **Bot settings**, **Scheduled tasks**, skills, memory and diagnostics. You can also copy messages or check usage there. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
 
+Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
+
 Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 
 Closing the panel with × or Ctrl+W keeps the pages open. Switching bots shows the selected bot's panel. Gizmo remembers the size and visibility of Browser and Files across launches.
