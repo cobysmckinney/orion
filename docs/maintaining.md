@@ -64,6 +64,12 @@ The nightly (`.github/workflows/nightly.yml`, 08:17 UTC) runs the whole Windows 
 
 The scheduled nightly beta (`release.yml`) is built only after a green scheduled nightly of the last day, from the commit that nightly tested (`scripts/nightly-gate.js`); a red nightly means no beta that night. The schedule checks the signed beta history and skips a commit withdrawn by a pause or rollback. It can publish the next commit once the nightly passes. A beta started by hand can release that withdrawn commit again and does not wait for the nightly. The suite checks that too, without Vite: each build records its inputs (`src/desktop/dist-inputs.json`, `site/demo-inputs.json`) and `test/build-inputs.test.js` fails when the source, the bundled packages or the output no longer match. The desktop build keeps fixed file names, so a rebuild edits the same files and two renderer branches do not conflict over renamed ones.
 
+### Pull request reviews
+
+CodeRabbit gives advisory reviews on pull requests to `next` and `master` once they are ready for review. It reads `AGENTS.md` and the [repository settings](../.coderabbit.yaml). CI checks the generated builds that CodeRabbit skips.
+
+On an existing pull request, comment `@coderabbitai review` to review changes since the last review or `@coderabbitai full review` to review the entire diff again. Use `@coderabbitai configuration` to see which settings applied.
+
 ### Application bundle
 
 After `npm ci`, run `npm run build:release` to preview the distribution in `release/app`. The preview includes working changes. It is unsigned. The checkout still runs the individual source modules. Run the release tests with `npm test` before publication.

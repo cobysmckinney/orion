@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: chill
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    # CodeRabbit already includes the default branch (next).
+    base_branches:
+      - "^master$"
+  auto_approvals:
+    enabled: false
+
+  # Keep the author's test results and evals intact in the PR description.
+  high_level_summary_in_walkthrough: true
+  in_progress_fortune: false
+
+  # Match the generated files in .gitattributes. CI checks them against source.
+  path_filters:
+    - "!src/desktop/dist/**"
+    - "!src/desktop/dist-inputs.json"
+    - "!site/public/demo/**"
+    - "!site/demo-inputs.json"
+    - "!site/demo/recorded.json"
+
+  # These checks supplement the project guidelines in AGENTS.md.
+  path_instructions:
+    - path: "src/agent/**"
+      instructions: |
+        Trace tool calls through the root and child frames. Look for cases where
+        a retry repeats a side effect, cancellation leaves work running, or an
+        unattended run bypasses an approval.
+    - path: "src/desktop/**"
+      instructions: |
+        Check how page, artifact and model content crosses process boundaries.
+        Flag unvalidated IPC arguments, access to local files from untrusted
+        content, or credentials exposed to the renderer.
+    - path: "src/update/**"
+      instructions: |
+        Check that each install and update path verifies the signed manifest
+        and file hashes before use. Trace what happens to user data and the
+        previous working version if an update fails partway through.
