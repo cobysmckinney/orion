@@ -1271,7 +1271,7 @@ async function checkProfileSave() {
     await until(`${form}.querySelector('[role=status]')?.textContent === 'Profile saved.'`, 'the profile save is confirmed');
     assert.equal(await js(`${form}.textContent.includes('Start over')`), false);
     assert.ok(await js(`${form}.querySelector('[role=status]').getBoundingClientRect().top >=
-      ${form}.querySelector('.bot-appearance').getBoundingClientRect().bottom`), 'the confirmation clears the appearance controls');
+      ${form}.querySelector('.bot-fields').getBoundingClientRect().bottom`), 'the confirmation clears the profile controls');
     await click('.bot-editor [type=submit]');
     await until(`${calls}.length === 2`, 'save the same profile again');
     await js(`${calls}[1]()`);
@@ -1453,14 +1453,20 @@ async function checkBotProfiles() {
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
     'Escape keeps the specialist and returns to its sidebar row');
   await botAction(id, 'Bot settings');
-  await until("!!document.querySelector('.bot-sections')", 'a bot opens for editing');
+  await until("document.activeElement.matches('.bot-appearance .preview-button')", 'bot settings opens on the appearance preview');
+  assert.ok(await js(`(() => {
+    const picker = document.querySelector('.bot-fields > .bot-appearance:first-child .avatar-picker');
+    return picker?.checkVisibility() && !picker.closest('details') &&
+      picker.getBoundingClientRect().bottom <= document.querySelector('.bot-fields input').getBoundingClientRect().top;
+  })()`), 'Appearance is always visible above the bot name');
   const profileSize = window.getContentSize();
   window.setContentSize(520, 800);
   try { await reflow('compact bot settings'); } finally { window.setContentSize(...profileSize); }
   await until("innerWidth > 760", 'restore the bot settings window');
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
-    const required = { Profile: ['.bot-starters button', '.bot-editor textarea', '.bot-appearance summary'],
+    const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
+      '.bot-appearance .avatar-colors button', '.bot-editor input', '.bot-starters button', '.bot-editor textarea'],
       Tasks: ['#new-task'], Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {

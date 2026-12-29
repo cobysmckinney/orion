@@ -1071,8 +1071,14 @@ dialog .toast { max-height: 20dvh; }
 .bot-editor > fieldset > .page-note:first-child { margin: -10px 0 20px; }
 .bot-fields summary, .delete-bot summary { font-size: var(--t-ui); cursor: pointer; color: var(--muted); }
 .bot-fields details > :not(summary) { margin-top: 16px; }
-.bot-appearance summary .bot-avatar { display: inline-block; vertical-align: middle; margin-left: 4px; }
-.bot-appearance .avatar-picker { grid-template-columns: 1fr minmax(228px, 1fr); max-width: 560px; }
+.bot-appearance h3 { margin-bottom: 8px; font-size: var(--t-ui); font-weight: 600; }
+.bot-appearance .avatar-picker { grid-template-columns: 1fr 2fr; gap: clamp(14px, 2.5cqi, 20px); }
+@container (min-width: 460px) {
+  .bot-appearance .avatar-shapes { grid-template-columns: repeat(6, 1fr); }
+}
+@container (min-width: 590px) {
+  .bot-appearance .avatar-colors { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+}
 .bot-fields .brief-preview h3 { color: var(--ink); }
 .brief-sources dd { line-height: 1.45; }
 .brief-sources select { width: 100%; max-width: 100%; min-width: 0; }
@@ -1193,7 +1199,7 @@ dialog .toast { max-height: 20dvh; }
 @container (max-width: 735px) {
   .row-top .row-meta { display: none; }
   .bot-form { flex-direction: column; align-items: stretch; }
-  .bot-form .avatar-picker { flex: none; grid-template-columns: 1fr minmax(228px, 1fr); }
+  .bot-form .avatar-picker { flex: none; }
 }
 @container (max-width: 615px) {
 }

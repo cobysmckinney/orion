@@ -46,7 +46,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
-      autoFocus autoComplete="off" placeholder="Name your bot" />
+      autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
     compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
@@ -81,6 +81,10 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
       <div className="bot-form">
         <div className="bot-fields">
           {creating ? picker : <>
+            <section className="bot-appearance">
+              <h3>Appearance</h3>
+              {picker}
+            </section>
             {nameField}
             <div className="profile-templates vstack">
               <span>Instruction template</span>
@@ -92,10 +96,6 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
             {onBrief && template === 'Briefing' && <div>
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
             </div>}
-            <details className="bot-appearance">
-              <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
-              {picker}
-            </details>
           </>}
         </div>
       </div>
