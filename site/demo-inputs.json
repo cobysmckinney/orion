@@ -32,7 +32,7 @@
     "src/desktop/markdown.js": "9beedd7c73d410ca4cd29f0a339e096dadf0c8bca8039ef8e19ffd5b98f8b6a9",
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
-    "src/desktop/renderer/App.jsx": "496bff15983cf148810f85865b1d26181f6533df390decd5a13db70774611e6d",
+    "src/desktop/renderer/App.jsx": "6a2a55b5a26b89b3fff42ef5bd311b1706a6a2b16e72597f6f63f7f2d3b3d0ca",
     "src/desktop/renderer/AppDirectory.jsx": "eb0b928149c3a79218945b4baced869e712b860915be38a600c9aebb051f8d93",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "2f475e6218668ece390b17930d932e2dc426d1d0f2762c41d26605aabcd7c100",
@@ -80,7 +80,7 @@
     "src/desktop/renderer/SectionPage.jsx": "2719321e4015a3a851c3f3906982bea62ed3a9f116ee65b5632de1c1c7f3aa91",
     "src/desktop/renderer/SettingsPanel.jsx": "0eeff9db1ff6db70bccad6ccee216b9d4d62e7c1c861f7eda92e607cdac10a64",
     "src/desktop/renderer/SidePanel.jsx": "67346620f3e6326d3bb30a24ee9d372afa8a2c683da3750251d09b89fe34fd6c",
-    "src/desktop/renderer/Sidebar.jsx": "2ce5b78f992db1712cec0eb9e1104676e82d3a85d8b6014da2398df2f975d7bd",
+    "src/desktop/renderer/Sidebar.jsx": "90470571ce2c5076bb4cb6e0540429e6c1c509d01cf2749c9f35f6f69d1b7910",
     "src/desktop/renderer/SidebarGroups.jsx": "6e4b662dad0adcc20d16968c7f81e8871f4b41c1f318b3f8adbc7a879aa40d0e",
     "src/desktop/renderer/SkillsPage.jsx": "66f9ad8885d1f51efd96f83d9865f592cfe37cc0057cbadb5b32b2fda2c96ab4",
     "src/desktop/renderer/Splash.jsx": "e8379eaa8558a2edfab2d3c22ad06fb7e13ac5b2e5413b00bdb95e02c86d1e27",
@@ -196,9 +196,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
+    "assets/index-C4giBr9P.js": "dd66e04366df8f6014f9492e33c5d63b482c98ee308509e26df9d8a3af1685f5",
     "assets/index-CQxyOugW.css": "2047699f81d59c2ce29a011c71be4365bd282412fefc424cc8afa6006af01399",
-    "assets/index-DrHBizBM.js": "707927cb2e736fe0c020a59b3fe83aff31b24081e7aadbe0485c14c889210519",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "3f1c9b118258cca8621d76e5da13abd492350ffc4bd4a51676f34fb525d19857"
+    "index.html": "5fe08628781520fc4c43e1ff90e2e4db354041a044c20dc639cb6cb5e7e98add"
   }
 }

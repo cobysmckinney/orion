@@ -305,6 +305,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.equal(pending.status, "awaiting_approval");
   const html = markup(Sidebar, { ...props, list });
   assert.match(html, /<aside id="sidebar" class="sidebar" aria-label="Bots and places">/);
+  assert.match(html, /aria-label="Compact bot list"/);
+  assert.doesNotMatch(html, /(?:Hide|Close) sidebar/);
   assert.match(html, /<input id="sidebar-search"[^>]+type="search"[^>]+aria-label="Find a bot"/);
   assert.match(html, /<button id="new-bot"[^>]*aria-label="New bot"/);
   assert.doesNotMatch(html, /new-chat|chats-list|Other conversations|New conversation/);

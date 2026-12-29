@@ -337,6 +337,19 @@ async function checkBotPanel() {
   await until(docked, 'viewing details in a small window preserves the wide layout');
 }
 
+// A scripted click skips the blur that can move the button between press and release.
+async function clickBesideBotSearch(label) {
+  await shortcut('K', true);
+  await until("document.activeElement.id === 'sidebar-search'", 'Find a bot takes focus');
+  const point = await js(`(() => {
+    const rect = document.querySelector('.sidebar-top [aria-label="${label}"]').getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+}
+
 async function checkNewChat() {
   await until("!!document.getElementById('mode-chip') && !!document.querySelector('.model-trigger')", 'the chat controls load');
   await check('new chat', { from: 'settings', required: ['#history-toggle', '#input', '#attach', '#invite-bot', '#mode-chip', '.model-trigger', '.starter', '.brief-row'] });
@@ -357,6 +370,12 @@ async function checkNewChat() {
   await until("document.activeElement.id === 'attach-files'", 'the next frame keeps focus in the open menu');
   await press('Escape', 27);
   await until("!document.querySelector('.attach-menu')", 'the attachment menu closes');
+  await clickBesideBotSearch('Compact bot list');
+  await until("!!document.querySelector('#sidebar.compact')", 'one click compacts the list while search has focus');
+  await clickBesideBotSearch('Close sidebar');
+  await until("!!document.querySelector('#sidebar.compact') && !document.querySelector('.workspace').inert", 'one click closes the search overlay');
+  await click('.sidebar-top [aria-label="Expand bot list"]');
+  await until("!!document.getElementById('sidebar-search')", 'the expanded list restores search');
   const size = window.getContentSize();
   const draft = 'Arrange a meeting with the supplier team. '.repeat(5);
   let compactHeight;
@@ -379,10 +398,10 @@ async function checkNewChat() {
     await press('Escape', 27);
     await until("document.activeElement.matches('.show-sidebar') && !document.querySelector('.workspace').inert", 'the search shortcut returns focus');
     await press(' ', 32);
-    const sidebarFocus = "document.activeElement.matches('.sidebar-top button')";
+    const sidebarFocus = "document.activeElement.matches('.sidebar-top [aria-label=\"Close sidebar\"]')";
     await until(`${sidebarFocus} && document.querySelector('.workspace').inert`, 'the overlay has focus');
     await press('Tab');
-    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Hide sidebar');
+    await until("document.activeElement.id === 'sidebar-search'", 'Find a bot follows Close sidebar');
     await press('Tab');
     await until("document.activeElement.id === 'new-bot'", 'New bot follows search');
     await press('Tab');
