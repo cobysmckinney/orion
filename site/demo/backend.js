@@ -32,7 +32,7 @@ export const DEMO_HELP = [
   { id: 'about-the-demo', title: 'About this demo', markdown: [
     'This interactive replay uses the real Gizmo interface with sample data, scripted replies and simulated search results. ' +
     'It cannot run commands or connect to your accounts.', '',
-    '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
+    '### Scheduled tasks', 'Select a bot’s name above the chat and choose a task in Activity to read its reports. You can ask the bot about a report in chat.'].join('\n') },
 ];
 const helpHeadings = markdown => [...markdown.matchAll(/^### (.+)$/gm)].map(match => match[1]);
 export function demoHelpTopics(query = '') {
@@ -170,7 +170,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   let activeChatId = null;
   let serial = 0;
   let model = data.providers?.model ?? recording.model;
-  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system' };
+  const preferences = { autoDoneDays: 7, showUsage: true, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
 
   const deliver = event => { for (const listener of [...listeners]) { try { listener(event); } catch { /* a view's error stays there */ } } };
   const summary = chat => ({
@@ -188,7 +188,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   // A replayed Activity line happens now, not when it was recorded.
   const emit = (chat, event) => {
     const sent = { ...event, ...(event.type === 'activity' ? { at: now() } : {}), chatId: chat.id, seq: ++chat.seq };
-    if (event.type === 'reset') { chat.events = []; chat.actions = []; }
+    if (event.type === 'reset') {
+      // Snapshots still need the command list and the current model.
+      const meta = chat.events.findLast(item => item.type === 'meta');
+      chat.events = chat.events.filter(item => item.type === 'initialize' || item === meta);
+      chat.actions = [];
+    }
     chat.events.push(sent);
     chat.lastActivity = now();
     deliver(sent);
@@ -290,6 +295,15 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if (chat.play) throw new Error('This bot is working. Wait for it to finish or stop it first.');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Type a request first.');
     const request = text.trim();
+    if (/^\/new$/i.test(request)) {
+      if (!chat.botId) { chat.title = null; chat.customTitle = null; }
+      chat.settled = false; chat.settledAt = null;
+      chat.outcome = null; chat.status = 'idle'; chat.unseen = false;
+      chat.sideId = (chat.sideId ?? 0) + 1;
+      emit(chat, { type: 'reset' });
+      deliver({ type: 'focus', chatId, seq: ++chat.seq });
+      return emitStatus();
+    }
     if (/^\/schedule$/i.test(request)) return deliver({ type: 'open-schedule', chatId });
     const help = /^\/(?:help|docs)(?:\s+(.+))?$/i.exec(request);
     if (help) {
@@ -486,7 +500,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     connections: { status: value(() => ({ microsoft: { signedIn: false, account: null, problem: '', saved: true, phase: 'idle', method: null, code: null,
       error: '', refreshedAt: null, refreshHours: 4, refreshError: '', clouds: ['Global', 'USGov', 'USGovDedicated'], cloud: 'Global' } })),
       apps: { status: value(() => ({ apps: Object.values(APP_INFO).map(app => directoryEntry(app)),
-        googleScopes: GOOGLE_SCOPES, pending: null, storage: null, demo: true })) },
+        googleScopes: GOOGLE_SCOPES, taniumCac: false, pending: null, storage: null, demo: true })) },
       // No GitHub CLI runs in a web page.
       github: { status: value(() => ({ installed: false, accounts: [], problem: 'In the desktop app, connect with your own GitHub CLI installation.', phase: 'idle', code: null, url: null, error: '' })) } },
     getSettings: value(() => data.settings),

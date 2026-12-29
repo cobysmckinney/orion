@@ -282,11 +282,11 @@ DATA_DIR_LABEL in text and protect all names in safety checks
   prompt queue; subagents never get it, and unattended runs get "not
   answered" at once, never a wait. Time waiting on the user does not count
   against the request's time budget (src/agent/request.js).
-- Everything a bot does shows in the chat with that bot. The report of each
-  unattended run is placed in that chat's conversation (agent.postMessage,
-  src/agent/host-posts.js). src/bots.js records which reports it received.
-  Scheduled tasks still send notifications. Recall is scoped to the owning
-  bot for both conversations and unattended work.
+- The desktop keeps scheduled results in Activity, one history per task id
+  (including a scheduled mission). Only an on-demand mission without a
+  scheduled history posts directly to chat. Scheduled tasks still send
+  notifications. Recall and read_scheduled_result use the owning bot.
+  Link answers to the saved run by owner, task id and start time.
 - Built-in tools live in src/ and user tools in ~/.orion/tools. Use
   src/bot-knowledge.js to resolve each bot’s skills, memory and learning
   records. Gizmo retains the original folders. Specialists have their own

@@ -14,6 +14,8 @@ import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
+import { isBotId } from '../bot-tasks.js';
+import { sourceChars, taskSource } from '../task-sources.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -120,7 +122,7 @@ const SIDE_PHASES = new Set(['start', 'delta', 'done', 'error']);
 
 // The agent's UI contract, independent of Electron so lifecycle and approval
 // behavior can be exercised without a window or a live model.
-export function createDesktopUI(send, onClose = () => {}) {
+export function createDesktopUI(send, onClose = () => {}, onBotDeleted = () => {}) {
   let closed = false, viewMode = 'splash', serial = 0, pending = null, meta = null;
   let phase = 'Starting', collapsed = true;
   // The settings-file problems last sent (ui.configWarnings), as JSON.
@@ -231,9 +233,26 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
+    // Preserve row ids and order, but keep a long resume to a few IPC
+    // messages. A single large entry travels whole, as it does in message().
+    restoreMessages(history) {
+      let entries = [], chars = 0;
+      for (const { role, text, sources } of history) {
+        const size = text.length + sourceChars(sources);
+        if (entries.length && (entries.length >= 1024 || chars + size > 256_000)) {
+          emit('history', { entries });
+          entries = [];
+          chars = 0;
+        }
+        entries.push({ id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }) });
+        chars += size;
+      }
+      if (entries.length) emit('history', { entries });
+    },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };
+      if (options?.sources?.length) entry.sources = options.sources;
       if (/ERROR/.test(entry.role)) recordDiagnostic('ui_error', { error: entry.text });
       // A copy: append() grows the returned entry, and a stored 'message'
       // event (the replay buffer) must keep the text it was sent with, or a
@@ -334,6 +353,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
+    async confirmWorkspace() {
+      const answer = await request('choice', {
+        title: 'Continue in this folder?',
+        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+      });
+      return answer === 'here';
+    },
     // Resolves true (once), "always" (and remember a rule) or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety
@@ -375,6 +402,9 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     toolFinished(tool, result, nested) {
       const failed = stepFailed(result);
+      // Only a successful, matching deletion receipt can retire a membership.
+      if (!failed && !nested && tool?.name === 'bot_delete' && result?.action === 'bot_deleted' &&
+          !result.not_executed && isBotId(result.id) && result.id === tool.args?.id) onBotDeleted(result.id);
       files.add(result);
       if (STEPLESS_TOOLS.has(tool?.name)) {
         for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
@@ -383,8 +413,9 @@ export function createDesktopUI(send, onClose = () => {}) {
       const step = steps.get(tool) ?? startStep(tool, nested);
       steps.delete(tool);
       progress.drop(step.id);
+      const source = !nested && !failed && taskSource(tool.name, result);
       emit('step-finish', { id: step.id, ok: !failed, summary: toolStepSummary(tool, result, failed),
-        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt });
+        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt, ...(source && { source }) });
       for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
     },
     // Output a running tool produced so far: a chunk to append to its row.

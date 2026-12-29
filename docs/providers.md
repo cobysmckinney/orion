@@ -82,7 +82,7 @@ Providers are kept in `~/.orion/providers.json`. If that file cannot be read (a 
 
 ## Choosing a model per chat
 
-Each desktop chat has its own provider and model, chosen in that chat's model picker and kept across restarts. Switching needs only that chat to be idle; other chats keep theirs and may keep working. The latest choice is also the default for new chats, the terminal and scheduled runs. `/model` and `/tools` in a chat change that chat's model and its provider's tool mode.
+Each desktop chat keeps its own provider and model across restarts. To switch, select the bot’s name above the conversation, then select the current model. Only that chat needs to be idle. Other chats keep their models and may keep working. The latest choice is also the default for new chats, the terminal and scheduled runs. `/model` and `/tools` in a chat change that chat's model and its provider's tool mode.
 
 When Gizmo cannot detect a model's context window, it assumes 32,000 tokens and says so in the activity log; in the desktop the model picker shows a mark with "Set context window", and Settings, AI model lists the model under Context window. `/context window <tokens>` (or that field) saves it for that model on its provider; `CONTEXT_TOKENS` sets one for every model. See [Context and recovery](context-and-recovery.md).
 

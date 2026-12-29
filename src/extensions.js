@@ -27,9 +27,7 @@ export function readBundledSkills(personal) {
 
 // computer-use was built in until 27.1, when desktop control was removed: a
 // copy the old computer-use installer left in ~/.edith/skills stays unused.
-const BUILT_IN_SKILL_NAMES = new Set([
-  ...readBuiltInSkills().map((skill) => skill.name.toLowerCase()), "computer-use",
-]);
+const BUILT_IN_SKILL_NAMES = new Set(readBuiltInSkills().map((skill) => skill.name.toLowerCase()));
 
 // Editors can replace a file while preserving its modification time and
 // size. Include its identity and change time for tools and skills alike.
@@ -104,7 +102,14 @@ export function readUserSkillFiles() {
       // A file named like a built-in skill (or the retired computer-use one)
       // is skipped instead of injected twice.
       const name = file.name.replace(/\.(md|txt)$/i, "");
-      if (BUILT_IN_SKILL_NAMES.has(name.toLowerCase())) continue;
+      if (name.toLowerCase() === "computer-use") continue;
+      if (BUILT_IN_SKILL_NAMES.has(name.toLowerCase())) {
+        // A new built-in can collide with an older hand-written file. Leave
+        // the file alone and tell the user how to keep using it.
+        failures.push({ filename: file.name, path: fullPath,
+          error: "A built-in skill uses this name. Rename the file to use your personal workflow." });
+        continue;
+      }
       seen.add(fullPath);
       try {
         const entry = cachedSkillFile(cache, name, file.name, fullPath);

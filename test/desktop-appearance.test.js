@@ -40,11 +40,13 @@ test("Appearance shows the theme and text size chosen, as pressed buttons", () =
   const themes = markup => [...markup.matchAll(/<button type="button" aria-pressed="(true|false)"><svg class="bot-avatar [^]*?<\/svg>(\w+)<\/button>/g)].map(([, pressed, name]) => [name, pressed === "true"]);
   assert.match(html, /role="group" aria-label="Theme"/);
   assert.deepEqual(themes(html), [["System", true], ["Light", false], ["Dark", false]]);
-  assert.match(html, /<strong>Text size<\/strong><small>Use Ctrl\+= and Ctrl\+- to adjust text size\.<\/small>/);
+  const key = process.platform === "darwin" ? "Cmd" : "Ctrl";
+  const zoomHint = `Use ${key}+= and ${key}+- to adjust text size.`;
+  assert.ok(html.includes(`<strong>Text size</strong><small>${zoomHint}</small>`));
   assert.match(html, /aria-label="Text size"><button type="button" aria-pressed="false">Small<\/button><button type="button" aria-pressed="false">Default<\/button><button type="button" aria-pressed="true">Large<\/button><button type="button" aria-pressed="false">Larger<\/button>/);
-  // Between steps (Ctrl+=), none is pressed and the percent is said.
+  // Between steps, none is pressed and the percent is shown.
   const between = markup(Appearance, { preferences: { ...preferences, theme: "dark" }, onPreferences: NOOP, textSize: textSizeView(0.5), onTextSize: NOOP });
-  assert.match(between, /<small>Use Ctrl\+= and Ctrl\+- to adjust text size\. Now 110%\.<\/small>/);
+  assert.ok(between.includes(`<small>${zoomHint} Now 110%.</small>`));
   assert.doesNotMatch(between, /aria-label="Text size">[^]*aria-pressed="true"/);
   assert.deepEqual(themes(between), [["System", false], ["Light", false], ["Dark", true]]);
   assert.doesNotMatch(between, /Follows your computer/);

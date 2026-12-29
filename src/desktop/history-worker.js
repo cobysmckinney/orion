@@ -2,6 +2,7 @@
 // Only display data goes back to the renderer. No model, browser, document
 // bodies or second index are needed to search this bot's own history.
 import { parentPort, workerData } from 'node:worker_threads';
+import { serveJobs } from '../worker-queue.js';
 import { isAbsolute, relative } from 'node:path';
 import { isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
@@ -10,12 +11,11 @@ import { canonicalPath } from '../paths.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
 import { groupSessionsByConversation, loadSession, recallCandidates, sessionFileBytes, sessionTitle } from '../sessions.js';
-import { historyEntries } from '../agent/history-view.js';
+import { attachmentName, historyEntries } from '../agent/history-view.js';
 import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
 
-const COLD_READS = 160;
 const MAX_RECORDS = 120;
 const MAX_SESSION_BYTES_PER_BATCH = 32_000_000;
 const PAGE_SIZE = 32;
@@ -60,16 +60,7 @@ function savedSession(id, owner, jobs) {
   return session;
 }
 
-const attachmentName = file => plain(file.name).split(/[\\/]/).at(-1).slice(0, 200);
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
-
-// Stored messages include an appendix for the model with paths and inline
-// file contents. Keep the filenames people originally saw in the chat.
-function visibleMessage(message) {
-  if (message.role !== 'user' || !message.attachments?.length) return message;
-  const text = (message.content ?? '').split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
-  return { role: 'user', content: [text, ...message.attachments.map(file => '📎 ' + attachmentName(file))].join('\n') };
-}
 
 function* attachments(session) {
   let left = 100;
@@ -100,7 +91,7 @@ function savedFile(session, id) {
 // Use the same prose as a restored chat. Never index a tool result,
 // reasoning, a hidden host note or a bridge command as conversation text.
 function conversationEntries(session, name) {
-  return historyEntries(session.messages.map(visibleMessage), { bridge: session.toolMode === 'bridge' })
+  return historyEntries(session.messages, { bridge: session.toolMode === 'bridge' })
     .filter(entry => !['TOOL HISTORY', 'SYSTEM'].includes(entry.role))
     .map(({ role, text }) => ({ speaker: role === 'HISTORY' ? 'You' : role === 'ORION' ? name : role, user: role === 'HISTORY', text }));
 }
@@ -151,9 +142,12 @@ function taskCandidates(jobs, filter) {
 
 // An open chat may have no record yet with recovery off. Join it to its
 // saves by conversation, including an unopened chat's restore id.
-function chatCandidates(owner, jobs, live, filter) {
+function chatCandidates(owner, jobs, live, filter, check) {
   if (['reports', 'tasks'].includes(filter)) return { rows: [], incomplete: false };
-  const { sessions, incomplete } = recallCandidates(COLD_READS);
+  // Collect metadata once before assigning offsets. A fresh worker cannot
+  // advance by counting on earlier pages to have cached open checkpoints.
+  // The deadline and changes of query interrupt the walk between records.
+  const { sessions, incomplete } = recallCandidates(Infinity, check);
   const visible = sessions.filter(item => belongs(item, owner, jobs));
   const ordinary = groupSessionsByConversation(visible.filter(item => !item.scheduled));
   const runs = ['files', 'all'].includes(filter) ? groupSessionsByConversation(visible.filter(item => item.scheduled)) : [];
@@ -222,15 +216,16 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   return found;
 }
 
-async function search({ owner, query, filter, offset, live }, jobs) {
+async function search({ owner, query, filter, offset, live }, jobs, check) {
   const words = [...new Set(folded(query).split(/\s+/).filter(Boolean))];
-  const { rows, incomplete } = chatCandidates(owner, jobs, live, filter);
+  const { rows, incomplete } = chatCandidates(owner, jobs, live, filter, check);
   rows.push(...taskCandidates(jobs, filter));
   rows.sort((a, b) => b.at - a.at);
   const start = Math.floor(offset / CURSOR_STRIDE);
   let bytes = 0, index = start, skip = offset % CURSOR_STRIDE, unavailable = false;
   const items = [];
   for (; index < rows.length && index - start < MAX_RECORDS && items.length < PAGE_SIZE; index++, skip = 0) {
+    check?.();
     const row = rows[index];
     bytes += row.saved ? sessionFileBytes(row.saved.id) : 0;
     if (bytes > MAX_SESSION_BYTES_PER_BATCH && index > start) break;
@@ -253,10 +248,10 @@ async function search({ owner, query, filter, offset, live }, jobs) {
   return { items: items.sort((a, b) => b.at - a.at), next, incomplete: incomplete || unavailable };
 }
 
-async function history(request) {
+async function history(request, check) {
   const { owner, sessionId, id, page } = request;
   const jobs = directory(owner);
-  if (request.kind === 'search') return search(request, jobs);
+  if (request.kind === 'search') return search(request, jobs, check);
   const session = savedSession(sessionId, owner, jobs);
   if (request.kind === 'detail') {
     const name = jobs.get(owner)?.name || MAIN_BOT_IDENTITY.name;
@@ -270,7 +265,8 @@ async function history(request) {
   return { path: savedFile(session, id) };
 }
 
-if (parentPort) {
+if (parentPort && workerData === undefined) serveJobs(history);
+else if (parentPort) {
   try { parentPort.postMessage({ value: await history(workerData) }); }
   catch { parentPort.postMessage({ unavailable: true }); }
 }
