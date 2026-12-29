@@ -272,6 +272,13 @@ async function checkBotPanel() {
     await press(' ', 32);
     await until("!!document.activeElement.closest('dialog.bot-panel[open]')", 'compact bot details take focus');
     await check('compact bot details', { keys: false });
+    const task = "document.querySelector('dialog.bot-panel .bot-schedule [data-thread]')";
+    await js(`${task}.focus()`);
+    await press(' ', 32);
+    await until("document.activeElement.matches('.thread-back')", 'the task history focuses its back button');
+    await check('compact task history', { keys: false });
+    await press(' ', 32);
+    await until(`document.activeElement === ${task}`, 'back restores focus to the selected task');
     await press('Escape', 27);
     await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
     await press(' ', 32);

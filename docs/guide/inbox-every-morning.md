@@ -23,7 +23,7 @@ Check that the instructions and timing match what you want. To enter them yourse
 
 ## 3. Read its reports
 
-Select a notification to read the report. A specialist posts its reports in its messages, where you can ask for a draft or correct it. Try “Ignore newsletters in future reports.”
+Select a notification, or select the bot’s name above your messages and choose the task under **Activity → Scheduled tasks**. Ask the bot about a report in chat. For example, try “What did Finance need from me this morning?” Select the task name under the answer to see the report the bot checked.
 
 - Choose **⋯ → Scheduled tasks** above the bot’s messages to check when the next report is due. **Run now** lets you test the setup.
 - Keep the desktop app running for web mail. It can run in the notification area on Windows and macOS.

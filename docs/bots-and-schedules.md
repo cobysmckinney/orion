@@ -146,11 +146,11 @@ To start a fresh conversation with the same specialist, select the green checkma
 
 ### Finding earlier work
 
-Look in the bot’s chat for reports from its scheduled tasks. Reports arrive after a reply in progress or the next time you open the bot. You can reply directly to a report. Open a scheduled task for its **Recent reports**.
+Select the bot’s name above the conversation. In **Activity → Scheduled tasks**, select a task to read its results, newest first. Choose **Show older results** for earlier runs. Gizmo keeps the last 50 reports per task. The gear opens the task’s settings. A notification opens the task for you.
 
-To revisit earlier work, open **History** in the bot’s header or ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work.
+Scheduled reports stay out of the conversation. You can ask the same bot, “Which supplier had the lowest price last Thursday?” When it checks a saved report, select the task name under its answer to see the original. **Older** and **Newer** move through that task’s reports. Your draft stays in the conversation.
 
-A specialist’s chat keeps its newest 20 reports without replies and reports you answered. Gizmo marks a report as delivered in `~/.orion/bots/<id>.reported` once its message is saved. It tries again if saving fails. The first delivery includes the most recent report. When many reports are waiting, the bot shows the newest five and a count of earlier ones.
+Gizmo and each specialist can still recall their own conversations and scheduled work. The **History** button in the header searches both. A specialist with instructions that only run on demand still reports back in chat when you choose **Run instructions now**.
 
 ### Learning from messages
 

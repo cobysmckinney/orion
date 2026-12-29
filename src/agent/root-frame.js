@@ -250,7 +250,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     const prior = ctx.latestTaskUpdate;
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
-    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString() });
+    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString(), follow_up: true });
     if (!ctx.checkpoint()) {
       turn.history.pop();
       ctx.latestTaskUpdate = prior;

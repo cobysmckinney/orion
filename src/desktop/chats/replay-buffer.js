@@ -1,5 +1,6 @@
 // A chat's replay buffer (src/desktop/chats.js): the events that rebuild its
 // view after a switch or a renderer reload. Independent of Electron.
+import { sourceChars } from "../../task-sources.js";
 import { appendTail } from "../step-progress.js";
 
 // Replay buffer per chat: enough to rebuild the view after a switch or a
@@ -10,11 +11,12 @@ export const REPLAY_LIMITS = Object.freeze({ events: 5000, chars: 3_000_000 });
 const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-visible", "side", "open-help", "open-schedule"]);
 
 // Rough size of an event for the replay budget.
+const entrySize = entry => entry.text.length + sourceChars(entry.sources) + 64;
 function eventSize(event) {
-  if (event.type === "history") return event.entries.reduce((sum, row) => sum + row.text.length + 64, 0);
+  if (event.type === "history") return event.entries.reduce((sum, row) => sum + entrySize(row), 0);
   if (event.type === "append") return event.text.length;
-  if (event.type === "message") return event.entry.text.length + 64;
-  if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + 64;
+  if (event.type === "message") return entrySize(event.entry);
+  if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + (event.source ? sourceChars([event.source]) : 0) + 64;
   if (event.type === "step-start") return String(event.target ?? "").length + 128;
   return 128 + (typeof event.text === "string" ? event.text.length : 0);
 }
@@ -78,7 +80,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
   const isDetail = entry => entry.role === "TOOL HISTORY";
   function keepRow(entry) {
     if (!isDetail(entry) || !overBudget()) return true;
-    chars -= entry.text.length + 64;
+    chars -= entrySize(entry);
     count--;
     toolHistory--;
     return false;
@@ -102,7 +104,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       // as necessary, without changing the event already sent to the view.
       let cut = 0;
       while (cut < event.entries.length && overBudget()) {
-        chars -= event.entries[cut++].text.length + 64;
+        chars -= entrySize(event.entries[cut++]);
         count--;
       }
       if (cut === event.entries.length) events.shift();

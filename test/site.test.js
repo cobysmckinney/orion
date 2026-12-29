@@ -1216,7 +1216,8 @@ test("the demo uses local calendar times for Tasks and the expanded scheduling s
   const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
   const original = JSON.stringify(recording);
   const scenario = SCENARIOS.find(item => item.id === "schedule");
-  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks.*Gizmo’s menu/);
+  assert.match(scenario.rounds.at(-1).content, /open the task in \*\*Activity\*\* to read each digest.*ask me about it here/);
+  assert.doesNotMatch(scenario.rounds.at(-1).content, /reports will appear in this chat/i);
   const now = Date.parse(local(6, 17, 14));
   const { api, chat } = await play(scenario.request, null, () => now);
   const { jobs } = await api.schedule();

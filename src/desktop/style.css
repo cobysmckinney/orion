@@ -674,7 +674,6 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .whats-new-dismiss, .tour-offer .icon-button { position: absolute; top: 8px; right: 8px; }
 .brief { margin-top: 26px; padding-top: 12px; border-top: 1px solid var(--line); }
 .brief-row { display: grid; grid-template-columns: 18px 80px minmax(0, 1fr) 16px; align-items: center; gap: 12px; width: 100%; padding: 10px; border-radius: var(--radius); text-align: left; overflow-wrap: anywhere; }
-.brief-runs .brief-row { grid-template-columns: 18px minmax(0, 1fr) auto 16px; }
 .brief-row:hover, .starter:hover { background: var(--hover); color: var(--ink); }
 .brief-row strong { font-weight: 600; color: var(--ink); }
 .brief-row svg:last-child { transform: rotate(-90deg); }
@@ -1591,7 +1590,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-tools .header-menu { max-height: calc(100dvh - 120px); }
   #welcome .starters { max-width: 290px; margin: auto; }
   #composer:has(#input:disabled) .model-trigger { max-width: 96px; }
-  .brief-row, .brief-runs .brief-row { grid-template-columns: 16px minmax(0, 1fr) 14px; row-gap: 2px; }
+  .brief-row { grid-template-columns: 16px minmax(0, 1fr) 14px; row-gap: 2px; }
   .brief-row > span { grid-area: 2 / 2; }
   .brief-row svg { grid-row: 1 / 3; }
 }

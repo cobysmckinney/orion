@@ -19,7 +19,7 @@ const DONE_NOTICE_MS = 10_000;
 
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
-export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders }) {
+export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
@@ -134,7 +134,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
 
   // Gizmo reuses its current work. Only a specialist has a job id to
-  // send to the bot service. Selecting it also delivers any new reports.
+  // send to the bot service.
   const openBot = useCallback(async (botId, { blank = false } = {}) => {
     closeSidebarIfNarrow();
     const current = botId === MAIN_BOT && (blank
@@ -183,8 +183,13 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const manageBot = useCallback((botId, section) => showBots(botId, section), []);
   const newBot = useCallback(() => showBots('new'), []);
   const runBot = useCallback(botId => { api.bots.action(botId, 'run').then(reloadBots, report); }, []);
-  // A run on the welcome brief or a clicked notification: the bot's chat, or
-  // the task's report, or the task in Gizmo's schedule.
+  // A source stays beside the conversation that asked about the result.
+  // A notification brings up the task in its owner's own chat.
+  const openResult = useCallback(({ taskId, owner, started }, opener, chatId = storeRef.current.selectedChatId) => {
+    if (storeRef.current.drawerOpen) dispatch({ type: 'drawer', open: false });
+    layout.hidePanel();
+    showResult({ chatId, taskId, owner, started, opener });
+  }, []);
   const openRun = useCallback(({ bot, jobId, session }) => {
     if (bot) return openBot(jobId);
     if (session) return resume(session);
@@ -192,7 +197,11 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return navigate('schedule');
   }, []);
   useEffect(() => api.chats.onEvent(event => {
-    if (event?.type === 'open-run') openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
+    if (event?.type !== 'open-run') return;
+    if (event.thread) {
+      const owner = event.botId ?? MAIN_BOT;
+      openBot(owner).then(chatId => { if (chatId) openResult({ owner, taskId: event.jobId }, null, chatId); });
+    } else openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
@@ -244,7 +253,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, restoreUnsent, useModel: switchModel, openRun,
+    navigate, report, restoreUnsent, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot,
     taskDraft: (botId, draft) => showBots(botId ?? MAIN_BOT, 'tasks', null, draft),

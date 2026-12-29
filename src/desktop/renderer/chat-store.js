@@ -7,6 +7,7 @@ import { TURN_ROLES, groupByTurn, settleRunningSteps, appendCapped, splitTurn, f
 import { appendTail, LIVE_TAIL_CHARS } from '../step-progress.js';
 import { isBotId } from '../../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
+import { sourceDetails, taskSources } from '../../task-sources.js';
 import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
 import { artifactOf } from './artifact-view.js';
@@ -174,6 +175,9 @@ function addMessage(chat, event, now) {
   const entry = { id: source.id, role: String(source.role ?? 'SYSTEM'), text: String(source.text ?? ''), at: now,
     // A problem "Try again" can repeat (a failed chat turn; src/agent/request.js).
     ...(source.retry === true && /ERROR/.test(String(source.role)) ? { retry: true } : {}) };
+  if (Array.isArray(source.sources)) {
+    entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
+  }
   // The first user message belongs to this run. Later corrections and
   // messages from earlier turns must never become its scheduled request.
   if (chat.currentTurn && entry.role === 'YOU' && !chat.turns[chat.currentTurn]?.request) {
@@ -277,6 +281,7 @@ function finishStep(chat, event, now) {
   const id = `step-${event.id}`;
   const done = { live: undefined, status: event.ok ? 'done' : 'failed', summary: String(event.summary ?? ''), detail: String(event.detail ?? ''),
     duration_ms: Number.isFinite(event.duration_ms) ? event.duration_ms : undefined };
+  if (event.ok && event.source) done.source = sourceDetails(event.source);
   const index = entryIndex(chat.entries, id);
   if (index !== -1) return releaseHeld(replaceEntry(chat, index, { ...chat.entries[index], ...done }));
   return appendEntry(chat, { id, role: 'STEP', label: String(event.label ?? 'Tool'), at: now, turnId: chat.currentTurn, ...done });
@@ -291,7 +296,11 @@ function finishTurn(chat, event, now) {
   const id = chat.currentTurn;
   let next = { ...chat, currentTurn: null, busy: false };
   if (!id) return next;
+  // A notice can split one turn into several visible groups. Attach
+  // sources once, to the completed answer, even when a read was earlier.
+  const sources = taskSources(chat.entries.filter(entry => entry.turnId === id && entry.source).map(entry => entry.source));
   next.turns = withTurn(chat, id, { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
+    ...(sources.length && { sources }),
     ...(event.hasActions === true && { hasActions: true }) });
   // Steps whose result never arrived (a stop) must not keep spinning.
   const settled = settleRunningSteps(chat.entries, id);

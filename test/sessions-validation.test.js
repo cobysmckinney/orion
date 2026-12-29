@@ -1222,6 +1222,17 @@ test("two saves in the same millisecond keep their order in the listing (#450)",
   } finally { clock.mock.restore(); }
 });
 
+test("only an explicit user follow-up survives session validation", () => {
+  const [update, ordinary, other] = sessions.validateSessionMessages([
+    { role: "user", content: "Just the price.", follow_up: true },
+    { role: "user", content: "Another question.", follow_up: "yes" },
+    { role: "assistant", content: "Which task?", follow_up: true },
+  ]);
+  assert.equal(update.follow_up, true);
+  assert.equal("follow_up" in ordinary, false);
+  assert.equal("follow_up" in other, false);
+});
+
 // #789: a user message records the tool groups its turn loaded, so a
 // request can send their tools after it; 6.4 drops the field.
 test("a user message keeps the tool groups its turn loaded, and nothing else under that name", () => {

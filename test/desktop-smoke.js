@@ -261,6 +261,14 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
+    const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
+    if (!priceTask) return say(response, 'The task was missing from the bot’s instructions.');
+    const result = messages.find(message => message.tool_call_id === 'call_price');
+    if (!result) return toolCall(response, 'call_price', 'read_scheduled_result', { id: priceTask });
+    return say(response, result.content.includes('Atlas has it for $279')
+      ? 'Yes. Atlas has it for **$279** with free shipping. That’s $30 less than yesterday.' : 'No saved price.');
+  }
   if (lastText.includes('Ask a review question')) {
     return messages.some(message => message.tool_call_id === 'call_review_question')
       ? say(response, 'Question closed.')
@@ -2643,6 +2651,17 @@ try {
     console.log('Desktop Files panel and preview confirmations passed.');
     return;
   }
+  const checkThreads = async () => {
+    const { checkTaskThreads } = await import('./desktop-task-threads.js');
+    await checkTaskThreads({ window, js, until, click: clickBot, fill, send, shot });
+  };
+  if (process.argv.includes('--threads')) {
+    await checkThreads();
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Scheduled task histories and answer links passed.');
+    return;
+  }
   if (process.argv.includes('--review')) {
     const { writeRunRecord } = await import('../src/run-records.js');
     const { readJobs } = await import('../src/schedule.js');
@@ -2908,6 +2927,7 @@ try {
     assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);
     assert.doesNotMatch(await js("document.querySelector('.task-dialog').textContent"), /Private attachment content/);
     await click('.task-dialog .editor-actions [type=button]');
+    await checkThreads();
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Review, acknowledgement, action history, file restoration and schedule preview passed.');
@@ -3553,9 +3573,12 @@ try {
   await until("!!document.getElementById('delete-bot-browser')");
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false);
   await clickBot('#delete-bot-browser');
-  // Simulate a different window adding work after the confirmation opened.
-  await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })
-    .then(() => document.querySelector('.delete-bot [type=submit]').click())`);
+  // Even if a live refresh renders a new task before the click, the
+  // original confirmation cannot authorize deleting its reports.
+  await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })`);
+  window.webContents.send('orion:event', { type: 'schedule-changed' });
+  await until("document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
+  await clickBot('.delete-bot [type=submit]');
   await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('task list changed') && document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false, 'a fresh review needs a fresh choice to clear');
   await clickBot('#delete-bot-browser');

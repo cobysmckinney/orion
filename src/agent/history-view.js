@@ -4,6 +4,7 @@
 import { isHostResultMessage, isRealUserMessage, PROTOCOL_ERROR_PREFIX, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
 import { postedLabel } from "./host-posts.js";
+import { taskSource, taskSources } from "../task-sources.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
 
@@ -46,16 +47,30 @@ function userText(content, attachments) {
   return prompt + "\n\n" + attachments.map(file => "📎 " + attachmentName(file)).join("\n");
 }
 
-// The entries to show for a restored history, oldest first: { role, text }.
+// The entries to show for a restored history, oldest first: { role, text, sources? }.
 // HISTORY is the user's own message and Gizmo a reply; TOOL HISTORY (results,
 // client notes, the compaction summary) is diagnostic detail. A message the
 // host placed appears under its label, without its note.
 export function historyEntries(conversation, { bridge = false } = {}) {
   const entries = [];
+  // Rebuild source links from the host's saved tool replies. Neither
+  // persisted messages nor the text sent to the model need markup.
+  const calls = new Map();
+  const sources = [];
+  let answer;
+  function finishExchange() {
+    if (answer && sources.length) answer.sources = taskSources(sources);
+    sources.length = 0;
+    calls.clear();
+    answer = null;
+  }
   for (let index = 0; index < conversation.length; index++) {
     const message = conversation[index];
     const content = typeof message.content === "string" ? message.content : "";
     const posted = postedAfter(message, conversation[index + 1]);
+    // A follow-up can replace an in-flight reply after its report was read.
+    // Keep that evidence for the revised answer, as the live turn does.
+    if (posted || isSummary(message) || (isRealUserMessage(message) && message.follow_up !== true)) finishExchange();
     if (posted) {
       entries.push({ role: postedLabel(message), text: posted.content || "" });
       index++;
@@ -65,12 +80,24 @@ export function historyEntries(conversation, { bridge = false } = {}) {
       const text = userText(content, message.attachments);
       if (text.trim()) entries.push({ role: "HISTORY", text });
     } else if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) {
+        if (call.function?.name === "read_scheduled_result") calls.set(call.id, call.function.name);
+      }
       const text = replyProse(content, bridge || bridgeResponse(conversation[index + 1]));
-      if (text) entries.push({ role: "ORION", text });
+      if (text) {
+        answer = { role: "ORION", text };
+        entries.push(answer);
+      }
     } else if (content.trim()) {
+      if (calls.has(message.tool_call_id) || content.includes("Requested operation: read_scheduled_result")) {
+        const saved = savedResult(message, calls);
+        const source = taskSource(saved?.name, saved?.result);
+        if (source) { sources.push(source); answer = null; }
+      }
       entries.push({ role: "TOOL HISTORY", text: content });
     }
   }
+  finishExchange();
   return entries;
 }
 
@@ -127,7 +154,9 @@ export function showHistory(ui, conversation, { bridge, preview = false, ...sett
   const history = historyEntries(conversation, { bridge });
   const entries = preview ? history.filter(entry => entry.role !== "TOOL HISTORY") : history;
   if (ui.restoreMessages) ui.restoreMessages(entries);
-  else for (const entry of entries) ui.message(entry.role, entry.text);
+  else for (const entry of entries) {
+    ui.message(entry.role, entry.text, entry.sources ? { sources: entry.sources } : undefined);
+  }
   const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
   if (notice) ui.message("SESSION", notice);
   return entries.length;
