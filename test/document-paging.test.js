@@ -8,7 +8,7 @@ import { TOOL_REGISTRY } from '../src/tools.js';
 import { boundToolResult } from '../src/tool-results.js';
 import { referenceLargeResult } from '../src/result-store.js';
 import { MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } from '../src/constants.js';
-import { readBuiltInSkills } from '../src/extensions.js';
+import { activeWorkflows } from '../src/optional-skills/workflows.js';
 import { basicDocx, paragraph } from './fixtures/docx-package.js';
 import { xlsxZip } from './fixtures/xlsx-package.js';
 import { pptxZip, slide, shape } from './fixtures/pptx-package.js';
@@ -372,9 +372,9 @@ test('an unsupported format names every format that is supported, PDF included',
   assert.match(result.error, /text, CSV, TSV, PDF, DOCX, XLSX and PPTX/);
 });
 
-test('the data-entry skill reads spreadsheets with extract_document, not a shell converter', () => {
-  const skill = readBuiltInSkills().find((item) => item.name === 'data-entry');
-  assert.match(skill.content, /For \.xlsx use extract_document/);
+test('the optional web forms skill pages spreadsheets with the document tools', () => {
+  const [skill] = activeWorkflows(['web-forms'], []);
+  assert.match(skill.content, /For \.xlsx use extract_document and page with read_document_excerpt/);
   assert.doesNotMatch(skill.content, /available converter/);
 });
 

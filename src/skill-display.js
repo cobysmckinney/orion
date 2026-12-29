@@ -1,6 +1,6 @@
 // How the Skills page names a skill for people (#753): a title and a plain
-// one-line summary. Built-in skills give both (src/built-in-skills.js); a
-// skill file may give them in its front matter (skillDisplayFields). Without
+// one-line summary. Gizmo skills use their own headings and first paragraphs.
+// A personal file may supply both in front matter (skillDisplayFields). Without
 // them they are worked out here, locally and never by the model: the title
 // from the skill's own first line when it is a heading, else its name; the
 // summary from its description, else its first paragraph. The model keeps

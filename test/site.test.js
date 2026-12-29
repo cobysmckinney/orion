@@ -24,6 +24,7 @@ import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
 import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
+import { readBuiltInSkills } from "../src/built-in-skills.js";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keys = generateReleaseKeyPair();
@@ -1146,6 +1147,15 @@ test("the website lists the real apps without collecting credentials or acceptin
   await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
 });
 
+test("the demo shows the same Gizmo workflows and examples as the desktop", async () => {
+  const { api } = createDemoBackend(recording);
+  const expected = readBuiltInSkills().map(({ name, display, description, example, content }) =>
+    ({ name, ...display, description, example, content }));
+  const actual = (await api.skills(null)).filter(skill => skill.builtIn).map(({ name, title, summary, description, example, content }) =>
+    ({ name, title, summary, description, example, content }));
+  assert.deepEqual(actual, expected, "Run npm run site:record after changing the built-in skills.");
+});
+
 test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
   const { api } = createDemoBackend(recording);
   const specialist = (await api.bots.view()).bots[0].id;
@@ -1154,6 +1164,9 @@ test("demo skills are opt-in per bot, update the library and reset on reload", a
   assert.deepEqual(await enabled(specialist), []);
   await api.setOptionalSkill(specialist, "network-engineering", true);
   assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering", "meeting-prep"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", false);
   assert.deepEqual(await enabled(null), []);
   assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
   await assert.rejects(api.setOptionalSkill(null, "unknown", true));
