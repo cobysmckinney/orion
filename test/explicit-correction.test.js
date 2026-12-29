@@ -110,6 +110,9 @@ test("a direct notebook instruction after a correction can be reviewed independe
     ["No, note in your notebook that you should use the shipping date.", false, 1],
     ["No, don't worry about the chart, just add this to your notebook: use the shipping date.", false, 1],
     ["Actually, do not change your notebook but add this to your notebook.", true, 0],
+    ["No, leave the chart alone and add this to your notebook: use the shipping date.", false, 1],
+    ["No, add this to your notebook and leave the chart alone.", false, 1],
+    ["No, leave the notebook alone and add this to your notebook.", true, 0],
     ["Actually, add a note to your notebook to always use the shipping date.", true, 1],
   ]) {
     const prompts = [];
@@ -259,7 +262,10 @@ for (const tools of ["native", "bridge"]) {
     const notebook = { id: bot.id, notebook: "- Use shipping dates." };
     const memory = { name: "withdrawn-" + tools, description: "Orders", type: "preference", content: "Use shipping dates." };
     const failures = [];
-    for (const ending of ["Actually, don't do that.", "Actually, don’t change anything.", "Never mind that change."]) {
+    for (const ending of ["Actually, don't do that.", "Actually, don’t change anything.", "Never mind that change.",
+      "Actually, ignore my previous instruction.", "Actually, I take that back.", "Actually, hold off on that.",
+      "Actually, don’t do that yet.", "Please disregard my last instruction.", "On second thought, please wait.",
+      "Scratch my previous request for now.", "Don't go ahead with this after all."]) {
       for (const write of ["memory_save", "bot_notebook"]) {
         const initial = write === "memory_save" ? "Please remember that I prefer shipping dates." :
           "Please add a note to your notebook to use shipping dates.";
@@ -280,6 +286,81 @@ for (const tools of ["native", "bridge"]) {
           if (listMemories().some(row => row.name === memory.name)) deleteMemory(memory.name);
           if (readNotebook(bot.id) !== "- Use order dates.") writeNotebook(bot.id, "- Use order dates.");
         }
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  test(tools + " a later user direction is recoverable before the first model reply", async () => {
+    const { loadSession } = await import("../src/sessions.js");
+    const memory = { name: "unread-" + tools, type: "preference", description: "Reports", content: "Use a shipping date." };
+    for (const instruction of ["Do not remember this.", "Cancel that change.", "Never mind.", "Please disregard that request.",
+      "Actually, don't.", "Use the new spreadsheet."]) {
+      let sent = 0, checkpoint;
+      const { agent, send } = await fixture({ tools, deps: { persistFirstMessage: true },
+        api: async () => {
+          if (++sent === 2) checkpoint = loadSession(agent.recoveryId);
+          return final("Pending.");
+        } });
+      try {
+        await send("Please remember that I use a shipping date.");
+        await send(instruction);
+        assert.equal(checkpoint.messages.at(-1).content, instruction);
+        const withdrawn = !instruction.startsWith("Use ");
+        assert.equal(!!checkpoint.knowledgeHolds.length, withdrawn, instruction);
+        if (!withdrawn) continue;
+        const { id } = saveSession(checkpoint);
+        const prompts = [];
+        const restored = await fixture({ tools,
+          api: scripted(propose("memory_save", memory), final("OK."), propose("memory_save", memory), final("Done.")),
+          confirmTool: async tool => { prompts.push(tool.name); return true; } });
+        try {
+          await restored.agent.submit("/resume " + id);
+          await restored.send("Continue.");
+          await restored.send("What did you check?");
+          assert.deepEqual(prompts, [], instruction);
+          assert.ok(!listMemories().some(row => row.name === memory.name), instruction);
+        } finally { await restored.agent.quit(); }
+      } finally {
+        await agent.quit();
+        if (listMemories().some(row => row.name === memory.name)) deleteMemory(memory.name);
+      }
+    }
+  });
+
+  test(tools + " a withdrawal can refer to a prior message or an earlier applied update", async () => {
+    const memory = { name: "withdraw-prior-" + tools, type: "preference", description: "Dates", content: "Use shipping dates." };
+    const request = "Please remember to use shipping dates.";
+    const withdraw = "Actually, I take that back.";
+    const failures = [];
+    for (const route of ["next", "update", "replace", "applied"]) {
+      let round = 0;
+      const prompts = [];
+      const { agent, send } = await fixture({ tools,
+        confirmTool: async tool => { prompts.push(tool.name); return true; },
+        api: async () => {
+          if (++round === 1) {
+            if (route === "applied") await agent.submit("/update " + request);
+            if (route === "replace" || route === "update") await agent.submit("/update " + withdraw);
+            if (route === "replace") await agent.submit("/update Check only the heading.");
+            return final("I'll check.");
+          }
+          if (round === 2 && route === "applied") {
+            await agent.submit("/update " + withdraw);
+            return final("Stale reply.");
+          }
+          if (round === (route === "applied" ? 3 : 2)) return propose("memory_save", memory);
+          return final("OK.");
+        },
+      });
+      try {
+        await send(route === "applied" ? "Check the orders." : request);
+        if (route === "next") await send(withdraw);
+        const wrote = listMemories().some(row => row.name === memory.name);
+        if (wrote || prompts.length || !agent.sessionSnapshot().knowledgeHolds.length) failures.push({ route, wrote, prompts });
+      } finally {
+        await agent.quit();
+        if (listMemories().some(row => row.name === memory.name)) deleteMemory(memory.name);
       }
     }
     assert.deepEqual(failures, []);
@@ -326,6 +407,58 @@ for (const tools of ["native", "bridge"]) {
       assert.equal(readSkillFile(name).body, before.body);
       assert.equal(agent.sessionSnapshot().replyRecords.find(row => row.id === pending.id).correction, "offered");
     } finally { await agent.quit(); }
+  });
+
+  test(tools + " negative facts can be explicitly remembered, including after a hold", async () => {
+    const requests = [
+      ["I don't eat meat, remember that.", "I don't eat meat."],
+      ["Don't forget to remember that I don't eat meat.", "I don't eat meat."],
+      ["We never ship on Fridays, save that to memory.", "We never ship on Fridays."],
+      ["I never use Fahrenheit, and remember that.", "I never use Fahrenheit."],
+      ["Please don’t forget to save that to your memory.", "I use metres."],
+      ["Remember that I don't eat meat.", "I don't eat meat."],
+    ];
+    const failed = [];
+    for (const held of [false, true]) for (const [text, content] of requests) {
+      const draft = { name: "requested-choice", content, type: "preference", description: "Remembered choice" };
+      const save = propose("memory_save", draft);
+      const prompts = [];
+      const { agent, send } = await fixture({ tools,
+        api: scripted(final("Reviewed."), save, final("Checked.")),
+        confirmTool: async (request, options) => { prompts.push([request.name, options.allowAlways]); return true; } });
+      try {
+        await send(held ? "Just this time, show the totals." : "Check the orders.");
+        await send(text);
+        const saved = listMemories().find(row => row.name === draft.name);
+        if (saved?.content !== content || (held && (prompts.length !== 1 || prompts[0][1])) ||
+            (!held && agent.sessionSnapshot().knowledgeHolds.length)) failed.push([held, text]);
+      } finally {
+        await agent.quit();
+        if (listMemories().some(row => row.name === draft.name)) deleteMemory(draft.name);
+      }
+    }
+    assert.deepEqual(failed, []);
+  });
+
+  test(tools + " a conjunction in a skill name stays part of the requested target", async () => {
+    const names = ["profit-and-loss", "save-then-send", "weekly-but-exclude", "clean-also-check", "meals-and-shopping"];
+    const failed = [];
+    for (const stem of names) {
+      const name = stem + "-" + tools;
+      skill(name);
+      const content = readSkillFile(name).body.replace("Check all totals.", "Check totals with refunds.");
+      const prompts = [];
+      const { agent, send } = await fixture({ tools, api: scripted(final("Reviewed."),
+        propose("update_skill", { name, version: 1, content }), final("Checked.")),
+        confirmTool: async (request, options) => { prompts.push([request.name, request.args.name, options.allowAlways]); return true; } });
+      try {
+        await send("For now, show the totals.");
+        const prefix = stem === "meals-and-shopping" ? "Don't forget to update the " : "Please update the ";
+        await send(prefix + name + " skill to include refunds.");
+        if (readSkillFile(name).body !== content || prompts.length !== 1 || prompts[0][2]) failed.push(name);
+      } finally { await agent.quit(); }
+    }
+    assert.deepEqual(failed, []);
   });
 
   test(tools + " gives a new, explicit request for a memory a fresh one-time review", async () => {
@@ -698,6 +831,11 @@ test("a newer memory or notebook cannot be replaced by accepting an older previe
 test("a restriction anywhere in a long message or a list stops automatic learning on later turns", async () => {
   const phrases = [
     "For this request only.", "For this order only.", "This is a one-time instruction.",
+    "This is a one-time preference.", "One time only.", "This preference is not to be stored.",
+    "This preference must not be saved.", "This should never be retained.",
+    "This preference should not be stored.", "Avoid saving this preference.", "No saving or storing this preference.",
+    "Do not write this preference down.", "Do not retain this preference.", "Do  not  save this preference.",
+    "Do not\nsave this preference.", "Do not\nremember this.", "Check without saving this preference.",
     "Do not write this down.", "Please don't record my preference.", "Keep this out of memory.",
     "Never memorize this.", "This isn't a preference.", "This is only for this invoice.",
     "Just for today.", "Use that only once.", "For this chat only.",
@@ -705,6 +843,10 @@ test("a restriction anywhere in a long message or a list stops automatic learnin
     "Don't update your memory.", "Do not change the report, your saved memories, or the spreadsheet.",
     "Do not save the report or remember my preference for the shipping date.",
     "Do not edit the report, update your notebook, or change the spreadsheet.",
+    "Don't print, remember, or forward this.", "Never copy, remember or share the date.",
+    "I don't want you to print, remember or archive it.", "Do not copy and remember that.",
+    "I don't eat meat, remember that, do not change your memory.",
+    "We never ship on Fridays, save it to memory and do not add to your memory.",
     "Your notebook must stay exactly as it is.", "The notebook must not be changed.",
     "Remember that I use the shipping date. Actually, don’t.", "Remember this. Cancel the change.",
     "Remember that I use shipping dates. Actually, just this time.",
@@ -713,7 +855,7 @@ test("a restriction anywhere in a long message or a list stops automatic learnin
     "Review these orders. ".repeat(100) + "Do not remember this.",
     "x".repeat(49_910) + " Do not keep this in your memory.",
   ];
-  const memory = { name: "shipping-choice", description: "Orders", content: "Use the shipping date." };
+  const memory = { name: "shipping-choice", type: "preference", description: "Orders", content: "Use the shipping date." };
   const failures = [];
   for (const phrase of phrases) {
     let prompted = false;

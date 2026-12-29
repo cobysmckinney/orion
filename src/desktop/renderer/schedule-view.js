@@ -96,12 +96,14 @@ export function scheduleFileNoticeText(notice) {
     `The damaged file is kept as ${kept}${folder ? ` in ${folder}` : ''}.`;
 }
 
-// Dismissing the banner hides it until another damaged copy is set aside.
+// Keep the existing dismissal for damage. A monitoring interruption
+// has a separate lifetime and should not make the old notice reappear.
+const noticeKey = notice => notice?.interrupted ? FILE_NOTICE_KEY + '.interrupted' : FILE_NOTICE_KEY;
 export function scheduleFileNoticeDismissed(notice, storage = globalThis.localStorage) {
-  return Boolean(notice?.kept) && readStoredText(FILE_NOTICE_KEY, null, storage) === notice.kept;
+  return Boolean(notice?.kept) && readStoredText(noticeKey(notice), null, storage) === notice.kept;
 }
 export function dismissScheduleFileNotice(notice, storage = globalThis.localStorage) {
-  if (notice?.kept) writeStoredText(FILE_NOTICE_KEY, notice.kept, storage);
+  if (notice?.kept) writeStoredText(noticeKey(notice), notice.kept, storage);
 }
 
 // Where Gizmo waits when its window closes ("the notification area", "the

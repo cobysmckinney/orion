@@ -88,7 +88,13 @@ export function installLearningHook(ctx) {
       if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
       notify(notice);
     };
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, notify: recordNotice, kind: request.kind, outcome, info });
+    // A new privacy decision replaces the hold list. Even a later undo
+    // or approval cannot give an older background review permission.
+    const holds = ctx.knowledgeHolds;
+    const canLearn = () => !ctx.closed && ctx.conversationId === event.conversationId &&
+      ctx.knowledgeHolds === holds && !ctx.operation?.turn?.reviewedDirection &&
+      !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, canLearn, notify: recordNotice, kind: request.kind, outcome, info });
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

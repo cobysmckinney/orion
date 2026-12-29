@@ -380,6 +380,7 @@ async function checkReview({ fixture, js, has, click, until, idle, fill, capture
     await click(row + ' .task-history summary');
     await has(row + ' .task-history-body', 'The run needs review.');
     await js('document.querySelector(' + JSON.stringify(row + ' .task-history') + ').scrollIntoView({block:"center"})');
+    assert.doesNotMatch(await js('document.querySelector(' + JSON.stringify(row + ' .row-facts') + ').innerText'), /Not run yet|Times run\s+0/);
     await capture('recurring-history');
     await click(row + ' .task-history-reset button', 'Reset history');
     await click(row + ' .task-history-reset button', 'Confirm reset');

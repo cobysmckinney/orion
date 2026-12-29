@@ -1,8 +1,9 @@
 // Reopening a refusal only permits a fresh one-time prompt. It never
 // grants permission, removes a saved refusal or applies to another turn.
 // Only the host's user instructions can reopen a question.
-import { basename, normalize } from "node:path";
-import { resolveAbsPath } from "../paths.js";
+import { lstatSync } from "node:fs";
+import { basename, dirname, join, normalize } from "node:path";
+import { resolveAbsPath, sameFile } from "../paths.js";
 import { withdrawn } from "../message-input.js";
 import { isPlanRequest } from "./plan-controls.js";
 
@@ -86,8 +87,8 @@ function words(parts) {
 // quoted name is part of the name, never a boundary between two requests.
 // Resolve explicit paths lexically in the workspace. No filesystem access.
 const fold = value => process.platform === "win32" ? value.toLowerCase() : value;
-// macOS can preserve a different spelling on disk. Broaden protection
-// for aliases, never a positive request on a case-sensitive volume.
+// macOS can preserve a different spelling on disk. Protect possible
+// aliases conservatively. A positive edit needs a separate identity check.
 const protectedName = name => process.platform === "darwin" ? name.normalize("NFC").toLowerCase() : fold(name);
 const fullName = name => fold(normalize(resolveAbsPath(name)));
 // Quoted and unquoted components of a path form a single reference.
@@ -136,6 +137,21 @@ function fileReferences(text, actions) {
   return { names, value };
 }
 
+// Only at the actual prompt boundary, compare two spellings of a known
+// destination. Never enumerate files or read contents. On a case-sensitive
+// volume two distinct names are not interchangeable, even on macOS.
+function sameMacSpelling(file, name) {
+  const requested = basename(name) === name ? join(dirname(file), name) : name;
+  if (protectedName(requested) !== protectedName(file)) return false;
+  try {
+    for (const path of [file, requested]) {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.nlink !== 1) return false;
+    }
+    return sameFile(file, requested);
+  } catch { return false; }
+}
+
 // Keep destinations separate from text matching. A shared extension or
 // a word from the file name never justifies a new prompt about a line.
 const matchesFile = (files, file) => files.has(file) || files.has(basename(file));
@@ -146,7 +162,8 @@ function references({ parts, specific, protectedPart }, names) {
     files.add(protectedPart ? protectedName(names[i]) : names[i]);
     return " ";
   });
-  const applies = file => !files.size || matchesFile(files, protectedPart ? protectedName(file) : file);
+  const applies = file => !files.size || matchesFile(files, protectedPart ? protectedName(file) : file) ||
+    !protectedPart && process.platform === "darwin" && [...files].some(name => sameMacSpelling(file, name));
   const terms = words([text]);
   const entire = protectedPart && files.size > 0 && !fieldInFile(subject);
   return { applies, terms, entire, specific: specific || terms.has("date") };
@@ -266,7 +283,8 @@ function repeatLast(value, names) {
     if (tool.name !== "edit_file" || typeof tool.args?.path !== "string") return false;
     const file = fullName(tool.args.path);
     const named = names[edit[1]];
-    return !named || named === file || named === basename(file);
+    return !named || named === file || named === basename(file) ||
+      process.platform === "darwin" && sameMacSpelling(file, named);
   };
   const save = /^(?:save|saving)(?: (?:the |this |that )?(?:skill )?([\w-]+))?$/.exec(what);
   if (!save) return null;

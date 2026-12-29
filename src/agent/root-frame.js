@@ -197,9 +197,12 @@ export function installRootFrame(ctx) {
     // it (src/protocol.js, deliveries).
     const required = turn.toolset.activateGroups(featureRequiredGroups(ctx.featureStates, { userText: text }));
     if (required.length) turn.userMessage.tool_groups = required;
-    // A first task can spend minutes waiting on its very first model call.
-    // Give pending work a conversation to recover even during that wait.
-    if (ctx.dependencies.persistFirstMessage && turn.history.length === 1) await ctx.checkpointAsync();
+    // A follow-up can revoke permission while the next model request
+    // is still in flight. Save it with any new holds before that wait.
+    // Desktop chats also opt into recovery on the very first message.
+    if (ctx.dependencies.persistFirstMessage || (!ctx.isHeadless() && (turn.history.length > 1 || turn.reviewedDirection))) {
+      await ctx.checkpointAsync();
+    }
     try {
       if (current.review) return await dispatchReviewAction(ctx, turn);
       await refreshTurnContext(turn);

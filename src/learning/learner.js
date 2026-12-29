@@ -75,6 +75,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(), reviewedMemories });
       const reply = await event.callModel(reflectionPrompt(digest, { focus: focusLines(info, reason) }), controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
       controller.signal.throwIfAborted();
+      if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
       // Like curation, a review may lose permission while it runs, never gain it.
       const latest = readConfig().mode;
@@ -114,7 +115,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal: controller.signal,
         readMode: () => {
           const latest = readConfig();
-          return latest.curateWeekly ? latest.mode : "off";
+          return latest.curateWeekly && event.canLearn?.() !== false ? latest.mode : "off";
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
       recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
@@ -152,7 +153,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     const run = (async () => {
       try {
         await reflect(event, info, reason, config.mode);
-        if (!state.closed) await maybeCurate(event, readConfig());
+        if (!state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
       } finally { state.running = null; }
     })();
     state.running = track(run);

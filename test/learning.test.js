@@ -1274,6 +1274,27 @@ test("a qualifying task triggers exactly one non-blocking reflection that learns
   await agent.quit();
 });
 
+test("a follow-up stops a pending background review from saving knowledge after the user opts out", async () => {
+  const gate = Promise.withResolvers();
+  const { agent, ui, sent } = scriptedAgent({ reflect: async () => {
+    await gate.promise;
+    return final(JSON.stringify({ action: "create_skill", skill: skill() }));
+  } });
+  await agent.start();
+  try {
+    await agent.submit("Check each print queue and summarize the result.");
+    assert.equal(sent.filter(entry => entry.reflection).length, 1);
+    await agent.submit("Do not remember this.");
+    gate.resolve();
+    await learningIdle();
+    assert.equal(existsSync(join(SKILLS_DIR, "restart-print-spooler.md")), false);
+    assert.ok(!ui.events.some(event => event[0] === "learned"));
+  } finally {
+    gate.resolve();
+    await agent.quit();
+  }
+});
+
 test("a memory saved by the review is announced with what Undo needs and records the chat's conversation", async () => {
   const { undoLearnedMemory } = await import("../src/learning/memory-undo.js");
   const proposal = { action: "save_memory", memory: { name: "print-servers", description: "Print servers are prn01 to prn05", type: "fact", content: "The print servers are prn01 to prn05." } };

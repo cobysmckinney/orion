@@ -45,16 +45,22 @@ const rejected = (run, pattern) => assert.rejects(async () => run(), pattern);
 test("privacy instructions and the applied update share the same recovery checkpoint, including plan controls", async t => {
   const { listMemories, deleteMemory } = await import("../src/memory.js");
   const failures = [];
-  for (const route of ["update", "instruct", "combined", "pause"]) {
+  for (const route of ["update", "instruct", "combined", "pause", "replace"]) {
     for (const instruction of ["Just this time, use the shipping date.", "Do not remember this. Use the shipping date.",
       "Actually, always use the shipping date for these reports."]) {
-      const memory = { name: "shipping-date", description: "Orders", content: "Use the shipping date." };
+      const memory = { name: "shipping-date", type: "preference", description: "Orders", content: "Use the shipping date." };
       let check;
       const { agent, revision } = await setup(t, async n => {
         if (n === 1) return plan();
         if (n === 2) {
           if (route !== "instruct") await agent.submit("/update " + instruction);
           if (route === "instruct") await agent.controlPlan(revision(), 1, "instruct", instruction);
+          if (route === "replace") {
+            const unread = loadSession(agent.recoveryId);
+            assert.equal(unread.taskUpdate.status, "received");
+            if (!unread.knowledgeHolds.length) failures.push({ route, instruction, received: true });
+            await agent.submit("/update Use the new ledger.");
+          }
           if (route === "combined") await agent.controlPlan(revision(), 1, "skip");
           if (route === "pause") await agent.controlPlan(revision(), 1, "pause");
           return final("Old answer.");
@@ -68,7 +74,8 @@ test("privacy instructions and the applied update share the same recovery checkp
       await agent.submit("Review the report.");
       if (route === "pause") await agent.submit("/continue");
       assert.equal(check.taskUpdate.status, "applied");
-      assert.ok(check.taskUpdate.text.includes(instruction));
+      if (route === "replace") assert.equal(check.taskUpdate.text, "Use the new ledger.");
+      else assert.ok(check.taskUpdate.text.includes(instruction));
       const wrote = listMemories().some(item => item.name === memory.name);
       if (wrote || !check.knowledgeHolds.length) failures.push({ route, instruction, wrote, held: check.knowledgeHolds.length });
       if (wrote) deleteMemory(memory.name);
@@ -162,6 +169,8 @@ test("failed saves, stale plan revisions and cancellation keep the prior update 
   await waiting.promise;
   await f.agent.submit("/update Preserve this instruction.");
   refuse = true;
+  await f.agent.submit("/update Do not remember the result.");
+  assert.deepEqual(f.agent.sessionSnapshot().knowledgeHolds, [], "a failed write restores the prior decision");
   const revision = f.revision();
   await rejected(() => f.agent.controlPlan(revision, 1, "pause"), /could not be saved/);
   assert.equal(f.revision(), revision);

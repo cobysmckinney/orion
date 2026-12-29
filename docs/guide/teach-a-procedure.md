@@ -18,6 +18,8 @@ A declined save can leave a task blocked. To move on, choose **Start a new task 
 
 Gizmo also pauses automatic learning in this chat when you give a one-time instruction, leave a correction pending, choose **Just this time** or undo a learned change. This protection also covers a correction that Gizmo couldn’t offer because the task stopped, the wording included private details or learning was turned off. Saving a pending correction releases only that suggestion.
 
+To withdraw a request to save something, say “I take that back” or “Don’t remember this.” A privacy instruction takes effect when Gizmo accepts the update, even if you stop the task or replace an unread message with another `/update` in the terminal. Check the response’s action history for anything already saved. Use **Undo** there when available.
+
 While automatic learning is paused, you can still read skills and ask for a specific change. Try “Save that to memory. I use A4 paper.” or “Update the weekly orders skill to include refunds.” Check the proposed memory or the changed lines of the skill before you agree. **Action history** under the reply lets you undo a saved skill revision while it’s still current. A **New conversation** uses your usual learning setting.
 
 Saying “Try again” or “Just finish” by itself gives Gizmo no new preference to learn. If you flag an incorrect result, Gizmo stops offering that answer as a workflow. It adjusts a skill’s reliability only when it can identify the responsible skill.

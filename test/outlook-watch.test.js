@@ -200,6 +200,49 @@ test('ten unchanged checks make no reports, a new incoming reply alerts once acr
   assert.equal(findJob(job.id), null);
 });
 
+test('Outlook checks the live watch before each page, credential request and mailbox read', async () => {
+  const failures = [];
+  for (const step of ['before', 'opening', 'paginating', 'renewing']) {
+    for (const change of ['pause', 'resume', 'remove']) {
+      const box = mailbox();
+      const created = await box.create();
+      const job = findJob(created.id);
+      const interrupt = () => {
+        if (change === 'remove') updateJobs(jobs => jobs.filter(entry => entry.id !== job.id));
+        else {
+          setJobEnabled(job.id, false);
+          if (change === 'resume') setJobEnabled(job.id, true);
+        }
+      };
+      if (step === 'before') interrupt();
+      let tokens = 0, fetches = 0, sends = 0;
+      const { session } = box.deps.connection;
+      const access = session.accessToken;
+      session.accessToken = async options => {
+        const result = await access(options);
+        if (++tokens === 1 && step === 'opening') interrupt();
+        return result;
+      };
+      const fetch = async () => {
+        if (++fetches === 1 && (step === 'paginating' || step === 'renewing')) {
+          interrupt();
+          if (step === 'renewing') return Response.json({}, { status: 401 });
+          return Response.json({ value: box.messages, '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=next' });
+        }
+        return Response.json({ value: box.messages });
+      };
+      const send = (args, options) => { sends++; return sendGraphRequest(args, { ...options, fetch }); };
+      const result = await checkOutlook(job, { ...box.deps, send });
+      const firstPage = step === 'paginating' || step === 'renewing';
+      if (sends !== Number(step !== 'before') || tokens !== Number(step !== 'before') || fetches !== Number(firstPage) ||
+          !result.quiet || findJob(job.id)?.outlook.checked > job.outlook.checked) {
+        failures.push({ step, change, sends, tokens, fetches, quiet: result.quiet });
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
 test('a pause wins over a check in progress, keeps history and resumes at the deadline', async () => {
   const box = mailbox();
   const job = await box.create({ until: 9 });

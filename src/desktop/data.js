@@ -209,8 +209,9 @@ function readJobViews(prepared) {
 function scheduleFileView() {
   try {
     const notice = scheduleFileNotice();
-    if (notice?.interrupted) return notice;
-    return notice ? { kept: notice.kept, at: notice.at, folder: DATA_DIR_LABEL } : null;
+    const withFolder = detail => ({ ...detail, folder: DATA_DIR_LABEL });
+    if (notice?.interrupted) return notice.damage ? { ...notice, damage: withFolder(notice.damage) } : notice;
+    return notice ? withFolder(notice) : null;
   } catch { return null; }
 }
 

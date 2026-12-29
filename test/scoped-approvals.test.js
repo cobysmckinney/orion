@@ -509,6 +509,10 @@ for (const route of ['continue', 'update']) {
       'Change the date in notes.txt... actually don’t.', "Change the date. Actually, don't do that.",
       "Change the date. Actually, don't change anything.", 'Change the date. Never mind that change.',
       'Change the date. Please disregard my last instruction.',
+      'Change the date. Actually, ignore my previous instruction.',
+      'Change the date. Actually, I take that back.',
+      'Change the date. Actually, hold off on that.',
+      'Change the date. Actually, don’t do that yet.',
       'Change the date in notes.txt. Never mind. Change the title instead.',
       'Change the date in notes.txt. Wait — do not change it.',
       'Change the date in notes.txt. Cancel the change.']) {
@@ -572,6 +576,19 @@ for (const route of ['continue', 'update']) {
     const prompts = await afterRefusal(route, message, paths, paths.map(file => editNote(file, 'date', 'Today')));
     assert.deepEqual(prompts, ['date']);
     assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today']);
+  });
+
+  test('a positive edit in /' + route + ' matches different capitalization only for the same file', async () => {
+    const paths = ['daily-orders-' + route, 'other.txt'];
+    const upper = paths[0].toUpperCase();
+    writeFileSync(paths[0], 'Before');
+    const alias = existsSync(upper);
+    if (!alias) writeFileSync(upper, 'Distinct file');
+    const prompts = await afterRefusal(route, 'Change the date in ' + upper + '.', paths,
+      paths.map(file => editNote(file, 'date', 'Today')));
+    assert.deepEqual(prompts, alias ? ['date'] : []);
+    assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), [alias ? 'Today' : 'date', 'date']);
+    if (!alias) assert.equal(readFileSync(upper, 'utf8'), 'Distinct file');
   });
 
   test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {

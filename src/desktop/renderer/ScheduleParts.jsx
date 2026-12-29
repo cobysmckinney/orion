@@ -60,10 +60,16 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
   </>;
 }
 
-// The quiet banner at the top of the Bots page when
-// schedule.json could not be read and was set aside (#778). notice:
-// scheduler.fileNotice from main.
+// A damaged file and an interrupted check can need separate decisions.
 export function ScheduleFileNotice({ notice }) {
+  if (!notice) return null;
+  return <>
+    <ScheduleNotice notice={notice} />
+    {notice.damage && <ScheduleNotice notice={notice.damage} />}
+  </>;
+}
+
+function ScheduleNotice({ notice }) {
   const [dismissed, setDismissed] = useState(null);
   const message = scheduleFileNoticeText(notice);
   if (!message || dismissed === notice.kept || scheduleFileNoticeDismissed(notice)) return null;
@@ -141,10 +147,16 @@ export function ScheduleReports({ bot, job, onOpenSession }) {
   const item = bot ?? job;
   const { recentRuns } = item;
   const hasRuns = Array.isArray(recentRuns) && recentRuns.length > 0;
+  // A child can save a report before the scheduler publishes its counts.
+  // Earlier or transferred schedules may also lack those counters.
+  const latest = hasRuns ? recentRuns[0] : null;
+  const reported = hasRuns || job?.historyRevision || job?.lastReport;
   return <>
     {job && !job.watch && <dl className="row-facts">
-      <dt>Last run</dt><dd>{job.lastRunAt ? `${whenLabel(job.lastRunAt)}, ${job.lastStatus}` : 'Not run yet'}</dd>
-      <dt>Times run</dt><dd>{job.runs}</dd>
+      {job.lastRunAt ? <><dt>Last run</dt><dd>{whenLabel(job.lastRunAt)}{job.lastStatus && `, ${job.lastStatus}`}</dd></>
+        : latest?.started ? <><dt>Last report</dt><dd>{whenLabel(latest.started)}{latest.outcome && `, ${latest.outcome}`}</dd></>
+          : !reported && !job.runs && <><dt>Last run</dt><dd>Not run yet</dd></>}
+      {job.runs > 0 && <><dt>Times run</dt><dd>{job.runs}</dd></>}
       <dt>Workspace</dt><dd>{job.workspace}</dd>
     </dl>}
     {bot || hasRuns ? <section className="bot-section">

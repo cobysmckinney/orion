@@ -52,3 +52,31 @@ for (const state of ['queued', 'applied']) {
     }
   });
 }
+
+test('SIGKILL during a later message preserves a withdrawal before any model reply', async () => {
+  for (const text of ['Do not remember this.', 'I take that back.', 'Please remember this.']) {
+    const root = mkdtempSync(join(tmpdir(), 'withdrawal-kill-'));
+    let first, second;
+    try {
+      first = childRun('withdraw', root, '', text);
+      const { event, id } = await first.next('inference');
+      assert.equal(event, 'inference');
+      assert.ok(id);
+      first.child.kill('SIGKILL');
+      assert.equal((await first.exit()).signal, 'SIGKILL');
+      second = childRun('retry-save', root, id);
+      const resumed = await second.next('rechecked');
+      const exit = await second.exit();
+      assert.equal(exit.code, 0, exit.errors);
+      assert.equal(resumed.last, text);
+      assert.equal(resumed.requests, 4, 'the restored agent received both proposals');
+      const allowed = text.startsWith('Please');
+      assert.equal(resumed.holds > 0, !allowed);
+      assert.equal(resumed.prompts, 0);
+      assert.equal(resumed.wrote, allowed);
+    } finally {
+      await Promise.all([first?.stop(), second?.stop()]);
+      removeTree(root);
+    }
+  }
+});

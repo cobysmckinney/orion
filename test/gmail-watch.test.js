@@ -163,6 +163,30 @@ test('after an older schedule edit only the matching watch returns, paused under
   assert.equal(findJob(job.id), null, 'a stale reference cannot revive a cancelled watch');
 });
 
+test('a previous damaged schedule cannot hide another interruption, even after dismissal', async () => {
+  const { scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } =
+    await import('../src/desktop/renderer/schedule-view.js');
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const box = await mailbox();
+  const job = await box.create();
+  const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
+  writeFileSync(SCHEDULE_PATH, 'damaged');
+  assert.equal(findJob(job.id).enabled, true);
+  const damaged = scheduleView().scheduler.fileNotice;
+  assert.match(scheduleFileNoticeText(damaged), /damaged file/);
+  dismissScheduleFileNotice(damaged, storage);
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  assert.equal(findJob(job.id), null);
+  const notice = scheduleView().scheduler.fileNotice;
+  assert.equal(scheduleFileNoticeDismissed(notice, storage), false);
+  assert.match(scheduleFileNoticeText(notice), /recreate/);
+  assert.deepEqual(notice.damage, damaged);
+  dismissScheduleFileNotice(notice, storage);
+  assert.ok(scheduleFileNoticeDismissed(scheduleView().scheduler.fileNotice, storage));
+  assert.ok(scheduleFileNoticeDismissed(damaged, storage), 'the two decisions remain independent');
+});
+
 test('an older edit without a common profile warns about a gap and cannot restart monitoring', async () => {
   const box = await mailbox();
   const job = await box.create();

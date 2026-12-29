@@ -9,12 +9,33 @@ const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
 const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
 const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
 const { ScheduleHistory } = await import('../src/desktop/renderer/ScheduleHistory.jsx');
-const { ScheduleFooter } = await import('../src/desktop/renderer/ScheduleParts.jsx');
+const { ScheduleFooter, ScheduleFileNotice } = await import('../src/desktop/renderer/ScheduleParts.jsx');
 const owner = { id: 'main', name: 'Gizmo' };
 const text = ['## Decide today', '- Reply to [Gmail](https://mail.google.com/mail/#all/abc) · Checked 2027-03-10 09:15',
   '## Meeting prep', '- None', '## Waiting on others', '- None', '## Could not check', '- Another account was unavailable.'].join('\n');
 const item = briefParts(text).find(part => part.item);
 const host = { scheduler: { running: true, enabled: true, role: 'desktop' } };
+
+test('an interruption and a damaged file both have a distinct, dismissible explanation', () => {
+  const notice = { kept: 'notice-id', interrupted: true, damage: { kept: 'schedule.json.unreadable-backup' } };
+  const view = markup(ScheduleFileNotice, { notice });
+  assert.match(view, /recreate/);
+  assert.match(view, /damaged file/);
+  assert.equal(view.match(/>Dismiss</g).length, 2);
+});
+
+test('a saved report or check cannot be presented as a job that never ran', () => {
+  const job = { name: 'Orders', runs: 0, workspace: 'warehouse' };
+  const facts = details => markup(ScheduleFooter, { job: { ...job, ...details } });
+  const report = { started: '2026-03-14T09:00:00.000Z', outcome: 'Blocked', report: 'Needs review.' };
+  const saved = facts({ recentRuns: [report], historyRevision: 'verified' });
+  assert.match(saved, /Last report/);
+  assert.match(saved, /Blocked/);
+  assert.doesNotMatch(saved, /Not run yet|Times run/);
+  assert.doesNotMatch(facts({ historyRevision: 'verified' }), /Not run yet|Times run/);
+  assert.match(facts({}), /Not run yet/);
+  assert.match(facts({ lastRunAt: report.started, lastStatus: 'Finished', runs: 4 }), /Times run<\/dt><dd>4/);
+});
 
 test('only actionable brief items offer local actions and read-only task drafts', () => {
   const rendered = markup(Briefing, { text });

@@ -470,7 +470,7 @@ function sameSignIn(first, second) {
 // cancellation, which the dispatcher reports.
 export async function sendGraphRequest(args = {}, {
   session, fetch = globalThis.fetch, signal, saveOutput = writeOutputFile, saveDownload = saveDocument, onRequest = () => {},
-  timeZone = localTimeZone(), expectedAccount, forReview = false,
+  timeZone = localTimeZone(), expectedAccount, forReview = false, beforeRequest,
 } = {}) {
   signal?.throwIfAborted();
   let effect;
@@ -478,6 +478,9 @@ export async function sendGraphRequest(args = {}, {
   // A renewal can serve other requests. Stop only this caller's wait.
   const accessToken = (force = false) => {
     signal?.throwIfAborted();
+    // A watch can be cancelled between pages or while a token is
+    // renewed. A fresh retry must still have permission to start.
+    beforeRequest?.();
     return waitOrAbort(session.accessToken({ force, expectedAccount }), signal);
   };
   let grant;
@@ -500,6 +503,7 @@ export async function sendGraphRequest(args = {}, {
   if (missing) return missing;
   const send = (token) => {
     signal?.throwIfAborted();
+    beforeRequest?.();
     return fetch(request.url, { method: request.method, body: request.body, redirect: "manual",
       headers: { ...request.headers, Authorization: `Bearer ${token}` }, signal: requestSignal(signal, REQUEST_TIMEOUT_MS) });
   };

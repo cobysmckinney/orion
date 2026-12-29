@@ -1,8 +1,8 @@
 import { decideApproval, loadApprovalRules } from '../approvals.js';
 import { machinePolicy, SCHEDULE_BLOCKED, toolDisabled } from '../machine-policy.js';
-import { addJobAsync, updateJobsAsync } from '../schedule.js';
+import { addJobAsync, findJob, updateJobsAsync } from '../schedule.js';
 import { WATCH_MODES } from '../outlook-watch.js';
-import { finishWatch, headerText as clean, messageStamp as stamp, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
+import { finishWatch, headerText as clean, messageStamp as stamp, sameWatch, watchAlerts, watchChoices, watchMode } from '../reply-watch.js';
 import { sameGraphAccount } from './session.js';
 import { sendGraphRequest } from './request.js';
 import { sharedGraphConnection } from './connection.js';
@@ -30,7 +30,7 @@ function outlookLink(value) {
 
 // Internal reads use the same Graph session, account binding, immutable
 // IDs, permission checks and cloud URL validation as a reviewed item.
-function reader(connection, expected, send) {
+function reader(connection, expected, send, job) {
   const { session } = connection;
   const status = session.status();
   if (!status.signedIn || !status.account?.username || !status.account.signed_in_at || !status.persistent) {
@@ -39,16 +39,22 @@ function reader(connection, expected, send) {
   const { username, cloud, tenant, signed_in_at } = status.account;
   const account = { username, cloud, tenant, signed_in_at };
   if (expected && !sameGraphAccount(expected, account)) throw new Error(accountGap);
-  const policy = machinePolicy();
-  if (policy.disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
-  const { rules } = loadApprovalRules();
   const signal = AbortSignal.timeout(45000);
   async function get(path, query) {
     const args = { method: 'GET', path, query };
-    if (toolDisabled('graph_request', policy) || decideApproval({ name: 'graph_request', args }, {
-      readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes('graph_request'),
-    }).decision !== 'allow') throw new Error(permissionGap);
-    const result = await send(args, { session, expectedAccount: account, forReview: true, signal });
+    function beforeRequest() {
+      if (job && !sameWatch(findJob(job.id), job)) throw new Error(incomplete);
+      const current = session.status();
+      if (!current.persistent || !current.signedIn || !sameGraphAccount(account, current.account)) throw new Error(accountGap);
+      const policy = machinePolicy();
+      if (policy.disableScheduledRuns) throw new Error(SCHEDULE_BLOCKED);
+      const { rules } = loadApprovalRules();
+      if (toolDisabled('graph_request', policy) || decideApproval({ name: 'graph_request', args }, {
+        readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes('graph_request'),
+      }).decision !== 'allow') throw new Error(permissionGap);
+    }
+    beforeRequest();
+    const result = await send(args, { session, expectedAccount: account, forReview: true, signal, beforeRequest });
     if (result.sign_in_required || result.sign_in_expired || result.status === 401 ||
         !sameGraphAccount(account, session.status().account)) throw new Error(accountGap);
     if (result.error || result.status !== 200 || result.truncated) throw new Error(incomplete);
@@ -167,14 +173,14 @@ export async function checkOutlook(job, { connection = sharedGraphConnection(), 
   update = updateJobsAsync, now = Date.now } = {}) {
   const watch = job.outlook;
   const quiet = { outcome: 'Finished', quiet: true };
-  if (!job.enabled || watch.closed) return quiet;
+  if (!job.enabled || watch.closed || !sameWatch(findJob(job.id), job)) return quiet;
   const start = now();
   let match, gap;
   try {
     if (!watch.account?.username || !watch.account.signed_in_at) throw new Error(accountGap);
     if (!watch.id || !watch.sent || !watch.self?.length || !Array.isArray(watch.baseline) || !watch.baseline.length ||
         !Number.isSafeInteger(watch.started) || !Number.isSafeInteger(watch.deadline) || !WATCH_MODES.includes(watch.mode)) throw new Error(incomplete);
-    const { get } = reader(connection, watch.account, send);
+    const { get } = reader(connection, watch.account, send, job);
     const rows = await readThread(get, watch.id);
     if (!rows.some(row => watch.baseline.includes(stamp(row.id)))) throw new Error(incomplete);
     match = rows.find(row => incoming(row, watch));

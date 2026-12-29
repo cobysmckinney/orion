@@ -11,6 +11,7 @@ import { createTaskEvidence, openActions, uncheckedActions, describeAction } fro
 import { checkAttachmentFiles, describeAttachments, MAX_ATTACHMENTS } from "../attachments.js";
 import { undoSkillChange } from "../learning/skill-store.js";
 import { LEARNED_NAME } from "../learning/safety.js";
+import { guardUnreadDirection } from "../learning/corrections.js";
 import { createCustomToolFile } from "../custom-tool-template.js";
 import { COMMANDS, HELP_TEXT } from "./command-catalog.js";
 import { endsWithPost } from "./host-posts.js";
@@ -63,10 +64,15 @@ export function installCommands(ctx) {
     const previousUpdate = ctx.latestTaskUpdate;
     const previousPending = ctx.operation.pendingUpdate;
     const previousRevision = ctx.operation.steeringRevision;
+    const priorHolds = ctx.knowledgeHolds;
+    const priorDirection = ctx.operation.turn.reviewedDirection;
+    guardUnreadDirection(ctx, ctx.operation.turn, message);
     ctx.operation.steeringRevision = (previousRevision ?? 0) + 1;
     ctx.operation.pendingUpdate = { taskId, text: message, status: 'received' };
     ctx.latestTaskUpdate = { taskId, text: message, status: 'received' };
     if (!ctx.checkpoint()) {
+      ctx.knowledgeHolds = priorHolds;
+      ctx.operation.turn.reviewedDirection = priorDirection;
       ctx.operation.pendingUpdate = previousPending;
       ctx.operation.steeringRevision = previousRevision;
       ctx.latestTaskUpdate = previousUpdate;

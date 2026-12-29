@@ -275,15 +275,14 @@ const foundJob = (found, id) => () => {
   return found.job;
 };
 
-// What the Schedule and Bots pages say about a damaged schedule.json: the
-// newest damaged copy that was set aside, { kept, at }, or null when there
-// is none. The jobs then run from the last good copy (or start empty).
+// Keep interruption and damage independent. An older damaged copy may
+// already have been dismissed when a watch needs to be set up again.
 export function scheduleFileNotice(path = SCHEDULE_PATH) {
   const store = scheduleStore(path);
-  const newest = store.keptCopies().at(-1);
-  if (newest) return { kept: newest.name, at: newest.at };
   const ref = store.read().schedule_interrupted;
-  return validRef(ref) ? { kept: ref, interrupted: true } : null;
+  const newest = store.keptCopies().at(-1);
+  const damage = newest ? { kept: newest.name, at: newest.at } : null;
+  return validRef(ref) ? { kept: ref, interrupted: true, ...(damage && { damage }) } : damage;
 }
 
 const sameJobs = (before, after) => before.length === after.length && before.every((job, index) => job === after[index]);
