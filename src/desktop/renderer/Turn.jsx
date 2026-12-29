@@ -3,7 +3,7 @@ import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Icon } from './Icons.jsx';
-import { Author, MessageActions } from './Message.jsx';
+import { Author, MessageActions, TaskSources } from './Message.jsx';
 import { Button, CopyButton, useClock, usePreferences } from './ui.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
@@ -186,7 +186,7 @@ function ReplyFiles({ files, onReveal }) {
 export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, needsUser, showReasoning, author = BRAND, onRevealFile, onOpenArtifact, onHistory }) {
   const active = !turn.finishedAt;
   const now = useClock(active ? 1000 : 0);
-  // A live reply gives one finishing nod. Reopening history never replays it.
+  // A live reply celebrates once. Reopening history never replays it.
   const [live, setLive] = useState(active);
   useEffect(() => {
     if (active || !live) return;
@@ -226,6 +226,7 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     {(active || (open && listed)) && <WorkList work={listed ? work : []} entries={entries} endAt={endAt} active={active}
       showReasoning={showReasoning} status={status} since={Math.max(phaseSince ?? 0, turn.startedAt)} />}
     <Answer entries={answer} active={active} />
+    {!active && answer.length > 0 && turn.sources?.length > 0 && <TaskSources sources={turn.sources} />}
     <Artifacts entries={all} onOpen={onOpenArtifact} />
     {!active && all.length > 0 && <>
       <ReplyFiles files={turn.files} onReveal={onRevealFile} />

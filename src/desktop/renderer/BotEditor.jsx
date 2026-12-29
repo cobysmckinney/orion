@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useState } from 'react';
 import { Button, FormError, Field, Toggle, SettingRow, SettingsGroup } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { botAccentStyle, MAIN_BOT } from './bot-appearance.js';
+import { MAIN_BOT } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
@@ -46,7 +46,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
-      autoFocus autoComplete="off" placeholder="Name your bot" />
+      autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
     compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
@@ -67,7 +67,7 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
     }
   };
   return <>
-    <EditorForm className="bot-editor" onSubmit={submit} style={botAccentStyle(form.look.color)} submitDisabled={!form.name.trim()}
+    <EditorForm className="bot-editor" onSubmit={submit} submitDisabled={!form.name.trim()}
       onCancel={cancel} cancelLabel={saved === form ? 'Done' : 'Cancel'} submitLabel={creating ? 'Create bot' : 'Save changes'}
       actions={!creating && <>
         <Button variant="text" className="duplicate" icon="copy" iconSize={16} onClick={onDuplicate}>Duplicate</Button>
@@ -81,6 +81,10 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
       <div className="bot-form">
         <div className="bot-fields">
           {creating ? picker : <>
+            <section className="bot-appearance">
+              <h3>Appearance</h3>
+              {picker}
+            </section>
             {nameField}
             <div className="profile-templates vstack">
               <span>Instruction template</span>
@@ -92,10 +96,6 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
             {onBrief && template === 'Briefing' && <div>
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
             </div>}
-            <details className="bot-appearance">
-              <summary>Appearance <BotAvatar look={form.look} size={22} /></summary>
-              {picker}
-            </details>
           </>}
         </div>
       </div>
@@ -110,19 +110,27 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
 export function DeleteBotDialog({ bot, onDelete, onCancel }) {
   const [clear, setClear] = useState(false);
   const tasks = bot.schedule ? [bot, ...bot.tasks] : bot.tasks;
+  // Live activity can refresh the list under the user's pointer. Ask
+  // the host to check the set they opened, even if the new tasks have
+  // already rendered. A failed attempt reloads the list for review.
+  const [taskIds, setTaskIds] = useState(() => tasks.map(task => task.id));
+  useLayoutEffect(() => {
+    if (!taskIds) setTaskIds(tasks.map(task => task.id));
+  }, [taskIds, tasks]);
   const remove = async () => {
+    if (!onDelete) return;
     const clearBrowser = Boolean(clear && bot.hasPrivateBrowser);
-    try { await onDelete({ tasks: tasks.length, taskIds: tasks.map(task => task.id), clearBrowser }); }
-    catch (error) { setClear(false); throw error; }
+    try { await onDelete({ tasks: taskIds.length, taskIds, clearBrowser }); }
+    catch (error) { setClear(false); setTaskIds(null); throw error; }
   };
-  const label = `Delete ${bot.name}?`;
+  const label = `Delete ${bot.qualifiedName ?? bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
-      onSubmit={remove}>
+      onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
       <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, the notebook, skills, memory and reports` : 'the notebook, skills, memory and reports'}.</p>
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
-      {bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
+      {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}
       {tasks.length > 0 && <details>
         <summary>Review tasks</summary>

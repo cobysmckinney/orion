@@ -12,7 +12,7 @@ const { root: fixture } = agentFixture("multi-chat");
 const { CONFIG_PATH, CONFIG_DIR, SESSION_DIR, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
-const { final } = await import("./helpers/model-replies.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { createChatManager, normalizeMaxWorking, CHAT_ID_PATTERN } = await import("../src/desktop/chats.js");
 mkdirSync(CONFIG_DIR);
 const config = (extra = "") => writeFileSync(CONFIG_PATH, baseConfig + extra);
@@ -433,6 +433,144 @@ test("typed /resume and History reopen work with its owner and leave the source 
   assert.equal(requests, 3, "changing bots never replays a request");
 });
 
+test("clearing a specialist starts fresh in place, even when another chat occupies the last task slot", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { loadSession } = await import("../src/sessions.js");
+  const bot = createBot({ name: "Trip planner", mission: "Plan trips." });
+  t.after(() => deleteBot(bot.id));
+  const gate = Promise.withResolvers();
+  let saved;
+  const store = { load: () => saved, save: data => { saved = data; } };
+  const { manager, first } = await managerWith(async (messages, signal) => {
+    if (userSaid(messages, "unrelated work")) await abortable(gate.promise, signal);
+    return final("Ready.");
+  }, { store, bots: botChatDirectory, maxWorking: 1 });
+  t.after(() => manager.quitAll());
+  const { id } = manager.openBot(bot.id);
+  await manager.whenStarted(id);
+  await manager.submit(id, "First itinerary").done;
+  const { agent } = manager.get(id);
+  const previous = agent.recoveryId;
+  const other = manager.submit(first, "unrelated work").done;
+  try {
+    await assert.rejects(manager.submitDraft(first, "/new"), /Finish or stop/);
+    await manager.submitDraft(id, "/new");
+    await until(() => statusOf(manager, id) === "idle");
+    assert.equal(statusOf(manager, first), "working");
+    assert.equal(manager.activeChatId, id);
+    assert.equal(manager.list().chats.length, 2);
+    assert.deepEqual(agent.conversation, []);
+    assert.notEqual(agent.recoveryId, previous);
+    assert.equal(saved.chats.find(chat => chat.id === id).sessionId, null);
+    assert.equal(loadSession(previous).botChat, bot.id);
+    assert.ok(userSaid(loadSession(previous).messages, "First itinerary"));
+    assert.ok(!manager.snapshot(id).events.some(event => event.type === "message"));
+  } finally { gate.resolve(); await other; }
+  manager.activate(first);
+  assert.ok(userSaid(manager.get(first).agent.conversation, "unrelated work"));
+  assert.equal(manager.openBot(bot.id).id, id);
+  await manager.submit(id, "Second itinerary").done;
+  assert.equal(agent.sessionSnapshot().botChat, bot.id);
+  assert.deepEqual(agent.conversation.filter(message => message.role === "user").map(message => message.content), ["Second itinerary"]);
+});
+
+test("clearing Gizmo keeps the title and pin in History and protects unsaved work", async t => {
+  const { loadSession } = await import("../src/sessions.js");
+  const confirmClear = t.mock.fn(() => false);
+  const { manager, first } = await managerWith(async () => final("Ready."), { confirmClear });
+  t.after(() => manager.quitAll());
+  await manager.submit(first, "Original request").done;
+  manager.rename(first, "Earlier project");
+  manager.keep(first, true);
+  const { agent } = manager.get(first);
+  const previous = agent.recoveryId;
+  const save = t.mock.method(agent, "persistConversation", () => null);
+  await manager.submitDraft(first, "/new");
+  assert.deepEqual(confirmClear.mock.calls[0].arguments, [{ unsaved: true, queued: false }]);
+  assert.ok(userSaid(agent.conversation, "Original request"));
+  save.mock.restore();
+  await manager.submitDraft(first, "/new");
+  assert.equal(confirmClear.mock.callCount(), 1, "a saved conversation clears in one click");
+  await until(() => statusOf(manager, first) === "idle");
+  const [chat] = manager.list().chats;
+  assert.equal(chat.title, "New task");
+  assert.equal(chat.customTitle, false);
+  assert.equal(chat.kept, false);
+  assert.equal(chat.outcome, null);
+  assert.equal(loadSession(previous).title, "Earlier project");
+  assert.equal(loadSession(previous).kept, true);
+});
+
+test("clearing can discard unsaved work and browser notes only after a current confirmation", async t => {
+  const pending = Promise.withResolvers();
+  const confirmClear = t.mock.fn(() => pending.promise);
+  const { manager, first } = await managerWith(async () => final("Ready."), { confirmClear });
+  t.after(() => manager.quitAll());
+  await manager.submit(first, "Original request").done;
+  const { agent } = manager.get(first);
+  await manager.handBackNote(first, "First note");
+  const clearing = manager.submitDraft(first, "/new");
+  await until(() => confirmClear.mock.callCount() === 1);
+  assert.deepEqual(confirmClear.mock.calls[0].arguments, [{ unsaved: false, queued: true }]);
+  await manager.handBackNote(first, "Later note");
+  pending.resolve(true);
+  await assert.rejects(clearing, /chat changed/);
+  assert.ok(userSaid(agent.conversation, "Original request"));
+  assert.equal(manager.get(first).heldNotes.length, 2);
+  t.mock.method(agent, "persistConversation", () => null);
+  await manager.submitDraft(first, "/new");
+  assert.deepEqual(confirmClear.mock.calls[1].arguments, [{ unsaved: true, queued: true }]);
+  await until(() => statusOf(manager, first) === "idle");
+  assert.deepEqual(agent.conversation, []);
+  assert.deepEqual(manager.get(first).heldNotes, []);
+});
+
+test("ending an empty specialist session after clearing it cannot bring back the old task", async t => {
+  const { createBot, deleteBot } = await import("../src/bots.js");
+  const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+  const { createChatListStore } = await import("../src/desktop/chats.js");
+  const bot = createBot({ name: "Orders", mission: "Check orders." });
+  t.after(() => deleteBot(bot.id));
+  const store = createChatListStore(join(fixture, "cleared-chats.json"));
+  const start = async () => (await managerWith(async () => final("Checked."), { store, bots: botChatDirectory })).manager;
+  const first = await start();
+  const { id } = first.openBot(bot.id);
+  await first.whenStarted(id);
+  await first.submit(id, "Earlier order").done;
+  await first.submitDraft(id, "/new");
+  await until(() => statusOf(first, id) === "idle");
+  await first.close(id);
+  await first.quitAll();
+  const next = await start();
+  t.after(() => next.quitAll());
+  const fresh = next.openBot(bot.id);
+  await next.whenStarted(fresh.id);
+  assert.deepEqual(next.get(fresh.id).agent.conversation, []);
+  await next.submit(fresh.id, "Latest order").done;
+  await next.close(fresh.id);
+  const reopened = next.openBot(bot.id);
+  await next.whenStarted(reopened.id);
+  const messages = next.get(reopened.id).agent.conversation;
+  assert.ok(userSaid(messages, "Latest order"));
+  assert.ok(!userSaid(messages, "Earlier order"));
+  await next.submitDraft(reopened.id, "/new");
+  await until(() => statusOf(next, reopened.id) === "idle");
+  await next.close(reopened.id);
+  // Removing the last saved task must not bring back a still older one.
+  const { deleteSession, saveSession } = await import("../src/sessions.js");
+  deleteSession(botChatDirectory.session(bot.id));
+  const empty = next.openBot(bot.id);
+  await next.whenStarted(empty.id);
+  assert.deepEqual(next.get(empty.id).agent.conversation, []);
+  await next.close(empty.id);
+  // Another version can write a newer session without knowing about the clear.
+  saveSession({ botChat: bot.id, toolMode: "native", messages: [{ role: "user", content: "Newer order" }] });
+  const newer = next.openBot(bot.id);
+  await next.whenStarted(newer.id);
+  assert.ok(userSaid(next.get(newer.id).agent.conversation, "Newer order"));
+});
+
 test("each bot has one chat: bound to the bot, reported to by its runs, and reopened with its conversation", async () => {
   const botStore = await import("../src/bots.js");
   const { botChatDirectory } = await import("../src/desktop/bots-data.js");
@@ -508,7 +646,8 @@ test("each bot has one chat: bound to the bot, reported to by its runs, and reop
   assert.ok(restored.some((message) => /Two new orders\./.test(message.content)), "earlier reports stay in the conversation");
   assert.match(restored.at(-1).content, /^\*\*Unattended run: Finished\*\* · .*\n\nOne more order\.$/);
   // The restored view shows the earlier report as a run report, not as a note and a reply.
-  const shown = chatEvents(events, reopened.id).filter((event) => event.type === "message").map((event) => event.entry);
+  const shown = chatEvents(events, reopened.id).flatMap((event) =>
+    event.type === "history" ? event.entries : event.type === "message" ? [event.entry] : []);
   assert.equal(shown.filter((entry) => entry.role === "RUN REPORT").length, 3);
   assert.ok(!shown.some((entry) => /MESSAGE PLACED BY (EDITH|ORION)/.test(entry.text)));
   await manager.quitAll({ timeoutMs: 2000 });
@@ -743,12 +882,19 @@ test("a restart keeps each chat's creation and last-activity times, and lists sa
   await older.manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("the chat shown after the shown one is made Done or closed is no longer unseen (#667)", async () => {
-  const gate = Promise.withResolvers();
+test("the chat shown after the shown one is made Done or closed is no longer unseen (#667)", async t => {
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
   const { manager, first } = await managerWith(async (messages) => {
     // A request that does not stop when asked: closing its chat takes a while.
-    if (userSaid(messages, "stubborn task")) await gate.promise;
+    if (userSaid(messages, "stubborn task")) {
+      started.resolve();
+      await gate.promise;
+    }
     return final("done");
+  });
+  t.after(async () => {
+    gate.resolve();
+    await manager.quitAll({ timeoutMs: 2000 });
   });
   const view = (id) => { const { status, unseen, active } = manager.list().chats.find((chat) => chat.id === id); return { status, unseen, active }; };
   await manager.submit(first, "something to settle").done;
@@ -768,17 +914,19 @@ test("the chat shown after the shown one is made Done or closed is no longer uns
   // unseen while the close is still under way is shown when it ends.
   await manager.close(first);
   const stubborn = manager.submit(second, "stubborn task").done;
-  await until(() => manager.get(second).agent.busy, "second busy");
-  const closing = manager.close(second, { timeoutMs: 300 });
+  // Busy can precede the model call. Close only once the request is held,
+  // and release it when the other chat has actually finished.
+  await started.promise;
+  const closing = manager.close(second);
   assert.equal(manager.activeChatId, second, "no other chat to show yet");
   const third = manager.create({ activate: false }).id;
   await manager.whenStarted(third);
   await manager.submit(third, "finishes while the close waits").done;
   assert.equal(view(third).unseen, true);
+  gate.resolve();
+  await stubborn;
   assert.equal((await closing).activeChatId, third);
   assert.deepEqual(view(third), { status: "idle", unseen: false, active: true });
-  gate.resolve(); await stubborn;
-  await manager.quitAll({ timeoutMs: 2000 });
 });
 
 test("/exit asks the app to close and leaves the chat working when the close is cancelled (#668)", async () => {
@@ -952,6 +1100,40 @@ test("the open-chat list switches from a save to recovery only once the running 
     reply.resolve();
     await task.done;
   } finally { reply.resolve(); await manager.quitAll({ timeoutMs: 2000 }); }
+});
+
+test("the desktop remembers a replacement checkpoint mid-turn and rechecks it before closing", async (t) => {
+  const { loadSession, sessionPath } = await import("../src/sessions.js");
+  let saved;
+  const store = { load: () => saved && structuredClone(saved), save: data => { saved = structuredClone(data); } };
+  const { manager, first, events } = await managerWith(scripted(final("Ready"),
+    callsWith("ask_user", { question: "When?" }), final("Saved the answer")), { store });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const listed = () => saved.chats.find(chat => chat.id === first).sessionId;
+  await manager.submit(first, "Remember this chat").done;
+  const old = listed();
+  rmSync(sessionPath(old));
+  const task = manager.submit(first, "Ask for the time");
+  const question = () => events.find(event => event.type === "prompt" && event.kind === "question");
+  await until(question, "question");
+  const current = listed();
+  assert.notEqual(current, old);
+  assert.equal(JSON.parse(loadSession(current).messages.at(-1).content).outcome_unknown, true);
+  manager.answer(first, question().id, "Tomorrow");
+  await task.done;
+  assert.equal(listed(), current);
+  assert.equal(loadSession(current).messages.at(-1).content, "Saved the answer");
+  const edit = readFileSync(sessionPath(current), "utf8").replace("Saved the answer", "Different answer");
+  writeFileSync(sessionPath(current), edit);
+  await manager.quitAll({ timeoutMs: 2000 });
+  assert.notEqual(listed(), current);
+  assert.equal(readFileSync(sessionPath(current), "utf8"), edit);
+  assert.equal(existsSync(sessionPath(old)), false);
+  assert.ok(!events.some(event => event.entry?.role === "RECOVERY ERROR"));
+  const restarted = await managerWith(async () => assert.fail("reopening must not call the provider"), { store });
+  t.after(() => restarted.manager.quitAll({ timeoutMs: 2000 }));
+  await restarted.manager.whenStarted(first);
+  assert.equal(restarted.manager.get(first).agent.conversation.at(-1).content, "Saved the answer");
 });
 
 test("a legacy recovery opt-out cannot leave a reopened chat without its session (#908)", async () => {

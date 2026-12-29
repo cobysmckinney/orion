@@ -1,0 +1,1 @@
+Gizmo reopens your chats without showing folder paths or a recovery command when you start it from a different folder. If a chat needs to use a new default folder, Gizmo asks when you send your next message.

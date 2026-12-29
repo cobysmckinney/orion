@@ -231,12 +231,55 @@ test("tool handlers create, list, update, run and delete bots", () => {
   assert.equal(botsFeature.context().text, "");
 });
 
+test("a model can load create_bot, create an on-demand specialist and verify the saved id", async t => {
+  const { createDesktopUI } = await import("../src/desktop/ui.js");
+  const ui = createDesktopUI(() => {});
+  ui.confirmTool = async () => true;
+  const proposed = { name: "Editor", mission: "Review drafts for clarity. Leave publishing to the user." };
+  const requests = [];
+  const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async messages => {
+      requests.push(JSON.stringify(messages));
+      switch (requests.length) {
+        case 1: return call("use_skill", { name: "create_bot" });
+        case 2: return call("load_tools", { groups: ["bots"] });
+        case 3: return call("bot_list", {});
+        case 4: return call("bot_create", proposed);
+        case 5: {
+          const saved = JSON.parse(messages.findLast(message => message.role === "tool").content);
+          return call("bot_get", { id: saved.id });
+        }
+        default: return final("The Editor bot is ready on demand.");
+      }
+    } });
+  t.after(() => agent.quit());
+  await agent.start();
+  await agent.submit("Make me a specialist named Editor who proofreads my drafts without publishing.");
+  assert.doesNotMatch(requests[0], /# Create a specialist/);
+  assert.match(requests[1], /WORKFLOW create_bot[\s\S]*# Create a specialist/);
+  assert.equal(bots.listBots().length, 1);
+  const saved = bots.listBots()[0];
+  assert.equal(saved.prompt, proposed.mission);
+  const readBack = JSON.parse(agent.conversation.findLast(message => message.role === "tool").content);
+  assert.equal(readBack.id, saved.id);
+  assert.equal(readBack.mission, proposed.mission);
+  assert.equal(readBack.browser_profile, "separate");
+  assert.equal(readBack.schedule, "manual");
+  assert.equal(readBack.task_count, 0);
+  assert.equal(readBack.runs, 0);
+});
+
 test("bot deletion through a message protects the task list shown at approval", async t => {
   const bot = bots.createBot({ name: "Price watch", mission: "Report the widget price.", schedule: "every 2h" });
   const add = () => schedule.addJob({ name: "Evening", botId: bot.id, prompt: "Read prices.", schedule: "every 1d" });
   const first = add();
   const { createDesktopUI } = await import("../src/desktop/ui.js");
-  const ui = createDesktopUI(() => {});
+  const { createPreferences } = await import("../src/desktop/preferences.js");
+  const prefs = createPreferences();
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", bot.id] };
+  await prefs.set({ botGroups: [team] });
+  const removals = [];
+  const ui = createDesktopUI(() => {}, undefined, id => removals.push(prefs.forgetBot(id)));
   const prompts = [];
   ui.confirmTool = async request => {
     prompts.push(request.approval_text);
@@ -253,10 +296,15 @@ test("bot deletion through a message protects the task list shown at approval", 
   assert.match(prompts[0], /Price watch and its 2 scheduled tasks/);
   assert.ok(bots.findBot(bot.id));
   assert.equal(bots.tasksOf(bot.id).length, 1);
+  assert.equal(removals.length, 0);
+  assert.deepEqual(prefs.read().botGroups, [team]);
   await agent.submit("Delete the bot and the new task.");
   assert.equal(prompts.length, 2);
   assert.equal(bots.findBot(bot.id), null);
   assert.equal(bots.tasksOf(bot.id).length, 0);
+  assert.equal(removals.length, 1);
+  await Promise.all(removals);
+  assert.deepEqual(prefs.read().botGroups, [{ ...team, botIds: ["main"] }]);
 });
 
 test("the BOTS context lists bots for the model", () => {
@@ -538,7 +586,8 @@ test("a posted message joins the conversation: saved, resumed under its label an
   const manual = sessions.listSessions().find((entry) => !entry.recovery);
   events.length = 0;
   await agent.submit(`/resume ${manual.id}`);
-  assert.deepEqual(events.filter((event) => event.type === "message").slice(0, 3).map((event) => event.entry.role), ["RUN REPORT", "HISTORY", "ORION"]);
+  assert.deepEqual(events.filter(event => event.type === "history").flatMap(event => event.entries.map(entry => entry.role)),
+    ["RUN REPORT", "HISTORY", "ORION"]);
   await agent.quit();
 });
 

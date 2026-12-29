@@ -31,7 +31,7 @@ function NotebookHistory({ bot, onRestore, saving }) {
       <NotebookDiff diff={entry.diff} label={`Changes in version ${entry.version}`} />
       {!entry.diff && entry.text && <Markdown className="notebook-notes" text={entry.text} />}
       {entry !== current && <Button small icon="undo" disabled={saving || revision !== bot.notebookRevision}
-        onClick={() => onRestore(entry.version)}>Restore version {entry.version}</Button>}
+        onClick={event => onRestore(event.currentTarget, entry.version)}>Restore version {entry.version}</Button>}
     </ExpandableRow>)}</div>
   </section>;
 }
@@ -57,10 +57,13 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
   const editor = useRef(null);
   const editButton = useRef(null);
   const notice = useRef(null);
+  const submitter = useRef(null);
   const revision = bot.notebookRevision;
   const changed = draft && draft.revision !== revision;
-  const { run, saving, error, setError } = useSubmission(async (action, payload) => {
+  const { run, saving, error, setError } = useSubmission(async (button, action, payload) => {
+    submitter.current = button;
     await onAction(bot.id, action, payload);
+    submitter.current = null;
     setDraft(null);
     setHistory(false);
   });
@@ -74,11 +77,13 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
   useChange(!draft && !saving && !error, ready => {
     if (ready && document.activeElement === document.body) editButton.current?.focus();
   });
-  // A disabled action can drop focus. Show its error even from the end of
-  // a long preview, without taking focus if the user has moved elsewhere.
+  // A quick failure can arrive before the disabled button loses focus.
+  // Leave the keyboard alone if the user has moved to another control.
   useChange(!saving && (changed || error), problem => {
     if (!problem) return;
-    if (document.activeElement === document.body) notice.current?.focus({ preventScroll: true });
+    if (document.activeElement === document.body || document.activeElement === submitter.current) {
+      notice.current?.focus({ preventScroll: true });
+    }
     notice.current?.scrollIntoView({ block: 'nearest' });
   });
 
@@ -101,7 +106,7 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
     </div>}
     {!draft && history && <>
       <NotebookHistory bot={bot} saving={saving}
-        onRestore={version => run('restore-notebook-version', { version, revision })} />
+        onRestore={(button, version) => run(button, 'restore-notebook-version', { version, revision })} />
       <h2 className="section-title">Current notes</h2>
     </>}
     <div className="notebook-content">
@@ -119,12 +124,12 @@ export function BotNotebook({ bot, limit = 8000, onAction }) {
       <div className="editor-actions">
         {draft.text !== bot.notebook && <span className="subtext">Unsaved changes</span>}
         <Button variant="text" disabled={saving} onClick={() => { setDraft(null); setError(''); }}>Cancel</Button>
-        <Button variant="primary" disabled={saving || changed} onClick={() => run('notebook', draft)}>{saving ? 'Saving…' : 'Save notebook'}</Button>
+        <Button variant="primary" disabled={saving || changed} onClick={event => run(event.currentTarget, 'notebook', draft)}>{saving ? 'Saving…' : 'Save notebook'}</Button>
       </div>
     </> : (bot.notebookUpdated || bot.notebookHasPrevious) && <footer className="notebook-footer wrap-row caption">
       {bot.notebookUpdated && <Updated at={bot.notebookUpdated} />}
       {bot.notebookHasPrevious && <Button variant="text" icon="undo" iconSize={15} disabled={saving}
-        onClick={() => run('restore-notebook', revision)}>Undo last change</Button>}
+        onClick={event => run(event.currentTarget, 'restore-notebook', revision)}>Undo last change</Button>}
     </footer>}
   </section>;
 }

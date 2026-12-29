@@ -84,7 +84,7 @@ test("every text and background pair reaches 4.5:1 in both themes (WCAG AA)", ()
 test("the narrow chat layout follows the chat column's width, not the window's", () => {
   assert.match(rules, /\.main-pane \{[^}]*container: chat-column \/ inline-size/);
   const column = /@container chat-column \(max-width: 760px\) \{([\s\S]*?)\n\}/.exec(rules)?.[1] ?? "";
-  for (const selector of [".chat-header", ".chat-tools", "#conversation", ".chat-footer", ".model-trigger"]) {
+  for (const selector of [".chat-header", ".chat-tools", "#conversation", ".chat-footer", ".composer-tools"]) {
     assert.ok(column.includes(selector), `${selector} is narrowed by the chat column`);
   }
   const windowRules = /@media \(max-width: 760px\) \{([\s\S]*?)\n\}/.exec(rules)?.[1] ?? "";

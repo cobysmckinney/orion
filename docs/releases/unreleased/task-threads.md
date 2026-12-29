@@ -1,0 +1,1 @@
+Scheduled reports now stay with each task, keeping your chat and welcome screen clear. Select a bot’s name above the conversation and choose a task in **Activity** to see its results. You can still ask the bot about a result in chat. Select the task name under its answer to open the report it checked.

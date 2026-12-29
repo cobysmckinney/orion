@@ -417,6 +417,22 @@ test('each tool call is a step whose start and finish share an id, even when cal
   assert(!events.some((event) => event.type === 'message'), 'successful steps add no conversation messages');
 });
 
+test('only a matching bot deletion result tells the desktop to remove its saved membership', () => {
+  const removed = [];
+  const ui = createDesktopUI(() => {}, undefined, id => removed.push(id));
+  const tool = { name: 'bot_delete', args: { id: 'ab123456' } };
+  const result = { action: 'bot_deleted', id: tool.args.id };
+  ui.toolFinished({ ...tool, name: 'read_file' }, result);
+  ui.toolFinished(tool, { ...result, error: 'Not removed' });
+  ui.toolFinished(tool, { ...result, not_executed: true });
+  ui.toolFinished(tool, { ...result, id: '76543210' });
+  ui.toolFinished(tool, { action: 'bot_updated', id: tool.args.id });
+  ui.toolFinished(tool, result, { parent: 1, agent: 'Specialist' });
+  assert.deepEqual(removed, []);
+  ui.toolFinished(tool, result);
+  assert.deepEqual(removed, [tool.args.id]);
+});
+
 test('step details are plain text and bounded', () => {
   const { ui, events } = harness();
   ui.toolFinished({ name: 'run_shell', args: { command: 'cat big' } }, { exit_code: 0, stdout: 'x'.repeat(10_000), stderr: '' });

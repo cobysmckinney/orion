@@ -7,18 +7,7 @@ import { botChatStarters, latestReport, upcomingDayLabel, waitingReportsText } f
 import { RunItem } from './ScheduleParts.jsx';
 import { formatTime } from './date-format.js';
 import { BRAND } from './brand.js';
-import { outcomeTagClass } from './outcome-tags.js';
 import { skillsBriefText } from './learning-view.js';
-
-// What ran since the user last left Gizmo: each opens that bot's chat or
-// that task's run.
-function RecentRuns({ runs, now, onOpenRun }) {
-  if (!Array.isArray(runs) || !runs.length) return null;
-  return <div className="brief-runs" role="group" aria-label="Since you last looked">
-    {runs.map(run => <BriefRow key={`${run.jobId}-${run.started}`} icon={run.bot ? 'bot' : 'clock'} title={run.name}
-      onClick={() => onOpenRun?.(run)} detail={<><span className={outcomeTagClass(run.outcome)}>{run.outcome}</span> {whenLabel(run.started, now)}</>} />)}
-  </div>;
-}
 
 // Count down the last hour. Further out, give the actual time on the
 // calendar, including when tomorrow is less than 24 hours away.
@@ -104,7 +93,6 @@ export function Greeting({ bot, state = 'idle' }) {
   return <div className="welcome">
     <BotAvatar id={bot?.id} size={64} state={state} />
     {bot && <h1 title={bot.name}>{bot.name}</h1>}
-    {bot && <p className="bot-mission">{bot.mission}</p>}
   </div>;
 }
 
@@ -120,7 +108,7 @@ export function Welcome({ bot, mainBot, onTasks, overview, unfinished, onResumeW
     {last && <ul className="bot-runs bot-latest"><RunItem run={last} bot={bot} latest onOpenSession={session => onOpenRun({ session })} /></ul>}
     {!bot && <WhatsNewCard {...(whatsNew ?? {})} />}
     {!bot && <TourOffer offer={tourOffer} />}
-    {!bot && Boolean(unfinished?.length || next || reports || overview?.recentRuns?.length || memories || personalSkills) && <div className="brief">
+    {!bot && Boolean(unfinished?.length || next || reports || memories || personalSkills) && <div className="brief">
       {unfinished?.length > 0 && <div className="brief-work" role="group" aria-label="Unfinished work">
         {unfinished.map(row => <BriefRow key={row.chatId} icon={row.label === 'Draft' ? 'pencil' : 'chat'}
           title={row.label} detail={row.detail} onClick={() => onResumeWork(row)} />)}
@@ -128,7 +116,6 @@ export function Welcome({ bot, mainBot, onTasks, overview, unfinished, onResumeW
       {next && <BriefRow icon={next.bot ? 'bot' : 'clock'} title="Upcoming" onClick={() => onTasks(next.bot ? next.id : mainBot.id)}
         detail={`${next.name} · ${nextRunLabel(next.at, now)}`} />}
       {reports && <BriefRow icon="clock" onClick={() => onTasks(mainBot.id)} title="New results" detail={`${reports} · ${BRAND} tasks`} />}
-      <RecentRuns now={now} runs={overview?.recentRuns} onOpenRun={onOpenRun} />
       {memories > 0 && <BriefRow icon="memory" title="Memory" onClick={() => onNavigate('memory')}
         detail={`Review ${memories} saved ${memories === 1 ? 'memory' : 'memories'}`} />}
       {personalSkills > 0 && <BriefRow icon="layers" title="Skills" onClick={() => onNavigate('skills')} detail={skills.title} hint={skills.detail} />}

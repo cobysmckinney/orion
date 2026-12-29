@@ -24,7 +24,7 @@ Gizmo works on its own. When a step requires your approval, a card above the mes
 
 - Choose **New bot**, enter a name, pick a face and select **Create bot**. Open **Bot settings → Profile** to choose a template or write instructions.
 - Select a bot to return to your messages and draft. To find one quickly, press **Ctrl+Shift+K** (**Command+Shift+K** on Mac), type its name and press Enter. You can message one bot while another works.
-- Type **@** in a message to invite up to four other bots. They share findings on a board for that message. The bot you started with gives you one answer. Open the steps beside it to read the posts.
+- Choose **New group** in the sidebar and drag bots into it. Type **@** in a message to invite a [group](../bots-and-schedules.md#group-bots-in-the-sidebar) or individual bots, up to four other bots in total. They share findings on a board for that message. The bot you started with gives you one answer. Open the steps beside it to read the posts.
 - Right-click a bot or choose **⋯** beside it to edit its settings, review its skills and memory or [schedule work](do-a-task-regularly.md). A specialist also has a notebook.
 - Ask the bot you worked with to recall an earlier decision, report or conversation. Including a date or phrase can help.
 - Open **Apps & skills** in the sidebar. Choose a bot, turn on an [optional skill](../skills-and-subagents.md#optional-skills) and expand its row to **Try in chat**. You can edit the example before sending it. [Connected accounts](../connected-apps.md) are shared across bots.
