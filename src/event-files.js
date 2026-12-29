@@ -1,0 +1,108 @@
+// Only regular files directly in the approved folder can trigger a bot.
+// The scheduler listens for changes, then the isolated run reconciles a
+// complete snapshot. No filename from the OS watcher is ever trusted.
+import { lstatSync, watch } from "node:fs";
+import { opendir, lstat } from "node:fs/promises";
+import { join } from "node:path";
+import { decideApproval, loadApprovalRules } from "./approvals.js";
+import { machinePolicy, toolDisabled } from "./machine-policy.js";
+import { normalizeDirectory } from "./workspace.js";
+import { canonicalPath, isProtectedPath } from "./paths.js";
+import { messageStamp } from "./reply-watch.js";
+import { isEventTask } from "./event-task.js";
+
+export const MAX_FILES = 1000;
+
+export function checkEventRead(tool, policy = machinePolicy()) {
+  const { rules } = loadApprovalRules();
+  if (policy.disableScheduledRuns || toolDisabled(tool.name, policy) || decideApproval(tool, {
+    readOnly: true, rules, alwaysConfirm: policy.requireApproval.includes(tool.name),
+  }).decision !== "allow") throw new Error("Check the permissions for " + tool.name + " before watching for events.");
+}
+
+function inspectFolder(path, policy) {
+  // In particular, never resolve a network share proposed by a model as
+  // part of preparing an approval. That can itself contact the server.
+  if (typeof path !== "string" || /^[\\/]{2}/.test(path)) throw new Error("Choose a local folder.");
+  path = normalizeDirectory(path);
+  if (!path || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(path)) throw new Error("Choose a local folder.");
+  checkEventRead({ name: "list_files", args: { path } }, policy);
+  if (isProtectedPath(path)) throw new Error("Choose a folder outside Gizmo’s private data.");
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) throw new Error("Choose an existing folder. Links and shortcuts can’t be watched.");
+  const key = messageStamp(JSON.stringify([canonicalPath(path), String(stat.dev), String(stat.ino)]));
+  return { binding: { path, key }, version: String(stat.mtimeNs) };
+}
+
+export function eventFolder(path, policy) {
+  return inspectFolder(path, policy).binding;
+}
+
+export function checkFolder(binding, policy) {
+  const current = inspectFolder(binding?.path, policy);
+  if (current.binding.key !== binding.key) throw new Error("The watched folder changed. Choose the folder again.");
+  return current.version;
+}
+
+export async function folderSnapshot(event, policy) {
+  const { binding, filter } = event;
+  const version = checkFolder(binding, policy);
+  const suffix = filter.toLowerCase();
+  const rows = [];
+  let count = 0;
+  for await (const entry of await opendir(binding.path)) {
+    if (++count > 5000) throw new Error("Choose a folder with at most 5,000 entries.");
+    const name = entry.name;
+    if (!entry.isFile() || !name.toLowerCase().endsWith(suffix) ||
+        /^(?:\.|~\$)|\.(?:crdownload|part|tmp|download)$|[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffd]/i.test(name)) continue;
+    let info;
+    try { info = await lstat(join(binding.path, name)); }
+    catch (error) {
+      if (error.code === "ENOENT") continue; // Renamed or removed during enumeration.
+      throw error;
+    }
+    if (!info.isFile() || info.nlink > 1) continue;
+    if (rows.length === MAX_FILES) throw new Error("Choose a folder or filter with at most 1,000 matching files.");
+    rows.push({ stamp: messageStamp(name), item: { name } });
+  }
+  checkFolder(binding, policy);
+  return { rows, version };
+}
+
+// A hint only. Missing events (sleep, a restart, unsupported filesystems)
+// are covered by the same five-minute check. The listener is held only by
+// the scheduler owner and never touches file contents or runs a bot itself.
+export function folderSignals() {
+  const listeners = new Map();
+  function close(id) {
+    listeners.get(id)?.watcher?.close();
+    listeners.delete(id);
+  }
+  function sync(jobs) {
+    const active = new Set();
+    for (const job of jobs) {
+      if (!isEventTask(job) || !job.enabled || job.event?.source !== "file") continue;
+      active.add(job.id);
+      const { binding, version } = job.event;
+      const prior = listeners.get(job.id);
+      if (prior && prior.revision === job.watch_revision && prior.key === binding?.key) continue;
+      close(job.id);
+      try {
+        const changed = checkFolder(binding) !== version;
+        const entry = { changed, revision: job.watch_revision, key: binding.key };
+        entry.watcher = watch(binding.path, { persistent: false }, (type) => {
+          if (type === "rename") entry.changed = true;
+        });
+        entry.watcher.on("error", () => { if (listeners.get(job.id) === entry) close(job.id); });
+        listeners.set(job.id, entry);
+      } catch { /* The next scheduled check reports any access problem. */ }
+    }
+    for (const id of listeners.keys()) if (!active.has(id)) close(id);
+  }
+  return {
+    sync,
+    changed: id => listeners.get(id)?.changed,
+    checking(id) { const item = listeners.get(id); if (item) item.changed = false; },
+    dispose() { for (const id of listeners.keys()) close(id); },
+  };
+}

@@ -22,6 +22,9 @@ import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
 import { isBriefFollowUp, isDailyBrief } from "./daily-brief.js";
 import { isReplyWatch } from "./outlook-watch.js";
+import { isEventTask } from "./event-task.js";
+import { folderSignals } from "./event-files.js";
+import { eventReady, checkEventTask } from "./event-triggers.js";
 import { recurringTask } from "./task-notifications.js";
 import { observeTask } from "./task-observations.js";
 import { saveTaskRun, taskContext } from "./task-continuity.js";
@@ -275,12 +278,13 @@ function unreadableSchedule(entry, error) {
     last_error: `Its schedule can no longer be read: ${error.message} Change the schedule, then turn it back on.` };
 }
 
-function markStarted(job, now) {
+function markStarted(job, now, signals) {
   let claimed = null;
   let unreadable = false;
   updateJobs((jobs) => jobs.map((entry) => {
     if (entry.id !== job.id) return entry;
-    if (!entry.enabled || entry.next_run_at !== job.next_run_at || Date.parse(entry.next_run_at) > now) return entry;
+    if (!entry.enabled || entry.next_run_at !== job.next_run_at || entry.last_status === "running") return entry;
+    if (Date.parse(entry.next_run_at) > now && !eventReady(entry, jobs, signals, now)) return entry;
     // A previous run may have timed out without leaving yet, including
     // under another scheduler. Leave its next slot intact until it exits.
     if (stoppingChildren.has(job.id) || processAlive(entry.child_pid, entry.child_started)) return entry;
@@ -323,16 +327,21 @@ function markWaitingForNetwork(job) {
 // kept: bounded fields a direct job's kind keeps on the job (keptFields).
 function markFinished(job, result, kept = {}) {
   const stopping = stoppingChildren.get(job.id);
+  const quiet = isEventTask(job) && result.quiet;
+  const interrupted = isEventTask(job) && !result.runRecord && !result.quiet;
   updateJobs((jobs) => jobs.map((entry) => entry.id === job.id
     ? { ...(stopping && entry.child_pid === stopping.pid ? entry : withoutChild(entry)),
-      last_status: result.outcome, runs: (entry.runs ?? 0) + 1, last_session: result.sessionId ?? null,
+      last_status: quiet ? job.last_status : result.outcome, runs: (entry.runs ?? 0) + (quiet ? 0 : 1),
+      last_session: quiet ? entry.last_session : result.sessionId ?? null,
+      ...(quiet && { last_run_at: job.last_run_at }),
+      ...(interrupted && { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() }),
       ...kept } : entry));
 }
 
-// Prompt jobs and bots run through an agent. Any other kind is a direct
+// Prompt jobs, bots and matching event actions can use an agent. Any other kind is a direct
 // job: a feature declares how it runs, with no agent or model (jobKinds in
 // src/features/index.js; the Windows admin pack's health checks are one).
-const AGENT_JOB_KINDS = new Set([undefined, "bot"]);
+const AGENT_JOB_KINDS = new Set([undefined, "bot", "event"]);
 export const isDirectJob = (job) => Boolean(job) && !AGENT_JOB_KINDS.has(job.kind);
 
 async function directJobKind(kind) {
@@ -355,8 +364,9 @@ function markFailed(job) {
     ? { ...withoutChild(entry), last_status: "Failed", last_error: "Gizmo's scheduler hit an internal error while running this task." } : entry));
 }
 
-function dueJobs(jobs, now = Date.now()) {
-  return jobs.filter((job) => job.last_status !== "running" && job.enabled && job.next_run_at && Date.parse(job.next_run_at) <= now);
+function dueJobs(jobs, signals, now = Date.now()) {
+  return jobs.filter((job) => job.last_status !== "running" && job.enabled && job.next_run_at &&
+    (Date.parse(job.next_run_at) <= now || eventReady(job, jobs, signals, now)));
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +417,10 @@ async function reportSilentRun(job, run, notify) {
 // what needs the user's attention, so that is what a failure shows. Subagent
 // coverage, when a run used helpers, follows it.
 const NOTICE_REPORT_CHARS = 200;
-const noticeTitle = (job) => `Gizmo · ${job.name}`.slice(0, 200);
+function noticeTitle(job) {
+  const bot = isEventTask(job) && job.ownerBotId && findJob(job.ownerBotId);
+  return [ "Gizmo", bot?.name, job.name ].filter(Boolean).join(" · ").slice(0, 200);
+}
 const noticeJob = (job) => ({ id: job.id, name: job.name, kind: job.kind ?? null,
   ...(isBotJob(job) && hasTaskThread(job) && { missionThread: true }),
   ...(job.ownerBotId ? { ownerBotId: job.ownerBotId } : {}) });
@@ -477,6 +490,8 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   // A closed window must not cost a task the slot we just claimed or
   // prevent the remaining interruption reports from being delivered.
   function announce(event) {
+    // A poll with no match is invisible in the activity feed and terminal.
+    if (isEventTask(event.job) && (event.type === "started" || event.result?.quiet)) return;
     try { onEvent(event); }
     catch (error) { recordDiagnostic("scheduled_run_listener_failed", { phase: "scheduler", error }); }
   }
@@ -499,6 +514,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   }
   const tellIdle = () => { for (const done of idleWaiters) done(true); idleWaiters.clear(); };
   const owner = randomUUID();
+  const signals = folderSignals();
   // Runs waiting for the network: "<job id> <slot>" -> when the wait began.
   const waitingForNetwork = new Map();
   let lastTick = null;
@@ -522,8 +538,9 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
 
   async function runDue(candidate) {
     const started = Date.now();
-    const job = markStarted(candidate, started);
+    const job = markStarted(candidate, started, signals);
     if (!job) return;
+    signals.checking(job.id);
     recordDiagnostic("scheduled_job_started", { job: job.id });
     announce({ type: "started", job });
     let result;
@@ -586,7 +603,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   // the failure itself. The wait is marked on the job (markWaitingForNetwork),
   // so the Bots and Schedule pages say so whichever process runs the scheduler.
   async function networkAllows(job) {
-    if (!networkReady || isDirectJob(job) || isRunNow(job)) return true;
+    if (!networkReady || isDirectJob(job) || isEventTask(job) || isRunNow(job)) return true;
     networkCheck ??= Promise.resolve().then(() => networkReady()).then((ready) => ready !== false, () => true);
     const ready = await networkCheck;
     if (stopped) return false;
@@ -617,12 +634,12 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     if (lastTick !== null && time - lastTick > intervalMs * SLEEP_GAP_INTERVALS) resumed();
     lastTick = time;
     if (running || acquiring) return;
-    if (!readTunables().tunables.schedulerEnabled) return;
+    if (!readTunables().tunables.schedulerEnabled) { signals.dispose(); return; }
     // Taking the lock waits for its lease: no other tick starts meanwhile.
     acquiring = true;
     let held = false;
     try { held = await acquireSchedulerLock(LOCK_PATH, owner, role, intervalMs); } finally { acquiring = false; }
-    if (!held) { tellIdle(); return; }
+    if (!held) { signals.dispose(); tellIdle(); return; }
     // Stopped while the lock was being taken: it is given back at once.
     if (stopped) { await releaseLock(); tellIdle(); return; }
     running = true;
@@ -631,7 +648,9 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
       retryUnfinished();
       const jobs = recoverInterruptedJobs(readJobs(), unfinished);
       await reportInterruptedRuns();
-      const due = dueJobs(jobs);
+      if (stopped) return;
+      signals.sync(jobs);
+      const due = dueJobs(jobs, signals);
       // Waits whose slot is no longer due (run, removed, rescheduled) end.
       const slots = new Set(due.map((job) => `${job.id} ${job.next_run_at}`));
       for (const key of waitingForNetwork.keys()) if (!slots.has(key)) waitingForNetwork.delete(key);
@@ -674,6 +693,7 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
     // its process tree is ended, and it is recorded as interrupted.
     stop({ endRun = false } = {}) {
       stopped = true;
+      signals.dispose();
       if (!runInFlight) clearInterval(timer);
       clearTimeout(first);
       // A tick taking the lock right now gives it back itself.
@@ -899,12 +919,16 @@ const stoppedAtLimitNote = (limitMs) => `The run reached its time limit (about $
 // now (runJobCli: from the owner's ORION_JOB_TIMEOUT_MS); the run stops its
 // own work RESULT_MARGIN_MS before that. stopWaitMs: how long a stopped run
 // may take to wind down, and to quit.
-export async function runJobHere(jobId, { createAgent, notify, limitMs = scheduledRunTimeoutMs(), stopWaitMs = STOP_WAIT_MS, policy = machinePolicy() } = {}) {
+export async function runJobHere(jobId, { createAgent, notify, limitMs = scheduledRunTimeoutMs(), stopWaitMs = STOP_WAIT_MS, policy = machinePolicy(), eventSources } = {}) {
   const startedAt = Date.now();
   if (policy.disableScheduledRuns) return { outcome: "Blocked", error: SCHEDULE_BLOCKED };
   const job = findJob(jobId);
   if (!job) return { outcome: "Missing", error: `No scheduled task with id ${jobId}.` };
   if (isDirectJob(job)) return runDirectJobHere(job, { notify });
+  const event = isEventTask(job) ? await checkEventTask(job, { ...eventSources, policy }) : null;
+  if (event?.quiet) return event;
+  if (event && !event.context) return runDirectJobHere(job, { notify, policy,
+    kind: { label: "Event trigger", evidence: "event check (no model)", run: () => event } });
   if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
@@ -915,6 +939,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     observations?.observe(tool, result);
   } });
   // Nobody is at the computer during a run: it never gets the clipboard.
+  createAgent ??= (await import("./agent.js")).createAgent;
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
     ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }) });
@@ -944,12 +969,13 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) + (brief ? `\n\n${brief.instruction}` : "");
+    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) + (brief ? `\n\n${brief.instruction}` : "") + (event?.context ?? "");
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
       stoppedAtLimit = true;
       throw new Error("The run reached its time limit before the task could start. Nothing was run.");
     }
+    event?.beforeSubmit();
     submitted = true;
     stoppedAtLimit = await submitWithinLimit(agent, prompt, remaining, stopWaitMs);
     if (stoppedAtLimit) errors.push(stoppedAtLimitNote(limitMs));
@@ -995,7 +1021,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // Filter the complete text before an excerpt can split a page reference.
   const reportText = brief?.reportText ?? (text => text);
   const answer = reportText(ui.finalReply ?? "");
-  const report = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
+  const report = [sources?.text, answer, event?.report].filter(Boolean).join("\n\n");
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
@@ -1007,7 +1033,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);
   // Keep a complete brief's most important item in the notification.
   const opening = runNoticeMessage(outcome, (isSuccess(outcome) && reply === report && answer) || reply || (reportErrors[0] ?? ""), coverage);
-  const message = saved.notify && [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480);
+  const message = saved.notify && (event ? event.notice(outcome) : [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480));
   if (notify && message) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
@@ -1043,7 +1069,7 @@ export async function runJobCli(jobId) {
     // that none did (src/browser/run-channel.js).
     if (disarm && !isDirectJob(job)) await useOwnersBrowser();
     const result = isDirectJob(job) ? await runDirectJobHere(job, { notify })
-      : await runJobHere(jobId, { createAgent: (await import("./agent.js")).createAgent, notify, limitMs: runTimeLeft() });
+      : await runJobHere(jobId, { notify, limitMs: runTimeLeft() });
     await new Promise((resolve) => process.stdout.write(`\n${RESULT_MARKER}${JSON.stringify(result)}\n`, () => resolve()));
     return result;
   } finally {

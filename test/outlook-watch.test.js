@@ -458,3 +458,80 @@ test('an Outlook brief link can highlight only a unique matching conversation fr
   assert.equal((await box.picker.threads('', link)).suggested, undefined);
   assert.ok(box.reads.every(read => read.pathname.endsWith('/me/messages') && !read.searchParams.has('$filter')));
 });
+
+test('an Outlook trigger binds the saved account and checks only fresh Inbox headers, once per matching ID', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = mailbox();
+  const target = eventTarget({ source: 'outlook' }, box.deps);
+  const fields = { name: 'Contracts', source: 'outlook', action: 'notify', filter: "o'brien", sender: 'other@example.org' };
+  assert.equal(box.reads.length, 0);
+  box.messages.push(mail('existing', box.now));
+  const job = await armEventTask(eventDefinition(target, fields), box.deps);
+  const run = () => runJobHere(job.id, { eventSources: box.deps, notify: notice => box.alerts.push(notice) });
+  box.now += minute;
+  box.messages.push(mail('my-draft', box.now, { isDraft: true }), mail('other', box.now, { subject: 'other' }),
+    mail('my-mail', box.now, { sender: email(box.account.username) }), mail('new-arrival', box.now));
+  const result = await run();
+  assert.match(result.reply, /other@example.org.*O'Brien contract/);
+  assert.equal(result.notice.message, 'A new Outlook message matched.');
+  assert.equal((await run()).quiet, true);
+  assert.equal(box.alerts.length, 1);
+  assert.doesNotMatch(JSON.stringify(box.alerts), /new-arrival|@|O'Brien|test-token/);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, 'utf8'), /new-arrival|test-token|private-conversation-id/);
+  for (const { pathname, searchParams, options } of box.reads) {
+    assert.equal(pathname, '/v1.0/me/mailFolders/inbox/messages');
+    assert.equal(options.method, 'GET');
+    assert.match(searchParams.get('$filter'), /^receivedDateTime ge \d{4}-/);
+    assert.doesNotMatch(searchParams.get('$select'), /body|attachment/i);
+    assert.match(JSON.stringify(options.headers), /ImmutableId/);
+  }
+  box.account = { ...box.account, signed_in_at: new Date(box.now).toISOString() };
+  const calls = box.reads.length;
+  assert.equal((await run()).outcome, 'Partial');
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(box.reads.length, calls);
+});
+
+test('an incomplete Outlook event window cannot start a task, leak data or advance the cursor', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = mailbox();
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'outlook' }, box.deps),
+    { source: 'outlook', action: 'run', prompt: 'Check for contracts.', name: 'Review' }, 'auto'), box.deps);
+  box.now += minute;
+  box.page = () => ({ value: [mail('private-new', box.now)],
+    '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skiptoken=next' });
+  const result = await runJobHere(job.id, { eventSources: box.deps, createAgent: () => assert.fail('unexpected model') });
+  assert.equal(result.outcome, 'Partial');
+  assert.equal(findJob(job.id).event.checked, job.event.checked);
+  assert.equal(findJob(job.id).enabled, false);
+  assert.doesNotMatch(JSON.stringify(result), /private-new|O'Brien|@example.org/);
+});
+
+test('temporary Outlook failure retries the same window while access denial pauses immediately', async () => {
+  const { armEventTask, eventDefinition } = await import('../src/event-triggers.js');
+  const { eventTarget } = await import('../src/event-sources.js');
+  const { runJobHere } = await import('../src/scheduler.js');
+  const box = mailbox();
+  const job = await armEventTask(eventDefinition(eventTarget({ source: 'outlook' }, box.deps),
+    { source: 'outlook', action: 'notify', name: 'Review' }), box.deps);
+  const run = () => runJobHere(job.id, { eventSources: box.deps, notify: notice => box.alerts.push(notice) });
+  box.now += 5 * minute;
+  box.messages.push(mail('missed', box.now));
+  box.fail = 503;
+  assert.equal((await run()).quiet, true);
+  assert.equal(findJob(job.id).event.checked, job.event.checked);
+  assert.equal(box.alerts.length, 0);
+  box.now += 5 * minute;
+  box.fail = null;
+  assert.match((await run()).reply, /other@example.org/);
+  assert.equal(box.reads.at(-1).searchParams.get('$filter'), box.reads.at(-2).searchParams.get('$filter'));
+  assert.equal((await run()).quiet, true);
+  box.fail = 403;
+  assert.equal((await run()).outcome, 'Partial');
+  assert.equal(findJob(job.id).enabled, false);
+  assert.equal(box.alerts.length, 2);
+});

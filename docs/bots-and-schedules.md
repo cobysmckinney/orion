@@ -120,6 +120,29 @@ Choose **Dismiss** to hide an item or open **Resolve, snooze or follow up** for 
 
 These decisions stay on this computer and leave the mailbox and calendar alone. Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
+### Set up an event trigger
+
+Your bot can get in touch first. In **Bot settings → Tasks**, choose **New event trigger**. You can also open **Activity** above the chat, or ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
+
+Choose what counts as an event.
+
+- **New file in a folder** watches for new filenames directly in the selected folder. Set **Filename ends with** to `.pdf` to watch just PDFs. Edits to an existing filename don’t count. Gizmo skips subfolders, links, dotfiles and common temporary files. It checks after a folder change and rescans every five minutes.
+- **New Outlook email** and **New Gmail message** check the saved account’s Inbox every 5, 15, 30 or 60 minutes. [Connect the account](#watch-for-an-outlook-or-gmail-reply) first. You can match an exact **From** address, part of a subject, or both. Matching ignores case. The check reads headers only. A sender address alone doesn’t establish who sent a message.
+- **Another task finishes** watches a scheduled task belonging to this bot. Choose **Succeeded** or **Needs review**. A skipped step can mean a result needs review even when the task finished. You can’t chain event triggers.
+
+Give the trigger a name you’re comfortable seeing in notifications. Choose how to respond.
+
+- **Ping me** saves a report in Activity and alerts you without using a model. Open the report from the alert in the bot’s chat. Your draft stays in place.
+- **Run a task** gives the model your instructions and the matching filenames, email headers and message ids, or task result references. For example, “Read the new PDFs, list invoice totals and flag duplicates. Don’t pay or send anything.” Matches are grouped into one run, at most once every five minutes per trigger. The bot reports the outcome. Leave **Allow changes without asking** off to limit changes to steps that already have permission. [Unattended limits](#approvals) always apply. Check **Needs review** for skipped steps.
+
+Choose **Start watching**. Gizmo first records what’s already there. Only new matches produce reports, and checks without matches don’t use a model. Leave [scheduling on](#when-tasks-run) and Gizmo or its background scheduler running. A check can miss a short-lived file or a message that leaves the Inbox between checks. Desktop notifications depend on your system settings.
+
+In **Tasks**, expand the trigger to see **Last checked** and **Last match**. **Pause** stops future checks. **Resume** starts fresh, ignoring arrivals during the pause. To change the source or instructions, create a new trigger. Deleting the old trigger removes its saved reports. There’s no **Run now** for a trigger.
+
+If the inbox is temporarily unavailable, Gizmo tries again at the next interval, starting from the last successful check. Three failures in a row pause the trigger. An incomplete result or a change of account or permissions pauses it immediately.
+
+Gizmo also pauses if more than 20 matches arrive in one check, a folder exceeds 5,000 entries or 1,000 matching files, or an inbox check exceeds 50 messages before filtering. Check for anything missed before resuming. If the folder or account changed, create a new trigger.
+
 ### Watch for an Outlook or Gmail reply
 
 1. Save the connection on this computer under **Settings → Accounts**. For Outlook, sign in to [Microsoft 365](microsoft-365.md). For Gmail, [connect Google Workspace](connected-apps.md#google-workspace) with Gmail access and turn on **Allow scheduled reads**.
@@ -130,7 +153,7 @@ Gizmo reads headers and compares message identifiers locally, without calling a 
 
 Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. **Cancel watch** stops checks and removes the watch. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch, even when reconnecting the same Gmail address. Gizmo reports a gap if it cannot read the complete thread within the limit of 500 messages or five Outlook pages.
 
-Version 6.4 can’t run reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused, with any previous **Run now** request cleared. Review the thread, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing watch or follow-up. A switch back to 6.4 also interrupts monitoring until you return.
+Version 6.4 can’t run event triggers, reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused, with any previous **Run now** request cleared. Review the source, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing trigger, watch or follow-up. A switch back to 6.4 also interrupts monitoring until you return.
 
 ### When tasks run
 

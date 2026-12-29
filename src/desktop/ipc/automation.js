@@ -2,6 +2,7 @@
 // (PROTOCOL.md, Bot chats). Ids, actions and fields are re-validated in main.
 import { arg, method, v } from './declare.js';
 import { WATCH_MINUTES, WATCH_NOTICES } from '../../outlook-watch.js';
+import { EVENT_SOURCES } from '../../event-task.js';
 
 const run = () => arg('id', v.string({ max: 160, nonBlank: true }));
 const owner = () => arg('botId', v.nullOr(v.string({ pattern: 'BOT_ID' })));
@@ -21,6 +22,17 @@ export default [
     notes: 'Open a fresh approval in the owning chat for a still-current proposal. An optional edit can name a leaf in the same folder and revise a short text note. Main chooses the operation and rechecks both destinations.',
   }),
   method('schedule', 'schedule'),
+  method('events.source', 'event-source', {
+    params: [owner(), arg('source', v.oneOf(...Object.keys(EVENT_SOURCES))),
+      arg('taskId', v.nullOr(v.string({ pattern: 'BOT_ID' })), { default: null }), arg('pickFolder', v.boolean(), { default: false })],
+    invalid: 'Invalid event source.',
+    notes: 'Bind the current bot and a host-selected source to a short-lived choice. A canceled folder picker returns null.',
+  }),
+  method('events.create', 'event-create', {
+    params: [arg('choice', v.string({ nonBlank: true, max: 64 })), arg('fields', v.plainObject())],
+    invalid: 'Invalid event trigger.',
+    notes: 'Check the source, start watching for new matches only and return the updated schedule.',
+  }),
   method('brief.status', 'brief-status', {
     params: [owner(), arg('keys')], invalid: 'Invalid brief items.',
     notes: 'Only fingerprints of displayed items. Main checks the list and the owner.',

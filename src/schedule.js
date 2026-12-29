@@ -15,6 +15,7 @@ import { defineStore, formatJson } from "./core/store.js";
 import { MAX_BOTS, isBotJob, isBotId, scheduledEntries, storedProfiles } from "./bot-tasks.js";
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, withBriefScope } from "./daily-brief.js";
 import { WATCH_KINDS, isReplyWatch } from "./outlook-watch.js";
+import { isEventTask, eventLabel, checkEventOptions } from "./event-task.js";
 import { checkNotificationMode, recurringTask } from "./task-notifications.js";
 export { isBotJob } from "./bot-tasks.js";
 import { oneLine } from "./plain-text.js";
@@ -37,7 +38,9 @@ const MAX_JOBS = 100;
 // entry. A new save, including a cancellation, invalidates the reference.
 const scheduleRefs = Symbol("schedule refs");
 const validRef = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-const supplemental = job => isReplyWatch(job) || isBriefFollowUp(job);
+const WATCH_LISTS = [...WATCH_KINDS, "event"];
+const isWatch = job => isReplyWatch(job) || isEventTask(job);
+const supplemental = job => isWatch(job) || isBriefFollowUp(job);
 
 function profileWithoutRef(job, refs) {
   if (!job || typeof job !== "object" || !("schedule_ref" in job)) return job;
@@ -78,7 +81,7 @@ function reconcileSchedule(current, previous) {
     const done = isReplyWatch(task) ? task[task.kind].closed : task.disabled_reason === "completed";
     jobs.push({ ...entry, enabled: false, next_run_at: null,
       ...(!done && { disabled_reason: "paused", recovered_paused: true }),
-      ...(isReplyWatch(task) && { watch_revision: randomUUID() }) });
+      ...(isWatch(task) && { watch_revision: randomUUID() }) });
   }
   return { jobs, ...(missing && { schedule_interrupted: randomUUID() }) };
 }
@@ -108,15 +111,15 @@ function parseScheduleFile(text) {
       jobs.push(withBriefScope(owner ? { ...task, workspace: owner.workspace } : task));
     }
   }
-  for (const kind of WATCH_KINDS) {
+  for (const kind of WATCH_LISTS) {
     const key = kind + "Watches";
     const watches = rest[key] === undefined ? [] : rest[key];
     delete rest[key];
-    if (!Array.isArray(watches)) throw new Error("Invalid reply watches.");
+    if (!Array.isArray(watches)) throw new Error("Invalid watches.");
     for (const watch of watches) {
       if (!isBotId(watch?.id) || ids.has(watch.id) || watch.kind !== kind || !watch[kind] ||
           typeof watch[kind] !== "object" || Array.isArray(watch[kind]) ||
-          (watch.ownerBotId != null && !isBotId(watch.ownerBotId))) throw new Error("Invalid reply watch.");
+          (watch.ownerBotId != null && !isBotId(watch.ownerBotId))) throw new Error("Invalid watch.");
       ids.add(watch.id);
       const owner = watch.ownerBotId && jobs.find(job => isBotJob(job) && job.id === watch.ownerBotId);
       if (watch.ownerBotId && !owner) continue;
@@ -127,11 +130,11 @@ function parseScheduleFile(text) {
 }
 
 function formatSchedule(data) {
-  const ordinary = data.jobs.filter(job => !isReplyWatch(job) && !isBriefFollowUp(job));
+  const ordinary = data.jobs.filter(job => !supplemental(job));
   const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
   const followUps = data.jobs.filter(isBriefFollowUp);
   if (followUps.length) stored.briefFollowUps = followUps.map(storedJobTime);
-  for (const kind of WATCH_KINDS) {
+  for (const kind of WATCH_LISTS) {
     const watches = data.jobs.filter(job => job.kind === kind);
     if (watches.length) stored[kind + "Watches"] = watches;
   }
@@ -316,7 +319,8 @@ export const jobApprovalMode = (job) => (!isDirectKind(job?.kind) && JOB_APPROVA
 // Direct jobs run no model. A job saved before this field existed has
 // always run autonomously. An unknown origin must not grant permissions.
 export function jobRunMode(job) {
-  if (isDirectKind(job?.kind)) return null;
+  if (isDirectKind(job?.kind) || (isEventTask(job) && job.event?.action !== "run")) return null;
+  if (isEventTask(job)) return jobApprovalMode(job) ?? "ask";
   return job?.approval_mode === undefined ? "auto" : jobApprovalMode(job) ?? "ask";
 }
 
@@ -335,6 +339,7 @@ export function newJobApproval({ name, schedule, instruction }, context = {}) {
 
 // kind "bot" jobs are persistent task bots (src/bots.js): `prompt` is the
 // bot's mission, and their schedule is optional (null: runs on demand).
+// An "event" checks for matches before it can run the approved response.
 // Any other kind is a direct job kind a feature declares (jobKinds in
 // src/features/index.js): the scheduler runs it with no model. Its options,
 // validated by that feature, are passed and stored under the kind's own name
@@ -344,12 +349,18 @@ function createJob(fields, now = Date.now()) {
   const title = checkJobName(name);
   const instruction = checkJobPrompt(prompt);
   if (kind !== undefined && (typeof kind !== "string" || !JOB_KIND.test(kind) || JOB_FIELDS.has(kind))) throw new Error(`Unknown job kind ${kind}.`);
-  const options = isDirectKind(kind) ? fields[kind] : undefined;
+  const options = isDirectKind(kind) || isEventTask(fields) ? fields[kind] : undefined;
   if (isDirectKind(kind) && (!options || typeof options !== "object" || Array.isArray(options))) throw new Error(`Jobs of kind ${kind} need their options.`);
   if (isDirectKind(kind) && approvalMode !== undefined) throw new Error(`Jobs of kind ${kind} run without a model and have no approval mode.`);
   const scoped = fields.scope !== undefined || fields.briefSource !== undefined;
   const followUp = isBriefFollowUp(fields) && fields.briefSource === undefined && kind === undefined;
-  if (scoped && !followUp && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind))) throw new Error("Invalid scheduled task scope.");
+  if (scoped && !followUp && (fields.scope !== BRIEF_SCOPE || isDirectKind(kind) || isEventTask(fields))) throw new Error("Invalid scheduled task scope.");
+  if (isEventTask(fields)) {
+    const event = checkEventOptions(options);
+    if (schedule !== `every ${event.minutes}m` || (event.action === "run") !== (approvalMode !== undefined)) {
+      throw new Error("Invalid event trigger.");
+    }
+  }
   const brief = scoped && !followUp ? briefFields(fields.briefSource) : null;
   const mode = approvalMode === undefined ? undefined : checkJobApprovalMode(approvalMode);
   const parsed = kind === "bot" && isOnDemand(schedule) ? null : parseSchedule(schedule);
@@ -360,6 +371,7 @@ function createJob(fields, now = Date.now()) {
   if (parsed && !next) throw new Error("That schedule never runs in the future.");
   return withBriefScope({
     id: randomUUID().slice(0, 8), name: title, ...(kind ? { kind } : {}), ...(options ? { [kind]: options } : {}),
+    ...(isEventTask(fields) && { watch_revision: randomUUID() }),
     ...(brief && { scope: brief.scope, briefSource: brief.briefSource }),
     ...(followUp && { scope: fields.scope }),
     ...(fields.notificationMode !== undefined && { notification_mode: checkNotificationMode(fields.notificationMode) }),
@@ -371,11 +383,11 @@ function createJob(fields, now = Date.now()) {
   });
 }
 
-// A job kind: "bot", or the id of a feature's direct job kind. Its options
+// A job kind: "bot", "event" or a feature's direct job kind. Its options
 // are stored under its name, so it is never one of a job's own fields.
 const JOB_KIND = /^[a-z][a-z0-9-]{0,31}$/;
 const JOB_FIELDS = new Set(["id", "name", "kind", "schedule", "prompt", "scope", "workspace", "enabled", "runs", "continuity"]);
-const isDirectKind = (kind) => kind !== undefined && kind !== "bot";
+const isDirectKind = (kind) => kind !== undefined && kind !== "bot" && kind !== "event";
 
 // No schedule: a bot that runs only when asked.
 export function isOnDemand(schedule) {
@@ -399,7 +411,7 @@ function addJobPlan(fields, check) {
     workspace: job.workspace }) : null;
   return {
     change: (jobs) => {
-      check?.();
+      check?.(jobs);
       if (jobs.length + (task ? 2 : 1) > MAX_JOBS) throw new Error(`At most ${MAX_JOBS} scheduled tasks.`);
       if (job.id === task?.id || jobs.some(item => item.id === job.id || item.id === task?.id)) throw new Error("Could not assign a unique task id. Try again.");
       if (isBotJob(job)) {
@@ -409,7 +421,7 @@ function addJobPlan(fields, check) {
       }
       if (fields.botId != null) {
         const owner = jobs.find(item => isBotJob(item) && item.id === fields.botId);
-        if (!owner || !isBotId(owner.id) || (job.kind !== undefined && !isReplyWatch(job))) throw new Error("Choose an existing bot for this task.");
+        if (!owner || !isBotId(owner.id) || (job.kind !== undefined && !isWatch(job))) throw new Error("Choose an existing bot for this task.");
         job.ownerBotId = owner.id;
         job.workspace = owner.workspace;
       }
@@ -493,6 +505,7 @@ function updateJobPlan(id, changes, now) {
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
     if (isBotJob(job)) throw new Error(`${id} is a bot; change it with bot_update.`);
+    if (isEventTask(job)) throw new Error("Create a new trigger to change the event or response.");
     if (isReplyWatch(job)) throw new Error("Create a new watch to change the thread, timing or alert.");
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name);
@@ -559,6 +572,7 @@ function convertJobPlan(id, maxBots) {
       if (job.id !== id) return job;
       if (isBotJob(job)) throw new Error(`${job.name} is already a bot.`);
       if (job.ownerBotId) throw new Error("This task already belongs to a bot.");
+      if (isEventTask(job)) throw new Error("An event trigger cannot become a bot.");
       if (job.kind !== undefined) throw new Error("Only a task Gizmo carries out with a model can become a bot; this one runs checks directly.");
       if (job.last_status === "running") throw new Error(`${job.name} is running; make it a bot once the run has finished.`);
       found.job = { ...job, kind: "bot" };
@@ -594,6 +608,10 @@ export function setJobEnabled(id, enabled, path = SCHEDULE_PATH, now = Date.now(
 }
 
 export async function setJobEnabledAsync(id, enabled, path = SCHEDULE_PATH, now = Date.now()) {
+  if (enabled && path === SCHEDULE_PATH) {
+    const job = findJob(id, path);
+    if (isEventTask(job)) return (await import("./event-triggers.js")).resumeEventTask(job);
+  }
   return writeJobsAsync(enabledPlan(id, enabled, now), path);
 }
 
@@ -608,9 +626,10 @@ function enabledPlan(id, enabled, now) {
       found.job = job.pause_after_run ? rest : job;
       return found.job;
     }
+    if (enabled && isEventTask(job)) throw new Error("Resume the trigger from Tasks to check its source first.");
     const next = enabled ? resumeSlot(job, now) : null;
     found.job = { ...rest, enabled, next_run_at: next ? new Date(next).toISOString() : null,
-      ...(isReplyWatch(job) && { watch_revision: randomUUID() }),
+      ...(isWatch(job) && { watch_revision: randomUUID() }),
       ...(!enabled && !isBotJob(job) && { disabled_reason: "paused" }) };
     return found.job;
   });
@@ -649,6 +668,7 @@ function queueRunPlan(id, now) {
     checkRunNow();
     if (job.last_status === "running") throw new Error(`${job.name} is already running.`);
     if (isReplyWatch(job)) throw new Error("Reply watches check automatically until their deadline.");
+    if (isEventTask(job)) throw new Error("This task runs only when its event occurs.");
     const slot = new Date(now).toISOString();
     found.job = { ...job, enabled: true, next_run_at: slot, run_now_at: slot, ...(job.enabled ? {} : { pause_after_run: true }) };
     delete found.job.recovered_paused;
@@ -674,7 +694,8 @@ export function describeJob(job) {
     : job.enabled && job.next_run_at ? new Date(job.next_run_at).toLocaleString() : job.enabled ? "not scheduled"
     : oneOffRan(job) || (isReplyWatch(job) && job[job.kind]?.closed) ? "none" : "paused";
   const last = job.last_run_at ? `${new Date(job.last_run_at).toLocaleString()} (${job.last_status})` : "never";
-  return `${job.id}  ${job.name}${isBotJob(job) ? " (bot)" : job.ownerBotId ? ` (bot ${job.ownerBotId})` : ""}\n  ${job.schedule ?? "on demand"} · next: ${next} · last: ${last}\n  ${job.workspace}`;
+  const timing = isEventTask(job) ? `${eventLabel(job.event)} · checks ${job.schedule}` : job.schedule ?? "on demand";
+  return `${job.id}  ${job.name}${isBotJob(job) ? " (bot)" : job.ownerBotId ? ` (bot ${job.ownerBotId})` : ""}\n  ${timing} · next: ${next} · last: ${last}\n  ${job.workspace}`;
 }
 
 // context.approvalMode(): the creating chat's mode (the dispatch context);
@@ -709,6 +730,7 @@ export function declareJobKinds(kinds = {}) {
 }
 
 function listedFieldsOf(job) {
+  if (isEventTask(job)) return { event: eventLabel(job.event), response: job.event.action, last_checked: job.event.checked };
   try {
     const fields = listedFields.get(job.kind)?.(job);
     return fields && typeof fields === "object" ? fields : {};

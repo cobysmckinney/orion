@@ -6,6 +6,8 @@ import { readdirSync } from 'node:fs';
 import { writeWholeFile } from '../core/store.js';
 import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
+import { isEventTask } from '../event-task.js';
+import { eventView } from '../event-triggers.js';
 import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
@@ -140,7 +142,7 @@ export async function deleteMemoryFromDesktop(name, sessions, revision) {
 // Keep legacy task restrictions in snapshots for older clients. The current
 // editor leaves this field alone, including when a task is rescheduled.
 export function jobModeView(job) {
-  if (job.kind && !isBotJob(job)) return {};
+  if (job.kind && !isBotJob(job) && !(isEventTask(job) && job.event.action === 'run')) return {};
   const own = jobApprovalMode(job);
   return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own),
     ...(isBriefFollowUp(job) && { scope: job.scope }),
@@ -176,6 +178,7 @@ function jobView(job, history) {
 // A direct (model-free) job: its kind and what that kind's feature shows of
 // it (jobKinds[kind].view, src/features/index.js).
 function directJobView(job) {
+  if (isEventTask(job)) return { kind: job.kind, event: eventView(job) };
   let extra = {};
   try { extra = featureJobKind(job.kind)?.view?.(job) ?? {}; } catch { /* the job still lists */ }
   return { ...(extra && typeof extra === 'object' ? extra : {}), kind: job.kind };

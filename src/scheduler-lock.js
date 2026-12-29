@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { CONFIG_DIR } from "./constants.js";
 import { readJobs, updateJobs } from "./schedule.js";
 import { isReplyWatch } from "./outlook-watch.js";
+import { isEventTask } from "./event-task.js";
 import { recordedResultSince } from "./run-records.js";
 import { recordDiagnostic } from "./diagnostics.js";
 import { processAlive, PROCESS_STARTED_AT, heartbeatStopped, beatStoppedTwice, touchLock } from "./process-owner.js";
@@ -77,6 +78,9 @@ export function recoverInterruptedJobs(jobs, unfinished) {
     // An interrupted watch needs a mailbox check by the user. Never
     // automatically replay a final slot capped at the same deadline.
     const next = withoutChild(job);
+    if (isEventTask(job) && !saved) {
+      Object.assign(next, { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() });
+    }
     if (isReplyWatch(job) && (!saved || Date.parse(job.next_run_at) <= Date.parse(job.last_run_at))) {
       next.enabled = false;
       next.next_run_at = null;

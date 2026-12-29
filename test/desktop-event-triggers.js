@@ -1,0 +1,146 @@
+// Run by desktop-smoke --events with a fresh home. No user or model
+// message starts the flow. Only the native picker and OS toast are stubbed.
+import assert from 'node:assert/strict';
+import { dialog, Notification, nativeTheme } from 'electron';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readJobs, findJob, addJob } from '../src/schedule.js';
+import { listRuns } from '../src/run-records.js';
+
+export async function checkEventTriggers({ window, fixture, js, fill, click, until, shot, shotAcross, withGmailMailbox }) {
+  const owner = 'b0b0b0b0';
+  const dir = join(fixture, 'Incoming invoices');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'earlier.pdf'), '');
+  const realPicker = dialog.showOpenDialog;
+  const notifications = [];
+  const show = Notification.prototype.show;
+  const name = 'New supplier invoices';
+  const draft = 'Remember this unsent draft.';
+  const modal = '.task-dialog[aria-label="New event trigger"][open]';
+  const present = selector => `!!document.querySelector(${JSON.stringify(selector)})`;
+  const text = selector => `document.querySelector(${JSON.stringify(selector)})?.textContent`;
+  const button = (selector, label) => js(`[...document.querySelectorAll('${selector}')].find(item => item.textContent.includes('${label}')).click()`);
+  const source = '.event-fields .when-fields select';
+  const submit = '.task-dialog [type="submit"]';
+  const row = id => `.row[data-task-id="${id}"]`;
+  const settings = '.task-shortcuts button';
+  const cancel = '.task-dialog .editor-actions [type=button]';
+  const fits = async () => assert.ok(await js(`[...document.querySelectorAll('.task-dialog[open],.event-fields,.event-ping,.chat')].every(el => el.scrollWidth <= el.clientWidth + 1)`));
+  dialog.showOpenDialog = async (parent, options) => {
+    assert.equal(parent, window);
+    assert.deepEqual(options.properties, ['openDirectory']);
+    return { canceled: false, filePaths: [dir] };
+  };
+  Notification.prototype.show = function () { notifications.push({ title: this.title, body: this.body }); };
+  try {
+    window.setContentSize(1280, 800);
+    nativeTheme.themeSource = 'light';
+    await click(`#bots-list [data-bot-id="${owner}"] .chat-open`);
+    await until(`${text('#chat-title')} === 'Supplier portal bot' && !!document.getElementById('input')`);
+    await fill('#input', draft);
+    await click('#bot-panel-toggle');
+    await until(`${text('.bot-panel')}?.includes('New event trigger')`);
+    await button('.bot-panel .bot-destination', 'New event trigger');
+    await until(present(modal));
+    await until(present('.task-dialog [type=submit]:enabled'));
+    await click('.event-folder button');
+    await until(`${text('.event-folder')}?.includes('Incoming invoices')`);
+    await fill('.event-fields input[placeholder="e.g. .pdf"]', '.pdf');
+    await fill('.event-fields input[maxlength="80"]', name);
+    await shotAcross('trigger-file', null, fits);
+    await click('.event-response button:last-child');
+    await until(present('.event-fields textarea'));
+    assert.equal(await js("document.querySelector('.task-dialog [type=submit]').disabled"), true);
+    await fill('.event-fields textarea', 'Extract the invoice totals into my existing spreadsheet.');
+    assert.equal(await js("document.querySelector('.event-fields [type=checkbox]').checked"), false);
+    await click('.event-fields .setting-toggle');
+    await until("document.querySelector('.event-fields [type=checkbox]').checked");
+    await shotAcross('trigger-action', null, fits);
+    await click('.event-response button:first-child');
+    await click(submit);
+    await until('!' + present(modal));
+    const saved = readJobs().find(job => job.kind === 'event');
+    assert.equal(saved.ownerBotId, owner);
+    assert.equal(saved.event.action, 'notify');
+    assert.equal(saved.approval_mode, undefined);
+    assert.equal(saved.name, name);
+    const entry = row(saved.id);
+    await until(present(entry));
+    assert.doesNotMatch(await js(text(entry)), /Run now|Every 5 minutes/);
+    await click(entry + ' .row-head');
+    await until(`${text(entry)}?.includes('Last checked')`);
+    await click(entry + ' [title="Pause trigger"]');
+    await until(present(entry + ' [title="Resume trigger"]'));
+    writeFileSync(join(dir, 'paused.pdf'), '');
+    await click(entry + ' [title="Resume trigger"]');
+    await until(present(entry + ' [title="Pause trigger"]'));
+    await shot('trigger-settings');
+    await click('#place-back');
+    await until('!document.querySelector(".bots-page") && !!document.querySelector("#input")');
+    assert.equal(await js(present('.event-ping button')), false);
+    writeFileSync(join(dir, 'delivery-246.pdf'), '');
+    // The real scheduler checks on its next tick even though the regular
+    // rescan is still five minutes away. No forced refresh or manual run.
+    await until(present('.event-ping button'), 2400);
+    assert.match(await js(text('.event-ping')), /New supplier invoices.*A new file arrived/);
+    assert.equal(await js("document.getElementById('input').value"), draft);
+    assert.doesNotMatch(await js(text('#messages')), /delivery-246|earlier.pdf/);
+    assert.equal(listRuns(saved.id).length, 1);
+    assert.equal(findJob(saved.id).runs, 1);
+    if (notifications.length) {
+      assert.equal(notifications.length, 1);
+      assert.doesNotMatch(JSON.stringify(notifications), /delivery-246|paused.pdf/);
+    }
+    await shotAcross('trigger-ping', null, fits);
+    await click('.event-ping button');
+    await until(`${text('.result-copy')}?.includes('delivery-246.pdf')`);
+    assert.doesNotMatch(await js(text('.result-copy')), /earlier.pdf|paused.pdf/);
+    await until('!' + present('.event-ping button'));
+    await shot('trigger-report');
+    await click('.bot-panel [aria-label="Close task results"]');
+    await until('!document.querySelector(".bot-panel")');
+    assert.equal(await js("document.getElementById('input').value"), draft);
+    addJob({ name: 'Friday reconciliation', schedule: '0 11 * * 5', prompt: 'Review missing receipts.', botId: owner });
+    await click('#bot-panel-toggle');
+    await until(`${text('.bot-panel')}?.includes('New event trigger')`);
+    await button('.bot-panel .bot-destination', 'New event trigger');
+    await until(present(modal));
+    await fill(source, 'task');
+    await until(`${text(modal)}?.includes('Friday reconciliation')`);
+    assert.doesNotMatch(await js(text(modal)), /New supplier invoices/);
+    const other = readJobs().find(job => job.name === 'Friday reconciliation');
+    await fill('.event-fields select:has(option[value="' + other.id + '"])', other.id);
+    await until(present(submit + ':enabled'));
+    await shot('trigger-task');
+    await click(cancel);
+    await until('!' + present(modal));
+    await button(settings, 'New event trigger');
+    await until(present(modal));
+    await fill(source, 'outlook');
+    await until(present('.event-source-error'));
+    assert.ok(await js(present(submit + ':disabled')));
+    await withGmailMailbox(async () => {
+      await fill(source, 'gmail');
+      await until(`${text('.event-fields')}?.includes('team@example.org')`);
+      await fill('.event-fields input[type=email]', 'vendor@example.org');
+      await fill('.event-fields input[placeholder="e.g. Invoice"]', 'Quote');
+      await shotAcross('trigger-gmail', null, fits);
+      await click(submit);
+      await until('!' + present(modal));
+      const mail = readJobs().find(job => job.event?.source === 'gmail');
+      assert.equal(mail.name, 'New Gmail message');
+      assert.equal(mail.event.sender, 'vendor@example.org');
+      assert.equal(mail.event.filter, 'Quote');
+    }, ['messages', 'messages/other', 'messages/quote']);
+    await click(entry + ' .row-head');
+    if (!await js(present(entry + ' .danger-button'))) await click(entry + ' .row-head');
+    await click(entry + ' .danger-button');
+    await click(entry + ' .danger-button.armed');
+    await until('!' + present(entry));
+    assert.equal(findJob(saved.id), null);
+  } finally {
+    dialog.showOpenDialog = realPicker;
+    Notification.prototype.show = show;
+  }
+}

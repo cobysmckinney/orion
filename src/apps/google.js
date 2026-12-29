@@ -94,9 +94,9 @@ async function searchMail({ query, limit }, request) {
 // check is one metadata-only read of the selected thread.
 export const isGmailId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const mailFields = "id,threadId,labelIds,internalDate,payload(headers(name,value))";
-const invalidMail = () => new AppProblem("Gmail returned incomplete thread metadata.");
+const invalidMail = () => new AppProblem("Gmail returned incomplete thread metadata.", "incomplete");
 
-async function gmailHeaders(request, { threadId, subject }) {
+async function gmailHeaders(request, { threadId, subject, inboxSince }) {
   if (threadId !== undefined) {
     if (!isGmailId(threadId)) throw invalidMail();
     const thread = await get(request, "https://gmail.googleapis.com/gmail/v1/users/me/threads/" + threadId, {
@@ -106,6 +106,15 @@ async function gmailHeaders(request, { threadId, subject }) {
         thread.truncated || thread.incompleteSearch || !thread.messages.length || thread.messages.length > 500) throw invalidMail();
     return thread.messages;
   }
+  // Only the host chooses the inbox and time window. Sender and subject
+  // filters are literal comparisons on the returned headers.
+  if (inboxSince !== undefined) {
+    if (!Number.isSafeInteger(inboxSince) || inboxSince < 0) throw invalidMail();
+    const page = await get(request, MAIL, { labelIds: "INBOX", q: "after:" + Math.floor(inboxSince / 1000),
+      maxResults: 50, fields: "messages(id,threadId),nextPageToken" });
+    if (page.nextPageToken || page.truncated || page.incompleteSearch) throw invalidMail();
+    return messageHeaders(request, page, 50, ["From", "Sender", "Subject"]);
+  }
   if (typeof subject !== "string" || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw invalidMail();
   // Quote the whole subject. A term pasted into the search field cannot
   // turn into additional Gmail operators or direct a request elsewhere.
@@ -113,15 +122,19 @@ async function gmailHeaders(request, { threadId, subject }) {
   if (subject.trim() && !phrase) throw invalidMail();
   const list = await get(request, MAIL, { maxResults: 20, fields: "messages(id,threadId)",
     ...(phrase && { q: `subject:"${phrase}"` }) });
-  const messages = list.messages ?? [];
-  if (!Array.isArray(messages) || messages.length > 20) throw invalidMail();
+  return messageHeaders(request, list, 20, ["From", "Subject"]);
+}
+
+async function messageHeaders(request, list, limit, headers) {
+  const messages = list.messages === undefined ? [] : list.messages;
+  if (!Array.isArray(messages) || messages.length > limit) throw invalidMail();
   const rows = [];
   for (let start = 0; start < messages.length; start += 4) {
     const batch = messages.slice(start, start + 4);
     rows.push(...await Promise.all(batch.map(async item => {
       if (!isGmailId(item?.id) || !isGmailId(item.threadId)) throw invalidMail();
       const row = await get(request, MAIL + "/" + item.id, {
-        format: "metadata", metadataHeaders: ["From", "Subject"], fields: mailFields,
+        format: "metadata", metadataHeaders: headers, fields: mailFields,
       });
       if (row.id !== item.id || row.threadId !== item.threadId) throw invalidMail();
       return row;

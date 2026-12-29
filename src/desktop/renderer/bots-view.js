@@ -1,6 +1,6 @@
 // Pure view logic for the Bots page, kept out of JSX so it can be tested in Node.
 import { outcomeTone } from '../../outcomes.js';
-import { executionPhase } from '../../run-outcome.js';
+import { executionPhase, needsReview } from '../../run-outcome.js';
 import { outcomeTagClass, toneTagClass, RUNNING_TAG, PAUSED_TAG } from './outcome-tags.js';
 import { filterByWords } from './search-view.js';
 import { diffCounts } from './learning-view.js';
@@ -12,6 +12,7 @@ import { groupRoster } from '../../bot-groups.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { isDailyBrief } from '../../daily-brief.js';
+import { eventLabel } from '../../event-task.js';
 
 // The tone of a run outcome: good, warn, bad or stopped (src/outcomes.js).
 export const runTone = outcome => outcomeTone(outcome);
@@ -79,10 +80,27 @@ export function taskCountText(bot, empty = 'No scheduled tasks') {
 // Derive the welcome brief from the live roster. In particular, a task
 // converted to a bot keeps its id but immediately gets a different owner.
 const RUN_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+// A ping belongs to its bot and stays until the actual report is read.
+// Link to that exact run even if a newer result arrives during the click.
+export function latestEventPing(profile) {
+  let latest = null;
+  for (const task of profile?.tasks ?? []) {
+    const started = task.runStarts?.[0];
+    if (!task.event || !(task.newResults > 0) || (task.botId ?? MAIN_BOT) !== profile.id ||
+        !RUN_TIME.test(started) || (latest && latest.started >= started)) continue;
+    const run = task.recentRuns?.find(item => item.started === started);
+    const summary = task.event.gap ? 'Trigger paused' : !run ? 'New report' : needsReview(run) ? 'Needs review'
+      : task.event.action === 'run' ? 'Task complete' : run.report?.split('\n', 1)[0] || eventLabel(task.event);
+    latest = { owner: profile.id, taskId: task.id, started, name: task.name, summary };
+  }
+  return latest;
+}
+
 export function welcomeSchedule({ entries }) {
   let next = null;
   for (const { item, owner } of entries) {
-    if (!owner || !item.enabled || !RUN_TIME.test(item.nextRunAt) || (next && item.nextRunAt >= next.at)) continue;
+    if (!owner || item.event || !item.enabled || !RUN_TIME.test(item.nextRunAt) || (next && item.nextRunAt >= next.at)) continue;
     next = { name: item.name, at: item.nextRunAt, bot: owner.id !== MAIN_BOT, id: owner.id };
   }
   return { next };
@@ -112,11 +130,12 @@ export function botListEntries(bots, jobs) {
 // What an entry is, in a word or two: Bot, Scheduled task or Health check.
 export function entryKindLabel(entry) {
   if (entry?.type === 'bot') return 'Bot';
+  if (entry?.item?.event) return 'Event trigger';
   return isHealthJob(entry?.item) ? 'Health check' : 'Scheduled task';
 }
 
 export function entryLearningText(entry) {
-  if (isDailyBrief(entry?.item)) return 'read only';
+  if (isDailyBrief(entry?.item) || entry?.item?.event?.action === 'notify') return 'read only';
   if (entry?.type === 'bot' || entry?.item?.botId) return 'learns from each run';
   return isHealthJob(entry?.item) ? '' : 'learns from each run: off';
 }
@@ -143,7 +162,7 @@ function searchByOwner(rows, query, fields) {
 export function filterEntries(entries, query, describe = spec => spec) {
   return searchByOwner(entries, query, ({ type, item, owner }) => [item?.name, owner?.name,
     type === 'bot' ? item?.mission : isHealthJob(item) ? healthOptionsText(item) : item?.prompt,
-    type === 'bot' ? botScheduleText(item, describe) : item?.schedule ? describe(item.schedule) : '',
+    type === 'bot' ? botScheduleText(item, describe) : item?.event ? eventLabel(item.event) : item?.schedule ? describe(item.schedule) : '',
     entryKindText({ type, item })]);
 }
 
@@ -168,7 +187,7 @@ export function upcomingDayLabel(time, now = Date.now()) {
 export function upcomingDays(entries, now = Date.now()) {
   const due = (Array.isArray(entries) ? entries : [])
     .map(entry => ({ entry, at: Date.parse(entry?.item?.nextRunAt ?? '') }))
-    .filter(({ entry, at }) => entry?.item?.enabled && Number.isFinite(at))
+    .filter(({ entry, at }) => entry?.item?.enabled && !entry.item.event && Number.isFinite(at))
     .sort((a, b) => a.at - b.at);
   const days = [], today = startOfDay(now);
   for (const { entry, at } of due) {

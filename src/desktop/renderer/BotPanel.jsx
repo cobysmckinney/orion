@@ -10,6 +10,7 @@ import { ScheduleSwitch } from './ScheduleParts.jsx';
 import { TaskThread } from './TaskThread.jsx';
 import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
+import { eventLabel } from '../../event-task.js';
 import { FormError } from './ui.jsx';
 
 // Details belong to one visit to a chat. Answer links and notifications
@@ -52,15 +53,17 @@ function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setA
       {tasks.length === 0 && <Destination icon="clock" label="Set up a schedule" onClick={() => onManage('tasks')} />}
       {tasks.slice(0, all ? tasks.length : 5).map(item => <div key={item.id} className="bot-schedule hstack">
         <button type="button" className="hstack" data-thread={item.id} onClick={() => onRead(item.id)}>
-          <Icon name="clock" size={18} />
+          <Icon name={item.event ? 'bell' : 'clock'} size={18} />
           <span className="vstack"><span className="truncate" title={item.name}>{taskTitle(bot, item)}</span>
-            <small className="caption">{item.watch?.closed ? 'Closed' : item.schedule ? describeSchedule(item.schedule) : 'On demand'}
+            <small className="caption">{item.event ? eventLabel(item.event) : item.watch?.closed ? 'Closed' : item.schedule ? describeSchedule(item.schedule) : 'On demand'}
               {item.newResults > 0 && <span className="thread-new"> · New</span>}</small></span>
         </button>
         <ScheduleSwitch item={item} disabled={saving} onAction={run} />
       </div>)}
       {tasks.length > 5 && <button type="button" className="bot-panel-more" aria-expanded={all}
         onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all ' + tasks.length}</button>}
+      {!bot.runsDisabled && <Destination icon="bell" label="New event trigger" detail="Get a ping or run a task"
+        onClick={() => actions.taskDraft(bot.id, { event: true })} />}
     </div>
     <FormError>{error}</FormError>
     <h3>Computer</h3>

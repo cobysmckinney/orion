@@ -114,6 +114,24 @@ are 5, 15, 30, 60, 240 and 1440 minutes. A job's `watch` view contains
 `closed` outcome, `gap` or Outlook `link`. Only main resolves the conversation
 and compares the saved identifiers. The window supplies no Graph path.
 
+### Event triggers
+
+`events.source(botId, source, taskId, pickFolder)` returns a display label,
+working folder, whether the bot has its own browser and a single-use
+choice valid for ten minutes. Main binds the
+bot and its folder to the selected directory, saved Outlook or Gmail
+account, or task belonging to that bot. The native picker can choose
+another directory. Canceling it returns null.
+
+`events.create(choice, fields)` takes a name, source, response and optional
+filters, condition and interval. A run also takes an instruction and an
+explicit choice about allowing changes. Main verifies the binding again
+before saving the baseline and before submitting a matching task. The
+schedule's `event` view includes the source label, response, filters,
+check and match times, any pending inbox retry and any gap. It
+omits account references, file identities and the record of seen items.
+Pause, resume, removal and read positions use the existing task methods.
+
 ### Bot chats
 
 A bot has its own profile and zero or more scheduled tasks.
@@ -1170,6 +1188,8 @@ in main.
 | `review.mark(id, done)` | `review-mark` | `id`: text of at most 160 characters, not blank; `done`: a boolean | Invalid review. |
 | `review.continue(id, ticket, edit?)` | `review-continue` | `id`: text of at most 160 characters, not blank; `ticket`: a rule id (`/^[0-9a-f]{16}$/`); `edit`: a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters (optional) | Invalid review decision. |
 | `schedule()` | `schedule` | none | |
+| `events.source(botId, source, taskId = null, pickFolder = false)` | `event-source` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `source`: `'file'`, `'outlook'`, `'gmail'` or `'task'`; `taskId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) (default `null`); `pickFolder`: a boolean (default `false`) | Invalid event source. |
+| `events.create(choice, fields)` | `event-create` | `choice`: text of at most 64 characters, not blank; `fields`: an object | Invalid event trigger. |
 | `brief.status(botId, keys)` | `brief-status` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | Invalid brief items. |
 | `brief.change(botId, key, action, date, revision)` | `brief-change` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `key`: text of 64 to 64 characters; `action`: `'dismiss'`, `'resolve'`, `'today'`, `'tomorrow'`, `'date'` or `'undo'`; `date`: text of at most 10 characters; `revision`: `null` or text of 36 to 36 characters | Invalid brief decision. |
 | `taskHistory.view(id)` | `task-history` | `id`: a bot id (`/^[a-f0-9]{8}$/`) | Invalid task. |

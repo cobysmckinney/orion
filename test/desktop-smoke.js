@@ -4,6 +4,7 @@
 // --review exercises the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
+// --events checks event setup, background detection and a linked alert before the first message.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
@@ -395,7 +396,7 @@ async function withOutlookMailbox(check) {
 
 // Only the account and the transport are fixtures. The Google request
 // builder, choice validation, IPC, scheduler and cancel flow are real.
-async function withGmailMailbox(check) {
+async function withGmailMailbox(check, expected = ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']) {
   const { appService } = await import('../src/apps/index.js');
   const { GOOGLE_APP } = await import('../src/apps/google.js');
   const { gmailAccount, gmailHeaders } = appService;
@@ -428,7 +429,7 @@ async function withGmailMailbox(check) {
       return GOOGLE_APP.gmailHeaders(request, selection);
     };
     await check();
-    assert.deepEqual(requests, ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']);
+    assert.deepEqual(requests, expected);
   } finally {
     Object.assign(appService, { gmailAccount, gmailHeaders });
   }
@@ -1259,7 +1260,7 @@ try {
     if (!screenshotDirectory) return;
     const [width, height] = window.getSize();
     const sizes = [[1280, 800], [480, 800]];
-    if (['--continuity', '--artifacts', '--review'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
+    if (['--continuity', '--artifacts', '--review', '--events'].some(option => process.argv.includes(option))) sizes.push([480, 480]);
     for (const [size, h] of sizes) {
       window.setSize(size, h);
       if (prepare) await prepare();
@@ -2879,6 +2880,14 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--events')) {
+    const { checkEventTriggers } = await import('./desktop-event-triggers.js');
+    await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Event trigger setup, scheduling, pings, reports and pause/resume passed.');
+    return;
+  }
   if (process.argv.includes('--continuity')) {
     await checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents: window.webContents });
     assert.deepEqual(errors, []);

@@ -4,13 +4,20 @@ import * as data from './data.js';
 import { reviewList, reviewDetail, setReviewed, continueReview } from './run-review.js';
 import { outlookPicker } from '../graph/outlook-watch.js';
 import { gmailPicker } from '../apps/gmail-watch.js';
+import { eventPicker } from './event-picker.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
-export function installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile, openWorkingFolder, withBackground }) {
+export function installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile, openWorkingFolder, chooseEventFolder, withBackground }) {
   const outlook = outlookPicker();
   const gmail = gmailPicker();
+  const events = eventPicker({ chooseFolder: chooseEventFolder });
   const decisions = createBriefDecisions();
+  handle('event-source', events.source);
+  handle('event-create', async (choice, fields) => {
+    await events.create(choice, fields);
+    return withBackground(await data.scheduleViewAsync());
+  });
   handle('brief-status', decisions.status);
   handle('brief-change', decisions.change);
   handle('outlook-threads', (...args) => outlook.threads(...args));

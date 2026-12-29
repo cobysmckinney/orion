@@ -6,6 +6,7 @@ import { Briefing } from './Briefing.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { RunReport } from './RunReport.jsx';
 import { describeSchedule } from './schedule-view.js';
+import { eventLabel } from '../../event-task.js';
 import { resultTime, taskForBot, taskTitle, threadRuns } from './task-thread.js';
 import { FormError } from './ui.jsx';
 
@@ -81,8 +82,8 @@ function Results({ bot, task, started, onSchedule }) {
   return <>
     <div className="thread-heading">
       <h2>{taskTitle(bot, task)}</h2>
-      <span className="caption hstack"><Icon name="clock" size={15} />
-        {task.schedule ? describeSchedule(task.schedule) : 'On demand'}
+      <span className="caption hstack"><Icon name={task.event ? 'bell' : 'clock'} size={15} />
+        {task.event ? eventLabel(task.event) : task.schedule ? describeSchedule(task.schedule) : 'On demand'}
         {task.watch?.closed ? ' · Closed' : task.completedOneOff ? ' · Completed' : !task.enabled && ' · Paused'}</span>
     </div>
     <FormError>{error}</FormError>
@@ -107,7 +108,7 @@ export function TaskThread({ bot, thread, onBack, onClose, onTask, onSchedule })
   return <div className="task-thread">
     <div className="bot-panel-actions spread" ref={head}>
       {thread.started
-        ? <span className="source-title hstack"><Icon name="clock" size={18} />Scheduled task</span>
+        ? <span className="source-title hstack"><Icon name={task?.event ? 'bell' : 'clock'} size={18} />{task?.event ? 'Event trigger' : 'Scheduled task'}</span>
         : <button type="button" className="thread-back hstack" onClick={onBack}><Icon name="back" size={17} />Scheduled tasks</button>}
       <div className="hstack">
         {!thread.started && task?.schedule && <IconButton icon="settings" label="Manage scheduled task" size={18}
