@@ -22,7 +22,7 @@ When the desktop app reopens in a different workspace or the saved workspace is 
 
 A resume keeps the logical conversation id but gets a new checkpoint file, so simultaneous resumes cannot overwrite each other. A checkpoint owned by another running (or unknown) Gizmo cannot be resumed or deleted. Ownership checks are conservative: PID reuse, permission failures or unknown owners keep old records.
 
-Gizmo always saves progress automatically. If a checkpoint fails, Gizmo reports the failure and blocks changes until it can save again. You can still chat and read data.
+If the active checkpoint changes elsewhere or disappears, Gizmo saves the open conversation in a new checkpoint and continues in the same chat. It leaves the other file alone and never restores a deleted file at its old path. If Gizmo can’t save progress, it reports the failure and blocks changes until it can save again. You can still chat and read data.
 
 ## How long conversations are kept
 

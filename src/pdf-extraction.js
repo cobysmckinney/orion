@@ -4,12 +4,20 @@ import { workerStop } from './worker-stop.js';
 
 const MAX_WORKER_RESULT = 1_000_000;
 const PDF_WORKER = new URL('./pdf-worker.js', import.meta.url);
-const SAFE_ERRORS = /^PDF (page|text item|page text|worker output) .*limit|^Malformed|^Encrypted/;
+const SAFE_ERRORS = new Set([
+  'Encrypted PDF; password-protected extraction unavailable.',
+  'Malformed or unsupported PDF; extraction unavailable.',
+]);
 
 // A tool batch can otherwise start eight copies of PDF.js at once, each
 // competing for the same CPU and memory until all their timers expire.
 // Queue before loading bytes or starting the document's deadline.
 const MAX_ACTIVE_PDFS = 2;
+// Keep PDF.js loaded for a batch, never the document. Retire even a busy
+// reader periodically to bound the lifetime of library caches.
+const IDLE_MS = 30_000;
+const MAX_DOCUMENTS = 32;
+const idle = new Set();
 let activePdfs = 0;
 const waiting = new Set();
 
@@ -44,55 +52,96 @@ export async function withPdfSlot(signal, read) {
   }
 }
 
+function retire(reader) {
+  idle.delete(reader);
+  clearTimeout(reader.timer);
+  reader.stop();
+}
+
+function acquire(workerUrl) {
+  const available = workerUrl === PDF_WORKER && idle.values().next().value;
+  if (available) {
+    idle.delete(available);
+    clearTimeout(available.timer);
+    available.worker.ref();
+    return available;
+  }
+  const worker = new Worker(workerUrl, {
+    resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+    execArgv: [],
+  });
+  // Discard PDF.js startup warnings (including absolute paths). Capturing
+  // stdio in the Worker options keeps Node alive even after worker.unref().
+  worker.stdout.unpipe().resume();
+  worker.stderr.unpipe().resume();
+  const reader = { worker, stop: workerStop(worker), job: 0 };
+  const failed = message => {
+    if (reader.fail) reader.fail(new Error(message));
+    else retire(reader);
+  };
+  worker.on('error', error => failed(error.code === 'ERR_WORKER_OUT_OF_MEMORY'
+    ? 'PDF worker resource limit exceeded.' : 'PDF worker unavailable.'));
+  worker.once('exit', () => failed('PDF worker exited before extraction completed.'));
+  return reader;
+}
+
+function release(reader) {
+  if (reader.job >= MAX_DOCUMENTS || idle.size >= MAX_ACTIVE_PDFS) return retire(reader);
+  idle.add(reader);
+  reader.worker.unref();
+  reader.timer = setTimeout(() => retire(reader), IDLE_MS);
+  reader.timer.unref?.();
+}
+
 // workerUrl: tests run noncooperative fixture workers through the same
-// limits; tool callers never control it.
-export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER } = {}) {
+// limits; tool callers never control it. Only the file reader hands over
+// ownership of a dedicated buffer. Never transfer a caller's Buffer pool.
+export function runPdfWorker(bytes, signal, timeoutMs, { workerUrl = PDF_WORKER, transfer = false } = {}) {
   if (signal?.aborted) return Promise.reject(new Error('Extraction cancelled.'));
   if (timeoutMs <= 0) return Promise.reject(new Error('Extraction time limit exceeded.'));
   return new Promise((resolve, reject) => {
-    let worker;
-    try {
-      worker = new Worker(workerUrl, {
-        workerData: new Uint8Array(bytes),
-        resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
-        execArgv: [],
-      });
-    } catch {
-      reject(new Error('PDF worker unavailable.'));
-      return;
-    }
-    const stop = workerStop(worker);
-    let settled = false;
+    let reader;
+    try { reader = acquire(workerUrl); }
+    catch { return reject(new Error('PDF worker unavailable.')); }
+    const job = ++reader.job;
     const finish = (error, result) => {
-      if (settled) return;
-      settled = true;
+      if (reader.fail !== finish) return;
+      reader.fail = null;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
-      stop();
+      reader.worker.off('message', receive);
+      if (error || workerUrl !== PDF_WORKER) retire(reader);
+      else release(reader);
       if (error) reject(error);
       else resolve(result);
     };
     const cancel = () => finish(new Error('Extraction cancelled.'));
-    const timer = setTimeout(() => finish(new Error('Extraction time limit exceeded.')), timeoutMs);
-    signal?.addEventListener('abort', cancel, { once: true });
-    worker.on('message', message => {
+    const receive = message => {
       if (signal?.aborted) return cancel();
-      if (message?.error) return finish(new Error(SAFE_ERRORS.test(message.error) ? message.error : 'PDF worker unavailable.'));
+      if (message?.job !== job) return finish(new Error('PDF worker unavailable.'));
+      if (message.error) return finish(new Error(SAFE_ERRORS.has(message.error) ? message.error : 'PDF worker unavailable.'));
       const result = message?.result;
       if (!result || !Array.isArray(result.items) || JSON.stringify(result).length > MAX_WORKER_RESULT)
         return finish(new Error('PDF worker output limit exceeded.'));
       finish(null, result);
-    });
-    worker.on('error', error => finish(new Error(error.code === 'ERR_WORKER_OUT_OF_MEMORY'
-      ? 'PDF worker resource limit exceeded.' : 'PDF worker unavailable.')));
-    worker.on('exit', () => finish(new Error('PDF worker exited before extraction completed.')));
-    if (signal?.aborted) cancel();
+    };
+    const timer = setTimeout(() => finish(new Error('Extraction time limit exceeded.')), timeoutMs);
+    reader.fail = finish;
+    signal?.addEventListener('abort', cancel, { once: true });
+    reader.worker.once('message', receive);
+    if (signal?.aborted) return cancel();
+    try {
+      const owned = transfer && bytes.constructor === Uint8Array && bytes.byteLength === bytes.buffer.byteLength;
+      const data = owned ? bytes : new Uint8Array(bytes);
+      reader.worker.postMessage({ job, bytes: data }, [data.buffer]);
+    } catch { finish(new Error('PDF worker unavailable.')); }
   });
 }
 
 export async function parsePdf(bytes, check, signal, deadline) {
   check();
-  const result = await runPdfWorker(bytes, signal, deadline - Date.now());
+  if (Buffer.from(bytes.subarray(0, 5)).toString('latin1') !== '%PDF-') throw new Error('Malformed PDF.');
+  const result = await runPdfWorker(bytes, signal, deadline - Date.now(), { transfer: true });
   check();
   return result;
 }

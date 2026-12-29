@@ -30,9 +30,8 @@ export function storeReducer(store, action) {
   }
 }
 
-// Subscribes to every chat's events. Streamed text is batched to at most one
-// store update per frame; any other event flushes the batch first, so events
-// still apply in order.
+// Coalesce streamed text and restored rows once per frame. Other events
+// flush the queue first so the store applies them in order.
 export function useChatEvents(dispatch, setToast) {
   useEffect(() => {
     let queue = [], frame = 0;
@@ -45,7 +44,7 @@ export function useChatEvents(dispatch, setToast) {
     const unsubscribe = api.chats.onEvent(event => {
       if (event?.type === 'transfer-closing') { setToast('Gizmo will close when the setup transfer finishes.'); return; }
       queue.push(event);
-      if (event?.type === 'append') { if (!frame) frame = requestAnimationFrame(flush); return; }
+      if (event?.type === 'append' || event?.type === 'history') { if (!frame) frame = requestAnimationFrame(flush); return; }
       flush();
     });
     return () => { cancelAnimationFrame(frame); unsubscribe(); };

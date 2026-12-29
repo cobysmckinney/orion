@@ -5,7 +5,7 @@
 // The IPC protocol built on this is described in PROTOCOL.md.
 import { randomBytes } from "node:crypto";
 import { createDesktopUI } from "./ui.js";
-import { loadSession as loadSavedSession, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
+import { loadSession as loadSavedSession, prepareResume, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
 import { sameFile } from "../paths.js";
 import { restoredMessages, showHistory } from "../agent/history-view.js";
 import { clearFileChanges } from "../file-undo.js";
@@ -113,6 +113,7 @@ export function createChatManager(options) {
     background = null, backgroundPollMs = 1500, bots = null, loadSession = loadSavedSession, conversations = { history: () => [] },
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
+  const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
   const chats = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
   // The chat the window showed at the last status: when another is shown,
@@ -368,7 +369,7 @@ export function createChatManager(options) {
       // The chat's own id: what the agent keeps per chat (its browser tabs)
       // follows the chat, through /new and /resume.
       chatId: id,
-      onReopenSessionChanged: persistList, onSessionsDeleted: forgetDeletedPreviews,
+      onReopenSessionChanged: () => handoffs.reopenSessionChanged(chat), onSessionsDeleted: forgetDeletedPreviews,
       otherWorkActive: () => othersWorking(chat), onSettingsChanged: () => syncSettings(chat),
       // mark_done (src/agent/mark-done.js): never in a bot's chat, nor with
       // the setting off.
@@ -384,12 +385,17 @@ export function createChatManager(options) {
   async function restoreConversation(chat) {
     if (chat.background) { chat.ui.message("SYSTEM", BACKGROUND_BUSY); return; }
     const id = chat.restoreSessionId;
-    let saved;
+    let saved, resume, preview;
     if (id) {
-      try { saved = loadSession(id); }
-      catch { chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
+      try {
+        resume = routeSession(id);
+        // Only a read-only preview needs the messages here. A normal
+        // resume consumes its ticket in the agent, with a freshness check.
+        preview = foreignWorkspace(resume);
+        saved = preview && loadSession === loadSavedSession ? loadSession(id, { resume }) : resume;
+      } catch { chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
     }
-    if (saved && foreignWorkspace(saved)) {
+    if (saved && preview) {
       // The desktop may have been launched from another folder. The user
       // can read the chat without accepting that folder for the agent.
       // Keep the original session id and directory until they decide.
@@ -397,7 +403,7 @@ export function createChatManager(options) {
       chat.ui.reset();
       chat.ui.enterConversation();
       showHistory(chat.ui, restoredMessages(saved), { bridge: saved.toolMode === "bridge", preview: true });
-    } else if (saved) await chat.agent.submit(`/resume ${id}`, { keepToolMode: Boolean(chat.agent.selection) });
+    } else if (saved) await chat.agent.submit(`/resume ${id}`, { resume, keepToolMode: Boolean(chat.agent.selection) });
     // Another chat can save the open list while /resume is pending. Keep
     // the id until the conversation is available, including on refusal.
     if (!saved || chat.agent.conversation.length) chat.restoreSessionId = null;
@@ -965,13 +971,14 @@ export function createChatManager(options) {
   // housekeeping: a button that does not act on the chat's task (Save,
   // deleting a conversation in History), so a task paused on a usage limit
   // still continues by itself.
-  async function command(chatId, text, { housekeeping = false } = {}) {
+  async function command(chatId, text, { housekeeping = false, resume } = {}) {
     await whenStarted(chatId);
     const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (!configured || !chat.agent.ready) throw new Error("Finish setup first.");
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
-    return run(chat, () => chat.agent.submit(text, { housekeeping, keepToolMode: chat.workspaceMismatch && Boolean(chat.agent.selection) }));
+    const keepToolMode = chat.workspaceMismatch && Boolean(chat.agent.selection);
+    return run(chat, () => chat.agent.submit(text, { ...(housekeeping && { housekeeping }), ...(resume && { resume }), ...(keepToolMode && { keepToolMode }) }));
   }
 
   // A follow-up for the chat's running task (/update), alongside the run.
@@ -1160,7 +1167,7 @@ export function createChatManager(options) {
   }
 
   function loadForResume(sessionId) {
-    try { return loadSession(sessionId); }
+    try { return routeSession(sessionId); }
     catch (error) {
       // Another Gizmo process may have deleted the save since startup.
       if (error.code === "ENOENT" && forgetDeletedPreviews([sessionId])) throw new Error("This saved conversation no longer exists.");
@@ -1221,16 +1228,16 @@ export function createChatManager(options) {
     // chat's conversation nothing else says which session it is for, and a
     // second request would open the conversation in a second chat.
     openingToShow = created ? chat.id : null;
-    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created) };
+    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created, saved) };
     return chat.opening.done;
   }
 
   // Only a chat created for this request is closed when the resume fails.
-  async function resumeInChat(chat, sessionId, here, created) {
+  async function resumeInChat(chat, sessionId, here, created, resume) {
     try {
       await ensureStarted(chat);
       const previous = chat.agent.conversation;
-      await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`);
+      await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`, { resume });
       getForInput(chat.id);
       if (chat.agent.conversation === previous || (created && !chat.agent.conversation.length)) {
         throw new Error(created ? "The session was not resumed." : "The session was not resumed. See the conversation for details.");

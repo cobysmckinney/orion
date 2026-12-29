@@ -8,10 +8,10 @@ export const REPLAY_LIMITS = Object.freeze({ events: 5000, chars: 3_000_000 });
 // One-off view nudges that must not repeat when a chat is shown again. A side
 // answer (/btw) is not part of the conversation, so it is not replayed either.
 const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-visible", "side", "open-help", "open-schedule"]);
-const isToolHistory = event => event.type === "message" && event.entry.role === "TOOL HISTORY";
 
 // Rough size of an event for the replay budget.
 function eventSize(event) {
+  if (event.type === "history") return event.entries.reduce((sum, row) => sum + row.text.length + 64, 0);
   if (event.type === "append") return event.text.length;
   if (event.type === "message") return event.entry.text.length + 64;
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + 64;
@@ -69,22 +69,50 @@ function createCarriedState(live) {
 // bounded tail per step, so a chatty command cannot push the conversation
 // out of the replay budget. It is dropped when the step finishes.
 export function createReplayBuffer(limits = REPLAY_LIMITS) {
-  let events = [], chars = 0, truncated = false, toolHistory = 0;
+  let events = [], chars = 0, count = 0, toolHistory = 0, truncated = false;
   const live = new Map();
   const carried = createCarriedState(live);
+  const overBudget = () => count > 1 && (count > limits.events || chars > limits.chars);
+  // Saved tool results and model notes go to Activity. Evict those first,
+  // in one pass over the restored rows, keeping the live IPC batches intact.
+  const isDetail = entry => entry.role === "TOOL HISTORY";
+  function keepRow(entry) {
+    if (!isDetail(entry) || !overBudget()) return true;
+    chars -= entry.text.length + 64;
+    count--;
+    toolHistory--;
+    return false;
+  }
+  function dropDetails() {
+    const kept = [];
+    for (const event of events) {
+      if (!toolHistory || !overBudget()) kept.push(event);
+      else if (event.type === "history") {
+        const entries = event.entries.filter(keepRow);
+        if (entries.length) kept.push({ ...event, entries });
+      } else if (event.type !== "message" || keepRow(event.entry)) kept.push(event);
+    }
+    events = kept;
+  }
   const dropOldest = () => {
-    // Saved tool results and model notes go to Activity. A single one can
-    // exceed the replay budget. Evict them before any conversation text.
-    if (toolHistory) {
-      const [detail] = events.splice(events.findIndex(isToolHistory), 1);
-      chars -= eventSize(detail);
-      toolHistory--;
+    const event = events[0];
+    truncated = true;
+    if (event.type === "history") {
+      // Charge every restored row against both limits. Trim only as many
+      // as necessary, without changing the event already sent to the view.
+      let cut = 0;
+      while (cut < event.entries.length && overBudget()) {
+        chars -= event.entries[cut++].text.length + 64;
+        count--;
+      }
+      if (cut === event.entries.length) events.shift();
+      else events[0] = { ...event, entries: event.entries.slice(cut) };
       return;
     }
-    const event = events.shift();
+    events.shift();
+    count--;
     chars -= eventSize(event);
     carried.trimmed(event);
-    truncated = true;
   };
   return {
     push(event) {
@@ -102,6 +130,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
         // The command list is sent once, when the chat starts. A /resume
         // right after must not lose it for a view that hydrates later.
         events = events.filter((earlier) => earlier.type === "initialize").slice(-1);
+        count = events.length;
         toolHistory = 0;
         carried.reset();
         chars = events.reduce((sum, earlier) => sum + eventSize(earlier), 0);
@@ -112,10 +141,19 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       // Consecutive streamed text for one entry is stored as one event.
       if (event.type === "append" && last?.type === "append" && last.id === event.id) {
         events[events.length - 1] = { ...last, text: last.text + event.text, seq: event.seq };
-      } else events.push(event);
-      if (isToolHistory(event)) toolHistory++;
+      } else {
+        events.push(event);
+        if (event.type === "history") {
+          count += event.entries.length;
+          for (const entry of event.entries) if (isDetail(entry)) toolHistory++;
+        } else {
+          count++;
+          if (event.type === "message" && isDetail(event.entry)) toolHistory++;
+        }
+      }
       chars += eventSize(event);
-      while (events.length > 1 && (events.length > limits.events || chars > limits.chars)) dropOldest();
+      if (toolHistory && overBudget()) dropDetails();
+      while (overBudget()) dropOldest();
     },
     view() {
       const tails = [...live.values()].filter(Boolean);

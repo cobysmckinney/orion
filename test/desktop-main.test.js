@@ -209,6 +209,7 @@ test("despite a legacy recovery opt-out, quitting saves every conversation and t
   // Nothing changed in this window: quitting does not save the same conversations again.
   const saves = [old.first, second].map(id => next.manager.get(id).agent.recoveryId + ".json");
   await next.manager.quitAll({ timeoutMs: 2000 });
+  await until(() => newFiles().length === saves.length, "background cleanup of superseded checkpoints");
   assert.deepEqual(newFiles().sort(), saves.sort(), "one current checkpoint per conversation");
 
   // A conversation that went on is saved again, and the list follows it.

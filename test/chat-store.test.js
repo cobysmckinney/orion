@@ -31,6 +31,21 @@ let seqs = {};
 const ev = (chatId, type, fields = {}) => ({ type, chatId, seq: (seqs[chatId] = (seqs[chatId] ?? 0) + 1), ...fields });
 test.beforeEach(() => { seqs = {}; });
 
+test("a restored batch follows message routing and leaves the old chat and saved groups intact", () => {
+  const before = createChat(A);
+  const entries = ["HISTORY", "TOOL HISTORY", "RUN REPORT", "HISTORY", "SYSTEM"]
+    .map((role, index) => ({ role, id: index + 1, text: String(index) }));
+  const expected = entries.reduce((chat, entry) => applyChatEvent(chat, { type: "message", entry }, 22), before);
+  const restored = applyChatEvent(before, { type: "history", entries }, 22);
+  assert.deepEqual(restored, expected);
+  assert.deepEqual(before.entries, []);
+  const next = applyChatEvent(restored, { type: "history", entries: [{ id: 6, role: "HISTORY", text: "later" }] }, 23);
+  assert.equal(restored.entries.length, 4);
+  assert.equal(next.entries.length, 5);
+  assert.equal(next.groups[0], restored.groups[0]);
+  assert.deepEqual(restored.activity.map(row => row.id), [2]);
+});
+
 test("events are routed by chatId; one chat's stream never touches another chat", () => {
   let store = twoChats();
   const before = store.chats[B];

@@ -388,29 +388,55 @@ function memoryTerms(memory, files) {
   return entry.features ??= memoryFeatures(memory);
 }
 
+// A search can explore all scopes. Don't volunteer a scoped body unless
+// the message names its scope, including both parts of a combined scope.
+export function automaticRecallCandidates(userText, memories) {
+  const message = " " + String(userText).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
+  const named = slug => !slug || message.includes(" " + slug.replaceAll("-", " ") + " ");
+  return memories.filter(memory => memory.status === "active" && named(memory.project) && named(memory.application));
+}
+
 // A full store can contain four million characters. Prepare cold caches
 // in slices on agent calls, letting the desktop respond and Stop take
 // effect. The caller reads the current records again after any yield.
-export async function prepareMemorySearch(query, signal) {
+export async function prepareMemorySearch(query, signal, { context, related = false } = {}) {
   signal?.throwIfAborted();
   if (!queryWords(query)) return;
-  const memories = listMemories().filter(memory => memory.status === "active");
+  const all = listMemories();
   const cache = parsedCache();
   if (cache.prepared) return;
   const { generation } = cache;
-  if (memories.length && !await prepareEmbeddingModel()) return;
-  signal?.throwIfAborted();
-  if (generation !== parsedCache().generation) return;
-  let started = performance.now();
-  for (const memory of memories) {
-    encodeMemory(memory, memoryTerms(memory, cache.files));
-    if (performance.now() - started >= 8) {
-      await yieldToHost(undefined, { signal });
-      if (generation !== parsedCache().generation) return;
-      started = performance.now();
+  const memories = related ? all.filter(memory => memory.status === "active")
+    : context ? searchCandidates(all, context, true) : automaticRecallCandidates(query, all);
+  if (!memories.length) return;
+  const current = () => generation === parsedCache().generation;
+  async function prepare(encode) {
+    let started = performance.now();
+    for (const memory of memories) {
+      const features = memoryTerms(memory, cache.files);
+      if (encode) encodeMemory(memory, features);
+      if (performance.now() - started >= 8) {
+        await yieldToHost(undefined, { signal });
+        if (!current()) return;
+        started = performance.now();
+      }
     }
   }
-  cache.prepared = true;
+  // Match semanticCandidates' exact lexical cutoff on precisely the same
+  // eligible records. The Memory page can hide an exact hit with a filter
+  // and always asks for related passages as well.
+  if (!related) {
+    await prepare(false);
+    signal?.throwIfAborted();
+    if (!current()) return;
+    const parsed = recallQuery(query);
+    if (!parsed.terms.length || rankRecall(parsed, memoryDocuments(memories))[0]?.coverage === parsed.terms.length) return;
+  }
+  if (!await prepareEmbeddingModel()) return;
+  signal?.throwIfAborted();
+  if (!current()) return;
+  await prepare(true);
+  if (current() && memories.length === all.filter(memory => memory.status === "active").length) cache.prepared = true;
 }
 
 // Scope and observation date can change without an edit to the indexed text.
@@ -435,7 +461,7 @@ export function rankMemories(query, memories) {
 export async function relatedMemories(query) {
   if (typeof query !== "string" || !query.trim() || query.length > 512) throw new Error("Invalid memory query.");
   if (!queryWords(query)) return [];
-  await prepareMemorySearch(query);
+  await prepareMemorySearch(query, undefined, { related: true });
   const documents = memoryDocuments(listMemories().filter(memory => memory.status === "active"));
   const { terms } = recallQuery(query);
   // A literal hit hidden by a page filter must not suppress other matches.
@@ -448,10 +474,14 @@ export async function relatedMemories(query) {
 
 // A query without a project or application searches every scope (results
 // carry their scope); with one, only that scope and unscoped memories.
+function searchCandidates(all, context, hasTerms) {
+  const everyScope = hasTerms && !hasScope(context);
+  return all.filter(memory => everyScope ? memory.status === "active" : inScope(memory, context));
+}
+
 function searchEntries(query, limit, context) {
   const hasTerms = tokenize(query).length > 0;
-  const everyScope = hasTerms && !hasScope(context);
-  const memories = listMemories().filter(memory => everyScope ? memory.status === 'active' : inScope(memory, context));
+  const memories = searchCandidates(listMemories(), context, hasTerms);
   if (!hasTerms) return memories.slice(0, limit).map(memory => ({ memory }));
   return rankMemories(query, memories).slice(0, limit);
 }
@@ -582,7 +612,7 @@ export function memorySearchTool(args = {}, { signal } = {}) {
     const memory = readMemory(args.name);
     return memory ? { count: 1, memories: [publicMemory(memory)] } : { count: 0, memories: [], note: `No memory named ${args.name}.` };
   }
-  if (signal && args.query) return prepareMemorySearch(args.query, signal).then(() => {
+  if (signal && args.query) return prepareMemorySearch(args.query, signal, { context: args }).then(() => {
     signal.throwIfAborted();
     return memorySearchResults(args);
   });

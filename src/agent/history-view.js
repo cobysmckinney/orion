@@ -124,9 +124,11 @@ export function resumeSummary({ savedModel, currentModel, savedWorkspace, foreig
 // A read-only preview shows the same conversation and interrupted operations.
 // Diagnostics and settings changes belong to the actual resume.
 export function showHistory(ui, conversation, { bridge, preview = false, ...settings }) {
-  for (const { role, text } of historyEntries(conversation, { bridge })) {
-    if (!preview || role !== "TOOL HISTORY") ui.message(role, text);
-  }
+  const history = historyEntries(conversation, { bridge });
+  const entries = preview ? history.filter(entry => entry.role !== "TOOL HISTORY") : history;
+  if (ui.restoreMessages) ui.restoreMessages(entries);
+  else for (const entry of entries) ui.message(entry.role, entry.text);
   const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
   if (notice) ui.message("SESSION", notice);
+  return entries.length;
 }
