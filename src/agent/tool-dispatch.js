@@ -313,7 +313,7 @@ export function installToolDispatch(ctx) {
       ({ keys, editTarget, selection } = refusalKeys(name, args, targets));
       // "Keep the title, change the date" protects the rejected
       // selection even against a different proposed replacement.
-      if (selection && current.reconsider?.preserveSelection) keys.push(selection);
+      if (selection && denials?.has(selection) && current.reconsider?.preserveSelection?.(args.old_str, args.new_str)) keys.push(selection);
       return keys;
     }
     // A retry is always a fresh, one-time decision, even if another

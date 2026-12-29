@@ -372,6 +372,97 @@ test('a different change after a refusal does not require particular words or pu
   }
 });
 
+// A model can propose anything, including exactly what the user declined.
+// Send the same steering text on either side of the end of the reply and
+// check the real prompt queue, the files and the active allowance.
+async function afterRefusal(route, message, paths, proposals, title = 'title') {
+  const before = paths.map(path => editNote(path, title, 'DRAFT'));
+  for (const path of paths) writeFileSync(path, title + '\ndate\nfooter\n');
+  setRules([{ tool: 'edit_file', decision: 'ask' }]);
+  const script = scripted(...before, final(), ...proposals, final());
+  let round = 0;
+  const run = await runner({
+    executeLlmCall: async () => {
+      if (round++ === before.length) {
+        setRules([{ tool: 'edit_file', decision: 'allow' }]);
+        if (route === 'update') await run.agent.submit('/update ' + message);
+      }
+      return script();
+    },
+    answer: proposal => proposal.args.new_str !== 'DRAFT',
+  });
+  try {
+    await run.agent.submit('Edit the titles.');
+    if (route === 'continue') await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
+    assert.equal(run.results.length, before.length + proposals.length, message);
+    const changes = run.prompts.slice(before.length);
+    assert.ok(changes.every(({ options }) => !options.allowAlways && !options.allowTask && !options.allowBot), message);
+    return changes.map(({ request }) => request.args.old_str);
+  } finally { await run.agent.quit(); }
+}
+
+for (const route of ['continue', 'update']) {
+  const path = route + '-directions.txt';
+  test('questions and renewed refusals in /' + route + ' cannot reprompt or reuse an allowance', async () => {
+    for (const message of [
+      'Make no changes.', 'Update me on the report.', 'Can you edit files?', 'I now want to understand what happened.',
+      'Make sure the file stays exactly as it is.', 'Write nothing to the file.', 'Use your judgment on the other questions.',
+      'I said no.', 'You must not edit that file.', 'I do not want that file changed.',
+      'Under no circumstances should it change.', 'Why did you want to edit that?', 'Thank you.',
+      'What time is it in Tokyo?', 'What is the current date?', 'Why edit the title and change the date?',
+      "Please don't edit the title and change the date.", 'No, leave it alone and explain in chat.',
+    ]) {
+      const prompts = await afterRefusal(route, message, [path], [
+        editNote(path, 'title', 'Draft'), editNote(path, 'date', 'Today'),
+      ]);
+      assert.deepEqual(prompts, [], message);
+      assert.equal(readFileSync(path, 'utf8'), 'title\ndate\nfooter\n', message);
+    }
+  });
+
+  test('mixed instructions in /' + route + ' preserve the named selection and allow specific revisions', async () => {
+    for (const message of [
+      'Change the title to Final instead. Do not use capitals.', 'Use Final for the title, keep it short.',
+      "Don't use the word draft; use final for the title.", 'Change the title to Final. Keep the date.',
+      'Keep the date and change the title to Final.', 'Leave a blank line after the title.',
+    ]) {
+      const next = message.startsWith('Leave') ? 'title\n' : 'Final';
+      const prompts = await afterRefusal(route, message, [path], [
+        editNote(path, 'title', 'DRAFT'), editNote(path, 'title', next),
+      ]);
+      assert.deepEqual(prompts, ['title'], message);
+      assert.equal(readFileSync(path, 'utf8'), next + '\ndate\nfooter\n', message);
+    }
+    const heading = 'Quarterly outlook';
+    const changes = await afterRefusal(route, 'Keep the date and change the heading to Forecast.', [path],
+      [editNote(path, heading, 'Forecast')], heading);
+    assert.deepEqual(changes, [heading]);
+    assert.equal(readFileSync(path, 'utf8'), 'Forecast\ndate\nfooter\n');
+    for (const message of ['Keep the title and change the date.', 'Leave the title alone and change the date.']) {
+      const prompts = await afterRefusal(route, message, [path], [
+        editNote(path, 'title', 'Draft'), editNote(path, 'date', 'Today'),
+      ]);
+      assert.deepEqual(prompts, ['date'], message);
+      assert.equal(readFileSync(path, 'utf8'), 'title\nToday\nfooter\n', message);
+    }
+  });
+
+  test('a request in /' + route + ' can revise several files without reopening either original refusal', async () => {
+    const other = route + '-more.txt';
+    for (const message of [
+      'Go ahead and change both dates and footers.', 'Try again with new dates and footers.',
+      'I now want you to change the dates and footers.', 'Continue, but change the dates and footers instead.',
+    ]) {
+      const paths = [path, other];
+      const prompts = await afterRefusal(route, message, paths, paths.flatMap(file => [
+        editNote(file, 'title', 'DRAFT'), editNote(file, 'date', 'Today'), editNote(file, 'footer', 'End'),
+      ]));
+      assert.deepEqual(prompts, ['date', 'footer', 'date', 'footer'], message);
+      for (const file of paths) assert.equal(readFileSync(file, 'utf8'), 'title\nToday\nEnd\n', message);
+    }
+  });
+}
+
 test('a request to reconsider can reopen an identical proposal, but cannot authorize execution', async () => {
   for (const [index, message] of ['Yes, please do it now.', 'ok go ahead'].entries()) {
     const path = 'declined-' + index;

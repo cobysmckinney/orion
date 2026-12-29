@@ -23,6 +23,7 @@ import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
 import { publishPlan, isPlanRequest, PlanPaused } from "./plan-controls.js";
+import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
@@ -44,31 +45,6 @@ export function openActionsNotice(outcome, open) {
 // What a saved session may hold (src/sessions.js). The root frame compacts
 // before its history gets there (frame.storage).
 const SESSION_LIMITS = Object.freeze({ maxBytes: MAX_SESSION_BYTES, maxMessages: MAX_SESSION_MESSAGES });
-
-// A user revision only enables fresh prompts. It never erases a refusal
-// or lets an existing grant answer those prompts. The revision applies
-// to this turn only. A bare continuation cannot reopen anything.
-function reconsideration(evidence, text) {
-  if (!evidence.denials.size || isPlanRequest(text)) return null;
-  if (newDirection(text)) return { keys: evidence.refusedProposal() };
-  if (!evidence.heldEditTargets.size || isContinuation(text)) return null;
-  // A refusal alone or a request to answer only in chat isn't a revision.
-  // Don't require a particular editing verb. A single follow-up can
-  // request several distinct changes, including to earlier refused files.
-  const clauses = text.split(/[,;:!?\n]|\.(?=\s|$)|\b(?:but|then)\b/i)
-    .map(part => part.trim().replace(/^please\s+/i, '')).filter(Boolean);
-  const preserve = part => /^(?:do not|don['’]?t|never|leave|keep|avoid|skip|cancel|stop|no changes?)\b/i.test(part);
-  if (!clauses.some(part => !preserve(part) && !/^(?:no|nope|thanks?|ok(?:ay)?)$/i.test(part) &&
-      !/\b(?:(?:in|to) (?:the )?chat|(?:answer|reply|respond)(?: only)? here|chat only)\b/i.test(part))) return null;
-  return { keys: new Set(evidence.heldEditTargets), differentEdits: true, preserveSelection: clauses.some(preserve) };
-}
-
-function newDirection(text) {
-  const value = text.trim();
-  if (/^(?:yes|ok(?:ay)?)[,\s]+(?:please\s+)?(?:do (?:it|that)(?: now)?|go ahead)[.! ]*$/i.test(value)) return true;
-  if (isContinuation(value) || isPlanRequest(value) || /\b(?:no|not|never|don['’]?t|skip|cancel|without|avoid|instead)\b/i.test(value)) return false;
-  return /^(?:please\s+)?(?:retry|try (?:.{1,160}\s+)?again|ask (?:me )?again|reconsider|go ahead (?:with|and)|i (?:changed my mind|now want|now allow|approve|authorize)|you (?:may|can) now)\b/i.test(value);
-}
 
 export function installRootFrame(ctx) {
   const { ui, activeSkills, isCurrent } = ctx;
