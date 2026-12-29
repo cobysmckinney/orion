@@ -4,6 +4,7 @@
 import { HOST_RESULT_PREFIX, isRealUserMessage, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
 import { postedLabel } from "./host-posts.js";
+import { taskSource, taskSources } from "../task-sources.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
 
@@ -32,10 +33,22 @@ const postedAfter = (note, next) => (postedLabel(note) && next?.role === "assist
 // host placed appears under its label, without its note.
 export function historyEntries(conversation, { bridge = false } = {}) {
   const entries = [];
+  // Rebuild source links from the host's saved tool replies. Neither
+  // persisted messages nor the text sent to the model need markup.
+  const calls = new Map();
+  const sources = [];
+  let answer;
+  function finishExchange() {
+    if (answer && sources.length) answer.sources = taskSources(sources);
+    sources.length = 0;
+    calls.clear();
+    answer = null;
+  }
   for (let index = 0; index < conversation.length; index++) {
     const message = conversation[index];
     const content = typeof message.content === "string" ? message.content : "";
     const posted = postedAfter(message, conversation[index + 1]);
+    if (posted || isSummary(message) || isRealUserMessage(message)) finishExchange();
     if (posted) {
       entries.push({ role: postedLabel(message), text: posted.content || "" });
       index++;
@@ -44,12 +57,24 @@ export function historyEntries(conversation, { bridge = false } = {}) {
     } else if (isRealUserMessage(message)) {
       if (content.trim()) entries.push({ role: "HISTORY", text: content });
     } else if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) {
+        if (call.function?.name === "read_scheduled_result") calls.set(call.id, call.function.name);
+      }
       const text = replyProse(content, bridge);
-      if (text) entries.push({ role: "ORION", text });
+      if (text) {
+        answer = { role: "ORION", text };
+        entries.push(answer);
+      }
     } else if (content.trim()) {
+      if (calls.has(message.tool_call_id) || content.includes("Requested operation: read_scheduled_result")) {
+        const saved = savedResult(message, calls);
+        const source = taskSource(saved?.name, saved?.result);
+        if (source) { sources.push(source); answer = null; }
+      }
       entries.push({ role: "TOOL HISTORY", text: content });
     }
   }
+  finishExchange();
   return entries;
 }
 

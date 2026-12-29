@@ -6,24 +6,44 @@ import { useChatActions } from './chat-actions.js';
 import { EditorDialog, useSubmission } from './EditorForm.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { ScheduleSwitch } from './ScheduleParts.jsx';
+import { TaskThread } from './TaskThread.jsx';
+import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
 import { FormError, useStoredFlag } from './ui.jsx';
 
 // A small window borrows the panel as a dialog. Resizing never opens a
 // dialog or changes the user's choice for larger windows.
-export function useBotPanel({ width, layout, available, chatId, showChatRequest }) {
+export function useBotPanel({ width, layout, available, chatId, owner, showChatRequest }) {
   const sidebar = layout.collapsed || layout.sidebarOverlay ? 0 : layout.compact ? COMPACT_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
   const beside = width - sidebar >= 940;
   const [hidden, setHidden] = useStoredFlag('gizmo.botPanelClosed', false);
   const [peek, setPeek] = useState(false);
+  const [request, setRequest] = useState(null);
+  // A source link borrows the panel without changing the user's saved
+  // choice. It cannot follow the user to a different chat or bot.
+  const thread = request && request.chatId === chatId && request.owner === owner && layout.page === 'chat' ? request : null;
+  useLayoutEffect(() => {
+    if (request && (!thread || layout.panelShown)) setRequest(null);
+  }, [thread, request, layout.panelShown]);
   const small = available && !beside && layout.page === 'chat';
   // A notification can ask to see even the chat already behind the dialog.
   useLayoutEffect(() => { setPeek(false); }, [small, chatId, showChatRequest]);
+  useLayoutEffect(() => { setRequest(null); }, [showChatRequest]);
   const toggle = useCallback(() => {
+    if (thread) {
+      setRequest(null);
+      if (thread.opener?.isConnected) thread.opener.focus({ preventScroll: true });
+      return;
+    }
     if (beside) setHidden(value => !value);
     else setPeek(value => !value);
-  }, [beside]);
-  return { open: beside ? available && !hidden : small && peek, modal: !beside, toggle: available ? toggle : null };
+  }, [beside, thread]);
+  const open = available && (thread || (beside ? !hidden : small && peek));
+  // Back from a notification leaves the borrowed panel on Activity,
+  // including when details normally stay hidden or open as a dialog.
+  const showActivity = useCallback(() => setRequest(value => value && { chatId: value.chatId, owner: value.owner }), []);
+  return { open: Boolean(open), modal: !beside, toggle: available ? toggle : null,
+    thread: thread?.taskId ? thread : null, showResult: setRequest, showActivity };
 }
 
 // Opening Browser or Files replaces these controls. The address field or
@@ -44,10 +64,10 @@ function Destination({ icon, label, detail, onClick }) {
   </button>;
 }
 
-function BotActivity({ bot, onManage, onTask, onSchedule }) {
+function BotActivity({ bot, onManage, onRead, onSchedule, all, setAll }) {
   const actions = useChatActions();
-  const [all, setAll] = useState(false);
-  const tasks = (bot.schedule ? [bot, ...bot.tasks] : bot.tasks).filter(item => !item.watch?.closed);
+  const tasks = (bot.schedule || bot.runStarts?.length ? [bot, ...bot.tasks] : bot.tasks)
+    .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
@@ -56,10 +76,11 @@ function BotActivity({ bot, onManage, onTask, onSchedule }) {
     <div className="bot-panel-group">
       {tasks.length === 0 && <Destination icon="clock" label="Set up a schedule" onClick={() => onManage('tasks')} />}
       {tasks.slice(0, all ? tasks.length : 5).map(item => <div key={item.id} className="bot-schedule hstack">
-        <button type="button" className="hstack" onClick={() => onTask(bot.id, 'tasks', item.id)}>
+        <button type="button" className="hstack" data-thread={item.id} onClick={() => onRead(item.id)}>
           <Icon name="clock" size={18} />
-          <span className="vstack"><span className="truncate" title={item.name}>{item === bot ? 'Run bot instructions' : item.name}</span>
-            <small className="caption">{item.schedule ? describeSchedule(item.schedule) : 'On demand'}</small></span>
+          <span className="vstack"><span className="truncate" title={item.name}>{taskTitle(bot, item)}</span>
+            <small className="caption">{item.watch?.closed ? 'Closed' : item.schedule ? describeSchedule(item.schedule) : 'On demand'}
+              {item.newResults > 0 && <span className="thread-new"> · New</span>}</small></span>
         </button>
         <ScheduleSwitch item={item} disabled={saving} onAction={run} />
       </div>)}
@@ -101,16 +122,32 @@ function BotLibrary({ bot, onManage }) {
 
 // The roster already contains this bot's schedules. Opening the panel
 // never reads another bot's notebook or marks a report as seen.
-export const BotPanel = memo(function BotPanel({ bot, modal, notices, onClose, onTask, onSchedule }) {
+export const BotPanel = memo(function BotPanel({ bot, modal, notices, onClose, onTask, onSchedule, source, onActivity }) {
   const [tab, setTab] = useState('Activity');
+  const [all, setAll] = useState(false);
+  const [selection, select] = useState(null);
+  const thread = source ?? selection;
   const manage = section => onTask(bot.id, section);
   const name = bot.qualifiedName ?? bot.name;
   const close = () => {
     onClose();
-    if (!modal) document.getElementById('bot-panel-toggle')?.focus();
+    if (!modal && !source?.opener?.isConnected) document.getElementById('bot-panel-toggle')?.focus();
   };
-  const label = name + ' details';
-  const contents = <>
+  function back() {
+    if (source) {
+      setTab('Activity');
+      setAll(true);
+      onActivity();
+    }
+    select(null);
+    requestAnimationFrame(() => document.querySelector(`.bot-panel [data-thread="${thread.taskId}"]`)?.focus());
+  }
+  const label = name + (thread ? ' task results' : ' details');
+  const contents = thread ? <>
+    {notices}
+    <TaskThread key={thread.taskId + (thread.started ?? '')} bot={bot} thread={thread}
+      onClose={close} onBack={back} onTask={onTask} onSchedule={onSchedule} />
+  </> : <>
     <div className="bot-panel-actions spread">
       <IconButton icon="settings" size={20} label={'Settings for ' + name} onClick={() => manage('profile')} />
       <CloseButton label="Close bot details" onClick={close} />
@@ -124,7 +161,7 @@ export const BotPanel = memo(function BotPanel({ bot, modal, notices, onClose, o
       {['Activity', 'Library'].map(value => <button key={value} type="button" aria-pressed={tab === value} onClick={() => setTab(value)}>{value}</button>)}
     </div>
     {tab === 'Activity'
-      ? <BotActivity bot={bot} onManage={manage} onTask={onTask} onSchedule={onSchedule} />
+      ? <BotActivity bot={bot} onManage={manage} onRead={taskId => select({ taskId })} onSchedule={onSchedule} all={all} setAll={setAll} />
       : <BotLibrary bot={bot} onManage={manage} />}
   </>;
   return modal

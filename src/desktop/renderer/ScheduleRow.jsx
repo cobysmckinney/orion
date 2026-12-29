@@ -4,21 +4,21 @@ import { ExpandableRow } from './ui.jsx';
 import { jobErrorText, isHealthJob, healthSummaryText, healthTagClass, healthChangeLines, healthOptionsText, newResultsText,
   describeSchedule } from './schedule-view.js';
 import { RunControls, ScheduleFooter, useRunTime } from './ScheduleParts.jsx';
-import { botStatus, waitingReportsText } from './bots-view.js';
+import { botStatus } from './bots-view.js';
 import { WatchDetails } from './OutlookWatch.jsx';
 
-// Opening a task marks its results seen. Reports from bots are read in chat.
+// Opening one task never marks the rest of the bot's results seen.
 export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession }) {
   const { type, item } = entry;
   const bot = type === 'bot' ? item : null;
   const job = bot ? null : item;
   const meta = useRunTime(item);
   const status = botStatus(item);
-  const fresh = bot ? waitingReportsText(bot) : newResultsText(job);
+  const fresh = newResultsText(item);
   const failure = bot ? status?.error : jobErrorText(job);
   const health = isHealthJob(job);
   const changes = healthChangeLines(job);
-  const opened = () => { if (job?.newResults > 0) onAction(job.id, 'seen'); };
+  const opened = () => { if (item.newResults > 0 && item.runStarts?.length) onAction(item.id, 'seen', item.runStarts[0]); };
   return <ExpandableRow onOpen={opened} focused={focused} data-task-id={item.id} meta={meta}
     controls={<div className="row-controls">
       {!job?.watch?.closed && <RunControls item={item} onAction={onAction} onEdit={job?.watch ? null : onEdit} />}

@@ -32,7 +32,7 @@ export const DEMO_HELP = [
   { id: 'about-the-demo', title: 'About this demo', markdown: [
     'This interactive replay uses the real Gizmo interface with sample data, scripted replies and simulated search results. ' +
     'It cannot run commands or connect to your accounts.', '',
-    '### Scheduled tasks', 'Choose Scheduled tasks from a bot’s menu to see when it runs. In the desktop app, reports appear in that bot’s chat.'].join('\n') },
+    '### Scheduled tasks', 'Select a bot’s name above the chat and choose a task in Activity to read its reports. You can ask the bot about a report in chat.'].join('\n') },
 ];
 const helpHeadings = markdown => [...markdown.matchAll(/^### (.+)$/gm)].map(match => match[1]);
 export function demoHelpTopics(query = '') {

@@ -14,6 +14,7 @@ import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
+import { taskSource } from '../task-sources.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -234,6 +235,7 @@ export function createDesktopUI(send, onClose = () => {}) {
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };
+      if (options?.sources?.length) entry.sources = options.sources;
       if (/ERROR/.test(entry.role)) recordDiagnostic('ui_error', { error: entry.text });
       // A copy: append() grows the returned entry, and a stored 'message'
       // event (the replay buffer) must keep the text it was sent with, or a
@@ -383,8 +385,9 @@ export function createDesktopUI(send, onClose = () => {}) {
       const step = steps.get(tool) ?? startStep(tool, nested);
       steps.delete(tool);
       progress.drop(step.id);
+      const source = !nested && !failed && taskSource(tool.name, result);
       emit('step-finish', { id: step.id, ok: !failed, summary: toolStepSummary(tool, result, failed),
-        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt });
+        detail: toolStepDetail(tool, result), duration_ms: Date.now() - step.startedAt, ...(source && { source }) });
       for (const warning of result?.warnings || []) ui.activity(warning, 'warning');
     },
     // Output a running tool produced so far: a chunk to append to its row.

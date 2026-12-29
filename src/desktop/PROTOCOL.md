@@ -76,8 +76,8 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 `review.list()` returns short summaries and an unreadable count across
 the current tasks. An Outlook watch also carries `watch: { id, subject }`
 for the user to open it. The subject stays out of the follow-up draft.
-`review.detail(id, page = 0)` returns a page of the report, the page count
-and errors. Pages start at zero and preserve whole Unicode characters. The
+`review.detail(id, page = 0)` returns a page of the report, its page count,
+outcome, approval summary when present, and errors. Pages start at zero and preserve whole Unicode characters. The
 action receipts and session id are available only when the saved run's
 job and owner match. `review.mark(id, done)` acknowledges one run or
 undoes its acknowledgement. None of these methods executes a task.
@@ -150,23 +150,24 @@ keeps the conversation). `openSession`/`resume` of a conversation with a bot
 open that bot's chat. The renderer shows a bot's chat on the bot's row, not in
 the chat sections; a chat whose bot was deleted has `botId: null` again.
 
-The report of every unattended run of a bot is placed in the bot's chat: a
-`message` with role `RUN REPORT` (`**Unattended run: <outcome>** · <when>` and
-the report, at most 2,000 characters). It is part of the chat's conversation
-(`agent.postMessage`, src/agent/host-posts.js), so a restored chat shows it
-again under the same role. `postMessage` returns false, placing and showing
-nothing, when the conversation with the report in it could not be saved; the
-report stays owed. Of the reports at the end of a conversation that nobody
-replied to, only the newest 20 stay in it. An open chat gets it when the run ends (once it is
-idle, when it is working) and, when it is not the active chat, then shows as
-`done` (or `error` for a run that did not finish). A closed chat gets what it
-missed when it opens, the newest five at most; until then `BotView.unreadReports`
-counts the waiting reports and the bot's row shows them. A run that could not
-report (timed out, crashed, failed to start, interrupted when its scheduler
-stopped) is recorded by the scheduler in its place (src/scheduler.js), so it
-reaches the chat the same way, open or closed; its report is one line saying
-what happened. Only when that record cannot be written is the outcome kept in
-memory for a chat that is open then.
+Each scheduled task, including a timed mission, has one history under its
+stable job id. Opening a chat or loading the directory delivers no scheduled
+messages. The task's `runStarts` lists up to 50 retained ISO start times,
+newest first. Activity uses these and the task's own previews. The owner,
+job id and run stem identify a full report for `review.detail`. Opening the
+task marks results seen through the newest displayed start time. This leaves
+the other tasks and Needs review unchanged.
+
+A successful `read_scheduled_result` adds a `source` to its `step-finish`
+event with `{ owner, taskId, task, started }`. The renderer links the answer
+to that exact result. On resume, `message` can carry `entry.sources` rebuilt
+from saved tool responses. A renamed task keeps its id. A changed owner,
+missing task or expired run cannot redirect a link to a different result.
+
+An on-demand mission without a scheduled history can still post a message
+with role `RUN REPORT` through `agent.postMessage`. The chat saves this
+message and retries delivery when idle or after reopening. A mission that
+loses its timing keeps `missionThread: true` so old results stay in Activity.
 
 Conversation storage and window preferences (`window.orion`)
 
@@ -183,8 +184,9 @@ Conversation storage and window preferences (`window.orion`)
 
 Also on `orion.bots`: `view()` (bots with mission, notebook, recent runs and
 `unreadReports`), `create(fields)`, `action(id, action, payload)`,
-`notebookHistory(id)`. Loading the view gives every open, idle bot chat the
-reports it is still owed.
+`notebookHistory(id)`. `unreadReports` counts unread results across this bot's
+tasks and any pending on-demand reports. `bots.action(id, 'seen', started)`
+marks the mission's own reports seen through a retained start time.
 
 An editor keeps the bot’s `notebookRevision` from `view()`. It sends
 `{ text, revision }` with `notebook`, `{ version, revision }` with
@@ -214,8 +216,8 @@ with a line saying the notebook changed, with its version.
 `scheduleAction(id, action, payload)` takes `edit` (payload `{ name,
 schedule, prompt }`, checked as on creation; a health check
 takes `{ name, schedule }`; the id, run count and runs stay, and an
-unchanged schedule keeps the next run), `seen` (the row was expanded: its
-runs are no longer new) and `make-bot` (the task becomes a bot with the same
+unchanged schedule keeps the next run), `seen` (the optional payload is the
+latest start time shown in this task) and `make-bot` (the task becomes a bot with the same
 id, runs and saved reports. The view has `bot` with
 its id). Health checks cannot become bots. The `schedule()` and bots views
 also have `background`: `{ supported, enabled, running, current?,
@@ -227,13 +229,13 @@ runs the scheduler: `desktop`, `terminal` or `background`.
 
 `overview()` returns Gizmo's `memories` and `personalSkills` counts and, for a
 managed installation, `policy`. The welcome screen derives the next scheduled
-task and up to five recent results from the same bot and task views as the
-sidebar. Selecting the next task opens its owner's schedule.
+task from the same bot and task views as the sidebar. Selecting the next task
+opens its owner's schedule.
 
-While the desktop app runs the scheduler, it raises each run's notification
-itself; clicking one sends the global event `open-run` `{ jobId, botId,
-sessionId }`: the renderer opens that bot's chat (`botId`), else that
-task’s report (`sessionId`), else that task (`jobId`) or Gizmo’s schedule.
+While the desktop app runs the scheduler it raises each run's notification.
+Clicking sends the global event `open-run` with `{ jobId, botId, thread }`.
+For a scheduled task the renderer opens the owner's chat and its task history.
+For an on-demand mission it opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,
 `saveSettings(values)`, `providers()`, `saveProvider(fields)`, `deleteProvider(id)`,
