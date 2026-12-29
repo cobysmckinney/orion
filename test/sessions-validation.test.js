@@ -220,7 +220,11 @@ test("sessions reject malformed groups, unknown versions and oversized history w
   assert.throws(() => sessions.loadSession("wrong-version"), /version/);
   rawSession("bad-group", { ...sessions.serializeSession(state()), messages: cases[0] });
   assert.throws(() => sessions.loadSession("bad-group"), /structure/);
-  fs.writeFileSync(sessions.sessionPath("oversize"), " ".repeat(MAX_SESSION_BYTES + 1));
+  // A previous agent's cleanup can still scan sessions. Publish the fixture
+  // whole so a partial write can't look like a damaged, in-budget session.
+  const oversized = join(fixture, "oversize");
+  fs.writeFileSync(oversized, " ".repeat(MAX_SESSION_BYTES + 1));
+  fs.renameSync(oversized, sessions.sessionPath("oversize"));
   assert.throws(() => sessions.loadSession("oversize"), /size limit/);
   assert.deepEqual(sessions.listSessions(), []);
   for (const id of ["../escape", "", "a/b", ".", "a".repeat(161)]) assert.throws(() => sessions.sessionPath(id), /Invalid session id/);

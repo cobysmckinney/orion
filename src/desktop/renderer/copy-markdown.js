@@ -15,19 +15,23 @@ export function replyMarkdown(entries) {
 // Roles outside a run that are part of the conversation, and how they are headed.
 const SPEAKERS = { YOU: 'You', HISTORY: 'You', 'RUN REPORT': 'Run report' };
 
+function messageMarkdown(group, author) {
+  if (group.turnId) {
+    const answer = replyMarkdown(group.entries);
+    return answer && `### ${author}\n\n${answer}`;
+  }
+  const entry = group.entry ?? {};
+  const speaker = isReplyRole(entry.role) ? author : SPEAKERS[entry.role];
+  const text = String(entry.text ?? '').trim();
+  return speaker && text ? `### ${speaker}\n\n${text}` : '';
+}
+
+// Stop at the first message. Notices and unfinished work alone can't be copied.
+export function hasConversationMessages(groups) {
+  return groups.some(group => messageMarkdown(group, BRAND));
+}
+
 // groups: the chat's turn groups (chat.groups). author: who replies.
 export function conversationMarkdown(groups, { author = BRAND } = {}) {
-  const parts = [];
-  for (const group of groups ?? []) {
-    if (group.turnId) {
-      const answer = replyMarkdown(group.entries);
-      if (answer) parts.push(`### ${author}\n\n${answer}`);
-      continue;
-    }
-    const entry = group.entry ?? {};
-    const speaker = isReplyRole(entry.role) ? author : SPEAKERS[entry.role];
-    const text = String(entry.text ?? '').trim();
-    if (speaker && text) parts.push(`### ${speaker}\n\n${text}`);
-  }
-  return parts.join('\n\n');
+  return (groups ?? []).map(group => messageMarkdown(group, author)).filter(Boolean).join('\n\n');
 }

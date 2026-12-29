@@ -41,7 +41,7 @@ const destinations = [
   ['general', 'dictation', 'Dictation', 'mic microphone voice typing input speak speech text audio download language stop when i pause filler words recognition remove dictate'],
   ['behavior', 'scheduling', 'Scheduled tasks', 'scheduler enabled schedule schedules scheduling recurring pause all stop background runs running reminders'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
-  ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals bot menu messages'],
+  ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
   ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],
   ['models', 'context-window', 'Context window', 'context window tokens size'],
   ['connections', '', 'Microsoft 365 and GitHub', 'github gh accounts login sign in sign out graph outlook mail calendar organization tenant connection connections cloud only permissions already approved'],

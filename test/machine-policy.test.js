@@ -86,7 +86,7 @@ test("scheduled, direct and command-line jobs stay paused without claiming their
   const { botSidebarView, botStatus, upcomingDays } = await import("../src/desktop/renderer/bots-view.js");
   const { trayMenuTemplate } = await import("../src/desktop/tray-host.js");
   const { markup } = await import("./fixtures/renderer-components.js");
-  const { BotMenuItems } = await import("../src/desktop/renderer/BotChat.jsx");
+  const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
   const item = { name: before.name, runs: 0, ...jobTimingView(before, restricted) };
   assert.equal(item.enabled, before.enabled);
   assert.equal(item.nextRunAt, null);
@@ -97,10 +97,10 @@ test("scheduled, direct and command-line jobs stay paused without claiming their
   const tray = trayMenuTemplate({ runsDisabled: true });
   assert.equal(tray[1].enabled, false);
   assert.equal(tray[1].click, undefined);
-  const menu = markup(BotMenuItems, { bot: item });
-  assert.match(menu, /Paused by administrator/);
-  assert.doesNotMatch(menu, /Run now|Next /);
-  const { RunControls } = await import("../src/desktop/renderer/ScheduleParts.jsx");
+  const menu = markup(ConversationActions, { bot: { ...item, mission: before.prompt }, chat: { groups: [] }, act: fn => fn });
+  assert.doesNotMatch(menu, /Run instructions now|Next /);
+  const { RunControls, SchedulerLine } = await import("../src/desktop/renderer/ScheduleParts.jsx");
+  assert.match(markup(SchedulerLine, { scheduler: schedulerView(restricted) }), /paused by your administrator/i);
   assert.doesNotMatch(markup(RunControls, { item }), /Run now/);
   assert.match(markup(RunControls, { item: { ...item, ...jobTimingView(before), runsDisabled: false } }), /Run now/);
   assert.deepEqual(findJob(id), before);

@@ -127,7 +127,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
     </SettingsGroup>
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
-        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the bot menu."
+        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
           checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
       }
     </SettingsGroup>

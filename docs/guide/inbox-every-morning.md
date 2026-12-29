@@ -25,7 +25,7 @@ Check that the instructions and timing match what you want. To enter them yourse
 
 Select a notification, or select the bot’s name above your messages and choose the task under **Activity → Scheduled tasks**. Ask the bot about a report in chat. For example, try “What did Finance need from me this morning?” Select the task name under the answer to see the report the bot checked.
 
-- Choose **⋯ → Scheduled tasks** above the bot’s messages to check when the next report is due. **Run now** lets you test the setup.
+- Choose **⋯ → Scheduled tasks** beside the bot in the sidebar to check when the next report is due. **Run now** lets you test the setup.
 - Keep the desktop app running for web mail. It can run in the notification area on Windows and macOS.
 - A scheduled run skips and reports steps that need approval. Sending Microsoft 365 mail always asks. Review and send any replies yourself.
 
