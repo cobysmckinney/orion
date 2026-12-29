@@ -7,12 +7,12 @@ import { MAIN_BOT } from './bot-appearance.js';
 import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS,
+import { schedulerNotice, DAYS, runNowUnavailable,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
 import { refusedStepsLine } from '../../approval-wording.js';
-import { executionLine, executionPhase } from '../../run-outcome.js';
+import { executionLine } from '../../run-outcome.js';
 
 const api = window.orion;
 
@@ -96,16 +96,20 @@ export function NotebookDiff({ diff, label }) {
   return <LineDiff diff={diff} label={label} />;
 }
 
-export function useNotebookVersions(bot) {
-  return useLoader(() => api.bots.notebookHistory(bot.id), null, `${bot.id}:${bot.notebookRevision}`);
+export function useNotebookVersions({ id, notebookRevision }) {
+  // Refresh in place so open comparisons stay mounted. Keep the revision
+  // with the list so an older list can't restore over a newer notebook.
+  return useLoader(async () => ({
+    versions: await api.bots.notebookHistory(id), revision: notebookRevision,
+  }), notebookRevision, id);
 }
 
 // What one run changed in the notebook: the diff of the version it wrote.
 function RunNotebookChange({ bot, version }) {
   const { data, error } = useNotebookVersions(bot);
   if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading…</p>;
-  const entry = data.find(item => item.version === version);
+  if (!data || data.revision !== bot.notebookRevision) return <p className="page-note">Loading…</p>;
+  const entry = data.versions.find(item => item.version === version);
   if (!entry) return <p className="page-note">That version of the notebook is no longer kept.</p>;
   return <NotebookDiff diff={entry.diff} label={`What this run changed in the notebook (version ${version})`} />;
 }
@@ -127,8 +131,7 @@ export function ScheduleSwitch({ item, onAction, disabled = false }) {
 // machine policy. A paused item can still run once without being resumed.
 export function RunControls({ item, onAction, onEdit }) {
   const { id, runsDisabled } = item;
-  const phase = executionPhase(item);
-  const unavailable = item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
+  const unavailable = runNowUnavailable(item);
   return <>
     <ScheduleSwitch item={item} onAction={onAction} />
     {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}

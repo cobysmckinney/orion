@@ -74,7 +74,8 @@ export async function reviewDetail(id, page = 0) {
   if (!run) throw unavailable();
   // The task could have been removed or turned into a bot during the read.
   const session = matchingRunSession(lookup(id).job, run.session, loadSession);
-  return { ...reportPage(run.report, page), errors: run.errors, ...executionFacts(run),
+  return { ...reportPage(run.report, page), errors: run.errors, outcome: knownOutcome(run.outcome),
+    ...(run.approval && { approval: run.approval }), ...executionFacts(run),
     actions: session ? actionRows(session.taskEvidence) : [], sessionId: session?.id ?? null };
 }
 

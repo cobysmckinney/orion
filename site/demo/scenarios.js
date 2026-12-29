@@ -54,14 +54,14 @@ export const SCENARIOS = [
   {
     id: 'schedule',
     label: 'Scheduling',
-    request: 'Every weekday at 7:30 AM, check my inbox for messages from finance or legal and post a short digest here.',
+    request: 'Every weekday at 7:30 AM, check my inbox for messages from finance or legal and prepare a short digest.',
     keywords: ['every', 'schedule', 'daily', 'weekday', 'each morning', 'remind', 'briefing', 'digest', 'inbox', 'email'],
     rounds: [
       call('schedule_task', { name: 'Finance and legal digest', schedule: '30 7 * * 1-5',
-        prompt: 'Check for new messages from finance or legal since the last run. Report the sender, subject, request and deadline in this chat. Say if you could not check the inbox.' },
+        prompt: 'Check for new messages from finance or legal since the last run. Report the sender, subject, request and deadline. Say if you could not check the inbox.' },
       { reasoning: 'A recurring task on weekdays at 7:30 AM. ' }),
       { content: 'Scheduled **Finance and legal digest** for weekdays at **7:30 AM**. Connect your inbox before the first run. ' +
-        'Reports will appear in this chat. Open **Scheduled tasks** from Gizmo’s menu to change the time or run it now.', usage: [7400, 120] },
+        'Select my name above the chat and open the task in **Activity** to read each digest. You can also ask me about it here.', usage: [7400, 120] },
     ],
   },
   {

@@ -8,6 +8,7 @@ import { NETWORK_WAIT_LABEL, isHealthJob, healthOptionsText } from './schedule-v
 import { formatDate, formatTime } from './date-format.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles } from '../../bot-mentions.js';
+import { groupRoster } from '../../bot-groups.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { isDailyBrief } from '../../daily-brief.js';
@@ -59,7 +60,12 @@ export function botRoster(data, jobs) {
   }
   mainBot.recentRuns = mainBot.tasks.flatMap(task => (task.recentRuns ?? []).map(run => ({ ...run, taskName: task.name, taskId: task.id })))
     .sort((a, b) => (b.started ?? '').localeCompare(a.started ?? '')).slice(0, 8);
-  mainBot.unreadReports = mainBot.tasks.reduce((sum, task) => sum + (task.newResults || 0), 0);
+  for (const profile of profiles) {
+    // The timetable refreshes independently when a named task is read.
+    if (profile === mainBot || (jobs && Number.isInteger(profile.newResults))) {
+      profile.unreadReports = profile.tasks.reduce((sum, task) => sum + (task.newResults || 0), profile.newResults ?? 0);
+    }
+  }
   return { bots, mainBot, entries, profiles };
 }
 
@@ -73,24 +79,13 @@ export function taskCountText(bot, empty = 'No scheduled tasks') {
 // Derive the welcome brief from the live roster. In particular, a task
 // converted to a bot keeps its id but immediately gets a different owner.
 const RUN_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-export function welcomeSchedule({ entries, profiles }, since, now = Date.now()) {
+export function welcomeSchedule({ entries }) {
   let next = null;
   for (const { item, owner } of entries) {
     if (!owner || !item.enabled || !RUN_TIME.test(item.nextRunAt) || (next && item.nextRunAt >= next.at)) continue;
     next = { name: item.name, at: item.nextRunAt, bot: owner.id !== MAIN_BOT, id: owner.id };
   }
-  const after = RUN_TIME.test(since) ? since : new Date(now - 86_400_000).toISOString();
-  const recentRuns = [];
-  // Each profile already holds the eight newest results across its tasks.
-  for (const profile of profiles) {
-    const bot = profile.id !== MAIN_BOT;
-    for (const { started, session, outcome, taskName, taskId } of profile.recentRuns ?? []) {
-      if (!RUN_TIME.test(started) || started <= after) continue;
-      recentRuns.push({ jobId: bot ? profile.id : taskId, name: taskName ?? profile.name, bot, outcome, started, session });
-    }
-  }
-  recentRuns.sort((a, b) => b.started.localeCompare(a.started));
-  return { next, recentRuns: recentRuns.slice(0, 5) };
+  return { next };
 }
 
 // --- All tasks and Upcoming ---------------------------------------------------
@@ -138,7 +133,8 @@ function searchByOwner(rows, query, fields) {
   const token = /^@(\S*)\s*/u.exec(text);
   if (!token) return filterByWords(rows, text, fields);
   const prefix = token[1].toLowerCase();
-  const owned = (rows ?? []).filter(row => row.owner?.handle?.toLowerCase().startsWith(prefix));
+  const owned = (rows ?? []).filter(row => row.owner?.handle?.toLowerCase().startsWith(prefix) ||
+    row.group?.handle?.toLowerCase().startsWith(prefix));
   return filterByWords(owned, text.slice(token[0].length), fields);
 }
 
@@ -291,9 +287,33 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   return [...work.values(), ...other.sort((a, b) => a.rank - b.rank || b.at - a.at)].slice(0, 3);
 }
 
+// Keep Gizmo first, including when it belongs to a group. The compact
+// rail and number shortcuts use the same order as the expanded sidebar.
+export function groupedRoster(profiles, saved) {
+  const hasMain = group => group.members[0]?.id === MAIN_BOT;
+  const groups = groupRoster(saved, profiles).sort((a, b) => Number(hasMain(b)) - Number(hasMain(a)));
+  const grouped = groups.flatMap(group => group.members);
+  const assigned = new Set(grouped.map(bot => bot.id));
+  const others = profiles.filter(bot => bot.id !== MAIN_BOT && !assigned.has(bot.id));
+  return { groups, others, ordered: [...grouped.filter(bot => bot.id !== MAIN_BOT), ...others], mainGrouped: assigned.has(MAIN_BOT) };
+}
+
+// The tiles and shortcuts share this order. A removed bot leaves its
+// spot free. Never write the filtered list back during a directory load.
+export function sidebarRoster(main, bots, pinnedBots = []) {
+  const remaining = new Map([main, ...(bots ?? [])].map(bot => [bot.id, bot]));
+  const pinned = [];
+  for (const id of pinnedBots) {
+    if (!remaining.has(id)) continue;
+    pinned.push(remaining.get(id));
+    remaining.delete(id);
+  }
+  return { entries: [...pinned, ...remaining.values()], pins: pinned.map(bot => bot.id) };
+}
+
 // There is one stop per bot, independent of how many chats are open.
-export function botForShortcut(bots, selected = MAIN_BOT, action, index) {
-  const ids = [MAIN_BOT, ...(bots ?? []).map(bot => bot.id)];
+export function botForShortcut(bots, selected = MAIN_BOT, action, index, pinnedBots) {
+  const ids = sidebarRoster(MAIN_BOT_IDENTITY, bots, pinnedBots).entries.map(bot => bot.id);
   if (action === 'chat-number') return ids[index] ?? null;
   const step = action === 'previous-chat' ? -1 : 1;
   return ids[(Math.max(0, ids.indexOf(selected)) + step + ids.length) % ids.length];
@@ -301,7 +321,7 @@ export function botForShortcut(bots, selected = MAIN_BOT, action, index) {
 
 // Enter opens the first match. Prefer the bot a person named over
 // another bot whose instructions happen to mention that name.
-export function findBots(main, bots, query) {
+export function findBots(main, bots, query, groups = []) {
   const profiles = [main, ...(bots ?? [])];
   const text = query.trim().normalize('NFKC').toLowerCase();
   if (!text) return profiles;
@@ -310,9 +330,10 @@ export function findBots(main, bots, query) {
     const name = bot.name.normalize('NFKC').toLowerCase();
     const handle = '@' + handles[i].handle.toLowerCase();
     const rank = name === text || handle === text ? 0 : name.startsWith(text) || handle.startsWith(text) ? 1 : name.includes(text) ? 2 : 3;
-    return { bot, name, handle, rank, owner: handles[i] };
+    const group = groups.find(item => item.members.some(member => member.id === bot.id));
+    return { bot, name, handle, rank, owner: handles[i], group };
   });
-  return searchByOwner(matches, text, row => [row.name, row.handle, row.bot.mission])
+  return searchByOwner(matches, text, row => [row.name, row.handle, row.bot.mission, row.group?.name, row.group?.handle])
     .sort((a, b) => a.rank - b.rank).map(row => row.bot);
 }
 
@@ -336,10 +357,10 @@ export function botPresence(bot, chat, when, draft) {
 
 // Name the status as well as the current step. The icon-only sidebar
 // exposes the same information, including drafts and pins.
-export function botRowLabel(bot, chat, presence, age) {
+export function botRowLabel(bot, chat, presence, age, pinned) {
   const { draft, sub, tone } = presence;
-  return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', age, draft && 'Draft', sub,
-    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned'].filter(Boolean).join(', ');
+  return [bot.qualifiedName ?? bot.name, bot.id === MAIN_BOT && 'Main bot', pinned && 'Pinned bot', age, draft && 'Draft', sub,
+    tone === 'working' && sub !== 'Working' && sub !== 'Running' && 'Working', chat?.kept && 'Pinned conversation'].filter(Boolean).join(', ');
 }
 
 // Follow the saved instructions so renaming a bot keeps its suggestions,
@@ -347,7 +368,7 @@ export function botRowLabel(bot, chat, presence, age) {
 export function botChatStarters(bot) {
   const template = BOT_STARTERS.find(item => item.instructions === bot?.mission);
   const starters = template?.starter ? [template.starter] : [];
-  if (bot?.runs > 0) starters.push({ icon: 'history', label: 'Last report', text: 'What did you find on your last run?' });
+  if (bot?.runs > 0 || bot?.tasks?.some(task => task.runStarts?.length)) starters.push({ icon: 'history', label: 'Last report', text: 'What did you find on your last run?' });
   if (bot?.mission === DEFAULT_MISSION) starters.push({ icon: 'layers', label: 'Plan a task', text: 'Help me plan ' });
   else starters.push({ icon: 'play', label: 'Work with me', text: bot?.teachPrompt || 'Walk me through your work and ask me about any decisions.' });
   starters.push({ icon: 'memory', label: 'Set a preference', text: 'From now on, ' });
@@ -355,13 +376,14 @@ export function botChatStarters(bot) {
   return starters;
 }
 
-// The newest run with a report, for the intro of a bot's chat, or null.
+// The chat intro can show an explicit on-demand mission. Scheduled
+// reports live only in the corresponding task's history.
 export function latestReport(bot) {
-  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && typeof run.report === 'string' && run.report.trim()) ?? null;
+  if (bot?.schedule || bot?.runStarts) return null;
+  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && typeof run.report === 'string' && run.report.trim()) ?? null;
 }
 
-// How many run reports wait for the bot's chat (BotView.unreadReports): the
-// chat is given them when it opens.
+// Total unread across this bot's tasks and any pending on-demand mission.
 export function waitingReports(bot) {
   return Number.isInteger(bot?.unreadReports) && bot.unreadReports > 0 ? bot.unreadReports : 0;
 }

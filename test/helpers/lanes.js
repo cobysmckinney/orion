@@ -42,6 +42,7 @@ export const PROCESS_LANE = Object.freeze([
   "update-elevate.test.js",
   "windows-events-tool.test.js",
   "windows-system.test.js",
+  "windows-tanium.test.js",
 ]);
 
 export const PROCESS_LANE_CONCURRENCY = 2;
@@ -58,5 +59,5 @@ export const POWERSHELL_LANE = Object.freeze([
   "powershell-reply.test.js", "script-check.test.js", "elevation.test.js", "health.test.js",
   "remote-hosts.test.js", "windows-system.test.js", "elevated-temp.test.js",
   "launch.test.js", "uninstall.test.js", "update-elevate.test.js", "install-shortcut.test.js",
-  "installer-update.test.js", "site.test.js", "launcher-modes.test.js", "notify.test.js",
+  "installer-update.test.js", "site.test.js", "launcher-modes.test.js", "notify.test.js", "windows-tanium.test.js",
 ]);

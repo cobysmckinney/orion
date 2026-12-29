@@ -1,89 +1,20 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
-import { Markdown } from './Markdown.jsx';
+import { BotNotebook } from './BotNotebook.jsx';
 import { briefingTask } from './bot-editor.js';
-import { Button, FormError, Empty, whenLabel } from './ui.jsx';
+import { Button, Empty } from './ui.jsx';
 import { BotAvatar, BotBadge, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor } from './AvatarPicker.jsx';
 import { BotEditor, Computer, DeleteBotDialog, TaskEditor } from './BotEditor.jsx';
 import { MemoryPage } from './MemoryPage.jsx';
 import { SkillsPage } from './SkillsPage.jsx';
-import { EditorDialog, useSubmission } from './EditorForm.jsx';
-import { SchedulerLine, NotebookDiff, useNotebookVersions, ScheduleFileNotice } from './ScheduleParts.jsx';
+import { EditorDialog } from './EditorForm.jsx';
+import { SchedulerLine, ScheduleFileNotice } from './ScheduleParts.jsx';
 import { ScheduleRow } from './ScheduleRow.jsx';
 import { OutlookWatch } from './OutlookWatch.jsx';
 import { DEFAULT_WHEN, isHealthJob } from './schedule-view.js';
-import { notebookAuthorText, diffCountText, orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
+import { orion, botChatAfterSave, libraryOwnerProps } from './bots-view.js';
 
 const api = window.orion;
-
-// The notebook's kept versions, newest first, each with what changed and Restore.
-function NotebookHistory({ bot, onRestore, saving, onClose }) {
-  const [shown, setShown] = useState(null);
-  const { data: versions, error } = useNotebookVersions(bot);
-  return <div className="bot-notebook-history">
-    <div className="bot-section-head"><h4>Notebook versions</h4>
-      <Button small disabled={saving} onClick={onClose}>Close versions</Button></div>
-    <FormError>{error}</FormError>
-    {versions && !versions.length && <p className="row-text">No versions yet. Each change to the notebook from now on is kept here.</p>}
-    {versions && versions.length > 0 && <ul className="bot-runs">{versions.map((entry, index) => <li key={entry.version} className="bot-run">
-      <button type="button" className="bot-run-head hstack subtext" aria-expanded={shown === entry.version} onClick={() => setShown(value => (value === entry.version ? null : entry.version))}>
-        <span className="tag">v{entry.version}</span>
-        <span>{entry.at ? whenLabel(entry.at) : 'Unknown time'} · {notebookAuthorText(entry, whenLabel)}{diffCountText(entry.diff) && ` · ${diffCountText(entry.diff)}`}{index === 0 ? ' · current' : ''}</span>
-      </button>
-      {shown === entry.version && <div className="bot-run-body">
-        <NotebookDiff diff={entry.diff} label={`Changes in version ${entry.version}`} />
-        {index > 0 && <Button small icon="back" disabled={saving} onClick={() => onRestore(entry.version)}> Restore this version</Button>}
-      </div>}
-    </li>)}</ul>}
-  </div>;
-}
-
-function Notebook({ bot, limits, onAction }) {
-  const [draft, setDraft] = useState(null);
-  const [history, setHistory] = useState(false);
-  const revision = bot.notebookRevision;
-  const changed = draft && draft.revision !== revision;
-  const edit = text => { setDraft({ text, revision }); setError(''); };
-  const { run, saving, error, setError } = useSubmission(async (action, payload) => {
-    await onAction(bot.id, action, payload);
-    setDraft(null);
-  });
-  return <section className="bot-section" aria-busy={saving}>
-    <div className="bot-section-head">
-      <h3>Notebook</h3>
-      <span className="row-sub">{bot.notebookUpdated ? `Updated ${whenLabel(bot.notebookUpdated)}` : 'Nothing learned yet'}</span>
-    </div>
-    {draft
-      ? <>
-        {changed && <div className="notebook-review">
-          <p role="status">The notebook changed while you were editing. Review the latest notes below. Your draft is still in the editor.</p>
-          <div className="report">{bot.notebook ? <Markdown text={bot.notebook} /> : 'The notebook is now empty.'}</div>
-          <Button small onClick={() => edit(draft.text)}>Keep editing my draft</Button>
-        </div>}
-        <textarea aria-label="Notebook" className="bot-notebook-editor" rows={12} value={draft.text} maxLength={limits?.notebook ?? 8000}
-          disabled={saving} onChange={event => setDraft({ ...draft, text: event.target.value })} />
-        <p className="page-note">{draft.text.length} of {limits?.notebook ?? 8000} characters. Saving replaces the current notes. The bot reads them at the start of every run.</p>
-        <div className="row-actions">
-          <Button small disabled={saving} onClick={() => { setDraft(null); setError(''); }}>Cancel</Button>
-          <Button variant="primary" small disabled={saving || changed} onClick={() => run('notebook', draft)}>{saving ? 'Saving…' : 'Save notebook'}</Button>
-        </div>
-      </>
-      : <>
-        {bot.notebook
-          ? <div className="report"><Markdown text={bot.notebook} /></div>
-          : <p className="row-text">The bot adds notes after its first run. You can also teach it by sending a message.</p>}
-        <div className="row-actions">
-          <Button small icon="pencil" disabled={saving} onClick={() => edit(bot.notebook)}> Edit notebook</Button>
-          {bot.notebookHasPrevious && <Button small icon="back" disabled={saving}
-            onClick={() => run('restore-notebook', revision)}> Undo last change</Button>}
-          {!history && <Button small onClick={() => setHistory(true)}>Versions</Button>}
-        </div>
-        {history && <NotebookHistory bot={bot} saving={saving} onClose={() => setHistory(false)}
-          onRestore={version => run('restore-notebook-version', { version, revision })} />}
-      </>}
-    {!changed && <FormError>{error}</FormError>}
-  </section>;
-}
 
 function BotDetails({ bot, section, profile, notebook, skills, memory, onComputer, onEditTask, children }) {
   const [tab, setTab] = useState(section);
@@ -120,15 +51,50 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
   </>;
 }
 
+// The sidebar and the profile editor review the same live task list.
+export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
+  // The schedule can drop the bot before cleanup finishes. Keep its review
+  // for any error, but only a bot still in the directory can be retried.
+  const [submitted, setSubmitted] = useState(null);
+  const current = directory.bots?.find(item => item.id === id);
+  const bot = current ?? submitted?.bot;
+  useEffect(() => { if (!bot) onCancel(); }, [bot, onCancel]);
+  // The native dialog can't return focus to a hidden Options button or a deleted row.
+  useEffect(() => () => {
+    if (document.activeElement !== document.body) return;
+    const row = document.querySelector(`#bots-list [data-bot-id="${CSS.escape(id)}"] .chat-open`);
+    (row ?? document.querySelector('#bots-list .selected .chat-open') ??
+      document.getElementById('sidebar-search') ?? document.getElementById('new-bot'))?.focus();
+  }, [id]);
+  if (!bot) return null;
+  const removeBot = async options => {
+    // Keep the editor that initiated deletion. A task that identified
+    // this bot may already be gone by the time a cleanup error is closed.
+    setSubmitted({ bot, onDeleted });
+    try { directory.setData(await api.bots.action(id, 'remove', options)); }
+    catch (error) {
+      await Promise.all([directory.reload(), tasks.reload()]);
+      throw error;
+    }
+    // The host retires the pin, appearance and group membership together.
+    tasks.reload();
+    onDeleted(id);
+  };
+  return <DeleteBotDialog bot={bot} onDelete={current ? removeBot : null} onCancel={current ? onCancel : () => submitted.onDeleted(id)} />;
+}
+
+export function botEditorTarget(focus, entries) {
+  return focus?.taskId ? entries.find(row => row.id === focus.taskId)?.owner?.id : focus?.target;
+}
+
 // The directory and the sidebar share their data. A save updates both at once.
 export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   onCancel, onError, onChat, onOpenSession, refresh, onLibraryChanged, onCompose }) {
   const { saveLook, lookFor } = useBotProfiles();
   const { section, nonce, taskId } = focus ?? {};
   const { entries, profiles } = bots;
-  const target = taskId ? entries.find(row => row.id === taskId)?.owner?.id : focus?.target;
+  const target = botEditorTarget(focus, entries);
   const [draft, setDraft] = useState(() => focus?.taskDraft ? { number: 0, initial: focus.taskDraft.blank ? null : focus.taskDraft, watch: focus.taskDraft.watch } : null);
-  const [removing, setRemoving] = useState(null);
   const editorNumber = useRef(0);
   const closeTask = () => setDraft(null);
   const editTask = (entry, owner) => {
@@ -145,7 +111,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const unavailable = (bots.error && !bots.data) || (tasks.error && !tasks.data);
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
-  const review = removing && profiles.find(bot => bot.id === removing);
   const startBrief = () => {
     const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
@@ -200,21 +165,10 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       throw problem;
     }
   };
-  const removeBot = async options => {
-    try { bots.setData(await api.bots.action(removing, 'remove', options)); }
-    catch (error) {
-      await Promise.all([bots.reload(), tasks.reload()]);
-      throw error;
-    }
-    saveLook(removing, null);
-    tasks.reload();
-    setRemoving(null);
-    if (current.current === focus) onChat(orion.id);
-  };
   const quietAct = (id, action, payload) => act(id, action, payload).catch(() => {});
-  const taskAct = async (id, action) => {
+  const taskAct = async (id, action, payload) => {
     try {
-      tasks.setData(await api.scheduleAction(id, action));
+      tasks.setData(await api.scheduleAction(id, action, payload));
       if (action === 'remove') bots.reload();
     } catch (problem) { onError(problem); }
   };
@@ -233,13 +187,13 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     const form = main || section === 'appearance'
       ? <AvatarEditor initial={lookFor(target)} name={profile.name} onSave={saveAppearance} onCancel={onCancel} />
       : <BotEditor entry={entry} draft={focus.draft} profiles={profiles} duplicate={section === 'duplicate'} limits={limits} onBrief={profile?.runsDisabled ? null : startBrief} onSave={save} onCancel={onCancel}
-          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => setRemoving(target)} />;
+          onDuplicate={() => onEdit(target, 'duplicate')} onRemove={() => onEdit(target, 'delete')} />;
     if (target === 'new' || ['duplicate', 'appearance'].includes(section)) return form;
     const library = libraryOwnerProps(profile.id, onLibraryChanged);
     return <BotDetails key={profile.id} bot={profile} section={section} profile={form} onComputer={act} onEditTask={editTask}
       skills={<SkillsPage embedded {...library} refresh={refresh} onError={onError} onCompose={onCompose} />}
       memory={<MemoryPage embedded {...library} refresh={refresh} onError={onError} onOpenSession={onOpenSession} />}
-      notebook={!main && <Notebook bot={profile} limits={limits} onAction={act} />}>
+      notebook={!main && <BotNotebook bot={profile} limit={limits?.notebook} onAction={act} />}>
       {!profile.runsDisabled && <div className="task-shortcuts">
         <Button small icon="clock" onClick={() => setDraft({ watch: true })}>Watch for a reply</Button>
         <Button small onClick={startBrief}>Set up a daily brief</Button>
@@ -252,7 +206,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   return <main className="page bots-page" aria-label="Bot settings">
     {data && <ScheduleFileNotice notice={data.scheduler?.fileNotice} />}
     {editor()}
-    {review && <DeleteBotDialog bot={review} onDelete={removeBot} onCancel={() => setRemoving(null)} />}
     {draft?.watch && profile && <OutlookWatch owner={profile} scheduler={data?.scheduler} context={draft.initial?.context} onCancel={closeTask}
       onSave={view => { tasks.setData(view); closeTask(); }} />}
     {draft && !draft.watch && profile && <EditorDialog key={draft.number} className="task-dialog" label={draft.entry ? 'Edit task' : 'New task'} onCancel={closeTask}>

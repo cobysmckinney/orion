@@ -1,0 +1,1 @@
+Bots now vary their expressions as they think, work and wait for you. They might finish a reply with a wink, a little bow or starry eyes. Select the bot’s face above the chat, then select the same activity again to see another reaction.

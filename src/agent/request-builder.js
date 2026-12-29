@@ -7,7 +7,7 @@
 //   applyCompaction(history, ...)   puts a compaction in place and reports it
 //   summarizeForCompaction(turn, d) the model's summary of dropped turns
 // A subagent brings its own request context (src/agent/subagents.js).
-import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
+import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { addRequestExtras, buildRequestMessages, mergeConsecutiveUserMessages } from "../protocol.js";
 import { readOnlyCheck } from "../tool-definitions.js";
@@ -19,6 +19,7 @@ import { imageMessagePath } from "../agent-tools.js";
 import { LEARN_NOTE_TITLE, learnStandards } from "../learning/from-source.js";
 import { cappedTuning } from "./output-cap.js";
 import { unresolvedStepNotes } from "./unresolved-steps.js";
+import { createBackgroundCompaction } from "./background-compaction.js";
 
 // Sent in place of a screenshot that does not fit the request.
 export const OMITTED_IMAGE_NOTE = "The image from the previous step could not be attached: the request is at its size limit. " +
@@ -40,6 +41,7 @@ export function latestImageOnly(pending) {
 export function installRequestBuilder(ctx) {
   const { ui, callApi, activeSkills, telemetry, usage, publishUsage } = ctx;
   const warnedImages = new WeakSet();
+  const background = createBackgroundCompaction(ctx);
 
   // The memory index for this conversation's request prefix, taken once and
   // kept until the prefix changes anyway: a new or resumed conversation (a
@@ -79,7 +81,7 @@ export function installRequestBuilder(ctx) {
     // compaction of a long run cannot drop them.
     const learningSource = ctx.learningSource();
     if (learningSource) notes[LEARN_NOTE_TITLE] = learnStandards(learningSource);
-    if (ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied') {
+    if (ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId) {
       notes['Task correction (continuation note)'] = `An update was applied. Current correction: ${ctx.latestTaskUpdate.text.slice(0, 500)}${ctx.latestTaskUpdate.text.length > 500 ? ' [note abbreviated; consult saved task history before acting]' : ''}. Do not replay earlier proposed actions.`;
     }
     return [...Object.entries(notes).filter(([, text]) => text && String(text).trim()).map(([name, text]) => `\n${name.toUpperCase()}\n${text}`),
@@ -106,11 +108,11 @@ export function installRequestBuilder(ctx) {
     const turnState = { now: new Date(), plan: ctx.plan, taskNotes: ctx.taskNotes, activeSkills: [...activeSkills], currentImages: turn.currentImages,
       toolGroups: turn.toolset.activeGroups(), notes,
       onSelectedSkills: (names) => { for (const name of names) turn.selectedSkills?.add(name); } };
-    const build = (items) => {
+    const build = (items, probe = false) => {
       // Correction metadata is host-owned. A compacted summary may omit or
       // paraphrase it; reserve the exact text in the budget and reattach only
       // when its user message is no longer in the request history.
-      const correction = ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied'
+      const correction = ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId
         ? ctx.latestTaskUpdate.text : null;
       const protectedItems = correction && !items.some(item => item.role === 'user' && item.content === correction)
         ? [...items, { role: 'user', content: correction }] : items;
@@ -124,14 +126,18 @@ export function installRequestBuilder(ctx) {
       const lean = leanResults(observed, taskStart, tunables, readOnlyCheck(turn.toolset.definitions));
       // taskStart: where the task's workflows are sent once (#792).
       return buildRequestMessages({ history: lean, profile, skills: ctx.userSkills,
-        toolDefinitions: turn.toolset.definitions, categories, turnState, taskStart });
+        toolDefinitions: turn.toolset.definitions, categories,
+        turnState: probe ? { ...turnState, onSelectedSkills: undefined } : turnState, taskStart });
     };
     return { build };
   }
 
   async function compactRootHistory(turn, buildMessages, measuredTools) {
     const { history, tunables } = turn;
-    const summarize = tunables.compaction === "model" ? (dropped) => summarizeForCompaction(turn, dropped) : null;
+    const summarize = tunables.compaction === "model" && !background.pending ? (dropped) => summarizeForCompaction(turn, dropped) : null;
+    // Storage pressure or a large tool burst can overtake preparation.
+    // Never run a second summary for the same history.
+    background.reset();
     let compaction;
     try {
       compaction = await compactHistory(history, buildMessages, measuredTools, tunables.maxContextChars, tunables.keepRecentMessages, summarize, turn.storage,
@@ -172,8 +178,8 @@ export function installRequestBuilder(ctx) {
       const combined = addRequestExtras(messages, extras, turn.modelProfile);
       return mode === "bridge" ? mergeConsecutiveUserMessages(combined) : combined;
     }
-    function outgoing() {
-      const messages = build(history);
+    function outgoing(items = history, probe = false) {
+      const messages = build(items, probe);
       if (!pending.length) return measure(messages);
       const attached = measure(withExtras(messages, pending));
       if (attached.chars <= tunables.maxContextChars) return attached;
@@ -183,10 +189,20 @@ export function installRequestBuilder(ctx) {
       }
       return measure(withExtras(messages, [note]), true);
     }
-    let request = outgoing();
+    const storagePressure = turn.storage && exceedsStorage(history, turn.storage);
+    const active = storagePressure ? null : background.open(turn);
+    let items = active?.view ?? history;
+    let request = outgoing(items);
+    if (active && request.chars >= active.limits.apply) {
+      const next = background.adopt(turn, active.limits, request.chars, candidate => outgoing(candidate, true).chars);
+      if (next) {
+        items = next;
+        request = outgoing(next);
+      }
+    }
     // A frame whose history is saved (turn.storage) also compacts before the
     // saved conversation reaches its own limits.
-    if (request.chars > tunables.maxContextChars || (turn.storage && exceedsStorage(history, turn.storage))) {
+    if (request.chars > tunables.maxContextChars || storagePressure) {
       const requiredText = items => pending.length ? withExtras(build(items), [note]) : build(items);
       await turn.compact(requiredText, measuredTools);
       // A summary may have waited on the model while the user forgot or
@@ -206,15 +222,23 @@ export function installRequestBuilder(ctx) {
         if (fitted) applyCompaction(history, { ...fitted, mode: "deterministic" });
         request = outgoing();
       }
+    } else if (active && request.chars >= active.limits.prepare && !background.pending) {
+      // Start only after a successful foreground reply. A rejected request,
+      // an idle restored chat and a side question never launch paid work.
+      const historyAtRequest = items.slice();
+      request.prepare = () => {
+        let size;
+        background.prepare(turn, historyAtRequest, active.limits, candidate => (size ??= requestSizer(measuredTools))(build(candidate, true)));
+      };
     }
     if (request.omitted && !warnedImages.has(turn.pendingImages)) {
       warnedImages.add(turn.pendingImages);
       turn.sink.activity("Screenshot omitted because the complete request exceeded MAX_CONTEXT_CHARS; text results remain available.", "warning");
     }
-    ctx.recordContextRequest(turn, build, measuredTools);
+    ctx.recordContextRequest(turn, build, measuredTools, background.project);
     // Images cost tokens unrelated to their characters, so only text-only
     // requests calibrate the characters-per-token ratio.
-    return { messages: request.messages, providerTools, textChars: request.images ? null : request.chars };
+    return { messages: request.messages, providerTools, textChars: request.images ? null : request.chars, prepare: request.prepare };
   }
 
   function applyCompaction(history, compaction) {
@@ -247,5 +271,6 @@ export function installRequestBuilder(ctx) {
     return reply.text;
   }
 
-  return { buildTurnRequest, rootRequestContext, compactRootHistory };
+  return { buildTurnRequest, rootRequestContext, compactRootHistory,
+    resetBackgroundCompaction: background.reset, cancelBackgroundCompaction: background.cancel };
 }

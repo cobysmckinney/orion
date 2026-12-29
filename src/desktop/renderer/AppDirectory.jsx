@@ -28,9 +28,19 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
   const host = useRef(null);
   const [remember, setRemember] = useState(Boolean(directory.storage) && app.id !== 'tanium');
   const [scheduled, setScheduled] = useState(false);
+  const [c2c, setC2c] = useState(false);
   const [selected, setSelected] = useState([]);
   const google = app.id === 'google';
   const tanium = app.id === 'tanium';
+  const cac = tanium && taniumApi === 'gateway-cac';
+  function chooseTaniumApi(event) {
+    setC2c(false);
+    if (event.target.value === 'gateway-cac') {
+      setRemember(false);
+      setScheduled(false);
+    }
+    onTaniumApi(event.target.value);
+  }
   function connect(event) {
     event.preventDefault();
     if (busy) return;
@@ -40,7 +50,7 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
     if (tanium) {
       const address = host.current.value.trim();
       host.current.value = '';
-      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi));
+      return run(() => api.connections.apps.tanium(address, value, remember, scheduled, taniumApi, c2c));
     }
     run(() => api.connections.apps.connect(app.id, value, remember, scheduled));
   }
@@ -53,13 +63,16 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
     </div>
     {tanium && <>
       <label className="app-secret">Tanium API
-        <Select value={taniumApi} onChange={event => onTaniumApi(event.target.value)}>
+        <Select value={taniumApi} onChange={chooseTaniumApi}>
           <option value="gateway">Tanium Gateway (GraphQL)</option>
+          <option value="gateway-cac" disabled={!directory.taniumCac}>Tanium Gateway (Windows CAC)</option>
           <option value="server">Tanium Server (REST)</option>
         </Select>
-        <small>{taniumApi === 'server'
+        <small>{cac
+          ? 'Insert your CAC. Choose your authentication certificate in Windows and enter your PIN only if Windows asks.'
+          : taniumApi === 'server'
           ? 'Summarize an existing question by ID without Gateway. Patch deployments and saved reports require Gateway.'
-          : 'Read patch deployments and saved reports. If your site has no Gateway, choose Tanium Server (REST).'}</small>
+          : 'Read patch deployments and saved reports. If your site needs a client certificate, choose Windows CAC.'}</small>
       </label>
       <label className="app-secret">Tanium API host
         <input ref={host} type="text" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={4} maxLength={320}
@@ -72,16 +85,22 @@ function ConnectApp({ app, directory, run, busy, onError, taniumApi, onTaniumApi
       : <label className="app-secret">{tanium ? 'API key' : 'Access token'}
         <input ref={token} type="password" autoComplete="off" spellCheck={false} minLength={6} maxLength={8192} required />
       </label>}
-    {directory.storage
+    {cac
+      ? <>
+        <Toggle label="Allow cached C2C compliance counts" checked={c2c} onChange={setC2c}
+          description="Summarize up to 25 endpoints per request. No live scan or device details." />
+        <p className="subtext">The token and certificate choice last until you disconnect or close Gizmo. Scheduled reads are off.</p>
+      </>
+      : directory.storage
       ? <Toggle label="Remember on this computer" description={'Stored ' + directory.storage + '.'}
           checked={remember} onChange={value => { setRemember(value); if (!value) setScheduled(false); }} />
       : <p className="subtext">Secure storage is unavailable. This connection ends when you close Gizmo.</p>}
-    {remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
+    {!cac && remember && <Toggle label="Allow scheduled reads" description="Let scheduled tasks use this account when you’re away."
       checked={scheduled} onChange={setScheduled} />}
     <p className="subtext">Any bot can read this account in chat. Results go to your model provider.</p>
     <div>
       <Button type="submit" variant="primary" disabled={busy || (google && !selected.length)}>
-        {google ? 'Choose client file and sign in' : 'Check and connect'}
+        {google ? 'Choose client file and sign in' : cac ? 'Choose certificate and connect' : 'Check and connect'}
       </Button>
     </div>
   </form>;
@@ -116,7 +135,7 @@ function AppPreview({ app }) {
   if (app.id === 'microsoft') return <p>Sign in with Microsoft. Your organization controls which permissions are available.</p>;
   if (app.id === 'github') return <p>Gizmo uses GitHub CLI on your computer. You can switch accounts and review their permissions.</p>;
   return <div className="connection-options">
-    <p>{app.id === 'tanium' ? 'Choose Tanium Server (REST) or Gateway in the desktop app. Use your approved host and a read-only API token.'
+    <p>{app.id === 'tanium' ? 'Choose Tanium Server (REST) or Gateway in the desktop app. Gateway also supports a CAC on Windows. Use your approved host and a read-only API token.'
       : app.id === 'google' ? 'Set up a desktop client in Google Cloud, then choose which services Gizmo can read.'
       : 'Read-only access with a token'}</p>
     <AppAccess app={app} />
@@ -133,7 +152,8 @@ function AppContents({ app, directory, run, busy, onError }) {
     {app.problem && <FormError>{app.problem}</FormError>}
     {pending ? <div className="spread" role="status">
       <span className="inline-row"><span className="spinner" />
-        {pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
+        {pending === 'certificate' ? 'Checking access. Look for the Windows certificate or PIN prompt.'
+          : pending === 'signing-in' ? 'Finish signing in with Google in your browser.' : pending === 'saving' ? 'Saving…' : 'Checking access…'}
       </span>
       {pending !== 'saving' && <Button small onClick={() => run(() => api.connections.apps.cancel())}>Cancel</Button>}
     </div> : app.connection

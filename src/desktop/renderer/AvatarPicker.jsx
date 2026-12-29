@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Button } from './ui.jsx';
 import { EditorForm } from './EditorForm.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
+import { createBotMotion } from './bot-motion.js';
 import { AvatarCustomizer, PreviewActivity } from './AvatarCustomizer.jsx';
-import { botAccentStyle, BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
+import { BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
 import { randomLook } from './bot-editor.js';
 import { Icon, IconButton } from './Icons.jsx';
 
@@ -51,6 +52,7 @@ function Palette({ part, look, onChange, onCustomize }) {
 // Shared by the editor and the full-size preview. Only Play all needs a
 // clock. The bot doing real work gets its expression from its live status.
 export function AvatarPicker({ look, onChange, name, onExpand, compact, children }) {
+  const [motion] = useState(createBotMotion);
   const [pose, setPose] = useState(compact ? 0 : 2);
   const [replay, setReplay] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -72,11 +74,11 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
     return () => clearTimeout(timer);
   }, [playing, pose]);
   const large = !onExpand;
-  const avatar = <BotAvatar key={replay} look={look} size={large ? 180 : compact ? 90 : 102} state={state} />;
+  const avatar = <BotAvatar key={replay} preview={motion} look={look} size={large ? 180 : compact ? 90 : 102} state={state} />;
   return <div className={large ? 'avatar-picker expanded' : compact ? 'avatar-picker compact' : 'avatar-picker'}>
     <div className="avatar-preview vstack">
       {large ? avatar : <>
-        <button type="button" className="preview-button" onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
+        <button type="button" className="preview-button" autoFocus={!compact} onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
         {!compact && <PreviewActivity pose={pose} onChange={preview} />}
       </>}
     </div>
@@ -97,7 +99,7 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
     {customizing && <AvatarCustomizer look={look} initialPose={pose} onCancel={close} onUse={next => { onChange(next); close(); }} />}
     {large && <div className="avatar-expressions" role="group" aria-label="Preview activity">
       {EXPRESSIONS.map(([id, label], index) => <button type="button" key={id} aria-pressed={state === id} onClick={() => preview(index)}>
-        <BotAvatar size={56} look={look} state={id} /><span>{label}</span>
+        <BotAvatar key={replay} preview={motion} paused={state !== id} size={56} look={look} state={id} /><span>{label}</span>
       </button>)}
     </div>}
   </div>;
@@ -111,7 +113,7 @@ export function AvatarEditor({ name, initial, onSave, onCancel, children }) {
     await onSave(look);
     setSaved(look);
   };
-  return <EditorForm className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}
+  return <EditorForm className="avatar-editor" aria-label="Bot appearance"
     onSubmit={submit} submitLabel="Use this look" onCancel={onCancel} cancelLabel={saved === look ? 'Done' : 'Cancel'}>
     <AvatarPicker name={name} look={look} onChange={setLook} />
     {children}

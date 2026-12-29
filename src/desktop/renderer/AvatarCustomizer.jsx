@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BotAvatar } from './BotAvatar.jsx';
+import { createBotMotion } from './bot-motion.js';
 import { EditorDialog } from './EditorForm.jsx';
 import { Button, Field, Select } from './ui.jsx';
 import { EXPRESSIONS } from './bot-appearance.js';
@@ -37,6 +38,7 @@ function ShapeControls({ shape, color, onChange }) {
 
 // Closing this draft leaves the profile and its saved color untouched.
 export function AvatarCustomizer({ look, initialPose, onUse, onCancel }) {
+  const [motion] = useState(createBotMotion);
   const [pose, setPose] = useState(initialPose);
   const [shape, setShape] = useState(() => shapeSettings(look.shape));
   const draft = { ...look, shape };
@@ -49,7 +51,7 @@ export function AvatarCustomizer({ look, initialPose, onUse, onCancel }) {
       </div>
       <div className="look-sample">
         <div className="avatar-preview vstack">
-          <BotAvatar look={draft} size={156} state={EXPRESSIONS[pose][0]} />
+          <BotAvatar preview={motion} look={draft} size={156} state={EXPRESSIONS[pose][0]} />
           <PreviewActivity pose={pose} onChange={setPose} />
         </div>
       </div>
