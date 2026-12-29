@@ -48,8 +48,20 @@ const SESSION_LIMITS = Object.freeze({ maxBytes: MAX_SESSION_BYTES, maxMessages:
 // A follow-up can change an unrelated part of the task. Keep explicit
 // refusals until the user asks to revisit one, including across a resume.
 // A new destination has its own operation key and needs no reset here.
+function reviseDenials(evidence, text) {
+  if (!evidence.denials.size || isPlanRequest(text)) return;
+  if (newDirection(text)) return evidence.revisitRefusal();
+  // A user can request a different edit on the same file without
+  // withdrawing the earlier refusal. Keep every specific edit hash.
+  if (!evidence.heldEditTargets.size || isContinuation(text) || /\?\s*$/.test(text)) return;
+  if (!/(?:^|[,;:!.\n]|\b(?:instead|but|then))\s*(?:please\s+)?(?:edit|change|fix|replace|use|add|remove|update|correct|revise|write|keep|insert|rename)\b/i.test(text)) return;
+  for (const key of evidence.heldEditTargets) evidence.denials.delete(key);
+  evidence.heldEditTargets.clear();
+}
+
 function newDirection(text) {
   const value = text.trim();
+  if (/^(?:yes|ok(?:ay)?)[,\s]+(?:please\s+)?(?:do (?:it|that)(?: now)?|go ahead)[.! ]*$/i.test(value)) return true;
   if (isContinuation(value) || isPlanRequest(value) || /\b(?:no|not|never|don['’]?t|skip|cancel|without|avoid|instead)\b/i.test(value)) return false;
   return /^(?:please\s+)?(?:retry|try (?:.{1,160}\s+)?again|ask (?:me )?again|reconsider|go ahead (?:with|and)|i (?:changed my mind|now want|now allow|approve|authorize)|you (?:may|can) now)\b/i.test(value);
 }
@@ -115,7 +127,7 @@ export function installRootFrame(ctx) {
   async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
-    if (linkedTaskId && direction && newDirection(text)) ctx.activeTaskEvidence.denials.clear();
+    if (linkedTaskId && direction) reviseDenials(ctx.activeTaskEvidence, text);
     if (!linkedTaskId) {
       forgetTaskPermissions(ctx.activeTaskEvidence);
       ctx.activeTaskEvidence = createTaskEvidence(randomUUID(), null, text);
@@ -215,7 +227,13 @@ export function installRootFrame(ctx) {
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
       if (!turn.reviewedDirection || !["memory_save", "save_skill", "update_skill", "bot_notebook"].includes(tool.name)) return null;
+      if (tool.name === "memory_save" && turn.reviewedDirection.explicitMemory) return null;
       return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
+    },
+    confirmProposal(turn, tool) {
+      // A single message can include a temporary instruction and a separate
+      // request to remember something. Show the precise memory before saving.
+      return tool.name === "memory_save" && Boolean(turn.reviewedDirection?.confirmMemory);
     },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,
@@ -289,7 +307,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
-    if (!isPlanRequest(update.text) && newDirection(update.text)) ctx.activeTaskEvidence.denials.clear();
+    reviseDenials(ctx.activeTaskEvidence, update.text);
     current.lastUpdate = update;
     turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
     if (!isPlanRequest(update.text)) noteDirection(ctx, turn, update.text, true);

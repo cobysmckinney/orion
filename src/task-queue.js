@@ -3,12 +3,13 @@
 // in an exported session, a model request, or a diagnostic. There is no
 // backup fallback that could resurrect a consumed message.
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SESSION_ID_PATTERN, TASK_QUEUES_DIR } from "./constants.js";
 import { defineStore } from "./core/store.js";
 import { fileRevision } from "./file-writes.js";
-import { isBotId } from "./bot-tasks.js";
+import { isBotId, isBotJob } from "./bot-tasks.js";
+import { intactJobs, updateJobsAsync } from "./schedule.js";
 import { MAX_ATTACHMENTS, validQueuedFile } from "./attachments.js";
 import { MAX_TASK_TEXT_CHARS, parseInput } from "./message-input.js";
 
@@ -33,14 +34,36 @@ function validQueue(queue) {
 
 export function queueStore(conversation) {
   if (typeof conversation !== "string" || !SESSION_ID_PATTERN.test(conversation)) throw new Error("Invalid queue conversation.");
+  return queueByKey(fileRevision(conversation));
+}
+
+function queueByKey(key) {
   return defineStore({
-    name: "task-queue", path: join(TASK_QUEUES_DIR, fileRevision(conversation) + ".json"), kind: "record", empty: () => null,
+    name: "task-queue", path: join(TASK_QUEUES_DIR, key + ".json"), kind: "record", empty: () => null,
     parse(text) {
       const queue = JSON.parse(text);
-      if (!validQueue(queue) || queue.conversation !== conversation) throw new Error("Invalid queue.");
+      if (!validQueue(queue) || fileRevision(queue.conversation) !== key) throw new Error("Invalid queue.");
       return queue;
     },
   });
+}
+
+// A profile can be removed before its chat is restored, or from a
+// different process. Never transfer its queued instructions to Gizmo.
+export function checkBotQueues(owner) {
+  let files;
+  try { files = readdirSync(TASK_QUEUES_DIR, { withFileTypes: true }); }
+  catch (error) {
+    if (error.code === "ENOENT") return;
+    throw new Error("Gizmo could not check this bot’s pending tasks. Try again.", { cause: error });
+  }
+  for (const file of files) {
+    if (!file.isFile() || !/^[a-f0-9]{64}\.json$/.test(file.name)) continue;
+    const queue = queueByKey(file.name.slice(0, -5)).read();
+    if (queue?.owner === owner && queue.items.length) {
+      throw new Error("Open this bot’s conversation and finish or remove its queued tasks before deleting the bot.");
+    }
+  }
 }
 
 export function hasPendingTasks(conversation) {
@@ -65,9 +88,16 @@ export function validateQueuedRequest(id, text, files) {
 export async function changeQueue({ conversation, owner, folder, host }, check, mutate) {
   const store = queueStore(conversation);
   let latest;
-  await store.updateAsync(stored => {
+  function change(stored, jobs) {
     check();
+    if (stored?.owner && owner === null && !stored.items.length &&
+        intactJobs()?.every(job => job.id !== stored.owner)) {
+      // A saved chat can detach from a deleted profile. Only an empty
+      // queue can detach with it. Keep the consumed IDs for deduplication.
+      Object.assign(stored, { owner, folder, host, paused: "" });
+    }
     if (stored && stored.owner !== owner) throw new Error("This queue belongs to another bot.");
+    if (owner && !jobs.some(job => job.id === owner && isBotJob(job))) throw new Error("This bot no longer exists.");
     const queue = stored ?? { version: 1, revision: randomUUID(), owner, folder, host, conversation, paused: "", items: [], consumed: [] };
     latest = queue;
     if (mutate(queue) === false) return undefined;
@@ -78,7 +108,14 @@ export async function changeQueue({ conversation, owner, folder, host }, check, 
     if (!queue.items.length) Object.assign(queue, { host, folder, paused: "" });
     if (!validQueue(queue)) throw new Error("The task could not be queued. Check the message and files.");
     return queue;
+  }
+  // Serialize specialist writes with deletion across processes. Wait
+  // asynchronously for the profile lock. Never wait while holding it.
+  if (owner) await updateJobsAsync(jobs => {
+    store.update(stored => change(stored, jobs), { waitMs: 0 });
+    return jobs;
   });
+  else await store.updateAsync(change);
   return latest;
 }
 

@@ -2,6 +2,7 @@
 // enter a provider request or grant access to a file, memory or tool.
 import { isSuccess, knownOutcome } from "./outcomes.js";
 import { containsSecret as holdsSecret } from "./learning/redact.js";
+import { ARTIFACT_ID } from "./artifacts/store.js";
 
 export const MAX_REPLIES = 80;
 export const MAX_REPLY_ITEMS = 80;
@@ -11,7 +12,7 @@ const validId = id => typeof id === "string" && ID.test(id);
 const date = value => typeof value === "string" && value.length === 24 &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 const kind = new Set(["web", "document", "app", "memory", "skill", "history", "attachment", "search"]);
-const access = new Set(["attached", "searched", "opened", "read", "verified", "recalled", "loaded", "unavailable", "partial"]);
+const access = new Set(["attached", "searched", "opened", "read", "metadata", "verified", "recalled", "loaded", "unavailable", "partial"]);
 const states = new Set(["submitted", "verified", "unchanged", "failed", "skipped", "denied", "blocked", "unknown", "completed", "partial"]);
 const key = value => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(value);
 
@@ -45,7 +46,12 @@ function validSource(item) {
   const label = displayName(item.label);
   if (!label || (["memory", "skill", "document", "attachment"].includes(item.kind) && /[\\/]/.test(label))) return null;
   const url = item.kind === "web" && sourceUrl(item.url);
+  const file = item.kind === "document" && item.access !== "unavailable" &&
+    typeof item.artifactId === "string" && ARTIFACT_ID.test(item.artifactId) &&
+    Number.isSafeInteger(item.version) && item.version > 0 && Number.isSafeInteger(item.updatedAt) &&
+    item.updatedAt > 0 && item.updatedAt <= Date.parse(item.at);
   return { kind: item.kind, label, access: item.access, at: item.at,
+    ...(file && { artifactId: item.artifactId, version: item.version, updatedAt: item.updatedAt }),
     ...(item.kind === "memory" && typeof item.stamp === "string" && /^[a-f0-9]{64}$/.test(item.stamp) && { stamp: item.stamp }),
     ...(url && { url }), ...(item.helper === true && { helper: true }),
     ...(item.incomplete === true && { incomplete: true }) };
@@ -112,8 +118,11 @@ export function savedReplies(value) {
 
 export function replySummary(reply) {
   return { id: reply.id, sources: reply.sources.length, unavailable: reply.sources.filter(item => item.access === "unavailable").length, actions: reply.actions.length, outcome: reply.outcome,
-    ...(isSuccess(reply.outcome) && !reply.feedback && (reply.reusable || reply.sources.some(source => !["memory", "history"].includes(source.kind)) ||
-      reply.actions.some(action => !action.library && ["verified", "completed", "submitted"].includes(action.state)) || reply.corrects) && { workflow: true }),
+    ...(isSuccess(reply.outcome) && !reply.feedback && (reply.reusable ||
+      reply.sources.some(source => !source.incomplete && !["memory", "history"].includes(source.kind) &&
+        ["read", "searched", "verified", "loaded"].includes(source.access)) ||
+      reply.actions.some(action => !action.library && !action.undoneAt && ["verified", "completed"].includes(action.state)) ||
+      reply.corrects && ["offered", "saved"].includes(reply.correction)) && { workflow: true }),
     ...(reply.correction === "offered" && { correction: true }),
     ...(reply.correction === "saved" && reply.actions.some(item => item.corrective && !item.undoneAt) && { remembered: true }), ...(reply.more && { more: true }) };
 }

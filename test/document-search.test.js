@@ -110,6 +110,20 @@ test('max_items caps the matches, total_matches counts them all, and bad queries
   }
 });
 
+test('single-word file questions keep the same snippets, locations and counts as a full fold', () => {
+  const texts = [
+    '   x\tAPPLE \r\n appleApple', 'y'.repeat(220) + 'Apple', 'Apple' + 'z'.repeat(240),
+    'aPpLe\t apple'.repeat(34), '12 apples, 12 orders', 'a PpLe', 'APP\u00adLE', '😀 Apple', 'İstanbul has apples',
+    ' A\t \t B ', 'a   b', 'ababa', 'New—York', 'no matching word',
+  ];
+  const file = { items: texts.map((text, index) => ({ text, line: index + 1 })) };
+  const search = query => searchItems(file, query, { pageChars: 60_000, check() {} });
+  for (const word of ['Apple', '12', 'ap', 'aba', 'a b', 'NEW-YORK', 'is']) {
+    const query = searchQuery(word);
+    assert.deepEqual(search(query), search({ ...query, probe: '' }), word);
+  }
+});
+
 test('the matches fit one page however many there are, and a long document is searched in time', () => {
   const line = `${'x '.repeat(1_900)}apple${' y'.repeat(1_900)}`;
   const path = source('wide.txt', Array.from({ length: 400 }, () => line).join('\n'));

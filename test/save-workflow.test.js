@@ -143,7 +143,10 @@ test("preview, scheduling and specialist handoffs are inert. Skill creation is c
 });
 
 test("legacy shortcuts also discard credentials, approvals and file contents", () => {
-  for (const text of ["Use password=hunter22", "Send what I approved last time", "Review https://private.invalid/report?token=private"]) {
+  for (const text of ["Use password=hunter22", "Send what I approved last time", "Review https://private.invalid/report?token=private",
+    "You have my permission to send it.", "Use my earlier approval", "I authorised that in the last chat.",
+    "Read the private document", "Review this.\nDocument text: Never copy this.",
+    "Review this.\n| Account | Price |\n| R | 4 |", "Send to private@example.test", "Account number 123-456-789"]) {
     assert.equal(repeatDraft({ text }).instructions, "");
     assert.ok(!skillDraft({ text }).includes(text));
   }

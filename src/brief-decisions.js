@@ -1,8 +1,7 @@
 // Personal decisions are local. Store only owner-scoped fingerprints,
 // decision states, expiry times and revisions. No message or calendar access.
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { CONFIG_DIR } from "./constants.js";
+import { BRIEF_DECISIONS_PATH } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { findJob, isBotJob } from "./schedule.js";
 import { briefExpiry } from "./daily-brief.js";
@@ -30,7 +29,7 @@ function active(row, now) {
 
 const view = ({ action, until, revision }) => ({ action, until, revision });
 
-export function createBriefDecisions({ path = join(CONFIG_DIR, "brief-decisions.json"), now = Date.now } = {}) {
+export function createBriefDecisions({ path = BRIEF_DECISIONS_PATH, now = Date.now } = {}) {
   const store = defineStore({
     name: "brief-decisions", path, empty: () => ({ items: [] }),
     parse(text) {

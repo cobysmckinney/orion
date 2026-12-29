@@ -8,7 +8,7 @@ import { agentFixture, removeTree } from "./helpers/fixture-home.js";
 
 process.env.TZ = "America/Los_Angeles";
 const { workspace } = agentFixture("brief-decisions");
-const { CONFIG_DIR } = await import("../src/constants.js");
+const { CONFIG_DIR, SCHEDULE_PATH } = await import("../src/constants.js");
 const { createBriefDecisions } = await import("../src/brief-decisions.js");
 const { briefExpiry, FOLLOW_UP_SCOPE } = await import("../src/daily-brief.js");
 const { briefItemKey, briefParts, briefFollowUp, tomorrowLocal } = await import("../src/desktop/renderer/briefing.js");
@@ -144,6 +144,9 @@ test("a follow-up is an editable local draft until saved. Its read-only scope su
   const scheduled = await createJobFromDesktop({ ...task, botId: owner.id, approvalMode: "auto" }, workspace);
   const job = scheduled.jobs[0];
   assert.equal(job.scope, FOLLOW_UP_SCOPE);
+  const stored = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.equal(stored.briefFollowUps[0].id, job.id);
+  assert.equal(JSON.stringify(stored.jobs).includes(job.id), false, "an older scheduler cannot run a follow-up");
   assert.equal(jobRunMode(findJob(job.id)), "ask");
   await jobActionFromDesktop(job.id, "edit", { ...task, prompt: "Try to modify a file.", scope: null });
   assert.equal(updateJob(job.id, { approvalMode: "auto" }).approval_mode, "ask");

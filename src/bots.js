@@ -18,6 +18,7 @@ import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
 import { pruneFileChanges } from "./file-undo-store.js";
+import { checkBotQueues } from "./task-queue.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
@@ -254,6 +255,7 @@ export function botRemovalCheck(bot, review, profile) {
     const current = bots.find(other => other.id === bot.id);
     if (!current || (removed && current !== removed)) throw new Error("That bot no longer exists.");
     if (current.name !== bot.name) throw new Error("The bot was renamed. Review it before deleting.");
+    checkBotQueues(bot.id);
     const ids = tasksOf(bot.id, jobs).map(task => task.id);
     if (current.schedule) ids.push(bot.id);
     expected ??= new Set(review?.taskIds ?? ids);

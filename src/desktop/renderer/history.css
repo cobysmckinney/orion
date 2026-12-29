@@ -3,7 +3,9 @@
 .history-query .search-field { min-width: 0; }
 .history-range { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 14px; }
 .history-range .field { flex: 1 1 134px; gap: 4px; }
-.history-range .field:first-child { flex: 2 1 200px; }
+.history-range > .field { flex: 2 1 200px; }
+.history-range .history-date-toggle { display: none; }
+#history-dates { display: contents; }
 .history-range select, .history-range input { width: 100%; min-width: 0; min-height: 36px; padding: 5px 8px; font-size: var(--t-ui); text-overflow: ellipsis; }
 .history-range input { border: 1px solid var(--line-strong); background: var(--ground); border-radius: var(--radius); }
 .history-range .field:has(input[type=date]):focus-within { border-radius: var(--radius); box-shadow: 0 0 0 2px var(--focus); }
@@ -31,7 +33,10 @@
 .history-message h2 { margin-bottom: 4px; font-weight: 600; }
 .history-page .row-actions { margin: 10px 0; }
 @container (max-width: 520px) {
-  .history-range .field:first-child { flex-basis: 100%; }
+  .history-range > .field { flex: 1 1 120px; }
+  .history-range .history-date-toggle { display: inline-flex; min-height: 36px; }
+  .history-date-toggle[aria-expanded=false] + #history-dates { display: none; }
+  #history-dates { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
   .history-hit { gap: 7px; padding-inline: 2px; }
   .history-body { margin-inline: 4px; }
   .history-meta { flex-direction: column; }

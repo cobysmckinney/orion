@@ -17,6 +17,22 @@ function tomorrow() {
   return localWatchTime(date);
 }
 
+function WatchProblem({ message }) {
+  const [before, after] = message.split('Settings → Accounts');
+  return <p role="alert">{before}{after === undefined && ' '}<SettingsLink tab="connections" />{after}</p>;
+}
+
+function MailboxStatus({ threads, label }) {
+  if (threads.data?.needsSignIn) return <p role="alert">
+    Sign in to Microsoft 365 and save the connection on this computer to check for replies. <SettingsLink tab="connections" />
+  </p>;
+  if (!threads.error) return <p role="status">Checking {label}…</p>;
+  return <>
+    <WatchProblem message={threads.error} />
+    <Button className="watch-retry" small onClick={() => { threads.setData(null); threads.reload(); }}>Try again</Button>
+  </>;
+}
+
 export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
   const origin = briefMailbox(context);
   const [provider, setProvider] = useState(origin.provider);
@@ -56,7 +72,7 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
     const view = await (provider === 'gmail' ? api.gmail.watch(...args) : api.outlook.watch(...args));
     onSave(view);
   }
-  return <EditorDialog className="task-dialog" label="Watch for a reply" onCancel={onCancel}>
+  return <EditorDialog className="task-dialog" label="Watch for a reply" initialFocus=".watch-mailbox [aria-pressed=true]" onCancel={onCancel}>
     <EditorForm className="bot-editor" onSubmit={save} onCancel={onCancel} submitLabel={scheduler?.enabled === false ? 'Save watch' : 'Start watching'}
       savingLabel="Checking thread…" submitDisabled={!selected || search.trim() !== query || !!problem}>
       <h2>Watch for a reply</h2>
@@ -65,17 +81,15 @@ export function ReplyWatch({ owner, onSave, onCancel, context, scheduler }) {
         <button type="button" aria-pressed={provider === 'outlook'} onClick={() => switchMailbox('outlook')}>Outlook</button>
         <button type="button" aria-pressed={provider === 'gmail'} onClick={() => switchMailbox('gmail')}>Gmail</button>
       </div>
-      {threads.data?.needsSignIn ? <p role="alert">
-        Sign in to Microsoft 365 and save the connection on this computer to check for replies. <SettingsLink tab="connections" />
-      </p> : <div className="bot-fields watch-fields">
+      {threads.data?.needsSignIn || (!threads.data && !query) ? <MailboxStatus threads={threads} label={label} /> : <div className="bot-fields watch-fields">
         <p className="subtext">{owner.name} · {threads.data?.account || label}</p>
         <div className="watch-search">
-          <SearchField autoFocus label={`Find a subject in ${label}`} placeholder="Find a subject"
+          <SearchField label={`Find a subject in ${label}`} placeholder="Find a subject"
             value={search} maxLength={120} onChange={setSearch}
             onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); find(); } }} />
           <Button onClick={find}>Search</Button>
         </div>
-        {threads.error ? <p role="alert">{threads.error} <SettingsLink tab="connections" /></p> : !threads.data ? <p role="status">Checking {label}…</p> :
+        {threads.error ? <WatchProblem message={threads.error} /> : !threads.data ? <p role="status">Checking {label}…</p> :
           !threads.data.rows.length ? <p role="status">No conversations found. Try another subject.</p> :
           <Field label="Conversation" hint={selected && `${selected.title.length > 40 ? selected.title + ' · ' : ''}${selected.from} · ${when(Date.parse(selected.received))}`}>
             <select required value={chosen} onChange={event => setChoice(event.target.value)}>

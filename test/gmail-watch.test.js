@@ -292,6 +292,21 @@ test('cancel while reading leaves no watch, report, or alert for any owner', asy
   assert.deepEqual(listRunStems(job.id), []);
 });
 
+test('a slightly fast provider clock cannot disable a Gmail watch or extend its deadline', async () => {
+  const box = await mailbox();
+  box.messages[0] = message('original', box.start + 1500);
+  const reply = await box.create({ mode: 'both', until: 8 });
+  await box.run(reply.id, 1);
+  assert.equal(box.notices.length, 0);
+  box.messages.push(message('reply', box.start + 2 * minute + 1500));
+  await box.run(reply.id, 2);
+  assert.equal(findJob(reply.id).gmail.closed, 'Reply received');
+  const timeout = await box.create({ mode: 'both', until: 10 });
+  box.messages.push(message('after-deadline', timeout.gmail.deadline + 1500));
+  await box.run(timeout.id, 10);
+  assert.equal(findJob(timeout.id).gmail.closed, 'Deadline reached');
+});
+
 test('one Gmail watch can notify on either outcome, exactly once across retries and a reopened schedule', async () => {
   const { gmailWatchView } = await import('../src/apps/gmail-watch.js');
   const box = await mailbox();

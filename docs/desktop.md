@@ -71,6 +71,8 @@ On a completed reply, open **Reply actions → Save workflow** to review the pro
 
 Open **Sources and context** under a reply to see websites, documents, connected apps, recalled memories and loaded skills. Check the time and any gaps. A search, a page opening and a read are different events. None tells you whether a source supports a particular claim. Use **View or correct** to inspect a memory. **Exclude from automatic recall** keeps the note and stops automatic inclusion in future requests. It leaves earlier messages intact. You can turn recall back on in Memory.
 
+**File details only** means Gizmo inspected the file’s properties. **Searched** means it looked for a match. If a document is still listed at the same version, **Open in Files** returns to its preview, even after a restart. The preview shows the file currently on disk. For other local documents, **Show in folder** is available while Gizmo can still verify the file reference.
+
 Choose **Action history** under a reply to inspect what happened during that response, including work by helpers. Submitted means the tool reported the action. Verified means Gizmo also checked its effect. When a result is uncertain, inspect the destination before trying again. Choose **Undo** where available. The chat’s **⋯ → Action history** also lists the latest task and recent file restore copies. Details are bounded and older replies may have no records. See [Undo something](guide/undo-something.md).
 
 If a resumed task confirms an earlier file edit, the original action shows when it was checked. For Word and Excel files, Gizmo checks the saved contents. For pages, presentations and PDFs up to 8 MiB, it can compare the saved bytes with what it wrote. Review the layout separately before sharing a document.

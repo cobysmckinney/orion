@@ -23,7 +23,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
-import { BOOKKEEPING_TOOLS, denialKey, MAX_DENIALS } from "../task-evidence.js";
+import { BOOKKEEPING_TOOLS, denialKey, editDenialKey, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
@@ -300,9 +300,10 @@ export function installToolDispatch(ctx) {
     // checked before anything else, so a refused call never asks the user.
     const refused = readOnlyRefusal(turn, tool) ?? turn.admit?.(tool);
     if (refused) return refused;
-    const denials = ctx.activeTaskEvidence?.denials;
+    const evidence = ctx.activeTaskEvidence;
+    const denials = evidence?.denials;
     const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
-    let keys;
+    let keys, editTarget;
     function denialKeys() {
       if (keys) return keys;
       const args = ownToolArgs(tool.name, tool.args);
@@ -310,13 +311,18 @@ export function installToolDispatch(ctx) {
       let targets;
       try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
       keys = (targets?.length ? targets : [args]).map(target => denialKey(name, target));
+      const edit = name === "edit_file" && editDenialKey(args);
+      if (edit) {
+        editTarget = denialKey(name, args);
+        keys = [edit, editTarget];
+      }
       return keys;
     }
     const refusedBy = set => set?.size && (set.size >= MAX_DENIALS || denialKeys().some(key => set.has(key)));
     const deniedBefore = () => refusedBy(denials) || refusedBy(ctx.ui.previousDenials);
     const rememberDenial = () => {
       if (!denials || proposalRefusal()) return;
-      for (const key of denialKeys()) if (denials.size < MAX_DENIALS) denials.add(key);
+      evidence.recordRefusal(denialKeys(), editTarget);
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {
@@ -363,7 +369,8 @@ export function installToolDispatch(ctx) {
       readOnly: readOnly(turn, tool), confirmTools: ctx.confirmTools(),
       approval, rules: approvalRules.rules,
       parsedFindings: preflight?.findings, toolFindings: assessment?.findings, policy: assessment?.policy,
-      alwaysConfirm: Boolean(current.review) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name),
+      alwaysConfirm: Boolean(current.review) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
+        Boolean(current.turn?.policy?.confirmProposal?.(current.turn, tool)),
       location, learning: Boolean(context.learningSource),
     };
     const { decision, source, risk, policy, folder, overrides } = decideApproval(tool, approvalOptions);
@@ -461,7 +468,7 @@ export function installToolDispatch(ctx) {
           return { error: "The approval rules could not be checked. Nothing ran.", not_executed: true };
         }
         reason = "Gizmo couldn't confirm that the action succeeded.";
-        const result = await runAction();
+        const result = await runAction(choice);
         if (result?.not_executed || result?.denied) {
           reason = "The action didn't run.";
           return result;
@@ -488,7 +495,18 @@ export function installToolDispatch(ctx) {
       }
     }
 
-    async function runAction() {
+    function rulesStillApply(saving) {
+      if (approvalRulesUnchanged(approvalRules)) return true;
+      // A scope is pinned to the exact Ask rule in force when it was
+      // offered. Recheck ordinary calls against the current rules instead.
+      if (saving || scoped?.match) return false;
+      const fresh = loadApprovalRules();
+      if (fresh.warnings.length || !approvalRulesUnchanged(fresh)) return false;
+      const currentDecision = decideApproval(tool, { ...approvalOptions, rules: fresh.rules });
+      return currentDecision.decision === decision && currentDecision.source === source;
+    }
+
+    async function runAction(saving) {
       const stale = proposalRefusal();
       if (stale) return stale;
       // A subagent runs inside the calling frame, so delegation is the engine's
@@ -503,7 +521,8 @@ export function installToolDispatch(ctx) {
         if (deniedBefore()) return userDenial();
         // Cover edits during asynchronous preflight too, including a
         // newly added block or a pinned script changed since an auto-allow.
-        if (!approvalRulesUnchanged(approvalRules) || scoped?.offer && !scoped.unchanged() ||
+        const usingGrant = Boolean(scoped?.match || saving === "bot" || saving === "task");
+        if (!rulesStillApply(saving) || scoped?.offer && !scoped.unchanged({ usingGrant }) ||
             reviewedRule && !offerStillMatches(tool, reviewedRule, location) ||
             source === "rule" && decideApproval(tool, approvalOptions).decision !== decision) {
           return { error: "The approval rules, destination or script changed. Review the action again. Nothing ran.",

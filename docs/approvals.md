@@ -17,7 +17,7 @@ An approval leads with what will happen, in plain words that Gizmo's code writes
 
 These are written for shell deletes and moves, file changes, saved documents, browser forms that are filled in or sent, and Microsoft 365 requests. Other tools keep their usual description. Under them is the request itself: the exact command is shown for risky and Administrator actions (it is the record of what was approved) and under Details for routine ones. The desktop card, the terminal and the plain line-by-line terminal show the same lines.
 
-On the desktop card, **Don't allow** has the focus for risky, Administrator and mandatory reviews. The approval buttons wait a moment before accepting a click. If you decline, Gizmo won’t ask again for that operation in the same task without new instructions. Simply resuming the task keeps that decision.
+On the desktop card, **Don't allow** has the focus for risky, Administrator and mandatory reviews. The approval buttons wait a moment before accepting a click. If you decline, Gizmo won’t ask again for that operation in the same task without new instructions. Simply resuming the task keeps that decision. If you decline a title change and then ask Gizmo to fix the date in the same file, it can ask about the date. The title change stays blocked.
 
 ## Choose who can use a permission
 
@@ -35,6 +35,8 @@ Gizmo saves a permission only after the action succeeds. Task and bot permission
 Open **Settings → Rules** and filter **Task and bot permissions** by bot. Choose **Revoke**, then **Confirm revoke**. Review global rules separately because another matching allowance may still apply. Task permissions stay in memory. Gizmo keeps bot permissions in `bot-permissions.json`, separate from global rules so an older copy cannot apply one to every bot. For local shell commands this file stores a fingerprint of the command, working folder and script versions. Match the permission number in chat to the one in Settings when several commands use the same folder.
 
 In the terminal, press **y** to allow once or **n** to decline. When offered, **t** means this task, **b** this bot and **a** all bots. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
+
+Declining an action stops repeated prompts for it in the same task. If you change your mind, ask Gizmo to **ask again**. This reopens only the most recent decision. Earlier refusals still apply. You can also request a different edit to the same file without authorizing the edit you declined.
 
 ## Review a scheduled run
 

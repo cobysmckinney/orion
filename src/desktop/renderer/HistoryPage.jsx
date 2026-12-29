@@ -98,6 +98,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
   const [scope, setScope] = useState(previous?.scope ?? 'current');
   const [from, setFrom] = useState(previous?.from ?? '');
   const [through, setThrough] = useState(previous?.through ?? '');
+  const [showDates, setShowDates] = useState(previous?.showDates ?? false);
   const [starts, setStarts] = useState(previous?.starts ?? [0]);
   const [expanded, setExpanded] = useState(null);
   const offset = starts.at(-1);
@@ -128,7 +129,7 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
   }, [request.data]);
   function inspect(row) {
     const page = { task: 'bots', memory: 'memory', skill: 'skills' }[row.type];
-    rememberSearch?.({ chatId, page, target: row.owner, query, filter, scope, from, through, starts,
+    rememberSearch?.({ chatId, page, target: row.owner, query, filter, scope, from, through, showDates, starts,
       scroll: results.current.closest('.history-page').scrollTop, anchor: historyKey(row) });
     if (row.type === 'memory') return onMemory(row.owner, row.name);
     return onManage(row.owner, row.type === 'task' ? 'tasks' : 'skills', row.jobId ?? row.name);
@@ -139,7 +140,11 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
     setStarts([0]);
     setExpanded(null);
   }
-  function clearDates() { change(setFrom, ''); setThrough(''); }
+  function clearDates() {
+    change(setFrom, '');
+    setThrough('');
+    document.getElementById('history-from').focus();
+  }
   function page(stack) {
     setExpanded(null);
     setStarts(stack);
@@ -175,9 +180,15 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
           {!selected && scope !== 'all' && <option value={scope}>Bot unavailable</option>}
         </select>
       </Field>
-      <Field label="From"><input id="history-from" type="date" value={from} max={through || '9999-12-31'} onChange={event => change(setFrom, event.target.value)} /></Field>
-      <Field label="Through"><input id="history-through" type="date" value={through} min={from} max="9999-12-31" onChange={event => change(setThrough, event.target.value)} /></Field>
-      {(from || through) && <CloseButton label="Clear dates" onClick={clearDates} />}
+      <Button className="history-date-toggle" aria-expanded={showDates} aria-controls="history-dates"
+        onClick={() => setShowDates(open => !open)}>
+        {showDates ? 'Hide dates' : from || through ? 'Dates · Active' : 'Filter by date'}
+      </Button>
+      <div id="history-dates">
+        <Field label="From"><input id="history-from" type="date" value={from} max={through || '9999-12-31'} onChange={event => change(setFrom, event.target.value)} /></Field>
+        <Field label="Through"><input id="history-through" type="date" value={through} min={from} max="9999-12-31" onChange={event => change(setThrough, event.target.value)} /></Field>
+        {(from || through) && <CloseButton label="Clear dates" onClick={clearDates} />}
+      </div>
     </div>
     {invalidRange && <FormError>Choose an end date on or after the start date.</FormError>}
     <div className="segmented" role="group" aria-label="History filters">

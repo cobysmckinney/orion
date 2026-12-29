@@ -1,5 +1,6 @@
 // Receipts are addressed only inside the conversation the user is viewing.
 // Imported metadata cannot select another library or name a file to reveal.
+import { basename } from "node:path";
 import { safeDirection } from "../learning/corrections.js";
 import { draftWorkflow, prepareWorkflow } from "../learning/workflow.js";
 import { readBundledSkills } from "../extensions.js";
@@ -23,7 +24,7 @@ export function activeReply(chats, chatId, id) {
 
 function sourcePath({ agent, state, reply }, index) {
   const item = reply.sources[index];
-  if (item?.kind === "document") return agent.replyLocation(reply.id, index);
+  if (item?.kind === "document") return item.artifactId ? null : agent.replyLocation(reply.id, index);
   if (item?.kind !== "attachment") return null;
   const path = agent.replyLocation(reply.id, index);
   if (path) return savedAttachmentPath({ path });
@@ -80,6 +81,14 @@ function details(current) {
       const preview = stamp && !changed && !excluded && memory.type === "preference" &&
         memory.content?.length <= 180 && safeDirection(memory.content) ? memory.content : "";
       return { ...row, revision, excluded, ...(changed && !excluded && { changed }), ...(preview && { preview }) };
+    }
+    if (source.kind === "document" && source.artifactId) {
+      const { artifactId, version, updatedAt, ...visible } = source;
+      const file = current.agent.featureAction("artifactRecord", artifactId);
+      if (file && basename(file.path) === source.label && file.version === version && file.updatedAt === updatedAt) {
+        return { ...visible, file: { artifactId, version, at: updatedAt } };
+      }
+      return { ...visible, superseded: true };
     }
     if (sourcePath(current, index)) return { ...source, reveal: true };
     return source;

@@ -37,10 +37,12 @@ function Sources({ chatId, data, reload }) {
             {item.url.replace(/^https?:\/\//, '').replace(/\/$/, '')}
           </a> : item.title || item.label}</span>
         <span className={item.access === 'unavailable' || item.incomplete ? 'reply-warning' : 'subtext'}>
-          {item.access}{item.incomplete && ' · partial coverage'}{item.helper && ' · helper'}
+          {item.access === 'metadata' ? 'file details only' : item.access}{item.incomplete && ' · partial coverage'}{item.helper && ' · helper'}
         </span>
         <When at={item.at} />
       </div>
+      {item.file && <Button small disabled={saving} onClick={() => run(() => actions.openHistoryFile(chatId, item.file))}>Open in Files</Button>}
+      {item.superseded && <span className="caption">This version is no longer in Files.</span>}
       {item.reveal && <Button small disabled={saving} onClick={() => run(() => api.chats.revealSource(chatId, data.id, index))}>Show in folder</Button>}
       {item.kind === 'skill' && <Button small onClick={() => actions.openLibrary(data.owner, item.kind, item.label)}>View skills</Button>}
       {item.preview && <div className="subtext">{item.preview}</div>}

@@ -1,6 +1,7 @@
 /* All surfaces use the bot and theme tokens so controls follow a change
    of account, contrast or color scheme while the editor stays open. */
 .watch-mailbox { margin: 0 0 16px; }
+.watch-context + .watch-mailbox, .watch-retry { margin-top: 12px; }
 .watch-mailbox button { min-height: 32px; padding-inline: 18px; }
 .watch-fields > *, .watch-fields .field { min-width: 0; }
 .watch-fields input { max-width: 100%; }

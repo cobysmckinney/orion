@@ -136,7 +136,7 @@ export function draftWorkflow({ reply, state }, memories = [], skillPreference) 
     accounts.length ? "Account, date range and scope for this run." : "Subject, date range and the material to review.";
   const rules = [];
   for (const item of related) {
-    if (item.correction === "dismissed") continue;
+    if (item.feedback || item.correction === "dismissed") continue;
     const saved = item.actions.findLast(action => action.library === "memory" && action.corrective && !action.undoneAt);
     const memory = saved && memories.find(m => m.name === saved.name && Date.parse(m.updated) === saved.version);
     const skill = item.actions.findLast(action => action.library === "skill" && action.corrective && !action.undoneAt);

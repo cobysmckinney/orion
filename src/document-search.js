@@ -102,14 +102,18 @@ function mayHold(text, probe) {
 
 // Only the first occurrence needs its original-text bounds for the snippet.
 function occurrences(text, query) {
-  if (query.probe && !mayHold(text, query.probe)) return null;
-  const { text: folded, map } = foldText(text);
+  // A single word in ASCII needs no offset map. Lowercasing cannot
+  // change its length, and runs of whitespace cannot cross the word.
+  // The full fold still handles phrases, soft hyphens and Unicode.
+  const direct = query.probe === query.folded && !/[^\x00-\x7f]/.test(text);
+  if (!direct && query.probe && !mayHold(text, query.probe)) return null;
+  const { text: folded, map } = direct ? { text: text.toLowerCase() } : foldText(text);
   const first = folded.indexOf(query.folded);
   if (first < 0) return null;
   const end = first + query.folded.length;
   let count = 1;
   for (let at = folded.indexOf(query.folded, end); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) count++;
-  return { count, start: map[first], end: map[end] ?? text.length };
+  return { count, start: direct ? first : map[first], end: direct ? end : map[end] ?? text.length };
 }
 
 function snippet(text, { start, end }) {

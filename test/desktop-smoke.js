@@ -271,7 +271,7 @@ function fakeProvider(request, response, body, models) {
   }
   if (lastText.includes('Check my inbox for the day ahead')) {
     return say(response, [
-      '## Decide today', '- Reply to the [quote](https://example.org/quote). Checked 2026-12-01 08:05.',
+      '## Decide today', '- Reply to the [quote](https://mail.google.com/mail/#all/thread-quote). Checked 2026-12-01 08:05.',
       '## Meeting prep', '- Vendor call moved to 14:30. Read the [agenda](https://example.org/agenda). Checked 2026-12-01 08:06.',
       '## Waiting on others', '- Overdue [shipping promise](https://example.org/thread). Checked 2026-12-01 08:07.',
       '  Draft: Could you confirm the shipping date?',
@@ -376,6 +376,47 @@ async function withOutlookMailbox(check) {
     session.status = status;
     session.accessToken = accessToken;
     globalThis.fetch = fetch;
+  }
+}
+
+// Only the account and the transport are fixtures. The Google request
+// builder, choice validation, IPC, scheduler and cancel flow are real.
+async function withGmailMailbox(check) {
+  const { appService } = await import('../src/apps/index.js');
+  const { GOOGLE_APP } = await import('../src/apps/google.js');
+  const { gmailAccount, gmailHeaders } = appService;
+  const account = { address: 'team@example.org', ref: 'fixture-google' };
+  const rows = ['other', 'quote'].map(id => ({
+    id, threadId: 'thread-' + id, labelIds: ['INBOX'], internalDate: String(Date.now() - 60000),
+    payload: { headers: [{ name: 'From', value: 'Supplier <vendor@example.org>' },
+      { name: 'Subject', value: id === 'quote' ? 'Updated quote' : 'Meeting' }] },
+  }));
+  const requests = [];
+  async function request({ url, method }) {
+    const { hostname, pathname, searchParams } = new URL(url);
+    assert.equal(hostname, 'gmail.googleapis.com');
+    assert.equal(method, 'GET');
+    const path = pathname.split('/me/')[1];
+    requests.push(path);
+    if (path === 'messages') return { messages: rows.map(({ id, threadId }) => ({ id, threadId })) };
+    assert.equal(searchParams.get('format'), 'metadata');
+    if (path === 'threads/thread-quote') return { id: 'thread-quote', messages: [rows[1]] };
+    return rows.find(row => path === 'messages/' + row.id);
+  }
+  try {
+    appService.gmailAccount = expected => {
+      if (expected) assert.deepEqual(expected, account);
+      return account;
+    };
+    appService.gmailHeaders = (current, selection, options) => {
+      assert.deepEqual(current, account);
+      options.check();
+      return GOOGLE_APP.gmailHeaders(request, selection);
+    };
+    await check();
+    assert.deepEqual(requests, ['messages', 'messages/other', 'messages/quote', 'threads/thread-quote']);
+  } finally {
+    Object.assign(appService, { gmailAccount, gmailHeaders });
   }
 }
 
@@ -2463,6 +2504,18 @@ try {
     assert.match(artifactPage().getURL(), /^orion-artifact:\/\/[0-9a-f]{32}\/Supplier%20report\.pdf$/);
     await shot('artifact-panel');
     await pageShot('artifact-page-pdf');
+    // Open the exact workbook from the reply's host evidence. Reopen
+    // the same panel after revising a different file below.
+    const evidence = "lastTurn().querySelector('.reply-tabs button')";
+    await js(evidence + ".click()");
+    const workbookRow = "[...lastTurn().querySelectorAll('.reply-panel li')].find(row => row.textContent.includes('Supplier spend.xlsx'))";
+    await until(workbookRow + "?.textContent.includes('Open in Files')");
+    await selectArtifact(workbookRow + ".querySelector('button').click()");
+    await pageUntil("document.querySelectorAll('.tabs label').length === 2");
+    assert.equal(await js("document.querySelector('#files-list [aria-pressed=true]')?.textContent"), 'Supplier spend.xlsx');
+    await js(workbookRow + ".scrollIntoView({block:'center'})");
+    await shot('artifact-reply-sources');
+    await js(evidence + ".click()");
     // The renderer names an artifact by chat and id; nothing else is accepted.
     assert.match(await js(`window.orion.artifacts.show(${JSON.stringify(chat)}, '../x').then(() => 'accepted', error => error.message)`), /Invalid artifact/);
     assert.match(await js(`window.orion.artifacts.show(${JSON.stringify(chat)}, 'a99').then(() => 'accepted', error => error.message)`), /no longer listed/);
@@ -2534,6 +2587,12 @@ try {
     assert.match(await js("lastTurn().querySelector('.artifact-card .artifact-card-detail').textContent"), /version 2$/);
     assert.equal(await js("document.querySelector('#artifact-toggle .artifact-count').textContent"), '4');
     await pageUntil("document.getElementById('title')?.textContent === 'Supplier summary v2'");
+    const earlier = "document.querySelector('.artifact-card[data-artifact-id=a2]').closest('.turn')";
+    await js(earlier + ".querySelector('.reply-tabs button').click()");
+    const oldPage = "[..." + earlier + ".querySelectorAll('.reply-panel li')].find(row => row.textContent.includes('Supplier summary.html'))";
+    await until(oldPage + "?.textContent.includes('This version is no longer in Files')");
+    assert.equal(await js(oldPage + ".querySelector('button') === null"), true);
+    await js(earlier + ".querySelector('.reply-tabs button').click()");
 
     // The approval names the document and its file without showing its content.
     askFor({ tool: 'create_artifact' });
@@ -2575,7 +2634,20 @@ try {
     await until("!!document.querySelector('.history-page .empty')");
     await fill('#history-scope', 'all');
     await until("document.querySelector('.history-item[data-owner=b1b1b1b1] .history-hit')?.textContent.includes('Price watch bot')");
-    await shotAcross('history-all-bots');
+    await shotAcross('history-all-bots', null, async (theme, size) => {
+      const compact = size !== 1280;
+      assert.equal(await js("document.querySelector('.history-date-toggle').checkVisibility()"), compact);
+      assert.equal(await js("document.querySelector('#history-from').checkVisibility()"), !compact);
+      if (compact && theme === 'dark') {
+        await js("document.querySelector('.history-date-toggle').click()");
+        await until("document.querySelector('#history-from').checkVisibility()");
+        await js("document.querySelector('.history-date-toggle').click()");
+      }
+    });
+    await fill('#history-through', '2000-01-01');
+    await until("!!document.querySelector('.history-page .empty')");
+    await js("document.querySelector('[aria-label=\"Clear dates\"]').click()");
+    await until("document.activeElement.id === 'history-from' && !!document.querySelector('.history-item[data-owner=b1b1b1b1]')");
     await js("document.querySelector('.history-item[data-owner=b1b1b1b1] .history-hit').click()");
     await until("document.querySelector('.history-body')?.textContent.includes('Widgets cost $4 today.')");
     await js("document.querySelector('.history-page [data-filter=files]').click()");
@@ -2761,7 +2833,7 @@ try {
     await click('.decision-brief .subtext button');
     await until("document.querySelectorAll('.brief-item').length === 3");
     await click('.brief-item button:first-child');
-    await until("document.getElementById('input')?.value.includes('example.org/quote')");
+    await until("document.getElementById('input')?.value.includes('mail.google.com/mail/#all/thread-quote')");
     assert.equal(await js(idle), true, 'only a draft');
     await fill('#input', 'Keep this draft.');
     const repeat = async () => {
@@ -2788,6 +2860,8 @@ try {
     await click('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft.'");
     await click('.brief-item button:nth-child(2)');
+    await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Google')");
+    await click('.watch-mailbox button:first-child');
     await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Microsoft 365')");
     assert.match(await js("document.querySelector('.watch-context').textContent"), /quote/);
     assert.equal(await js("document.querySelector('.task-dialog button[type=submit]').disabled"), true);
@@ -2795,9 +2869,37 @@ try {
     await click('.watch-mailbox button:nth-child(2)');
     await until("document.querySelector('.task-dialog [role=alert]')?.textContent.includes('Google')");
     assert.equal(await js("document.querySelector('.task-dialog button[type=submit]').disabled"), true);
-    await shotAcross('watch-gmail-no-access');
+    assert.equal(await js("!!document.querySelector('.watch-search')"), false);
+    await shotAcross('watch-gmail-no-access', null, async () => {
+      assert.equal(await js("document.querySelector('.task-dialog .editor-actions').getBoundingClientRect().bottom <= innerHeight"), true);
+    });
     await click('.task-dialog .editor-actions [type=button]');
     assert.equal(readJobs().length, before + 1);
+    await click('#place-back');
+    await withGmailMailbox(async () => {
+      await click('.brief-item button:nth-child(2)');
+      await until("document.querySelector('.watch-fields select')?.selectedOptions[0]?.textContent === 'Updated quote'");
+      assert.match(await js("document.querySelector('.watch-fields').textContent"), /team@example.org.*matches the link/s);
+      assert.notEqual(await js("document.querySelector('.watch-fields select').value"), 'thread-quote');
+      await fill('.watch-fields select:has([value=both])', 'both');
+      await fill('.watch-fields select:has([value="15"])', '15');
+      await shotAcross('watch-gmail');
+      await click('.task-dialog [type=submit]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      const saved = readJobs().find(job => job.kind === 'gmail');
+      assert.equal(saved.gmail.mode, 'reply');
+      assert.equal(saved.gmail.alsoDeadline, true);
+      assert.equal(saved.gmail.id, 'thread-quote');
+      assert.equal(saved.schedule, 'every 15m');
+      const row = `.row[data-task-id="${saved.id}"]`;
+      await click(row + ' .row-head');
+      await until(`document.querySelector('${row}')?.textContent.includes('Cancel watch')`);
+      assert.match(await js(`document.querySelector('${row}').textContent`), /Reply or deadline/);
+      await click(row + ' .danger-button');
+      await click(row + ' .danger-button.armed');
+      await until(`!document.querySelector('${row}')`);
+      assert.equal(readJobs().some(job => job.id === saved.id), false);
+    });
     await withOutlookMailbox(async () => {
       await click('.task-shortcuts button:first-child');
       await until("document.querySelector('.task-dialog select')?.options.length === 2");

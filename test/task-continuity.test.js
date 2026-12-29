@@ -156,6 +156,26 @@ test("only a complete browser page can establish a comparison and ephemeral tab 
   assert.deepEqual(taskHistory(job.id).last.changes, ["Browser page · contents changed"]);
 });
 
+test("an unconfirmed all-clear cannot erase other findings in the same sentence, line or row", async () => {
+  const job = create();
+  const reply = "Supplier A prices are unchanged, but Supplier B rose to $52 and invoice 7 is overdue.\nNothing new from C; D cancelled the order.\n| All clear | Please check Box 9 |";
+  for (const steps of [[], [file("v1")], [file("v2")]]) {
+    const result = await simulate(job, { steps, reply });
+    const history = taskHistory(job.id);
+    assert.equal(result.outcome, steps.length ? "Finished" : "Partial");
+    assert.ok(result.reply.startsWith(history.last.comparison));
+    for (const text of [result.reply, history.last.summary]) {
+      assert.match(text, /Supplier B rose to \$52 and invoice 7 is overdue/);
+      assert.match(text, /D cancelled the order/);
+      assert.doesNotMatch(text, /unchanged|nothing new|all clear/i);
+    }
+    assert.match(result.reply, /Please check Box 9/);
+    assert.match(result.notice.message, /Supplier B/);
+  }
+  const confirmed = await simulate(job, { steps: [file("v2")], reply });
+  assert.equal(confirmed.reply, reply);
+});
+
 test("no model claim alone establishes a check, including on the first run", async () => {
   const job = create();
   const run = await simulate(job, { steps: [], reply: "Everything is unchanged.", notes: ["Marker: unverified"] });

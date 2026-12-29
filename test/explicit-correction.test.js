@@ -7,9 +7,9 @@ import { recordingUi } from "./helpers/agent-ui.js";
 agentFixture("explicit-correction");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
-const { final, scripted } = await import("./helpers/model-replies.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { installReplyHandlers } = await import("../src/desktop/replies.js");
-const { listMemories } = await import("../src/memory.js");
+const { deleteMemory, listMemories } = await import("../src/memory.js");
 const { saveSession } = await import("../src/sessions.js");
 const { correctionSignal } = await import("../src/learning/corrections.js");
 const { saveSkillText, readSkillFile, recordSkillUse, skillHistory } = await import("../src/learning/skill-store.js");
@@ -24,11 +24,11 @@ function settings(mode = "auto") {
 const direction = "Actually, always exclude cancelled orders from these reports.";
 const skill = (name, source = "") => saveSkillText({ name, source, description: "Report totals", body: "# Report\n\nCheck all totals.\n" });
 
-async function fixture({ mode, api, deps } = {}) {
+async function fixture({ mode, api, deps, confirmTool = async () => true } = {}) {
   settings(mode);
   const changed = [];
-  const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt) });
-  const agent = createAgent(ui, { executeLlmCall: api ?? scripted(final("Understood.")), loadCustomTools: async () => [], ...deps });
+  const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt), confirmTool });
+  const agent = createAgent(ui, { processHooks: false, executeLlmCall: api ?? scripted(final("Understood.")), loadCustomTools: async () => [], ...deps });
   await agent.start();
   const chats = { activeChatId: "chat", get: () => ({ agent }) };
   const handlers = {};
@@ -74,6 +74,49 @@ test("direct requests to save preferences still use the ordinary memory tool", (
   assert.equal(correctionSignal("Actually, for this run exclude cancelled orders.", { prior: true }).direction, "");
 });
 
+test("a separate or trailing request to remember something can save it without a duplicate offer", async () => {
+  for (const [name, text, content, mode] of [
+    ["short-style", "I prefer short answers. Please save that preference.", "I prefer short answers.", "suggest"],
+    ["units", "Always use metric units, and remember that.", "Use metric units.", "off"],
+    ["address", "From now on always address me as Sam.", "Call me Sam.", "suggest"],
+    ["office", "For this report only, use bullets. Also remember my office is Room Four.", "My office is Room Four.", "auto"],
+  ]) {
+    const input = { name, content, description: "Requested preference", type: "preference", provenance: "user-explicit" };
+    const { send, agent } = await fixture({ mode, api: scripted(callsWith("memory_save", input), final("Saved.")) });
+    const reply = await send(text);
+    assert.equal(reply.correction, undefined);
+    assert.equal(listMemories().find(row => row.name === name)?.content, content, text);
+    await agent.quit();
+    deleteMemory(name);
+  }
+});
+
+test("a mixed temporary and explicit memory request shows the proposed content once and honors refusal", async () => {
+  const input = { name: "mixed", description: "Office location", content: "My office is Room Four.", type: "fact", provenance: "user-explicit" };
+  const prompts = [];
+  const { send, agent } = await fixture({
+    api: scripted(callsWith("memory_save", input), callsWith("memory_save", input), final("Nothing saved.")),
+    confirmTool: async (request, options) => { prompts.push({ request, options }); return false; },
+  });
+  await send("For this report only, use bullets. Also remember my office is Room Four.");
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].request.args.content, input.content);
+  assert.equal(prompts[0].options.allowAlways, false);
+  assert.ok(!listMemories().some(row => row.name === input.name));
+  await agent.quit();
+});
+
+test("one-time or negative directions cannot become implicit saved preferences", async () => {
+  for (const text of ["Only this time use metric units.", "Actually, do not remember this, always use a short summary.",
+    "Just this once use bullets. What do you remember about my office?"]) {
+    const input = { name: "temporary", content: "Only use bullets", description: "Temporary" };
+    const { send, agent } = await fixture({ api: scripted(callsWith("memory_save", input), final("OK.")) });
+    await send(text);
+    assert.ok(!listMemories().some(row => row.name === "temporary"));
+    await agent.quit();
+  }
+});
+
 test("temporary, trivial, unsafe, duplicate and disabled corrections never become silent learned preferences", async () => {
   const { send, call, last } = await fixture();
   await send("Weekly order count");
@@ -93,6 +136,33 @@ test("temporary, trivial, unsafe, duplicate and disabled corrections never becom
   await assert.rejects(call("decide-correction", "memory", { text: "Save a breakdown." }));
   assert.equal((await send("Actually, always include a subtotal.")).correction, undefined);
   assert.equal(listMemories().length, 0);
+});
+
+test("a disputed tool-free answer loses Save workflow without rating a skill, and its corrected procedure can be saved", async () => {
+  const { agent, send, changed, call } = await fixture({ mode: "suggest" });
+  const { replySummary } = await import("../src/reply-records.js");
+  const { draftWorkflow } = await import("../src/learning/workflow.js");
+  const first = await send("Summarize the weekly order report");
+  assert.equal(replySummary(first).workflow, true);
+  const fixed = await send("The total was wrong. Always exclude cancelled orders.");
+  assert.equal(changed.find(row => row.id === first.id).workflow, undefined);
+  const state = agent.sessionSnapshot();
+  assert.equal(state.replyRecords[0].feedback, true);
+  assert.throws(() => draftWorkflow({ state, reply: state.replyRecords[0] }), /completed/);
+  assert.equal(replySummary(fixed).workflow, true);
+  assert.match(call("workflow").fields.procedure, /exclude cancelled orders/i);
+  const stillWrong = await send("The total was wrong.");
+  assert.equal(stillWrong.correction, undefined);
+  assert.equal(replySummary(stillWrong).workflow, undefined);
+  assert.equal(changed.find(row => row.id === fixed.id).workflow, undefined);
+});
+
+test("questions and examples are not explicit negative feedback", () => {
+  for (const text of ["What if the total was wrong?", "Check whether the result is wrong.",
+    "Example: the report was wrong.", 'Summarize this notice: "The answer is wrong."']) {
+    assert.ok(!correctionSignal(text, { prior: true })?.wrong);
+  }
+  assert.equal(correctionSignal("The total was wrong. Can you check?", { prior: true }).wrong, true);
 });
 
 test("a correction reaches the original skill after resume and changes one success to a failure only once", async () => {

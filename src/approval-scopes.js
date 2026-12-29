@@ -2,8 +2,8 @@
 // routine prompt, never changes the global rule list and never participates
 // in deny or mandatory-review decisions. Older copies see no such grants.
 import { createHash, randomBytes } from "node:crypto";
-import { join, isAbsolute } from "node:path";
-import { CONFIG_DIR } from "./constants.js";
+import { isAbsolute } from "node:path";
+import { BOT_GRANTS_PATH } from "./constants.js";
 import { defineStore, jsonObjectParser } from "./core/store.js";
 import { botKnowledge } from "./bot-knowledge.js";
 import { isBotId, isBotJob } from "./bot-tasks.js";
@@ -47,7 +47,7 @@ function validGrant(entry) {
     validPath(entry.path.endsWith("/**") ? entry.path.slice(0, -3) : entry.path);
 }
 
-export const BOT_GRANTS_PATH = join(CONFIG_DIR, "bot-permissions.json");
+export { BOT_GRANTS_PATH };
 const parseObject = jsonObjectParser("Invalid bot permissions.");
 const botGrants = defineStore({
   // Never recover an earlier, possibly revoked grant from a backup.
@@ -118,10 +118,12 @@ export function scopedApproval(tool, { task, rules, location, folder }) {
     };
     const local = task && liveGrants(task).find(matches);
     const match = local || grants.find(matches);
-    function unchanged() {
+    function unchanged({ usingGrant = true } = {}) {
       try {
-        return (!local || temporary.get(local.id)?.task.deref() === task) && fileStamp(BOT_GRANTS_PATH) === stamp
-          && sameOwner(owner, profile(botKnowledge().id ?? MAIN)) && (!match || matches(match));
+        if (!sameOwner(owner, profile(botKnowledge().id ?? MAIN))) return false;
+        // Allow once depends on the current bot, but no scoped grant.
+        return !usingGrant || ((!local || temporary.get(local.id)?.task.deref() === task) &&
+          fileStamp(BOT_GRANTS_PATH) === stamp && (!match || matches(match)));
       } catch { return false; }
     }
     async function save(choice, stillValid) {

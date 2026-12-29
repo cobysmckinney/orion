@@ -1,6 +1,7 @@
 // Take receipts from the engine, never from prose or a model's citations.
 // File paths can be revealed only while this host still owns the actual
-// read. The saved record contains a basename and an access time.
+// read. A saved record can point to a particular version in Files, never
+// supply a path to the renderer.
 import { readSkillFile, skillRevision } from "../learning/skill-store.js";
 import { memoryCreation } from "../memory.js";
 import { rememberLearnedMemoryAsync } from "../learning/memory-undo.js";
@@ -37,7 +38,8 @@ export function startReply(turn) {
 function append(record, list, item) {
   if (list.length >= MAX_REPLY_ITEMS) {
     record.more = true;
-    list.shift();
+    const removed = list.shift();
+    if (list === record.sources) record.locations.delete(removed);
   }
   list.push(item);
 }
@@ -81,6 +83,8 @@ function sourceFromCall(record, tool, result, failed, fields, readOnly) {
   failed ||= unavailableSource(result);
   const incomplete = partialSource(result) || partialSource(result.data) || partialSource(result.page) ||
     partialSource(result.body) || result.page_note || result.offset > 0 ||
+    (name === "read_document_excerpt" && (result.start > 1 || args.offset > 0)) ||
+    (Array.isArray(result.matches) && result.total_matches > result.matches.length) ||
     (Array.isArray(result.data?.responses) && result.data.responses.some(row => unavailableSource(row) || partialSource(row?.body)));
   const details = { ...fields, incomplete: !failed && Boolean(incomplete) };
   const access = failed ? "unavailable" : "read";
@@ -98,14 +102,17 @@ function sourceFromCall(record, tool, result, failed, fields, readOnly) {
   }
   if (name === "web_fetch" || documents.has(name)) {
     const refs = failed ? [] : readSources(tool, result, record.downloads);
+    while (record.downloads.size > MAX_REPLY_ITEMS * 2) record.downloads.delete(record.downloads.keys().next().value);
     if (name === "web_fetch") {
       webSource(record, result.final_url ?? result.url ?? args.url, failed ? "unavailable" : refs.length ? "read" : "opened", details);
       return;
     }
-    for (const ref of refs) if (/^https?:\/\//i.test(ref)) webSource(record, ref, "read", details);
+    const searched = name === "search_document" || (name === "extract_document" && typeof result.query === "string");
+    for (const ref of refs) if (/^https?:\/\//i.test(ref)) webSource(record, ref, searched ? "searched" : "read", details);
     const location = result.path ?? args.path ?? args.filename;
     if (typeof location !== "string" || !location) return;
-    const mode = failed ? "unavailable" : name === "search_document" ? "searched" : refs.length || name === "view_image" ? "read" : "opened";
+    const mode = failed ? "unavailable" : searched ? "searched" : name === "file_info" ? "metadata" :
+      refs.length || name === "view_image" ? "read" : "opened";
     // Never give a path from an unavailable operation to Show in folder.
     const path = !failed && !isPrivateConfigFile(location) ? resolveAbsPath(location) : null;
     addSource(record, "document", basename(location).slice(0, 120), mode, { ...details, path });
@@ -307,9 +314,19 @@ export function finishReplyRecord(ctx, current, outcome) {
   const record = current.turn?.replyRecord;
   if (!record) return null;
   const seen = reconcile(record, ctx.activeTaskEvidence);
+  // A basename is not a file identity. Link the exact file observed here
+  // to its version in this conversation only, never to a later overwrite.
+  const artifacts = ctx.featureStates?.artifacts?.items;
+  if (artifacts?.length) for (const [source, path] of record.locations) {
+    if (source.kind !== "document") continue;
+    const file = artifacts.find(item => item.path === path && item.updatedAt <= Date.parse(source.at));
+    if (file) Object.assign(source, { artifactId: file.id, version: file.version, updatedAt: file.updatedAt });
+  }
   const changed = laterChecks(ctx, record, seen);
   record.outcome = outcome;
-  try { offerCorrection(ctx, current.turn, record); }
+  try {
+    for (const disputed of offerCorrection(ctx, current.turn, record) ?? []) changed.add(disputed);
+  }
   catch { /* A locked library must not lose the host's record. */ }
   const replies = savedReplies([...ctx.replyRecords, record]);
   const last = replies.at(-1);

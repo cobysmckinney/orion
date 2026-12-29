@@ -39,9 +39,23 @@ function parseScheduleFile(text) {
   // Bind legacy starters before an edit can replace their old prompt. The
   // next ordinary store update persists the scope without a migration write.
   const jobs = scheduledEntries(profiles).map(withBriefScope);
-  // Earlier readers ignore this sibling list. Never let them interpret a
-  // watch as an instruction for an agent or reject a bot's nested tasks.
+  // Earlier readers ignore the sibling lists. They must never interpret
+  // a watch as an agent task or run a follow-up without its read-only guard.
   const ids = new Set(jobs.map(job => job?.id));
+  const followUps = rest.briefFollowUps;
+  delete rest.briefFollowUps;
+  if (followUps !== undefined) {
+    if (!Array.isArray(followUps)) throw new Error("Invalid brief follow-ups.");
+    for (const task of followUps) {
+      if (!isBotId(task?.id) || ids.has(task.id) || task.kind !== undefined || !isBriefFollowUp(task) ||
+          typeof task.prompt !== "string" || typeof task.schedule !== "string" ||
+          (task.ownerBotId !== undefined && !isBotId(task.ownerBotId))) throw new Error("Invalid brief follow-up.");
+      ids.add(task.id);
+      const owner = task.ownerBotId && jobs.find(job => isBotJob(job) && job.id === task.ownerBotId);
+      if (task.ownerBotId && !owner) continue;
+      jobs.push(withBriefScope(owner ? { ...task, workspace: owner.workspace } : task));
+    }
+  }
   for (const kind of WATCH_KINDS) {
     const key = kind + "Watches";
     const watches = rest[key] === undefined ? [] : rest[key];
@@ -61,7 +75,10 @@ function parseScheduleFile(text) {
 }
 
 function formatSchedule(data) {
-  const stored = { ...data, jobs: storedProfiles(data.jobs.filter(job => !isReplyWatch(job)).map(storedJobTime)) };
+  const ordinary = data.jobs.filter(job => !isReplyWatch(job) && !isBriefFollowUp(job));
+  const stored = { ...data, jobs: storedProfiles(ordinary.map(storedJobTime)) };
+  const followUps = data.jobs.filter(isBriefFollowUp);
+  if (followUps.length) stored.briefFollowUps = followUps.map(storedJobTime);
   for (const kind of WATCH_KINDS) {
     const watches = data.jobs.filter(job => job.kind === kind);
     if (watches.length) stored[kind + "Watches"] = watches;

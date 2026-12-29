@@ -54,7 +54,7 @@ Finish any work in progress before switching. Saving closes the bot's tabs and s
 
 To remove a specialist, right-click it and choose **Bot settings → Delete bot**. Expand **Review tasks** to check what will be removed. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 
-Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
+Finish or remove tasks in the specialist’s **Task queue** before deleting it, including tasks held after a restart. Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 
 ## Scheduled tasks
 
@@ -105,7 +105,7 @@ Choose **Dismiss** to hide an item or open **Resolve, snooze or follow up** for 
 
 - **Resolve** marks the item handled in Gizmo. You can **Undo** a decision from the brief.
 - **Later today** snoozes the item for three hours or until midnight, whichever comes first. **Tomorrow** and a date you choose bring it back at 8 a.m. local time.
-- **Follow up** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel.
+- **Follow up** opens a read-only task draft for the same bot, initially set for 9 a.m. tomorrow. Check the instructions and timing, then save or cancel. An older release that can’t enforce this restriction won’t run the follow-up.
 
 These decisions stay on this computer and leave the mailbox and calendar alone. Gizmo remembers the same item across briefs, even if the check time changes. An updated item, such as a meeting at a different time, reappears. The decision list stores fingerprints and status, without copying the item text, source links or drafts.
 
@@ -171,7 +171,7 @@ To teach the bot, ask it to follow its instructions with you watching. Answer it
 
 Look in the bot’s chat for reports from its scheduled tasks. Reports arrive after a reply in progress or the next time you open the bot. You can reply directly to a report. Open a scheduled task for its **Recent reports**.
 
-To revisit earlier work, ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work. There’s no separate **Runs** list for the bot or **History** page to search.
+To revisit earlier work, ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work. To search for yourself, open **History** in the bot’s header. Choose **All bots** to look across specialists. Each result names its owner.
 
 A specialist’s chat keeps its newest 20 reports without replies and reports you answered. Gizmo marks a report as delivered in `~/.orion/bots/<id>.reported` once its message is saved. It tries again if saving fails. The first delivery includes the most recent report. When many reports are waiting, the bot shows the newest five and a count of earlier ones.
 

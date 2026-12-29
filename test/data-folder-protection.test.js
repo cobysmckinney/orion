@@ -107,7 +107,12 @@ async function runScenario(active, alternate) {
   for (const folder of [constants.CONFIG_DIR, other]) {
     mkdirSync(join(folder, "credentials"), { recursive: true });
     mkdirSync(join(folder, "crashes"), { recursive: true });
+    mkdirSync(join(folder, "schedule-runs", "00000000"), { recursive: true });
+    mkdirSync(join(folder, "task-queues"), { recursive: true });
     const copies = [
+      "schedule.json", "schedule.json.bak", "brief-decisions.json", "bot-permissions.json", "bot-permissions.json.unreadable-1",
+      join("schedule-runs", "00000000", "report.md"), join("schedule-runs", "00000000", ".review-actions"),
+      join("task-queues", "pending.json"),
       "config.bak", "providers.json.bak", "config.unreadable-20261211T101500123Z", "providers.json.unreadable-20261211T101500123Z-2",
       "config.0123abcd-0123-4567-89ab-0123456789ab.tmp", "config.bak.0123abcd-0123-4567-89ab-0123456789ab.tmp",
       ".config.0123abcd-0123-4567-89ab-0123456789ab.tmp", ".providers.json-123-0123abcd.tmp",

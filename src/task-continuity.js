@@ -145,6 +145,21 @@ function progress(previous, notes) {
 
 const unchanged = /\b(?:unchanged|(?:no|zero|0) (?:new |further |significant |material )?(?:changes?|updates?|differences?)|no new (?:items?|replies|messages?|events?)|nothing (?:new|to report|(?:has )?changed)|same as (?:before|last time)|all (?:clear|quiet)|everything (?:is )?clear)\b/i;
 
+// A model's all-clear can share a line with real findings, even in a table.
+// Never discard the rest of a sentence or row. Report the host comparison
+// once and qualify just the spans we cannot substantiate.
+function qualifyComparison(reply, comparison) {
+  const claim = new RegExp(unchanged.source, "gi");
+  const detail = reply.split("\n").map(line => {
+    if (!unchanged.test(line)) return line;
+    const remainder = line.replace(claim, "").replace(/\b(?:everything|is|was|were|there|are|and|the|results?)\b/gi, "");
+    if (/^[\s*,.!:;_-]*$/.test(remainder)) return "";
+    return line.replace(claim, "[comparison unverified]");
+  }).join("\n").trim();
+  // Keep the first finding in the opening paragraph used for alerts.
+  return detail ? comparison.replace(/\.?$/, ".") + "\n" + detail : comparison;
+}
+
 function requiresAction(text) {
   // Match a request anywhere in the report, including after a long source
   // summary. A routine “No action needed” should stay quiet.
@@ -167,7 +182,7 @@ function evaluate(record, observed, previous) {
   // Preserve the session. Do not repeat an unsupported all-clear in a
   // report, the next task's context or either path to notifications.
   const contradicted = !agreed && unchanged.test(record.reply);
-  const reply = contradicted ? record.reply.split("\n").map(text => unchanged.test(text) ? comparison : text).join("\n") : record.reply;
+  const reply = contradicted ? qualifyComparison(record.reply, comparison) : record.reply;
   // A submission can have finished without a read-back receipt. Keep the
   // engine's outcome and report while withholding its checkpoint.
   const partial = !needsReview(record) && Boolean(result.problem || (contradicted && !checked));

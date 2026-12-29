@@ -35,6 +35,18 @@ export function denialKey(name, args = {}) {
   }
   return operationHash(name, args);
 }
+// A denial holds this whole file against reworded retries until the user
+// revises the task. Even then the exact refused edit stays refused. Ignore
+// descriptions, preconditions and spelling variations of the same path.
+export function editDenialKey(args) {
+  if (typeof args?.new_str !== 'string' || typeof args.path !== 'string') return null;
+  const lines = text => text.replace(/\r\n/g, '\n');
+  return operationHash('edit_file', {
+    path: fileTarget(args.path) ?? args.path,
+    old: typeof args.old_str === 'string' ? lines(args.old_str) : '',
+    next: lines(args.new_str), all: args.replace_all === true,
+  });
+}
 export const MAX_DENIALS = 256;
 const approvalStatuses = new Set(['skipped', 'denied', 'blocked']);
 const inspectionHash = key => typeof key === 'string' && key ? createHash('sha256').update(key).digest('hex') : null;
@@ -341,8 +353,14 @@ export function validTaskEvidence(value) {
         nextChild < subrecords.length) return null;
   }
   if (value.denials !== undefined && (!Array.isArray(value.denials) || value.denials.length > MAX_DENIALS || !value.denials.every(revision))) return null;
+  for (const subset of [value.heldEditTargets, value.lastRefusal]) {
+    if (subset !== undefined && (!Array.isArray(subset) || subset.length > MAX_DENIALS ||
+        !subset.every(key => value.denials?.includes(key)))) return null;
+  }
   return { version: 1, taskId: value.taskId, actions, observations,
     ...(value.denials?.length && { denials: [...value.denials] }),
+    ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
+    ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
       verifiedAt: item.verifiedAt, predicate: item.predicate,
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
@@ -390,6 +408,10 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const excludedActionIds = own?.excludedActionIds ?? [];
   const isRoot = family === null;
   const denials = new Set(own?.denials);
+  const heldEditTargets = new Set(own?.heldEditTargets);
+  // One prompt can cover multiple targets. "Ask me again" refers to that
+  // decision, never to all the other refusals in a long-running task.
+  let lastRefusal = own?.lastRefusal ?? (denials.size === 1 ? [...denials] : []);
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
   const familyRecords = () => [family.root, ...family.children];
   // The time a result is recorded. Never the same twice within one task, so
@@ -490,6 +512,23 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   const ledger = {
     taskId,
     denials,
+    heldEditTargets,
+    recordRefusal(keys, editTarget) {
+      lastRefusal = [];
+      for (const key of keys) {
+        if (denials.size >= MAX_DENIALS || denials.has(key)) continue;
+        denials.add(key);
+        lastRefusal.push(key);
+      }
+      if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
+    },
+    revisitRefusal() {
+      for (const key of lastRefusal) {
+        denials.delete(key);
+        heldEditTargets.delete(key);
+      }
+      lastRefusal = [];
+    },
     objective: taskObjective,
     actions,
     observations,
@@ -498,6 +537,8 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       if (actions.length > 90) compact();
       return { version: 1, taskId, actions, observations, archived, nextSerial: serial, verifiedCount,
         ...(denials.size && { denials: [...denials] }),
+        ...(denials.size && { lastRefusal: lastRefusal.filter(key => denials.has(key)) }),
+        ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),
         ...(isRoot && family.nextChild ? { nextChild: family.nextChild, subrecords: family.children.map(child => child.snapshot()) } : {}) };

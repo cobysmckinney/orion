@@ -18,22 +18,41 @@ export function safeDirection(text) {
 }
 
 const normalized = text => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function explicitMistake(text) {
+  // A question, an example or a quoted report is not a rating. A separate
+  // question after an explicit correction does not retract the feedback.
+  const match = incorrect.exec(text);
+  if (!match) return false;
+  const start = text.slice(0, match.index).split(/[.!?\n]/).at(-1);
+  const rest = text.slice(match.index + match[0].length);
+  return !/\b(?:if|whether|unless|suppose|imagine|assuming|hypothetically|example|what happens when)\b|["“>]/i.test(start) &&
+    !/^[^.!?\n]*\?/.test(rest);
+}
+
 const trimCue = text => text.replace(/^(?:actually|nope|no|instead|correction|please)[\s,:!.-]+/i, "")
   .replace(/^(?:that['’]?s wrong|that was incorrect|wrong|the (?:total|result|answer) (?:was|is) (?:wrong|incorrect))[.,:!\s-]+/i, "")
   .replace(/^please\s+/i, "").trim();
+
+// Detect a direct instruction in its own clause, including after the
+// correction. Questions about recall, quotes and negative requests are
+// not permission to store a preference.
+function requestsMemory(text) {
+  if (/\b(?:(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?(?:save|remember|store|keep|learn)|forget (?:that|this))\b/i.test(text)) return false;
+  return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:a|my|this|that)\s+)?(?:preference|memory|in memory)\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i.test(text);
+}
 
 // Return null for ordinary conversation. A temporary or unsafe correction
 // still suppresses automatic learning even though it has no offered text.
 export function correctionSignal(value, { update = false, prior = false } = {}) {
   if (typeof value !== "string" || !value.trim() || value.startsWith("/")) return null;
   const text = value.trim().slice(0, 2000);
-  const wrong = prior && incorrect.test(text);
+  const wrong = prior && explicitMistake(text);
   const durable = lasting.test(text);
   const once = temporary.test(text) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
     !durable && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
   // An explicit request to save a preference follows the existing
   // memory tool's safety checks. It needs no second learning offer.
-  if (!once && !wrong && /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b|save (?:this|that|my) (?:as a )?(?:preference|memory)\b)/i.test(text)) return null;
+  if (requestsMemory(text)) return wrong || once ? { wrong, direction: "", explicitMemory: true, confirmMemory: once } : null;
   const cue = looksLikeCorrection(text) || /^correction\b/i.test(text);
   if (!(wrong || once || cue || durable && (prior || update || specific.test(text) || /^i prefer\b/i.test(text)))) return null;
   const direction = trimCue(text);
@@ -65,7 +84,15 @@ export function relevantSkills(target) {
 export function noteDirection(ctx, turn, text, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
   const signal = correctionSignal(text, { update, prior: ctx.replyRecords.length > 0 });
-  if (!signal || (!ctx.ui.reviewCorrections && signal.direction)) return;
+  if (!signal) {
+    // An applied correction can be followed by an explicit request to
+    // remember it before the task finishes.
+    if (update && turn.reviewedDirection && requestsMemory(text)) {
+      turn.reviewedDirection = { ...turn.reviewedDirection, direction: "", explicitMemory: true, confirmMemory: true };
+    }
+    return;
+  }
+  if (!ctx.ui.reviewCorrections && signal.direction) return;
   turn.reviewedDirection = { ...signal, ...(update && { at: turn.history.at(-1).sent_at }) };
 }
 
@@ -76,18 +103,21 @@ export function offerCorrection(ctx, turn, record) {
   const target = !signal.at && previous ? correctionTarget(ctx.replyRecords, previous) : record;
   if (signal.at) record.correctedAt = signal.at;
   if (target !== record) record.corrects = target.id;
-  if (signal.wrong && target !== record && !target.feedback) {
+  const disputed = signal.wrong && target !== record
+    ? new Set([target, previous].filter(item => !item.feedback).map(item => item.id))
+    : new Set();
+  if (disputed.has(target.id)) {
     const names = relevantSkills(target);
     const named = names.filter(name => normalized(turn.userText).includes(normalized(name)));
     const name = names.length === 1 ? names[0] : named.length === 1 ? named[0] : null;
-    if (name) {
-      turn.feedback = { name, replyId: target.id };
-      ctx.replyRecords = ctx.replyRecords.map(item => item === target ? { ...item, feedback: true } : item);
-    }
+    if (name) turn.feedback = { name, replyId: target.id };
   }
-  if (!signal.direction || !isSuccess(record.outcome) || turn.userMessage.attachments?.length) return;
-  const same = text => normalized(text) === normalized(signal.direction);
-  if (ctx.replyRecords.some(item => item.correction && same(correctionText(item, ctx.conversation)))) return;
-  if (listMemories().some(memory => memory.status === "active" && same(memory.content))) return;
-  record.correction = "offered";
+  // The user disputed the result even when no single skill was responsible.
+  if (disputed.size) ctx.replyRecords = ctx.replyRecords.map(item => disputed.has(item.id) ? { ...item, feedback: true } : item);
+  if (signal.direction && isSuccess(record.outcome) && !turn.userMessage.attachments?.length) {
+    const same = text => normalized(text) === normalized(signal.direction);
+    if (!ctx.replyRecords.some(item => item.correction && same(correctionText(item, ctx.conversation))) &&
+        !listMemories().some(memory => memory.status === "active" && same(memory.content))) record.correction = "offered";
+  }
+  return disputed;
 }

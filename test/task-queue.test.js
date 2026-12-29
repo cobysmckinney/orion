@@ -10,7 +10,7 @@ const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createChatManager } = await import("../src/desktop/chats.js");
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
-const { createBot } = await import("../src/bots.js");
+const { createBot, botRemovalCheck, deleteBot, deleteBotAsync } = await import("../src/bots.js");
 const { stageAttachmentFromBytes } = await import("../src/attachments.js");
 const { queueStore, queueView, changeQueue, hasPendingTasks } = await import("../src/task-queue.js");
 const { final } = await import("./helpers/model-replies.js");
@@ -217,6 +217,29 @@ test("restoring a queue under a different folder requires a fresh, explicit fold
   await until(() => !chat.pending);
   assert.equal(calls.length, 2);
   assert.match(calls[1], /Review updated files/);
+});
+
+test("a bot cannot be removed around an unrestored queue, including after deletion review", async t => {
+  const bot = createBot({ name: "Pending support", mission: "Check reports." });
+  const { chat } = await desktop(t, async () => final("OK"));
+  const scope = { owner: bot.id, host: randomUUID(), conversation: chat.agent.conversationId, folder: process.cwd() };
+  const pending = { id: randomUUID(), text: "Check the invoice", files: [], addedAt: Date.now() };
+  const review = botRemovalCheck(bot);
+  review();
+  const add = () => changeQueue(scope, () => {}, queue => queue.items.push(pending));
+  await add();
+  assert.throws(() => deleteBot(bot.id), /queued tasks/);
+  await assert.rejects(deleteBotAsync(bot.id, review), /queued tasks/);
+  assert.equal(hasPendingTasks(scope.conversation), true);
+  await assert.rejects(changeQueue({ ...scope, owner: null }, () => {}, () => {}), /another bot/);
+  const other = createBot({ name: "No pending work", mission: "Read." });
+  await deleteBotAsync(other.id);
+  await changeQueue(scope, () => {}, queue => { queue.items = []; });
+  await deleteBotAsync(bot.id);
+  await assert.rejects(add(), /no longer exists/);
+  const empty = await changeQueue({ ...scope, owner: null }, () => {}, () => {});
+  assert.equal(empty.owner, null);
+  assert.equal(empty.items.length, 0);
 });
 
 test("a specialist can start fresh and switch between saved conversations without changing ownership or losing unfinished work", async t => {

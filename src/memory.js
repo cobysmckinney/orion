@@ -64,10 +64,10 @@ export function parseMemory(text, fallbackName = "") {
     project: SCOPE_PATTERN.test(fields.project ?? '') ? fields.project : undefined,
     application: SCOPE_PATTERN.test(fields.application ?? '') ? fields.application : undefined,
     observed_at: DATE_PATTERN.test(fields.observed_at ?? '') ? fields.observed_at : undefined,
-    status: ['active', 'replaced'].includes(fields.status) ? fields.status : 'active',
+    status: fields.status === "replaced" && fields.auto_recall !== "excluded" ? "replaced" : "active",
     replaces: NAME_PATTERN.test(fields.replaces ?? '') ? fields.replaces : undefined,
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
-    ...(fields.auto_recall === "off" && { auto_recall: "off" }),
+    ...(["off", "excluded"].includes(fields.auto_recall) && { auto_recall: "off" }),
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
     content: (match ? text.slice(match[0].length) : text).trim(),
   };
@@ -92,6 +92,14 @@ const memoryPath = name => join(botKnowledge().memory, `${name}.md`);
 const memoryStore = (name) => libraryStore({ name: "memory", path: memoryPath(name), parse: checkMemoryText, format: checkMemoryText, empty: () => null });
 
 function formatMemory({ content, ...fields }, original) {
+  // On a channel switch, earlier versions only know active and replaced.
+  // Give them an inactive record with no stale backlink to reactivate it.
+  // Here we still derive genuine successors from their own files.
+  if (fields.auto_recall === "off" && (fields.status === "active" || fields.replaced_by)) {
+    fields.status = "replaced";
+    fields.auto_recall = "excluded";
+    fields.replaced_by = undefined;
+  }
   return `${formatFrontMatter(fields, original)}\n${content}\n`;
 }
 
@@ -326,6 +334,8 @@ export async function setMemoryRecall(name, revision, enabled) {
       if (!text) throw staleMemory();
       const memory = parseMemory(text, name);
       if (memory.name !== name || memoryRevision(memory) !== revision) throw staleMemory();
+      if (memory.status !== "active") throw staleMemory();
+      checkSuccessor(memory);
       return formatMemory({ ...memory, auto_recall: enabled ? undefined : "off" }, text);
     });
   } finally { invalidateMemoryCache(name); }

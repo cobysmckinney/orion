@@ -267,6 +267,58 @@ test('declined work stays declined through questions, other instructions and neg
   assert.equal(existsSync(path), false);
 });
 
+test('revising an edit on the same file can prompt again without reviving the refused change', async () => {
+  const path = 'dated-note.txt';
+  writeFileSync(path, 'title\ndate\n');
+  setRules([{ tool: 'edit_file', decision: 'ask' }]);
+  const edit = (old, next, file = path) => callsWith('edit_file', { path: file, old_str: old, new_str: next });
+  const run = await runner({ replies: [
+    edit('title', 'TITLE'), edit('title', 'OTHER'), final(),
+    edit('date', 'DATE'), final(),
+    edit('title', 'TITLE', './' + path), edit('date', 'DATE'), final(),
+  ], answer: tool => tool.args.old_str === 'date' });
+  await run.agent.submit('Change the title.');
+  const saved = run.agent.sessionSnapshot().taskEvidence;
+  assert.equal(run.prompts.length, 1, 'a model variation cannot reopen a denial');
+  assert.deepEqual(createTaskEvidence(saved.taskId, saved).snapshot().heldEditTargets, saved.heldEditTargets);
+  assert.equal(saved.heldEditTargets.length, 1);
+  assert.doesNotMatch(JSON.stringify(saved.denials), /TITLE/);
+  await run.agent.submit('Continue.');
+  assert.equal(run.prompts.length, 1);
+  await run.agent.submit("Don't change the title, fix the date instead.");
+  assert.deepEqual(run.prompts.map(row => row.request.args.old_str), ['title', 'date']);
+  assert.equal(readFileSync(path, 'utf8'), 'title\nDATE\n');
+});
+
+test('a request to reconsider can reopen an identical proposal, but cannot authorize execution', async () => {
+  for (const [index, message] of ['Yes, please do it now.', 'ok go ahead'].entries()) {
+    const path = 'declined-' + index;
+    const run = await runner({ replies: [folder(path), final(), folder(path)], answer: false });
+    await run.agent.submit('Make the folder.');
+    await run.agent.submit(message);
+    assert.equal(run.prompts.length, 2, message);
+    assert.equal(existsSync(path), false);
+  }
+});
+
+test('reconsidering the last approval cannot reopen a separately refused action, including after restore', async () => {
+  const first = 'skip-invoices', last = 'retry-notes';
+  const run = await runner({ replies: [folder(first), folder(last), final(), folder(first), folder(last)], answer: false });
+  await run.agent.submit('Prepare the two folders.');
+  assert.equal(run.prompts.length, 2);
+  const saved = run.agent.sessionSnapshot().taskEvidence;
+  const restored = createTaskEvidence(saved.taskId, saved);
+  restored.revisitRefusal();
+  assert.deepEqual([...restored.denials], [denialKey('make_directory', { path: first })]);
+  const older = createTaskEvidence(saved.taskId, restored.snapshot());
+  older.revisitRefusal();
+  assert.equal(older.denials.size, 1);
+  await run.agent.submit('OK go ahead.');
+  assert.equal(run.prompts.length, 3);
+  assert.equal(run.prompts.at(-1).request.args.path, last);
+  assert.ok(!existsSync(first) && !existsSync(last));
+});
+
 test('two already-queued calls share one explicit denial before the prompt queue advances', async () => {
   setRules([{ tool: 'file_info', decision: 'ask' }]);
   const replies = finishReply({ role: 'assistant', content: null, tool_calls: ['one', 'two'].map(id => ({
@@ -400,6 +452,33 @@ test('a scheduled task can use exactly its bot’s current grant and a revocatio
   await revokePermission('bot', owner.id, id);
   assert.equal((await run(owner.id, 'scheduled-revoked')).review.skipped, 1);
   assert.equal(existsSync('scheduled-revoked'), false);
+});
+
+test('Allow once survives unrelated permission edits in another chat but rechecks blocks and bot identity', async () => {
+  const allowed = await runner({ replies: [folder('once-only')], answer: () => {
+    writeFileSync(BOT_GRANTS_PATH, '{"grants":[]}');
+    setRules([...asks, { tool: 'delete_path', decision: 'deny' }]);
+    return true;
+  } });
+  await allowed.agent.submit('Make a folder.');
+  assert.equal(existsSync('once-only'), true);
+  assert.deepEqual(permissionScopes().grants, []);
+  const blocked = await runner({ replies: [folder('late-denial')], answer: () => {
+    setRules([...asks, { tool: 'make_directory', decision: 'deny' }]);
+    return true;
+  } });
+  await blocked.agent.submit('Make another folder.');
+  assert.equal(blocked.results[0].approval_status, 'blocked');
+  assert.equal(existsSync('late-denial'), false);
+  setRules(asks);
+  const owner = bot('Replaced while open');
+  const stale = await runner({ owner, replies: [folder('stale-owner')], answer: () => {
+    updateJobs(jobs => jobs.map(item => ({ ...item, created_at: '2024-01-01T00:00:00.000Z' })));
+    return true;
+  } });
+  await stale.agent.submit('Make another folder.');
+  assert.equal(stale.results[0].approval_status, 'blocked');
+  assert.equal(existsSync('stale-owner'), false);
 });
 
 test('a late block, cancellation or changed script prevents an offered scope from acting or being saved', async () => {

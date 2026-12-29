@@ -80,11 +80,15 @@ function metadata(row, threadId) {
   return { stamp: messageStamp(row.id), from, sender: address(sender), at, sent };
 }
 
+// Gmail timestamps come from a different clock. A small offset should
+// not stop monitoring. Never move the user's deadline or the local clock.
+const CLOCK_TOLERANCE_MS = 90_000;
 async function readThread(service, account, threadId, check, now) {
   const messages = await service.gmailHeaders(account, { threadId }, { signal: AbortSignal.timeout(45000), check });
   const rows = messages.map(message => metadata(message, threadId)).filter(Boolean);
   const checked = now();
-  if (!rows.length || rows.some(row => row.at > checked) || new Set(rows.map(row => row.stamp)).size !== rows.length) throw new Error(incomplete);
+  if (!rows.length || rows.some(row => row.at > checked + CLOCK_TOLERANCE_MS) ||
+      new Set(rows.map(row => row.stamp)).size !== rows.length) throw new Error(incomplete);
   return rows;
 }
 

@@ -113,6 +113,41 @@ test("real Excel and offline page writes keep the writer’s checks and formats,
   const draft = draftWorkflow({ state, reply });
   assert.match(draft.output, /Excel workbook, offline HTML page/);
   assert.doesNotMatch(draft.procedure, /Orders\.xlsx|private-fixture/);
+  const session = saveSession(state);
+  const { historyArtifact } = await import("../src/desktop/renderer/search-view.js");
+  const { agent } = await run("/resume " + session.id, final("OK."));
+  const handlers = {};
+  installReplyHandlers({ handle: (name, fn) => { handlers[name] = fn; },
+    chats: { activeChatId: "one", get: () => ({ agent }) } });
+  const rows = handlers["chats:reply"]("one", reply.id).sources.filter(item => item.access === "verified");
+  assert.equal(rows.length, 2);
+  assert.equal(agent.replyLocation(reply.id, 0), undefined, "live paths were not restored");
+  const artifacts = agent.featureAction("artifacts");
+  for (const row of rows) {
+    assert.equal(historyArtifact({ artifacts }, row.file).name, row.label);
+    assert.ok(!JSON.stringify(row).includes("path"));
+    assert.equal(historyArtifact({ artifacts }, { ...row.file, version: row.file.version + 1 }), undefined);
+  }
+});
+
+test("document searches, file metadata and partial reads keep their distinct access status", async () => {
+  const path = join(workspace, "summaries.txt");
+  writeFileSync(path, Array.from({ length: 12 }, () => "private price").join("\n"));
+  const { state } = await run("Search this file for price.",
+    callsWith("file_info", { path }), callsWith("extract_document", { path, query: "price", max_items: 1 }), final("Checked."));
+  const [reply] = state.replyRecords;
+  assert.deepEqual(reply.sources.map(row => row.access), ["metadata", "searched"]);
+  assert.equal(reply.sources[1].incomplete, true, "the response contained only one of twelve matches");
+  assert.doesNotMatch(JSON.stringify(reply), /private price|query/);
+});
+
+test("evicting old sources from a long live task also releases their private file locations", () => {
+  const files = Array.from({ length: MAX_REPLY_ITEMS + 50 }, (_, index) => ({ name: "item-" + index, path: join(workspace, "item-" + index) }));
+  const turn = { taskEvidence: { taskId: randomUUID() }, userMessage: { sent_at: at, attachments: files } };
+  startReply(turn);
+  assert.equal(turn.replyRecord.sources.length, MAX_REPLY_ITEMS);
+  assert.equal(turn.replyRecord.locations.size, MAX_REPLY_ITEMS);
+  assert.equal(turn.replyRecord.more, true);
 });
 
 test("an earlier edit carries the exact verified action id and can be reversed only while unchanged", async () => {
@@ -225,12 +260,18 @@ test("excluding one memory removes it from the next prefix and recall while pres
   await setMemoryRecall(fields.name, before, false);
   assert.equal(recall(), "");
   assert.equal(source().excluded, true);
+  // The older reader only sees the original status field.
+  assert.equal(current().status, "active");
+  assert.match(readFileSync(current().path, "utf8"), /^status: replaced$/m);
   assert.equal(source().preview, undefined);
   assert.ok(!memoryView().memories.some(m => m.name === fields.name));
   await assert.rejects(setMemoryRecall(fields.name, before, true), /changed/);
   saveMemory({ ...fields, content: "Hide cancelled orders." });
   assert.equal(current().auto_recall, "off");
+  assert.match(readFileSync(current().path, "utf8"), /^status: replaced$/m);
   await setMemoryRecall(fields.name, memoryRevision(current()), true);
+  assert.match(readFileSync(current().path, "utf8"), /^status: active$/m);
+  assert.doesNotMatch(readFileSync(current().path, "utf8"), /^auto_recall:/m);
   assert.match(recall(), /Hide cancelled orders/);
   assert.equal(source().changed, true);
   assert.equal(source().preview, undefined);
