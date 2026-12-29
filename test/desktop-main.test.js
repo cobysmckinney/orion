@@ -209,6 +209,7 @@ test("despite a legacy recovery opt-out, quitting saves every conversation and t
   // Nothing changed in this window: quitting does not save the same conversations again.
   const saves = [old.first, second].map(id => next.manager.get(id).agent.recoveryId + ".json");
   await next.manager.quitAll({ timeoutMs: 2000 });
+  await until(() => newFiles().length === saves.length, "background cleanup of superseded checkpoints");
   assert.deepEqual(newFiles().sort(), saves.sort(), "one current checkpoint per conversation");
 
   // A conversation that went on is saved again, and the list follows it.
@@ -257,7 +258,9 @@ test("a chat that finished in the background opens with its conversation despite
 // --- Closing the window: what counts as work, and what the next one shows ----
 
 const summaryOf = (manager, id) => manager.list().chats.find((chat) => chat.id === id);
-const messagesOf = (events, id) => events.filter((event) => event.chatId === id && event.type === "message").map((event) => event.entry.text);
+const messagesOf = (events, id) => events.filter(event => event.chatId === id)
+  .flatMap(event => event.type === "history" ? event.entries : event.type === "message" ? [event.entry] : [])
+  .map(entry => entry.text);
 // Two processes that share a background folder: the closed window's and the next.
 function twoProcesses() {
   const { listPath, directory } = setup();
@@ -373,7 +376,330 @@ test("a chat that only shows a picker is not background work when the window clo
 
 // --- A background record whose process is gone (#165) --------------------------
 
+// What actually reaches the conversation after the window reopens.
+function restoredView(manager, id) {
+  return hydrateChat(createViewChat(id), manager.snapshot(id));
+}
+
+test("reopening shows every exchange and no routine resume notice, even after a large tool result", async () => {
+  const { listPath } = setup();
+  const id = "chat-aaaaaaaaaaaa";
+  const saved = sessions.saveSession({ model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "First question" }, { role: "assistant", content: "First answer" },
+    { role: "user", content: "Check the file" },
+    { role: "assistant", content: null, tool_calls: [{ id: "a", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "a", content: JSON.stringify({ text: "x".repeat(3_100_000) }) },
+    { role: "assistant", content: "Second answer" },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  let calls = 0;
+  for (let launch = 0; launch < 2; launch++) {
+    const { manager } = await started(listPath, { reply: async () => { calls++; return final("unexpected"); } });
+    await manager.whenStarted(id);
+    const view = restoredView(manager, id);
+    assert.deepEqual(view.entries.map(({ role, text }) => [role, text]), [
+      ["HISTORY", "First question"], ["ORION", "First answer"], ["HISTORY", "Check the file"], ["ORION", "Second answer"],
+    ]);
+    assert.equal(manager.get(id).agent.conversation.length, 6);
+    assert.equal(calls, 0);
+    await manager.quitAll();
+  }
+});
+
+// If the first checkpoint fails, keep the old read-only preview available
+// until a retry succeeds. Exercise its guards separately from a normal reopen.
+function withFailedReopen(reply = async () => final("ok")) {
+  let fail = true;
+  return { agentDependencies: {
+    executeLlmCall: (messages, _onText, signal) => reply(messages, signal),
+    loadCustomTools: async () => [],
+    saveRecovery(...args) {
+      if (fail) { fail = false; throw new Error("Test checkpoint unavailable"); }
+      return sessions.saveRecovery(...args);
+    },
+  } };
+}
+
+test("a failed automatic reopen in another folder leaves a readable chat until Continue here", async () => {
+  const { listPath } = setup();
+  const id = "chat-bbbbbbbbbbbb";
+  const saved = sessions.saveSession({ workspace: join(fixture, "elsewhere"), model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "Remember the blue folder" }, { role: "assistant", content: "I will." },
+    { role: "user", content: "Which folder?" }, { role: "assistant", content: "Blue." },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, directory: fixture }] });
+  const requests = [];
+  const reply = async messages => { requests.push(messages); return final("done"); };
+  const first = await started(listPath, withFailedReopen(reply));
+  await first.manager.whenStarted(id);
+  const expected = ["Remember the blue folder", "I will.", "Which folder?", "Blue."];
+  assert.deepEqual(restoredView(first.manager, id).entries.map(entry => entry.text), ["Test checkpoint unavailable", ...expected]);
+  assert.equal(summaryOf(first.manager, id).workspaceMismatch, true);
+  assert.equal(first.manager.get(id).agent.conversation.length, 0, "display only until confirmation");
+  await assert.rejects(first.manager.submitDraft(id, "do more"), /Continue here/);
+  await assert.rejects(first.manager.submitDraft(id, "/new"), /Continue here/);
+  assert.throws(() => first.manager.sideQuestion(id, "what next?"), /Continue here/);
+  await assert.rejects(first.manager.handBackNote(id, "save for later"), /Continue here/);
+  assert.throws(() => first.manager.setDirectory(id, null), /Continue here/);
+  await first.manager.quitAll();
+  assert.equal(readList(listPath).chats[0].sessionId, saved.id, "closing the preview preserves the save");
+
+  const { manager } = await started(listPath, withFailedReopen(reply));
+  await manager.whenStarted(id);
+  assert.equal((await manager.openSession(saved.id)).id, id);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  await manager.resumeInto(id, saved.id, { here: true });
+  assert.equal(manager.list().chats.length, 1);
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+  assert.equal(manager.get(id).agent.directory, fixture);
+  assert.deepEqual(restoredView(manager, id).entries.filter(entry => entry.role !== "SESSION").map(entry => entry.text), expected);
+  assert.equal(requests.length, 0);
+  await manager.submit(id, "do more").done;
+  assert.equal(requests.length, 1);
+  assert.ok(userSaid(requests[0], "Remember the blue folder"));
+  await manager.quitAll();
+  const next = await started(listPath, { reply });
+  await next.manager.whenStarted(id);
+  assert.deepEqual(restoredView(next.manager, id).entries.map(entry => entry.text), [...expected, "do more", "done"]);
+});
+
+test("reopening with a chat's own model and tool mode does not announce a switch from the defaults", async () => {
+  const { saveProvider } = await import("../src/providers.js");
+  const provider = saveProvider({ name: "Test chat", apiUrl: "https://chat.invalid/v1", apiKey: "fixture-only", model: "chat-model", toolMode: "bridge" });
+  const { listPath } = setup();
+  const id = "chat-cccccccccccc";
+  const saved = sessions.saveSession({ model: "chat-model", toolMode: "bridge", messages: [
+    { role: "user", content: "A question" }, { role: "assistant", content: "An answer" },
+  ] });
+  const selection = { providerId: provider.id, model: "chat-model" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  assert.deepEqual(manager.get(id).agent.selection, selection);
+  assert.equal(manager.get(id).agent.toolMode, "bridge");
+  assert.deepEqual(restoredView(manager, id).entries.map(entry => entry.text), ["A question", "An answer"]);
+});
+
+test("an unknown folder stays read-only after a failed resume and two retries open the same chat once", async () => {
+  const { listPath } = setup();
+  const id = "chat-dddddddddddd", other = "chat-eeeeeeeeeeee";
+  const saved = sessions.saveSession({ workspace: "", model: "fixture", toolMode: "native", messages: [
+    { role: "user", content: "A saved question" }, { role: "assistant", content: "A saved answer" },
+  ] });
+  createChatListStore(listPath).save({ activeChatId: other, chats: [{ id: other }, { id, sessionId: saved.id }] });
+  let attempts = 0;
+  const { manager } = await started(listPath, { agentDependencies: {
+    loadCustomTools: async () => [],
+    saveRecovery: (...args) => {
+      if (++attempts <= 2) throw new Error("Test checkpoint unavailable");
+      return sessions.saveRecovery(...args);
+    },
+  } });
+  assert.equal(manager.get(id).agent.ready, false);
+  await assert.rejects(manager.resumeInto(other, saved.id, { here: true }), /not resumed/);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  assert.equal(summaryOf(manager, id).sessionId, saved.id);
+  const texts = restoredView(manager, id).entries.map(entry => entry.text);
+  assert.deepEqual(texts.slice(0, 3), ["Test checkpoint unavailable", "A saved question", "A saved answer"]);
+  await assert.rejects(manager.submitDraft(id, "Try a task"), /Continue here/);
+  const opens = await Promise.all([manager.openSession(saved.id, { here: true }), manager.openSession(saved.id, { here: true })]);
+  assert.deepEqual(opens.map(chat => chat.id), [id, id]);
+  assert.equal(attempts, 3, "the automatic reopen, one failed retry and one successful retry");
+  assert.equal(manager.get(other).agent.conversation.length, 0);
+  assert.equal(manager.get(id).agent.conversation.length, 2);
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+});
+
+test("changing a bot's working folder during a preview takes effect on Continue here", async () => {
+  const { listPath } = setup();
+  const id = "chat-111111111111", botId = "abcdef12";
+  let folder = process.cwd();
+  const bots = { find: () => ({ id: botId, name: "Inbox" }), defaultFolder: () => folder };
+  const saved = sessions.saveSession({ workspace: "", directory: folder, botChat: botId, messages: [{ role: "user", content: "Check my inbox" }] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, botId, sessionId: saved.id, directory: folder }] });
+  const { manager } = await started(listPath, { bots, ...withFailedReopen() });
+  await manager.whenStarted(id);
+  assert.equal(summaryOf(manager, id).workspaceMismatch, true);
+  folder = fixture;
+  manager.computerChange(botId).computerChanged(folder);
+  assert.equal(readList(listPath).chats[0].directory, folder);
+  await manager.openSession(saved.id, { here: true });
+  assert.equal(manager.get(id).agent.directory, folder);
+  assert.equal(manager.list().chats.length, 1);
+});
+
+for (const source of ["chat", "process"]) test(`deleting a save from another ${source} clears its preview and unlocks the composer`, async () => {
+  const { listPath } = setup();
+  const id = "chat-222222222222";
+  const saved = sessions.saveSession({ workspace: "", messages: [{ role: "user", content: "Old question" }] });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const { manager } = await started(listPath, withFailedReopen());
+  await manager.whenStarted(id);
+  if (source === "chat") await manager.deleteConversation(manager.create().id, saved.id);
+  else {
+    sessions.deleteSession(saved.id);
+    await assert.rejects(manager.openSession(saved.id, { here: true }), /no longer exists/);
+  }
+  assert.ok(!summaryOf(manager, id).workspaceMismatch);
+  assert.equal(summaryOf(manager, id).sessionId, null);
+  assert.ok(!restoredView(manager, id).entries.some(entry => entry.text === "Old question"));
+  await manager.submit(id, "New question").done;
+  assert.doesNotMatch(conversationText(manager, id), /Old question/);
+});
+
+test("a missing saved provider still warns in Activity after a preview or restore", async () => {
+  const { listPath } = setup();
+  const id = "chat-333333333333";
+  const saved = sessions.saveSession({ workspace: "", messages: [{ role: "user", content: "A question" }] });
+  const selection = { providerId: "no-such-provider", model: "lost-model" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath, withFailedReopen());
+  await manager.whenStarted(id);
+  const warned = () => manager.snapshot(id).events.some(event => event.type === "activity" && /saved model is unavailable/.test(event.text));
+  assert.ok(warned(), "preview");
+  await manager.openSession(saved.id, { here: true });
+  assert.ok(warned(), "restored");
+});
+
+test("a provider's changed tool mode is reported accurately while old bridge replies still hide commands", async () => {
+  const { saveProvider } = await import("../src/providers.js");
+  const provider = saveProvider({ name: "Native now", apiUrl: "https://native.invalid/v1", apiKey: "fixture-only", model: "fixture", toolMode: "native" });
+  const { listPath } = setup();
+  const id = "chat-444444444444";
+  const saved = sessions.saveSession({ toolMode: "bridge", model: "fixture", messages: [
+    { role: "user", content: "Check my files" }, { role: "assistant", content: "Looking.\n\ngizmo: list_files({})" },
+    { role: "user", content: "GIZMO HOST RESULT\nRequested operation: list_files\nArguments: {}\nResult: {}" },
+    { role: "assistant", content: "An invoice." },
+  ] });
+  const selection = { providerId: provider.id, model: "fixture" };
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id, selection }] });
+  const { manager } = await started(listPath);
+  await manager.whenStarted(id);
+  assert.equal(manager.get(id).agent.toolMode, "native");
+  const expected = ["Check my files", "Looking.", "An invoice."];
+  assert.deepEqual(restoredView(manager, id).entries.map(entry => entry.text), [...expected, "Tool mode for this conversation: native."]);
+  await manager.submit(id, "Thanks").done;
+  await manager.quitAll();
+  // The new save has the current mode. Earlier bridge requests still stay hidden.
+  const next = await started(listPath);
+  await next.manager.whenStarted(id);
+  assert.deepEqual(restoredView(next.manager, id).entries.map(entry => entry.text), [...expected, "Thanks", "ok"]);
+});
+
 // --- Only the shown chat starts at launch (#261) --------------------------------
+
+test("a restart from a different folder reopens idle history and waits until the first message to ask", async () => {
+  const { listPath } = setup();
+  const id = "chat-0000000000ab";
+  const previous = join(fixture, "old worktree");
+  const messages = [
+    { role: "user", content: "Check the notes" },
+    { role: "assistant", content: null, tool_calls: [{ id: "read", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "read", content: JSON.stringify({ error: "Recovery boundary: interrupted", outcome_unknown: true }) },
+  ];
+  const saved = sessions.saveRecovery({ messages, workspace: previous, toolMode: "native" }, "recovery-old-worktree", "previous");
+  sessions.releaseRecovery(saved.id, "previous");
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const requests = [];
+  const reply = async messages => { requests.push(JSON.stringify(messages)); return final("ok"); };
+  const { manager, events } = await started(listPath, { reply });
+  await manager.whenStarted(id);
+  const agent = manager.get(id).agent;
+  assert.deepEqual(agent.conversation, messages);
+  assert.equal(agent.directory, null);
+  assert.equal(summaryOf(manager, id).status, "idle");
+  assert.equal(requests.length, 0);
+  assert.ok(!events.some(event => event.type === "prompt" || event.type === "run-start"));
+  for (const stream of [events, manager.snapshot(id).events]) {
+    const text = messagesOf(stream, id).join("\n");
+    assert.match(text, /Check the notes/);
+    assert.match(text, /Outcome unknown: read_file/);
+    assert.doesNotMatch(text, /Saved workspace:|Current workspace:|--here|recovery-old-worktree|old worktree/);
+    assert.ok(!text.includes(process.cwd()));
+  }
+  assert.notEqual(agent.recoveryId, saved.id);
+  assert.equal(sessions.loadSession(agent.recoveryId).workspace, previous, "reading the conversation does not accept the new folder");
+
+  await manager.handBackNote(id, "I opened the page");
+  const question = () => events.findLast(event => event.type === "prompt");
+  const cancelled = manager.submit(id, "Check again").done;
+  await until(() => question(), "folder choice on send");
+  assert.equal(question().kind, "choice");
+  assert.ok(question().label.includes(process.cwd()));
+  assert.ok(!question().label.includes(previous));
+  assert.equal(requests.length, 0);
+  manager.answer(id, question().id, null);
+  await cancelled;
+  assert.equal(requests.length, 0);
+  assert.deepEqual(agent.conversation, messages);
+  assert.deepEqual(manager.get(id).heldNotes, ["I opened the page"]);
+  assert.ok(events.some(event => event.type === "restore-input" && event.text === "Check again"));
+  await manager.quitAll();
+
+  const next = await started(listPath, { reply });
+  await next.manager.whenStarted(id);
+  assert.equal(next.events.some(event => event.type === "prompt"), false);
+  const sent = next.manager.submit(id, "Check again").done;
+  await until(() => next.events.some(event => event.type === "prompt"), "the folder still needs confirmation");
+  next.manager.answer(id, next.events.find(event => event.type === "prompt").id, "here");
+  await sent;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /Old paths\/results may not apply/);
+  assert.match(requests[0], /never replay them automatically/);
+  assert.equal(sessions.loadSession(next.manager.get(id).agent.recoveryId).workspace, process.cwd());
+  await next.manager.submit(id, "Thank you").done;
+  assert.equal(next.events.filter(event => event.type === "prompt").length, 1);
+});
+
+test("an older chat opens on demand without a known workspace and cancellation keeps files staged", async () => {
+  const { listPath } = setup();
+  const first = "chat-0000000000ac", id = "chat-0000000000ad";
+  const messages = [{ role: "user", content: "Earlier work" }];
+  const saved = sessions.saveSession({ messages, workspace: "" });
+  createChatListStore(listPath).save({ activeChatId: first, chats: [{ id: first }, { id, sessionId: saved.id }] });
+  const { manager, events } = await started(listPath);
+  const chat = manager.get(id);
+  assert.equal(chat.agent.ready, false);
+  manager.activate(id);
+  await manager.whenStarted(id);
+  assert.deepEqual(chat.agent.conversation, messages);
+  assert.equal(events.some(event => event.type === "prompt"), false);
+  assert.doesNotMatch(messagesOf(events, id).join("\n"), /workspace|--here|unknown folder/);
+  manager.keep(id, true);
+  assert.equal(sessions.loadSession(chat.agent.recoveryId).workspace, "");
+  const file = stageAttachmentFromBytes(chat.staged, "brief.txt", Buffer.from("A brief"));
+  const pending = manager.submitDraft(id, "Read this", [file.id]);
+  await until(() => chat.ui.prompting, "confirm the unknown workspace");
+  manager.answer(id, events.find(event => event.type === "prompt").id, "cancel");
+  await assert.rejects(pending, /files are still attached/);
+  assert.equal(chat.staged.get(file.id), file);
+  assert.deepEqual(chat.agent.conversation, messages);
+  assert.ok(!events.some(event => event.type === "restore-input" || event.type === "run-start"));
+
+  await manager.command(id, "/new");
+  const fresh = manager.submit(id, "A new task").done;
+  assert.equal(chat.ui.prompting, false);
+  await fresh;
+  assert.equal(chat.agent.conversation.at(-1).content, "ok");
+});
+
+test("a side question can be the first message after reopening a chat without a task record", async () => {
+  const { listPath } = setup();
+  const id = "chat-0000000000ae";
+  const messages = [{ role: "user", content: "An earlier question" }, { role: "assistant", content: "An earlier reply" }];
+  const saved = sessions.saveSession({ messages, workspace: "" });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const { manager, events } = await started(listPath);
+  await manager.whenStarted(id);
+  manager.sideQuestion(id, "What was the question?");
+  assert.equal(manager.get(id).ui.prompting, true);
+  assert.ok(!events.some(event => event.type === "side"));
+  manager.answer(id, events.find(event => event.type === "prompt").id, "here");
+  const result = () => events.find(event => event.type === "side" && ["done", "error"].includes(event.phase));
+  await until(result, "side answer");
+  assert.equal(result().phase, "done", result().text);
+  assert.deepEqual(manager.get(id).agent.conversation, messages);
+});
 
 // createAgent that counts agent.start() and /resume, as a launch would run them.
 function countingAgents() {
@@ -574,6 +900,20 @@ function smallBuffer(events = 8) {
 const COMMANDS = [{ name: "/new", description: "Start a new conversation" }];
 const types = (buffer) => buffer.view().events.map((event) => event.type);
 
+test("the replay limit drops saved diagnostics before chat text and resets the count between chats", () => {
+  const { buffer, say, push } = smallBuffer(3);
+  say(1, "HISTORY");
+  say(2, "TOOL HISTORY");
+  assert.deepEqual(buffer.view().events.map(event => event.entry.role), ["HISTORY", "TOOL HISTORY", "TOOL HISTORY"]);
+  say(1, "ORION");
+  assert.deepEqual(buffer.view().events.map(event => event.entry.role), ["HISTORY", "TOOL HISTORY", "ORION"]);
+  assert.equal(buffer.view().truncated, false);
+  push("reset");
+  say(3, "HISTORY");
+  assert.equal(buffer.view().truncated, true);
+  assert.deepEqual(types(buffer), ["message", "message", "message"]);
+});
+
 test("a trimmed snapshot still starts with the command list and the chat's meta (#34)", () => {
   const { buffer, push, say, view } = smallBuffer();
   push("initialize", { commands: COMMANDS });
@@ -731,7 +1071,7 @@ test("the file picker refuses an oversized selection before copying and ignores 
   assert.equal(storedCopies(), copies);
 });
 
-for (const command of ["/skills run ticket-triage Classify this queue", "/author-skill sort-queue Sort these messages"]) {
+for (const command of ["/skills run create_bot Design a review bot", "/author-skill sort-queue Sort these messages"]) {
   test(`${command.split(" ")[0]} includes the files submitted with the command`, async () => {
     let request;
     const { manager, first } = await started(setup().listPath, { reply: async messages => {
@@ -786,7 +1126,7 @@ test("the desktop releases files only once the agent accepts them, before the re
     assert.equal(chat.agent.conversation.length, 0);
   }
   await assert.rejects(manager.submitDraft(first, "Read both", [file.id, file.id]), /attach/i);
-  await manager.submitDraft(first, "/skills run ticket-triage Read this brief", [file.id]);
+  await manager.submitDraft(first, "/skills run create_bot Read this brief", [file.id]);
   assert.equal(chat.staged.size, 0);
   assert.equal(chat.agent.busy, true);
   assert.equal(chat.agent.conversation[0].attachments[0].name, "brief.txt");

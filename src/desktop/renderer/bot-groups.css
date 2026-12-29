@@ -1,0 +1,77 @@
+/* A group folds the original bot rows, including status, drafts and menus. */
+.group-heading { margin: 8px 0 2px; }
+.group-heading > span, .ungrouped > .subtext { padding-inline: 10px; font-weight: 500; }
+.group-heading .text-button { gap: 5px; }
+.sidebar-group, .ungrouped { border-radius: 12px; }
+.group-head { gap: 2px; }
+.group-toggle {
+  flex: 1; min-width: 0; padding: 7px 8px; gap: 7px; border-radius: var(--radius);
+  font-size: var(--t-ui); font-weight: 600;
+}
+.group-toggle:hover { background: var(--hover); }
+.group-toggle svg, .group-toggle .caption { flex: none; color: var(--muted); }
+.group-toggle[aria-expanded=false] svg { transform: rotate(-90deg); }
+.group-toggle[aria-current=page] { background: var(--selected); color: var(--accent-ink); }
+.group-toggle .caption {
+  margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 12px; background: var(--hover);
+  font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.sidebar-group:has(.bot-unread) { --group-dot: var(--success); }
+.sidebar-group:has(.bot-error) { --group-dot: var(--danger); }
+.sidebar-group:has(.bot-attention) { --group-dot: var(--attention); }
+.sidebar-group:has(.bot-unread, .bot-error, .bot-attention) .group-toggle[aria-expanded=false] .caption::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--group-dot);
+}
+.sidebar-group .side-list { border-left: 1px solid var(--line-strong); margin: 2px 0 6px 15px; padding-left: 6px; }
+.chat-open[draggable=true] { user-select: none; }
+.chat-open[draggable=true]:active { cursor: grabbing; }
+.pinned-members { margin: 4px 10px 8px 22px; overflow-wrap: anywhere; }
+.empty-group {
+  width: calc(100% - 22px); margin: 4px 0 8px 22px; padding: 13px 6px;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius); font-size: var(--t-small);
+}
+.empty-group:hover { color: var(--ink); border-color: var(--muted); }
+.ungrouped { margin-top: 9px; }
+.ungrouped > .subtext { padding-block: 8px; }
+.side-list [data-drop] { background: var(--selected); outline: 2px dashed var(--accent-ink); }
+.side-list [data-drop=full] { outline-color: var(--attention); }
+[data-drop=full] .group-toggle .caption { color: var(--attention); }
+
+/* Membership can also be changed with the keyboard or a touch screen. */
+.group-dialog { width: min(416px, 94vw); overflow: auto; overflow-wrap: anywhere; }
+.group-editor {
+  --group-padding: clamp(14px, min(4vw, 3dvh), 24px);
+  margin: 0; padding: var(--group-padding); background: var(--ground);
+}
+/* In short windows let the roster scroll before pushing Save out of view. */
+.group-editor > fieldset { display: flex; flex-direction: column; max-height: calc(100dvh - 30px - 2 * var(--group-padding)); }
+.group-editor > fieldset > :not(.group-members) { flex: none; }
+.group-editor .field input { background: var(--panel); }
+#group-handle { margin-top: 6px; }
+#group-handle strong { color: var(--accent-ink); }
+.group-members-title { margin: 18px 0 7px; font-size: var(--t-ui); }
+.group-members {
+  gap: 2px; margin-bottom: 9px; padding: 4px; min-height: 88px; max-height: 260px; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+}
+.group-members label { gap: 9px; padding: 6px 8px; border-radius: 10px; font-size: var(--t-ui); cursor: pointer; }
+.group-members label:hover { background: var(--hover); }
+.group-members label:has(:disabled) { color: var(--faint); cursor: not-allowed; }
+.group-members input { width: 16px; height: 16px; margin: 0 2px; flex: none; }
+.group-members .caption { margin-left: auto; max-width: 47%; }
+.group-editor .editor-actions { align-items: center; flex-wrap: wrap; margin-top: 22px; }
+.group-editor .delete-profile { margin-right: auto; padding-inline: 4px; }
+@media (max-height: 540px) {
+  .group-editor h2 { margin-bottom: 8px; }
+  .group-members-title, .group-editor .editor-actions { margin-top: 10px; }
+}
+
+/* Keep recipients visible before sharing the message with a group. */
+#suggestions.bot-options button > svg, .invited-bots svg { flex: none; }
+.invitation-bar p[data-warning] { color: var(--attention); overflow-wrap: anywhere; }
+.group-recipients {
+  gap: 4px 12px; padding: 0; margin: 0; list-style: none; font-size: var(--t-small);
+  max-height: clamp(46px, 20dvh, 100px); overflow: auto;
+}
+.group-recipients li { gap: 5px; max-width: 100%; }
+.group-recipients + p { flex-basis: 100%; }

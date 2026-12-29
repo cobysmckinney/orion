@@ -10,10 +10,13 @@ On first launch, choose a [model service](providers.md). Enter the address and k
 
 Start by messaging **Gizmo**. You can use this one bot for everything. If you want a specialist with its own instructions, notebook and optional schedule, choose **New bot** (Ctrl+N). See [Bots and scheduled tasks](bots-and-schedules.md).
 
-- Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches names, @handles and instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
-- Select the bot’s name above the conversation to open its details directly below the name. **Activity** lists scheduled tasks and links to the bot’s computer, browser and history. **Library** opens memory, skills, files and apps. Press Escape or click outside to close the menu.
-- Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with Gizmo. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
-- Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook** and **Duplicate bot**.
+- Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches bot and group names, @handles and bot instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
+- Choose **New group** in the expanded sidebar. Select up to four bots or drag them into the group. In a message, type **@** and choose the group to [invite its members](bots-and-schedules.md#group-bots-in-the-sidebar) to work together.
+- Select the bot’s name above the conversation to open its details. Choose a model here. In **Activity**, select a scheduled task to read its reports. You can also ask the bot about a result and open the report it checked from the link under its answer. **Library** opens memory, skills, files and apps. Press Escape or click outside to close the menu.
+- Open **⋯** on a bot and choose **Pin bot** to keep it at the top of the sidebar. You can pin up to three bots, including Gizmo. They stay in the order you pin them. Choose **Unpin bot** to put one back in the list. A pinned bot stays in its group for invitations. Pinning leaves conversation history unchanged.
+- An unavailable bot keeps its pin. If all three spots are taken and you pin another bot, it replaces the last unavailable pin. If all three pinned bots are visible, unpin one first.
+- Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with your pins. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
+- Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook**, **Duplicate bot** and **Delete**.
 - Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
 - Choose **Apps & skills** to manage [optional skills](skills-and-subagents.md#optional-skills) for a selected bot and [accounts](connected-apps.md) shared across bots. The **In use** filter shows active choices.
 - **Help** and **Settings** sit above the update notice. Use the back arrow, Escape or Ctrl+W to return.
@@ -37,9 +40,11 @@ Restart (here or in Settings, Updates) brings back the selected bot, the text in
 
 ### Working with a bot
 
-An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, upcoming tasks and recent results when available. A specialist shows its instructions. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
+An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, the next scheduled task and a count of new results when available. To view or edit a specialist’s instructions, open **Bot settings → Profile**. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
 
-The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** for **Bot settings**, **Scheduled tasks**, skills, memory and diagnostics. You can also copy messages or check usage there. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
+The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** in the header to copy messages, manage the conversation or check **Activity and diagnostics**. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
+
+Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
 
 Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 
@@ -61,9 +66,9 @@ Gizmo keeps the latest 50 reports per task. **Open report details** is available
 
 On a completed reply, open **Reply actions → Repeat on a schedule** to turn the original request into an editable task. **Draft a skill** puts a request to capture the workflow in the message box. Remove details you only needed this time, review the name and send it when ready. You can also [set up a daily brief or watch one Outlook conversation](bots-and-schedules.md#scheduled-tasks) from **Tasks**.
 
-Choose **Action history** under the latest reply or in the chat’s **⋯** menu for the latest task’s recorded changes and any recent file edits or moves you can undo. Submitted means the tool reported the action. Verified means Gizmo also checked its effect. When the result is uncertain, inspect the target before trying again. See [Undo something](guide/undo-something.md).
+Choose **Action history** under the latest reply or in the **Activity** tab of the bot’s details. It shows the latest task’s recorded changes and any recent file edits or moves you can undo. Submitted means the tool reported the action. Verified means Gizmo also checked its effect. When the result is uncertain, inspect the target before trying again. See [Undo something](guide/undo-something.md).
 
-Gizmo saves progress automatically. For conversations with Gizmo, use **Pin** in the chat’s **⋯** menu to protect messages from cleanup. **Rename conversation** changes the title, and **Delete** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
+Gizmo saves progress automatically. For conversations with Gizmo, use **Pin** in the chat’s **⋯** menu to protect messages from cleanup. **Rename conversation** changes the title. **Mark done** saves the conversation and opens a fresh one. **Delete conversation** removes the saved conversation after confirmation. Files you saved in your folders stay there. See [Automatic recovery](context-and-recovery.md#automatic-recovery).
 
 Help (at the foot of the sidebar, or `/help` and `/docs`) opens on a home page: a search box, six "How do I…" cards (ask for research, use a website, check my inbox each morning, teach it a procedure, undo something, what it can and cannot see), the other short guides, then Reference (commands, keyboard shortcuts and this manual by topic) and, folded at the end, the pages for administrators and developers. Type to narrow the topics and headings; **Help home** brings the home page back. The guides are the files in [docs/guide](guide/README.md).
 
@@ -99,13 +104,13 @@ If Gizmo needs information, it asks in the chat and marks the bot as waiting for
 
 Stop cancels a task. Cancelling does not undo an action already sent, or prove it did not happen: check uncertain effects.
 
-A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown; Copy messages in the bot's ⋯ menu copies your messages and the answers (not the work steps). Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
+A reply whose tools created, changed, moved, copied or downloaded files lists them under the answer, with Show in folder, which selects the file in the file manager (it never opens it). Copy under a reply, a run report or your own message copies its Markdown. **⋯ → Copy messages** in the chat header copies the conversation as Markdown, leaving out work steps. Right-click in the window for Cut, Copy, Paste and Select all, spelling suggestions on a misspelled word in the message box, and Copy link address on a link.
 
 ## Activity and usage
 
-Activity and diagnostics, in the bot's ⋯ menu, opens a drawer: what Gizmo did (the live log) first, then how full the context window is, token usage for the conversation, today and recent days, and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails; Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
+Open **⋯ → Activity and diagnostics** in the chat header for the live log, context window, token usage and debug packs. "Show reasoning in replies" there (or `/thinking`) opens reasoning by default. Debug packs save themselves when something fails. Save snapshot adds one now and Open shows `~/.orion/debug` (see [Troubleshooting](troubleshooting.md)).
 
-Choose **Usage** in the sidebar for totals across your work. To see token counts under replies and in a bot’s **⋯** menu, turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies**. This setting starts off.
+Choose **Usage** in the sidebar for totals across your work. Turn on **Show usage and cost** in **Settings → Advanced → Behavior → Replies** to see token counts under replies and a session total below **Activity and diagnostics** in the chat menu. This setting starts off.
 
 Add token prices in **Settings → Advanced → Model details** for estimates. A dash means some requests in the total had no prices. A complete estimate of zero shows $0.00. The `/usage` command shows tokens for the last request, the conversation, today and the last 7 and 30 days, including the cached share. Daily totals are kept in `~/.orion/usage.json`.
 

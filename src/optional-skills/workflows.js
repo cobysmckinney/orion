@@ -2,9 +2,11 @@
 // script runs when a bot enables one. The demo shows the same procedures.
 import { OPTIONAL_SKILLS } from "./catalog.js";
 import { WINDOWS_WORKFLOWS } from "./windows-workflows.js";
+import { EVERYDAY_WORKFLOWS } from "./everyday-workflows.js";
 
 const workflows = {
   ...WINDOWS_WORKFLOWS,
+  ...EVERYDAY_WORKFLOWS,
   "front-end-design": [
     "Use for designing or implementing a web interface, responsive layout or type system. Includes contrast, fluid type and grid calculations.",
     "Identify the main task, real content, target widths and existing design tokens. Inspect relevant components and styles first. For a new design, choose one visual direction that fits the audience. Preserve any supplied branding.",

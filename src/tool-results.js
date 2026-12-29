@@ -62,13 +62,31 @@ function shortenCharacterPage(result, field, length) {
   result.note = `Returned characters ${start}-${end} of ${result.total_chars}. Call the tool again with start ${end} for more.`;
 }
 
-// The items left out are the start of the next page. A page is never
-// emptied: "more follows from the same start" would loop.
-function shortenItemPage(result, field, length) {
-  if (length < 1) return;
-  result[field] = result[field].slice(0, length);
-  result.next_start = result.start + length;
-  if ("has_more" in result) result.has_more = true;
+// Fill the request with whole items. Halving a page of seven 5,000-character
+// items twice would send just one when two fit, costing another model round.
+function shortenItemPage(result, field, limit) {
+  const items = result[field];
+  const more = "has_more" in result ? { has_more: true } : {};
+  // Count the envelope once, replacing the placeholder 0 with the actual
+  // next_start (which can gain a digit as we add items).
+  let used = JSON.stringify({ ...result, [field]: [], ...more, next_start: 0 }).length - 1;
+  let count = 0;
+  for (const item of items) {
+    used += JSON.stringify(item).length + (count ? 1 : 0);
+    if (used + String(result.start + count + 1).length > limit) break;
+    count++;
+  }
+  if (!count && field === "items" && result.handle && result.source_sha256 && result.format) {
+    // A single document item may fit the extraction budget but not the
+    // request. Its handle accepts offsets into exactly this JSON.
+    const json = JSON.stringify(items[0]);
+    const sliced = { ...result, items: [], item_json: json, item_offset: 0, item_chars: json.length };
+    if (shortenItemSlice(sliced, limit)) return Object.assign(result, sliced);
+  }
+  // Another payload field may still shrink. Never claim to advance past
+  // an item that was not returned, or return an empty page with no progress.
+  const kept = Math.max(1, count);
+  if (kept < items.length) Object.assign(result, { [field]: items.slice(0, kept), ...more, next_start: result.start + kept });
 }
 
 // What a slice of one oversized item is, and how to get the next one.
@@ -80,16 +98,23 @@ export function itemSliceNote(item, offset, end, total, last) {
 
 // A slice of one oversized item (extract_document): the next page continues
 // where the shortened slice ends, inside the same item.
-function shortenItemSlice(result, length) {
-  // Keep a surrogate pair in one slice.
-  if (length > 1 && (result.item_json.charCodeAt(length - 1) & 0xfc00) === 0xd800) length--;
-  if (length < 1) return;
-  const end = result.item_offset + length;
-  result.item_json = result.item_json.slice(0, length);
-  result.has_more = true;
-  result.next_start = result.start;
-  result.next_offset = end;
-  result.note = itemSliceNote(result.start, result.item_offset, end, result.item_chars, false);
+function shortenItemSlice(result, limit) {
+  const slice = length => {
+    const end = result.item_offset + length;
+    return { ...result, item_json: result.item_json.slice(0, length), has_more: true,
+      next_start: result.start, next_offset: end, note: itemSliceNote(result.start, result.item_offset, end, result.item_chars, false) };
+  };
+  // Both the escaped slice and its continuation note count against the limit.
+  let low = 0, high = Math.min(result.item_json.length, limit + 1);
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (JSON.stringify(slice(mid)).length <= limit) low = mid;
+    else high = mid;
+  }
+  if ((result.item_json.charCodeAt(low - 1) & 0xfc00) === 0xd800) low--;
+  if (!low) return false;
+  Object.assign(result, slice(low));
+  return true;
 }
 
 // Command output keeps its beginning and its end, where errors usually are.
@@ -99,17 +124,18 @@ function shortenStream(value, length) {
   return `${value.slice(0, half)}\n… [${omitted.toLocaleString("en-US")} characters omitted to fit the result budget] …\n${value.slice(value.length - half)}`;
 }
 
-function shortenField(bounded, field, length) {
+function shortenField(bounded, field, limit) {
   const value = bounded[field];
+  const length = Math.floor(value.length / 2);
   const text = typeof value === "string" && field !== "stdout" && field !== "stderr";
   if (field === "item_json" && typeof value === "string" && Number.isInteger(bounded.item_offset) && Number.isInteger(bounded.start)) {
-    shortenItemSlice(bounded, length);
+    shortenItemSlice(bounded, limit);
   } else if (text && Number.isInteger(bounded.start_line)) {
     shortenLinePage(bounded, field, length);
   } else if (text && Number.isInteger(bounded.total_chars)) {
     shortenCharacterPage(bounded, field, length);
   } else if (Array.isArray(value) && Number.isInteger(bounded.start)) {
-    shortenItemPage(bounded, field, length);
+    shortenItemPage(bounded, field, limit);
   } else if ((field === "stdout" || field === "stderr") && typeof value === "string") {
     bounded[field] = shortenStream(value, length);
   } else {
@@ -149,7 +175,7 @@ export function boundToolResult(result, limit = MAX_TOOL_RESULT_CHARS) {
       const value = bounded[field];
       if (typeof value !== "string" && !Array.isArray(value)) break;
       const before = JSON.stringify(bounded).length;
-      shortenField(bounded, field, Math.floor(value.length / 2));
+      shortenField(bounded, field, limit);
       // A marker can outweigh a tiny remainder; stop instead of looping.
       if (JSON.stringify(bounded).length >= before) break;
     }

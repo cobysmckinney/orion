@@ -24,6 +24,6 @@ Gizmo starts again where it was, and says so once. A part of the window that hit
 
 ## Debug packs
 
-When something fails, Gizmo saves a debug pack on this computer: what was running, the error and recent events. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Find the packs under **Activity and diagnostics** in the bot's ⋯ menu, where each can be copied or opened. Nothing is sent anywhere: a pack is there for you, or for someone you choose to give it to.
+When something fails, Gizmo saves a debug pack on this computer with the error, recent events and what was running. It leaves out your conversations, page content, keys, passwords and what tools were asked to do. Open **⋯ → Activity and diagnostics** in the chat header to copy or open a pack. You decide whether to share it.
 
 The reference is in [Troubleshooting](../troubleshooting.md).

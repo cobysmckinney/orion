@@ -42,7 +42,7 @@ const results = { viewDetails: columns, pageInfo: { hasNextPage: false }, edges:
 const responses = [user, { patchDeployment: patch }, { report }, { reportResultData: results }];
 
 let serial = 0;
-function setup(reply = (_, i) => Response.json({ data: responses[i] ?? user })) {
+function setup(reply = (_, i) => Response.json({ data: responses[i] ?? user }), choose) {
   const directory = join(root, String(++serial));
   const secrets = new Map();
   const vault = {
@@ -55,7 +55,8 @@ function setup(reply = (_, i) => Response.json({ data: responses[i] ?? user })) 
     calls.push({ url, ...init, body });
     return reply(body, calls.length - 1, init.signal);
   };
-  const create = () => createAppService({ accounts: createAppAccounts({ directory, vault }), catalog: [TANIUM_APP], fetchImpl });
+  const app = choose ? { ...TANIUM_APP, credential: (input, options) => TANIUM_APP.credential(input, options, choose) } : TANIUM_APP;
+  const create = () => createAppService({ accounts: createAppAccounts({ directory, vault }), catalog: [app], fetchImpl });
   const service = create();
   const controller = createAppConnections({ service, googleScopes: [] });
   return { directory, secrets, calls, service, create, controller };
@@ -83,7 +84,7 @@ test("Tanium setup accepts a DNS host or exact HTTPS Gateway URL, with no hidden
 
 test("Server and Gateway are explicit setup choices. A path cannot switch the API", async () => {
   const method = methodForChannel("apps-tanium");
-  for (const api of ["server", "gateway"]) {
+  for (const api of ["server", "gateway", "gateway-cac"]) {
     const args = [serverHost, accessToken, false, false, api];
     assert.deepEqual(checkArguments(method, args), args);
   }
@@ -103,6 +104,197 @@ test("Server and Gateway are explicit setup choices. A path cannot switch the AP
   }
   assert.throws(() => taniumHost(origin + "/api/v2", "gateway"));
   assert.equal(calls.length, 0);
+});
+
+const cac = { ...credential, api: "gateway-cac" };
+const cacUser = { currentUser: { name: "private-user" } };
+const temporary = { remember: false, scheduled: false };
+const compliance = { app: "tanium", action: "get_c2c_summary" };
+
+function withCertificate(reply) {
+  const picks = [], requests = [];
+  const sample = setup(() => assert.fail("never fall back to a token-only request"), async (url, signal) => {
+    picks.push({ url, signal });
+    return async (address, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ address, ...init, body });
+      return reply(body, requests.length - 1, init.signal);
+    };
+  });
+  return { ...sample, picks, requests };
+}
+
+test("Windows CAC checks the script's currentUser, then uses the same certificate for every Gateway read in this session", async () => {
+  const { service, controller, picks, requests, calls, secrets, create } = withCertificate((_, i) =>
+    Response.json({ data: i < 2 ? cacUser : responses[i - 1] }));
+  const args = [expected + "/", " " + accessToken + " ", false, false, "gateway-cac", false];
+  const method = methodForChannel("apps-tanium");
+  assert.deepEqual(checkArguments(method, args), args);
+  assert.throws(() => checkArguments(method, [...args.slice(0, -1), "yes"]));
+  const waiting = controller.tanium(...args);
+  assert.equal(waiting.pending.phase, "certificate");
+  safe(waiting);
+  while (controller.view().pending) await setImmediate();
+  const app = controller.view().apps[0];
+  assert.equal(app.connection?.account, "Tanium Gateway (CAC)");
+  assert.equal(app.connection.session, true);
+  assert.equal(app.connection.scheduled, false);
+  assert.deepEqual(app.connection.granted, ["gateway", "cac"]);
+  assert.deepEqual(service.connected()[0].actions.map(item => item.name), ["get_patch_deployment", "get_report", "get_report_summary"]);
+  assert.deepEqual(service.connected({ unattended: true }), []);
+  assert.deepEqual(create().connected(), []);
+  assert.equal(secrets.size, 0);
+  await assert.rejects(service.allowScheduled("tanium", true));
+  assert.equal((await read(service, "get_question_summary", "42")).reason, "permissions");
+  assert.equal((await service.read(compliance)).reason, "permissions");
+  await service.check("tanium");
+  const status = await read(service, "get_patch_deployment", "17");
+  const definition = await read(service, "get_report", reportId);
+  const summary = await read(service, "get_report_summary", reportId);
+  assert.equal(status.data.status, "ACTIVE");
+  assert.equal(definition.data.column_count, 3);
+  assert.equal(summary.data.rows, 16);
+  safe({ status, definition, summary, directory: controller.view(), tools: service.connected() });
+  assert.deepEqual(picks.map(pick => pick.url), [expected]);
+  assert.equal(calls.length, 0);
+  assert.equal(requests.length, 5);
+  for (const request of requests) {
+    assert.equal(request.address, expected);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.get("session"), accessToken);
+    assert.equal(request.headers.has("authorization"), false);
+    assert.equal(request.redirect, "error");
+    assert.equal(request.credentials, "omit");
+  }
+  for (const request of requests.slice(0, 2)) assert.deepEqual(request.body, { query: "query { currentUser { name } }" });
+  await service.disconnect("tanium");
+  assert.deepEqual(service.connected(), []);
+  assert.ok((await read(service, "get_report", reportId)).error);
+  assert.equal(requests.length, 5);
+});
+
+test("CAC validates the address, token and session-only choices before the picker and fails closed on a lost binding", async () => {
+  const { service, picks, requests, calls } = withCertificate(() => Response.json({ data: cacUser }));
+  for (const input of [{ ...cac, host: "http://" + host }, { ...cac, host: origin + "/api/v2" }, { ...cac, accessToken: "bad token" },
+    { ...cac, c2c: 1 }, { ...server, c2c: true }, { ...credential, c2c: true }]) {
+    await assert.rejects(service.connect("tanium", input, temporary), { reason: "invalid" });
+  }
+  for (const options of [{ remember: true, scheduled: false }, { remember: true, scheduled: true }, { remember: false, scheduled: true }]) {
+    await assert.rejects(service.connect("tanium", cac, options), { reason: "invalid" });
+  }
+  const session = { certificateHost: host, accessToken, granted: ["gateway", "cac"], send: () => assert.fail() };
+  for (const invalid of [JSON.parse(JSON.stringify(session)), { ...session, host }, { ...session, serverHost },
+    { ...session, granted: ["gateway"] }, { ...session, granted: ["gateway", "cac", "server"] }, { ...credential, granted: ["gateway", "cac"] }]) {
+    assert.throws(() => appRequest(TANIUM_APP, invalid));
+  }
+  assert.deepEqual([picks.length, requests.length, calls.length], [0, 0, 0]);
+});
+
+test("CAC cancellation before selection or during authentication cannot publish a late connection", async () => {
+  for (const atPicker of [true, false]) {
+    const delayed = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    let sent = 0;
+    const { controller, service, calls, secrets } = setup(() => assert.fail(), async (_, signal) => {
+      if (atPicker) {
+        entered.resolve(signal);
+        await delayed.promise;
+      }
+      return async (_, init) => {
+        sent++;
+        entered.resolve(init.signal);
+        await delayed.promise;
+        return Response.json({ data: cacUser });
+      };
+    });
+    controller.tanium(host, accessToken, false, false, "gateway-cac");
+    const signal = await entered.promise;
+    controller.cancel();
+    assert.equal(signal.aborted, true);
+    delayed.resolve();
+    while (controller.view().pending) await setImmediate();
+    assert.equal(sent, atPicker ? 0 : 1);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(service.connected(), []);
+    assert.equal(secrets.size, 0);
+    safe(controller.view());
+  }
+});
+
+test("CAC rejects absent identities, partial or echoed replies and redirects without retry or disclosure", async () => {
+  for (const reply of [() => new Response("private-login"), () => Response.redirect("https://private-site.invalid/"),
+    () => new Response("private-data", { status: 401 }), () => Response.json({ data: user }),
+    () => Response.json({ data: { currentUser: { name: " " } } }), () => Response.json({ data: { currentUser: { name: [] } } }),
+    () => Response.json({ data: cacUser, errors: [{ message: host + accessToken }] }),
+    () => Response.json({ data: cacUser, error: "private-error" }), () => Response.json({ data: cacUser, echo: accessToken }),
+    () => { throw new Error(host + accessToken); }]) {
+    const { controller, service, calls, requests, secrets } = withCertificate(reply);
+    controller.tanium(host, accessToken, false, false, "gateway-cac");
+    while (controller.view().pending) await setImmediate();
+    assert.ok(controller.view().apps[0].problem);
+    safe(controller.view());
+    assert.deepEqual(service.connected(), []);
+    assert.deepEqual([calls.length, requests.length, secrets.size], [0, 1, 0]);
+  }
+});
+
+test("C2C counts are a separate opt-in for one fixed cached reading, with no endpoint details or live fallback", async () => {
+  const edge = (...values) => ({ node: { name: "private-host", c2c: { columns: [
+    { name: "C2C Compliance Status", values }, { name: "private-rule", values: ["private-data"] },
+  ] } } });
+  const page = { pageInfo: { hasNextPage: true, endCursor: "private-cursor" }, edges: [
+    edge("Compliant"), edge("Non-Compliant | Failed Rule - private-rule"), edge("unknown"), edge("compliant", "noncompliant"),
+    edge(""), { node: { c2c: null } }, edge("Non-Compliant"), edge("private-host"),
+  ] };
+  let reply = { data: { endpoints: page } };
+  const { service, requests, calls, controller } = withCertificate((_, i) => Response.json(i ? reply : { data: cacUser }));
+  controller.tanium(host, accessToken, false, false, "gateway-cac", true);
+  while (controller.view().pending) await setImmediate();
+  assert.ok(service.connected()[0].actions.some(action => action.name === compliance.action));
+  assert.match(controller.view().apps[0].actions.join(" "), /cached C2C/i);
+  for (const extra of [{ id: "42" }, { query: "host" }, { sensor: "private-sensor" }, { host }, { source: "ts" }, { limit: 26 }]) {
+    assert.equal((await service.read({ ...compliance, ...extra })).reason, "invalid");
+  }
+  assert.equal((await service.read(compliance, { unattended: true })).reason, "disabled");
+  assert.equal(requests.length, 1);
+  const summary = await service.read(compliance);
+  assert.deepEqual(summary.data.counts, { compliant: 1, non_compliant: 2, unknown: 5 });
+  assert.equal(summary.data.sampled, 8);
+  assert.equal(summary.data.truncated, true);
+  assert.match(summary.data.note, /Partial sample.*stale/);
+  safe(summary);
+  const { body } = requests[1];
+  assert.deepEqual(body.variables, { first: 10, sensor: "C2C Compliance Status" });
+  assert.match(body.query, /endpoints\(first: \$first, source: \{tds: \{\}\}\)/);
+  assert.match(body.query, /sensorReadings\(sensors: \{name: \$sensor\}\)/);
+  assert.doesNotMatch(body.query, /\bid\b|computerID|ipAddress|lastLoggedInUser|node\s*\{\s*name|\bts:|mutation/i);
+  page.pageInfo.hasNextPage = false;
+  const capped = await service.read({ ...compliance, limit: 2 });
+  assert.equal(capped.data.truncated, true);
+  assert.equal(capped.data.sampled, 2);
+  assert.equal((await service.read(compliance)).data.truncated, false);
+  page.edges = [
+    { node: { c2c: { columns: [{ values: ["Non-Compliant", "Failed Rule - private-rule"] }] } } },
+    { node: { c2c: { columns: [{ name: "Result", values: ["Compliant"] }] } } },
+    edge("Compliant", "Failed Rule - private-rule"), edge("Non-Compliant (Failed Rule - private-rule)"),
+    edge("Non-Compliant", "Compliant"), { node: { c2c: { columns: null } } },
+  ];
+  const variants = await service.read(compliance);
+  assert.deepEqual(variants.data.counts, { compliant: 1, non_compliant: 2, unknown: 3 });
+  safe(variants);
+  for (reply of [{ data: { endpoints: page }, errors: [{ message: "private-error" }] }, { data: { endpoints: {} } },
+    { data: { endpoints: { ...page, pageInfo: {} } } }, { data: { endpoints: { ...page, edges: [{}] } } }]) {
+    const failure = await service.read(compliance);
+    assert.ok(failure.error);
+    safe(failure);
+  }
+  assert.equal(calls.length, 0);
+  for (const input of [credential, server]) {
+    const standard = setup(() => Response.json({ data: input === server ? session : user }));
+    await standard.service.connect("tanium", input, temporary);
+    assert.equal((await standard.service.read(compliance)).reason, "permissions");
+    assert.equal(standard.calls.length, 1);
+  }
 });
 
 const answer = (...values) => values.map(text => ({ text }));

@@ -6,7 +6,7 @@ import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
 import { Greeting, Welcome } from './Welcome.jsx';
-import { BotMenuItems } from './BotChat.jsx';
+import { ChatMenu } from './ChatMenu.jsx';
 import { Message } from './Message.jsx';
 import { Turn, Spinner } from './Turn.jsx';
 import { restoredRequest } from './turns.js';
@@ -14,12 +14,10 @@ import { Markdown } from './Markdown.jsx';
 import { SidePanel, SIDE_CLOSE_MS } from './SidePanel.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { BRAND } from './brand.js';
-import { chatStatusView, chatTitle, canSettle, pendingRestore, livePhase } from './chat-store.js';
+import { chatStatusView, chatTitle, pendingRestore, livePhase } from './chat-store.js';
 import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
-import { conversationMarkdown } from './copy-markdown.js';
-import { copyText } from './clipboard.js';
-import { Button, useChange, useCopied, useMenu, usePreferences, RenameField, onMenuKeys, MenuItem } from './ui.jsx';
+import { Button, useChange, RenameField } from './ui.jsx';
 import { DeleteChatPrompt } from './Dialogs.jsx';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
@@ -101,24 +99,59 @@ function useFirstMessage(count, latest) {
   return first;
 }
 
+// Restored rows before the first live turn are stable across streaming
+// updates. Give Chromium a block to skip, and let React skip the whole
+// prefix. Keep the last row outside it for Retry and the next reply.
+const BLOCK_ROWS = 32;
+const SavedMessages = memo(function SavedMessages({ groups, count, first, author, onLearnedAction, onHelp }) {
+  const blocks = [];
+  for (let start = 0; start < count; start += BLOCK_ROWS) {
+    const rows = [];
+    for (let index = start; index < start + BLOCK_ROWS; index++) {
+      const { entry } = groups[index];
+      rows.push(index < first ? <div key={entry.id} className="earlier-message" aria-hidden="true" />
+        : <Message key={entry.id} entry={entry} onLearnedAction={onLearnedAction} author={author}
+            request={restoredRequest(groups, index)} onRetry={null} onHelp={onHelp} />);
+    }
+    blocks.push(<div key={groups[start].entry.id} data-message-count={BLOCK_ROWS}
+      className="saved-messages" style={{ '--row-count': BLOCK_ROWS }}>{rows}</div>);
+  }
+  return blocks;
+}, (before, after) => {
+  if (before.count !== after.count || before.first !== after.first || before.author !== after.author ||
+      before.onLearnedAction !== after.onLearnedAction || before.onHelp !== after.onHelp) return false;
+  // restoredRequest also looks at the first entry after the block.
+  for (let index = 0; index <= before.count; index++) {
+    if (before.groups[index] !== after.groups[index]) return false;
+  }
+  return true;
+});
+
 // onRetry: Try again on the last message, when it is a failed request and
 // the chat is idle (null otherwise). onHelp: opens a Help topic.
 const Conversation = memo(function Conversation({ groups, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
   const first = useFirstMessage(groups.length, latest);
-  // A run that has produced nothing yet still shows its live status.
-  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
-    !groups.some(group => group.turnId === currentTurn) ? turns[currentTurn] : null;
+  let count = 0;
+  while (count + 1 < groups.length && !groups[count].turnId) count++;
+  count -= count % BLOCK_ROWS;
   const lastPart = new Map();
   // A verification notice can follow the last reply. Its task is still the
   // one whose evidence the main process holds.
   let lastReply = -1;
-  groups.forEach((group, index) => {
-    if (!group.turnId) return;
+  for (let index = count; index < groups.length; index++) {
+    const group = groups[index];
+    if (!group.turnId) continue;
     lastPart.set(group.turnId, index);
     lastReply = index;
-  });
+  }
+  // A run that has produced nothing yet still shows its live status.
+  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
+    !lastPart.has(currentTurn) ? turns[currentTurn] : null;
   return <div id="messages" role="group" aria-label="Messages">
-    {groups.map((group, index) => {
+    {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
+      onLearnedAction={onLearnedAction} onHelp={onHelp} />}
+    {groups.slice(count).map((group, offset) => {
+      const index = count + offset;
       if (index < first) return <div key={`earlier-${index}`} className="earlier-message" aria-hidden="true" />;
       if (!group.turnId) return <Message key={group.entry.id} entry={group.entry} onLearnedAction={onLearnedAction} author={author}
         request={restoredRequest(groups, index)}
@@ -164,70 +197,25 @@ function ContinuingChip({ continuation, onNewTask, onResume }) {
   </div>;
 }
 
-// Conversation actions first, then bot settings and diagnostics. A
-// specialist's conversation stays with it and has no Pin, Rename or Delete.
-function ChatMenu({ profile, bot, summary, busy, usage, showUsage, activityOpen, conversation, onKeep, onSettle, onRename, onToggleActivity, onOpenUsage, onDelete, onError }) {
-  const { open, setOpen, root, trigger, act, close } = useMenu();
-  const [copied, setCopied] = useCopied();
-  const actions = useChatActions();
-  const kept = summary?.kept === true;
-  const copy = () => {
-    const value = conversation();
-    if (!value) { close(); onError(new Error('There are no messages to copy yet.')); return; }
-    copyText(value).then(() => setCopied('Copied'), onError);
-  };
-  return <div className="chat-menu-root" ref={root}>
-    <IconButton ref={trigger} id="chat-menu-toggle" icon="more" size={18} label="More bot actions" title="More actions"
-      aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
-    {open && <div className="header-menu" role="menu" aria-label="Bot actions" onKeyDown={onMenuKeys}>
-      <MenuItem id="copy-conversation" autoFocus onClick={copy}>
-        <Icon name={copied ? 'check' : 'copy'} size={16} /><span>{copied ? 'Copied' : 'Copy messages'}</span></MenuItem>
-      {!bot && !summary?.settled && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => onSettle(true))}
-        title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
-      {!bot && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
-        disabled={busy || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
-        <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>Protects these messages from automatic cleanup</small></span></MenuItem>}
-      {!bot && <MenuItem id="rename-chat" onClick={act(onRename)}>
-        <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>}
-      <span className="header-menu-sep" role="separator" />
-      <BotMenuItems bot={profile} onManage={section => { close(); actions.manageBot(profile.id, section); }} />
-      {bot && !bot.runsDisabled && <MenuItem disabled={bot.lastStatus === 'running'} onClick={act(() => actions.runBot(bot.id))}>
-        <Icon name="play" size={16} />Run instructions now</MenuItem>}
-      <MenuItem onClick={act(actions.newBot)}><Icon name="bot" size={16} />New bot</MenuItem>
-      <span className="header-menu-sep" role="separator" />
-      <MenuItem id="action-history" onClick={act(() => actions.navigate('action-history'))}>
-        <Icon name="undo" size={16} /><span>Action history</span></MenuItem>
-      <MenuItem id="activity-toggle" aria-controls="activity" aria-expanded={activityOpen}
-        onClick={act(onToggleActivity)}><Icon name="pulse" size={16} /><span>Activity and diagnostics</span></MenuItem>
-      <MenuItem id="usage-item" onClick={act(onOpenUsage)}>
-        <Icon name="chart" size={16} /><span>Usage{showUsage && usage && <small>{usage} in this session</small>}</span></MenuItem>
-      {bot && <MenuItem className="header-menu-item bot-bar-close" disabled={busy} onClick={act(() => actions.closeChat(summary.id))}>
-        <Icon name="chat" size={16} /><span>End session<small>The bot keeps your messages and reports.</small></span></MenuItem>}
-      {!bot && <>
-        <span className="header-menu-sep" role="separator" />
-        <MenuItem id="delete-chat" className="header-menu-item danger" disabled={busy} onClick={act(onDelete)}>
-          <Icon name="trash" size={16} /><span>Delete…</span></MenuItem>
-      </>}
-    </div>}
-  </div>;
+function focusChatMenu() {
+  document.getElementById('chat-menu-toggle')?.focus();
 }
 
 // Keep the bot centered between History and the workspace controls.
 // Stop stays directly available throughout a run.
-function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activityOpen, browserOpen, artifacts, artifactOpen, conversation, detailsOpen, onDetails,
-  onKeep, onSettle, onRename, onDelete, onToggleActivity, onToggleBrowser, onToggleArtifacts, onOpenUsage, onStop, onCloseAdmin, onError }) {
+function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activityOpen, browserOpen, artifacts, artifactOpen, detailsOpen, onDetails,
+  onClear, onRename, onDelete, onToggleBrowser, onToggleArtifacts, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
   const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus
     : (summary?.sessionId || summary?.customTitle) && title !== profile.name ? title : '';
   const settled = summary?.settled === true;
-  const { showUsage } = usePreferences();
   const [renaming, setRenaming] = useState(false);
   // Rename is opened from the "⋯" menu. Ended by Enter or Escape, the field
   // gives the keyboard back to that menu's button before it goes, or focus
   // would fall to the page; ended by a click elsewhere, focus stays there.
   const renamed = (value, byKey) => {
-    if (byKey) document.getElementById('chat-menu-toggle')?.focus();
+    if (byKey) focusChatMenu();
     setRenaming(false);
     if (value) onRename(value);
   };
@@ -266,8 +254,10 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
           aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
           <Icon name="folder" size={18} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
       </div>
-      <ChatMenu profile={profile} bot={bot} summary={summary} busy={busy} usage={usage} showUsage={showUsage} activityOpen={activityOpen} conversation={conversation}
-        onKeep={onKeep} onSettle={onSettle} onRename={() => setRenaming(true)} onToggleActivity={onToggleActivity} onOpenUsage={onOpenUsage} onDelete={onDelete} onError={onError} />
+      <IconButton id="clear-chat" icon="check" size={21} label="Clear chat and start a new task"
+        disabled={!onClear || busy || !summary?.ready || status.status !== 'idle'} onClick={onClear} />
+      <ChatMenu chat={chat} bot={bot} summary={summary} busy={busy} activityOpen={activityOpen}
+        onRename={() => setRenaming(true)} onDelete={onDelete} onError={onError} />
       <button id="stop" type="button" className="stop-button inline-row" onClick={onStop} hidden={!busy} title={withShortcut('Stop the task', 'stop', { mac: IS_MAC })}><Icon name="stop" size={14} /> Stop</button>
     </div>
   </header>;
@@ -275,7 +265,7 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
 
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
-export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, mainBot = orion, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
+export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, botGroups, mainBot = orion, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
   composeRequest, attachRequest, unfinished, onResumeWork }) {
   const actions = useChatActions();
   const conversation = useRef(null);
@@ -299,8 +289,9 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
   // A chat another Gizmo process is finishing: Stop works, input waits.
   const backgroundWork = summary?.background === true;
+  const workspaceMismatch = summary?.workspaceMismatch === true;
   const busy = chat.busy || backgroundWork;
-  const waiting = Boolean(chat.prompt) || backgroundWork;
+  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
   const title = bot?.name || chatTitle(summary);
   const activeTurn = chat.currentTurn && chat.turns[chat.currentTurn] && !chat.turns[chat.currentTurn].finishedAt;
   // Stable per chat (ChatView is keyed by chat id), so the memoized conversation keeps its props.
@@ -312,10 +303,6 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   // path, so its retries are the only ones (no second retry budget).
   const retry = useCallback(() => actions.submit(chat.id, '/continue', []).catch(error => actions.report(error, chat.id)), [chat.id]);
   const onHelp = useCallback(topic => actions.showHelp?.(topic), []);
-  // Read when Copy conversation is clicked, not on every render.
-  const groups = useRef(chat.groups);
-  groups.current = chat.groups;
-  const conversationText = useCallback(() => conversationMarkdown(groups.current, { author: bot?.name || BRAND }), [bot?.name]);
   // The side answer (/btw) slides away, then is discarded.
   const [closingSide, setClosingSide] = useState(null);
   const sideId = chat.side?.id ?? null;
@@ -372,7 +359,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   // Answering a prompt removes its card, which often had the keyboard, and
   // enables the message box again: the box gets focus back by the same rule,
   // so a follow-up can be typed without reaching for the mouse.
-  useChange(Boolean(chat.prompt), shown => { if (!shown && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
+  useChange(waiting, locked => { if (!locked && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
 
   const onScroll = event => {
     const node = event.currentTarget;
@@ -387,9 +374,9 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
   const empty = !chat.entries.length && !busy && !waiting;
+  const canClear = !workspaceMismatch && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setDraft({ text, starter: true });
-  // Up-arrow recall reads the sent messages when it is used (lazily, like
-  // conversationText), not on every streamed frame.
+  // Up-arrow recall reads sent messages only when the key is pressed.
   const entries = useRef(chat.entries);
   entries.current = chat.entries;
   const sentHistory = useCallback(() => sentMessages(entries.current), []);
@@ -407,14 +394,15 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
 
   return <main className="chat" aria-label={profile.qualifiedName ?? profile.name}>
     <ErrorBoundary area="chat-header">
-    <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
+    <ChatHeader chat={chat} title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
-      onKeep={value => actions.keep(chat.id, value)} onSettle={value => actions.settle(chat.id, value)} onRename={value => actions.rename(chat.id, value)}
-      onDelete={() => setDeleting(true)} onToggleActivity={actions.toggleActivity} onToggleBrowser={actions.toggleBrowser} onOpenUsage={() => actions.navigate('usage')}
+      onClear={canClear ? () => submit('/new', []).catch(report) : null}
+      onRename={value => actions.rename(chat.id, value)} onDelete={() => setDeleting(true)} onToggleBrowser={actions.toggleBrowser}
       onStop={() => actions.stop(chat.id)} onCloseAdmin={() => actions.closeAdmin(chat.id)} onError={report} />
     </ErrorBoundary>
-    {deleting && <DeleteChatPrompt title={title} onCancel={() => setDeleting(false)} onDelete={() => { setDeleting(false); actions.deleteChat(chat.id); }} />}
+    {deleting && <DeleteChatPrompt title={title} onCancel={() => { setDeleting(false); focusChatMenu(); }}
+      onDelete={() => { setDeleting(false); actions.deleteChat(chat.id); }} />}
     <div className={empty ? 'chat-body landing' : 'chat-body'} data-prompt={chat.prompt ? 'open' : undefined} data-side={chat.side ? 'open' : undefined}>
     <div id="conversation" ref={conversation} onScroll={onScroll} tabIndex={-1} aria-label="Messages">
       <div className="conversation-inner">
@@ -426,7 +414,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           <span className="spinner" aria-hidden="true" />
           <span>The bot is finishing work started before this window opened. The result will appear here. Select Stop to cancel.</span>
         </div>}
-        {settled && !busy && <div className="done-banner hstack subtext" role="status">
+        {settled && !busy && !workspaceMismatch && <div className="done-banner hstack subtext" role="status">
           <span>This conversation is saved. Send a message to continue.</span>
         </div>}
         {setupRequired && <div className="setup-banner spread" role="alert">
@@ -458,9 +446,15 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
+      {workspaceMismatch && <div className="continuing-chip hstack" role="status">
+        <span>Gizmo opened in a different folder. File paths may have changed.</span>
+        <button type="button" className="link-button" disabled={summary.status === 'working'}
+          onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
+      </div>}
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
       <div className="composer-dock">
-        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
+          covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
           failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}
@@ -468,7 +462,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={text => actions.updateTask(chat.id, text)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
-          recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} done={settled}
+          recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}
           folder={{ directory: chat.meta?.directory, isDefault: chat.meta?.directory === bot?.workspace, ready: Boolean(chat.meta), onPick: () => actions.pickDirectory(chat.id),
             onClear: () => actions.clearDirectory(chat.id), onOpen: () => actions.openDirectory(chat.id) }} />
       </div>
