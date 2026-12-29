@@ -126,7 +126,7 @@ export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
   // for any error, but only a bot still in the directory can be retried.
   const [submitted, setSubmitted] = useState(null);
   const current = directory.bots?.find(item => item.id === id);
-  const bot = current ?? submitted;
+  const bot = current ?? submitted?.bot;
   useEffect(() => { if (!bot) onCancel(); }, [bot, onCancel]);
   // The native dialog can't return focus to a hidden Options button or a deleted row.
   useEffect(() => () => {
@@ -137,7 +137,9 @@ export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
   }, [id]);
   if (!bot) return null;
   const removeBot = async options => {
-    setSubmitted(bot);
+    // Keep the editor that initiated deletion. A task that identified
+    // this bot may already be gone by the time a cleanup error is closed.
+    setSubmitted({ bot, onDeleted });
     try { directory.setData(await api.bots.action(id, 'remove', options)); }
     catch (error) {
       await Promise.all([directory.reload(), tasks.reload()]);
@@ -147,7 +149,7 @@ export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
     tasks.reload();
     onDeleted(id);
   };
-  return <DeleteBotDialog bot={bot} onDelete={current ? removeBot : null} onCancel={current ? onCancel : () => onDeleted(id)} />;
+  return <DeleteBotDialog bot={bot} onDelete={current ? removeBot : null} onCancel={current ? onCancel : () => submitted.onDeleted(id)} />;
 }
 
 export function botEditorTarget(focus, entries) {

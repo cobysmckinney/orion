@@ -1306,9 +1306,15 @@ async function checkBotLibraries(id, name) {
 }
 
 // The schedule can update before deletion finishes cleaning up the bot's files.
-async function checkBotRemovalRefresh(id, failCleanup) {
-  await botAction(id, 'Bot settings');
-  await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
+async function checkBotRemovalRefresh(id, failCleanup, fromTask = false) {
+  if (fromTask) {
+    await js(`a11yDemo.deliver({ type: 'open-run', jobId: '${id}' })`);
+    await until("!!document.querySelector('.bots-page #new-task')", 'the task opens its bot’s settings');
+    await settle();
+  } else {
+    await botAction(id, 'Bot settings');
+    await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
+  }
   await botAction(id, 'Delete');
   await js("a11yDemo.holdRequests('profile')");
   try {
@@ -1462,6 +1468,7 @@ async function checkBotProfiles() {
   await until("!document.querySelector('dialog[open]')", 'close brief editor');
   await checkBotRemovalRefresh(id, false);
   await checkBotRemovalRefresh(id, true);
+  await checkBotRemovalRefresh(id, true, true);
 }
 
 async function selectOption(id, value) {
