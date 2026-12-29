@@ -4,8 +4,8 @@
 // what each component shows for a given state, and that model text stays text.
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
 import { markup, play } from "./fixtures/renderer-components.js";
 import { SCENARIOS } from "../site/demo/scenarios.js";
 
@@ -18,7 +18,9 @@ const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
 const { DEFAULT_MISSION } = await import("../src/desktop/renderer/bot-editor.js");
 const { PreferencesContext } = await import("../src/desktop/renderer/ui.jsx");
-const { botForShortcut, botRoster, groupedRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { botForShortcut, botForSummary, botRoster, groupedRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { BotPanel } = await import("../src/desktop/renderer/BotPanel.jsx");
+const { ChatActionsContext } = await import("../src/desktop/renderer/chat-actions.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
@@ -226,6 +228,18 @@ test("an approval, a question and a credential request show the model's words as
   assert.match(login, /<input id="credential-password" type="password" maxLength="1024" autoComplete="new-password" value=""\/>/);
 });
 
+test("a specialist keeps its chat's model picker while its profile loads or is unavailable", () => {
+  const providers = { active: "p", model: "default", providers: [{ id: "p", modelCount: 2 }] };
+  const selection = { providerId: "p", model: "this-chat" };
+  for (const error of [null, new Error("offline")]) {
+    const bot = botForSummary({ botId: "assistant" }, null, error);
+    const html = markup(ChatActionsContext.Provider, { value: {}, children: createElement(BotPanel, { bot, providers, selection }) });
+    assert.match(html, /class="model-name">this-chat</);
+    assert.ok(html.includes(bot.profileStatus));
+    assert.doesNotMatch(html, /bot-panel-tabs|Set up a schedule/);
+  }
+});
+
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {
   const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
@@ -233,8 +247,8 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Gizmo"[^>]* placeholder="Message Gizmo…"/);
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
-  // Four controls under the box: attach (with its folder choice), the
-  // microphone (only once dictation is installed), the Rules button, and the model picker; each has a name that does not rely on title.
+  // Attach and Rules have names that don't rely on tooltips. The model
+  // picker belongs to bot details, even when there is room beside Send.
   assert.match(idle, /<div class="composer-tools">/);
   assert.match(idle, /<button id="attach" type="button" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-label="Attach files or work in a folder"/);
   assert.match(idle, /<button id="mode-chip" type="button"[^>]*>.*Review rules/);
@@ -242,13 +256,13 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.doesNotMatch(idle, /folder-chip/, "no folder chip until a folder is chosen");
   const inFolder = markup(Composer, { ...base, busy: false, waiting: false, folder: { ready: true, onPick: NOOP, onClear: NOOP, directory: "C:\\Users\\Ana\\Reports" } });
   assert.match(inFolder, /<span class="folder-chip"[^>]*>[^]*?<span class="folder-name">Reports<\/span><button id="folder-clear"[^>]* aria-label="Stop working in C:\\Users\\Ana\\Reports"/);
-  const model = React.createElement("span", { id: "model-stand-in" });
-  assert.match(markup(Composer, { ...base, busy: false, waiting: false, model }), /<div class="composer-actions hstack"><span id="model-stand-in"><\/span><button id="send"/, "the model picker sits beside Send without dictation");
+  assert.match(idle, /<div class="composer-actions hstack"><button id="send"/, "only Send without dictation");
+  assert.doesNotMatch(idle, /model-trigger|model-picker/);
   const done = markup(Composer, { ...base, busy: false, waiting: false, done: true });
   assert.match(done, /placeholder="Message Gizmo to continue…"/);
 
   const busy = markup(Composer, { ...base, busy: true, waiting: false, mode: "auto" });
-  assert.match(busy, /class="composer-actions hstack has-follow-up"/);
+  assert.match(busy, /<button id="update-task"[^>]*>Follow up<\/button>/);
   assert.match(busy, /aria-label="Follow up on the running task"/);
   assert.match(busy, /placeholder="Send a follow-up, or \/btw to ask a side question"/);
   assert.match(busy, /<button id="send"[^>]* hidden=""/);
@@ -262,7 +276,6 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
 
   // A card waits (#742, board M3): no Send and no Follow up, and the box says where to answer.
   const asking = markup(Composer, { ...base, busy: true, waiting: true, answering: true });
-  assert.doesNotMatch(asking, /has-follow-up/);
   assert.match(asking, new RegExp(`<textarea id="input"[^>]* placeholder="${ANSWER_PLACEHOLDER}" disabled=""`));
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
@@ -348,7 +361,7 @@ test("the sidebar offers only bots, with live status, task results and access to
 });
 
 function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...props } = {}) {
-  return markup(PreferencesContext.Provider, { value: { showUsage }, children: React.createElement(ConversationActions,
+  return markup(PreferencesContext.Provider, { value: { showUsage }, children: createElement(ConversationActions,
     { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
 }
 

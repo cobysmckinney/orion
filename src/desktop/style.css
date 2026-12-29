@@ -725,21 +725,19 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .composer-tools .icon-button[aria-expanded=true] { background: var(--raised); color: var(--ink); }
 #attach { border-radius: 50%; background: var(--hover); color: var(--ink); }
 #attach:hover { background: var(--line-strong); }
-.composer-actions { flex: 1 1 152px; min-width: 0; gap: 5px; justify-content: flex-end; }
-.composer-actions.has-follow-up { flex-basis: 212px; }
-.composer-actions > .model-trigger { overflow: hidden; text-align: left; }
+.composer-actions { flex: 1 0 auto; gap: 5px; justify-content: flex-end; }
 .mode-chip { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; }
 .mode-chip svg { color: var(--faint); }
 .mode-chip:hover { background: var(--hover); color: var(--ink); }
 .folder-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; height: 28px; padding: 0 2px 0 9px; border-radius: 14px; background: var(--raised); color: var(--ink); font-size: var(--t-ui); }
 .folder-chip svg { flex: none; }
 .folder-chip .icon-button { flex: none; width: 22px; height: 22px; font-size: var(--t-body); }
-.composer-tools :is(.tool-menu-root, .model-picker, .dictation) { position: static; }
-.composer-tools :is(.model-menu, .dictation-offer, .tool-menu) { top: auto; bottom: calc(100% + 8px); max-width: 100%; overflow: auto; }
+.composer-tools :is(.tool-menu-root, .dictation) { position: static; }
+.composer-tools :is(.dictation-offer, .tool-menu) { top: auto; bottom: calc(100% + 8px); max-width: 100%; overflow: auto; }
 /* On the welcome screen the controls can be halfway down the window. Give menus
    the roomier side, bounded by the toolbar width and viewport edges. */
 @supports (position-area: top) {
-  .composer-tools :is(.model-menu, .dictation-offer, .tool-menu), #composer #suggestions {
+  .composer-tools :is(.dictation-offer, .tool-menu), #composer #suggestions {
     position: fixed; inset: auto; position-anchor: --tools; position-area: top center;
     position-try-fallbacks: flip-block; position-try-order: most-height;
     max-height: min(460px, 100% - 24px); margin-block: 8px; justify-self: end;
@@ -757,7 +755,7 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
     reading-flow: flex-visual;
     & > .tool-menu-root { order: -1; }
     & #input { flex: 1; width: 0; padding-inline: 5px; }
-    & .composer-actions { flex: 0 1 auto; max-width: 42%; }
+    & .composer-actions { flex: none; }
   }
 }
 #input:focus-visible { outline: 0; }
@@ -840,11 +838,13 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .side-error { margin: 8px 0 0; color: var(--danger); font-size: var(--t-ui); }
 .side-foot { gap: 10px; min-height: 38px; padding: 2px 8px 4px 16px; }
 
-/* Model picker */
-.model-picker { min-width: 0; max-width: min(280px, 100%); }
-.model-trigger { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; height: 32px; padding: 0 8px; border-radius: var(--radius); font-size: var(--t-ui); }
+/* The current chat's model, under the bot's name in its details. */
+.model-picker { position: relative; anchor-name: --model-picker; }
+.model-trigger { display: flex; align-items: center; gap: 6px; margin: 0 auto; max-width: 100%; min-height: 30px; padding: 0 8px; border-radius: var(--radius); color: var(--muted); font-size: var(--t-ui); }
+.model-trigger svg { flex: none; }
+.model-trigger[aria-expanded=true] svg { transform: rotate(180deg); }
 .model-trigger:hover:not(:disabled), .model-trigger[aria-expanded=true] { background: var(--hover); color: var(--ink); }
-.model-provider { flex-shrink: 0; color: var(--faint); }
+.model-provider { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
 .model-provider::before { content: 'via '; }
 .model-balanced, .model-limited { flex: 0 1 auto; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .model-balanced { color: var(--attention); }
@@ -860,13 +860,24 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .balance-settings { gap: 10px; }
 .balance-status { gap: 12px; flex-wrap: wrap; }
 .balance-status p { flex: 1 1 16em; margin: 0; color: var(--muted); font-size: var(--t-small); line-height: 1.45; }
-.model-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 12; width: min(420px, calc(100vw - 32px)); max-height: min(460px, 70vh); border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); box-shadow: 0 18px 44px var(--shadow); }
+/* Keep the controls below the picker still when an outside press closes it. */
+.model-menu {
+  position: absolute; z-index: 1; width: 100%; margin-block: 6px; max-height: min(320px, 55dvh);
+  overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain;
+  border: 1px solid var(--line-strong); border-radius: 12px; background: var(--raised); box-shadow: 0 12px 36px var(--shadow);
+}
+@supports (position-area: bottom) {
+  .model-menu {
+    position: fixed; inset: auto; position-anchor: --model-picker; position-area: bottom center;
+    position-try-fallbacks: flip-block; position-try-order: most-height; max-height: min(420px, 100% - 32px);
+  }
+}
 .model-menu .search-field { position: sticky; top: 8px; flex: none; height: auto; min-width: 0; margin: 8px; border-radius: 6px; background: var(--panel); box-shadow: 0 0 0 8px var(--raised); }
 .model-menu .search-field:focus-within { outline: 1px solid var(--focus); }
 .model-menu .search-field input { min-width: 0; min-height: 34px; }
 .model-groups { padding: 0 6px 6px; }
 .model-group + .model-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
-.model-group header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 4px; font-size: var(--t-small); }
+.model-group header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 4px; font-size: var(--t-small); }
 .model-group header strong { font-weight: 600; color: var(--muted); }
 .model-option { gap: 8px; width: 100%; min-height: 30px; padding: 5px 8px; border-radius: 5px; text-align: left; font-size: var(--t-ui); overflow-wrap: anywhere; }
 .model-option:hover { background: var(--hover); }
@@ -1544,10 +1555,8 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-header { padding: 6px 8px 6px 10px; gap: 4px; }
   .chat-heading { max-width: 42cqi; }
   .chat-tools { gap: 4px; }
-  .chat-heading .status-pill, .model-provider, .composer-tools .folder-chip .folder-name { display: none; }
+  .chat-heading .status-pill, .composer-tools .folder-chip .folder-name { display: none; }
   .header-button { padding: 0 8px; }
-  .model-picker, .model-trigger { max-width: min(150px, 100%); }
-  .model-trigger { padding-inline: 5px; gap: 4px; }
   .composer-tools, .composer-actions { gap: 4px; }
   #conversation { padding: 18px 14px 12px; }
   .chat-body { --gutter: 12px; }
@@ -1590,7 +1599,6 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-tools { flex: 0 1 auto; justify-content: flex-end; flex-wrap: wrap; margin-left: auto; }
   .chat-tools .header-menu { max-height: calc(100dvh - 120px); }
   #welcome .starters { max-width: 290px; margin: auto; }
-  #composer:has(#input:disabled) .model-trigger { max-width: 96px; }
   .brief-row { grid-template-columns: 16px minmax(0, 1fr) 14px; row-gap: 2px; }
   .brief-row > span { grid-area: 2 / 2; }
   .brief-row svg { grid-row: 1 / 3; }
@@ -1623,7 +1631,7 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 .browser-open .main-pane { flex: 1 1 0; }
 .browser-solo .main-pane { display: none; }
 .browser-solo .browser-panel { border-left: 0; }
-.browser-open:not(.browser-solo) .model-provider, .browser-open:not(.browser-solo) .chat-heading .status-pill { display: none; }
+.browser-open:not(.browser-solo) .chat-heading .status-pill { display: none; }
 .browser-open:not(.browser-solo) .chat-header .header-button { padding: 0 6px; }
 .browser-open:not(.browser-solo) .chat-header { padding-left: 14px; gap: 5px; min-height: 52px; }
 

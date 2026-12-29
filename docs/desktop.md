@@ -12,7 +12,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 
 - Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches bot and group names, @handles and bot instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
 - Choose **New group** in the expanded sidebar. Select up to four bots or drag them into the group. In a message, type **@** and choose the group to [invite its members](bots-and-schedules.md#group-bots-in-the-sidebar) to work together.
-- Select the bot’s name above the conversation to show or hide its details. In **Activity**, select a scheduled task to read its reports beside the chat. You can also ask the bot about a result and open the report it checked from the link under its answer. **Library** opens memory, skills, files and apps. Opening Browser or Files uses the same space.
+- Select the bot’s name above the conversation to open its details. Choose a model here. In **Activity**, select a scheduled task to read its reports. You can also ask the bot about a result and open the report it checked from the link under its answer. **Library** opens memory, skills, files and apps. Press Escape or click outside to close the menu.
 - Open **⋯** on a bot and choose **Pin bot** to keep it at the top of the sidebar. You can pin up to three bots, including Gizmo. They stay in the order you pin them. Choose **Unpin bot** to put one back in the list. A pinned bot stays in its group for invitations. Pinning leaves conversation history unchanged.
 - An unavailable bot keeps its pin. If all three spots are taken and you pin another bot, it replaces the last unavailable pin. If all three pinned bots are visible, unpin one first.
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with your pins. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
@@ -78,7 +78,7 @@ In Settings, General, **Appearance**, choose System, Light or Dark, change text 
 
 After the first message, the composer stays at the bottom. Enter sends, Shift+Enter adds a line. Type `/` for the [commands](commands.md), everyday ones first, each with what it takes; typing narrows them ("/sch", or a word from a description), arrows select, Tab or Enter inserts. Up in an empty message box brings back the message you last sent to that bot. Down goes forward.
 
-The model picker beside Send switches provider and model for the next message (it is hidden only when there is one provider and its full model list, once loaded, has one model; a provider whose list was never loaded keeps it): it lists each provider's recent models, loads a provider's full list on request, and accepts a typed model ID. Each session keeps its own provider and model.
+To switch models, select the bot’s name above the conversation, then select the current model. Choose a recent model, load a provider’s full list or type a model ID. The picker is hidden when your only provider’s full list has just one model. Your choice applies to this session and becomes the default for new ones. Other open sessions keep their models.
 
 Use **+ → Attach files…** in the message box, drop files on it, or paste an image. Text files up to 20,000 characters are included in the message; images are shown to the model with it; every file is copied to `~/.orion/attachments` (day folders older than 90 days are removed).
 

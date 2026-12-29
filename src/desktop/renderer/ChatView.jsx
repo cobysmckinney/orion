@@ -19,8 +19,6 @@ import { mayTakeFocus } from './focus-policy.js';
 import { sentMessages } from './composer-input.js';
 import { Button, useChange, RenameField } from './ui.jsx';
 import { DeleteChatPrompt } from './Dialogs.jsx';
-import { ModelPicker } from './ModelPicker.jsx';
-import { showsModelPicker } from './model-picker-view.js';
 import { useChatActions } from './chat-actions.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -199,29 +197,6 @@ function ContinuingChip({ continuation, onNewTask, onResume }) {
   </div>;
 }
 
-// Which providers this chat's requests use (balancing, a provider off after
-// a usage limit), refreshed after a run and on provider or model changes.
-function useRouting(chatId, selection, providers, busy) {
-  const [routing, setRouting] = useState(null);
-  const key = selection ? `${selection.providerId}|${selection.model}` : '';
-  useEffect(() => {
-    if (!chatId || busy) return undefined;
-    let live = true;
-    window.orion.chats.routing(chatId).then(value => { if (live) setRouting(value); }, () => { if (live) setRouting(null); });
-    return () => { live = false; };
-  }, [chatId, key, providers, busy]);
-  return routing;
-}
-
-// The model picker in the message box (board M4): hidden only while the one
-// provider's full model list has one model (model-picker-view.js).
-function ComposerModel({ summary, providers, busy, unknownWindow, onUse, onManage, onSetWindow, onError }) {
-  const routing = useRouting(summary?.id, summary?.selection, providers, busy);
-  if (!showsModelPicker(providers)) return null;
-  return <ModelPicker view={providers} selection={summary?.selection} routing={routing} busy={busy} unknownWindow={unknownWindow}
-    onUse={(providerId, model) => onUse(providerId, model, summary?.id)} onError={onError} onManage={onManage} onSetWindow={onSetWindow} />;
-}
-
 function focusChatMenu() {
   document.getElementById('chat-menu-toggle')?.focus();
 }
@@ -256,7 +231,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
       {renaming
         ? <RenameField className="chat-rename header-rename" label="Conversation title" title={title} onDone={renamed} />
         : <div className="bot-title"><h1 id="chat-title" aria-label={profile.qualifiedName ?? profile.name} title={profile.qualifiedName ?? profile.name}>
-          {onDetails ? <button type="button" id="bot-panel-toggle" className="hstack" aria-expanded={detailsOpen}
+          {onDetails ? <button type="button" id="bot-panel-toggle" className="hstack" aria-haspopup="dialog" aria-expanded={detailsOpen}
             aria-label={`${profile.qualifiedName ?? profile.name}, ${detailsOpen ? 'hide' : 'show'} bot details`}
             title={`${detailsOpen ? 'Hide' : 'Show'} bot details${subtitle ? ' · ' + subtitle : ''}`} onClick={onDetails}>
             <BotOwner bot={profile} /><Icon name="chevron" size={14} />
@@ -290,7 +265,7 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
 
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
-export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, botGroups, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
+export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, botGroups, mainBot = orion, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
   composeRequest, attachRequest, unfinished, onResumeWork }) {
   const actions = useChatActions();
   const conversation = useRef(null);
@@ -489,9 +464,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
           recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}
           folder={{ directory: chat.meta?.directory, isDefault: chat.meta?.directory === bot?.workspace, ready: Boolean(chat.meta), onPick: () => actions.pickDirectory(chat.id),
-            onClear: () => actions.clearDirectory(chat.id), onOpen: () => actions.openDirectory(chat.id) }}
-          model={<ComposerModel summary={summary} providers={providers} busy={busy} unknownWindow={chat.unknownWindow} onUse={actions.useModel} onError={report}
-            onManage={() => actions.navigate('settings', 'models')} onSetWindow={() => actions.navigate('settings', 'models')} />} />
+            onClear: () => actions.clearDirectory(chat.id), onOpen: () => actions.openDirectory(chat.id) }} />
       </div>
     </footer>
     {empty && <Welcome bot={bot} mainBot={mainBot} onTasks={id => actions.manageBot(id, 'tasks')} overview={overview} unfinished={unfinished} onResumeWork={onResumeWork}

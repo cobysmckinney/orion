@@ -199,8 +199,8 @@ export function App() {
   const shownBot = botForSummary(summary, sidebarBots, directory.error);
   const botId = summary?.botId ?? orion.id;
   const profile = shownBot ?? mainBot;
-  const detail = useBotPanel({ width, layout, chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
-    available: Boolean(chat && profile.tasks && !layout.panelShown && !store.drawerOpen) });
+  const detail = useBotPanel({ chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
+    available: Boolean(page === 'chat' && chat && !solo) });
   const { providers, setProviders } = useProviders(report, chat?.model, refresh);
   const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders, showResult: detail.showResult });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
@@ -365,7 +365,7 @@ export function App() {
   });
   // A modal makes the underlying chat inert. Keep notices and a route to
   // waiting requests inside it, or above a full-width native panel.
-  const detailsDialog = detail.open && detail.modal;
+  const detailsDialog = detail.open;
   const covered = dialog || detailsDialog || Boolean(groupEditor);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
@@ -383,7 +383,7 @@ export function App() {
         // Let the dialog restore its opener before the chat schedules
         // focus on the request. Opening the request never answers it.
         event.currentTarget.closest('dialog')?.close();
-        if (detailsDialog) detail.toggle();
+        if (detailsDialog) detail.close();
         if (groupEditor) setGroupEditor(null);
         showChatInView(hiddenRequest.chatId);
       }}>View request</Button>
@@ -439,7 +439,7 @@ export function App() {
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} providers={providers} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || Boolean(handlers.removingBot)}
@@ -458,9 +458,11 @@ export function App() {
             unknownWindows={windowsUnknown} />
           </ErrorBoundary>
         </div>
-        {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
-          <BotPanel key={profile.id} bot={profile} modal={detail.modal} source={detail.thread} notices={detailsDialog && notices}
-            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} onActivity={detail.showActivity} />
+        {detailsDialog && <ErrorBoundary area="bot-panel" resetKey={profile.id} overlay>
+          <BotPanel key={profile.id} bot={profile} notices={notices} onClose={detail.close} onOpenPanel={switchPanel}
+            source={detail.thread} onActivity={detail.showActivity}
+            chatId={selectedId} providers={providers} selection={summary?.selection} unknownWindow={chat.unknownWindow}
+            busy={chat.busy || summary?.background === true} onTask={requests.showBots} onSchedule={changeSchedule} />
         </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}

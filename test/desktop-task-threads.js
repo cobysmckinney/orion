@@ -51,6 +51,8 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   await click('.thread-back');
   await until(`document.activeElement === document.querySelector('${task(prices.id)}')`);
   await until(`!document.querySelector('${task(prices.id)} .thread-new') && !!document.querySelector('${task(other.id)} .thread-new')`);
+  await click('.bot-panel [aria-label="Close bot details"]');
+  await until("!document.querySelector('.bot-panel')");
   await send('Did the monitor drop below $300 yet?');
   await until("!!document.querySelector('.turn:not(.turn-active) .answer, .message-error')");
   await shot('task-link');
@@ -77,8 +79,10 @@ export async function checkTaskThreads({ window, js, until, click, fill, send, s
   await until(`${text('.result-copy h2')} === 'Monitor prices' && ${text('.result-pager')}?.includes('4 of 5')`);
   assert.match(await js(text('.result-copy')), /below your target/);
   await click(close);
-  await until(`document.activeElement === document.querySelector('${link}') && !!document.querySelector('${task(prices.id)} .thread-new')`);
+  await until(`document.activeElement === document.querySelector('${link}') && !document.querySelector('.bot-panel')`);
   await click('#bot-panel-toggle');
+  await until(`!!document.querySelector('${task(prices.id)} .thread-new')`);
+  await click('.bot-panel [aria-label="Close bot details"]');
   await until("!document.querySelector('.bot-panel')");
   await click(link);
   await until(`${text('.result-copy')}?.includes('below your target')`);

@@ -128,9 +128,9 @@ A saved key is only sent to the address it was saved for. If API_URL changes, Gi
 
 ### MODEL
 
-The default model for new sessions, the terminal and scheduled runs. Choosing a model below the message box sets this default.
+The default model for new sessions, the terminal and scheduled runs. To change it, select the bot’s name above the conversation and choose a model.
 
-*Default: none · Values: a model ID without spaces, or an Envision model name · Overridden by the environment variable MODEL · Changed in: the model picker below the message box*
+*Default: none · Values: a model ID without spaces, or an Envision model name · Overridden by the environment variable MODEL · Changed in: the model picker in bot details*
 
 ### TOOL_MODE
 

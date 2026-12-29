@@ -817,16 +817,14 @@ try {
   }
 
   async function checkSchedulePanel(saved) {
-    const expanded = "document.getElementById('bot-panel-toggle').ariaExpanded === 'true'";
-    const open = await js(expanded);
-    if (!open) await clickBot('#bot-panel-toggle');
-    await until("document.querySelectorAll('.bot-panel .bot-schedule').length === 3");
+    await clickBot('#bot-panel-toggle[aria-expanded=false]');
+    await until("document.querySelectorAll('dialog.bot-panel:modal .bot-schedule').length === 3");
     const first = '.bot-panel .bot-schedule:first-child';
     await clickBot(first + ' [title="Pause schedule"]');
     await until(`${saved}.then(bot => !bot.enabled)`);
     await clickBot(first + ' [title="Resume schedule"] input:enabled');
     await until(`${saved}.then(bot => bot.enabled)`);
-    if (!open) await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
   }
 
   async function checkBotProfile(id) {
@@ -2654,13 +2652,15 @@ try {
   // The fixture provider's model list was never listed, so the model picker
   // stays and can list it (#749). It lists one model: once the providers are
   // read again (after the next run) the picker goes, checked further down.
-  await until("!!document.querySelector('#composer .model-picker .model-trigger')");
-  await js("document.querySelector('#composer .model-picker .model-trigger').click()");
+  assert.ok(await js("!document.querySelector('.bot-panel, #composer .model-trigger')"), 'the chat starts without a side panel or model button');
+  await clickBot('#bot-panel-toggle');
+  await clickBot('dialog.bot-panel:modal .model-trigger');
   await until("[...document.querySelectorAll('.model-menu button')].some(button => button.textContent === 'Show all models')");
   await js("[...document.querySelectorAll('.model-menu button')].find(button => button.textContent === 'Show all models').click()");
   await until("!!document.querySelector('.model-menu') && ![...document.querySelectorAll('.model-menu button')].some(button => button.textContent === 'Show all models') && !document.querySelector('.model-menu .spinner')");
   await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
   await until("!document.querySelector('.model-menu')");
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
   assert.equal(await js(`window.orion.providers().then(view => view.providers.find(provider => provider.id === ${JSON.stringify(fixtureProvider)})?.modelCount)`), 1, 'the listed catalog is counted');
   assert.equal(await js("!!document.querySelector('#new-chat, .chat-item, #chats-list')"), false);
   await js("document.querySelector('[data-bot-id=main] .chat-open').click()");
@@ -3016,10 +3016,11 @@ try {
   assert.equal(await js("document.getElementById('activity').hidden"), true);
   await shot('conversation');
 
-  // With one model in the provider's full list there is no model picker
-  // beside Send (#749): the list was loaded above, and the runs since have
-  // read the providers again.
-  await until("!!document.getElementById('input') && !document.querySelector('#composer .model-picker')");
+  // After the next run refreshes the one-model catalog, bot details no
+  // longer offer a picker (#749).
+  await clickBot('#bot-panel-toggle');
+  await until("!!document.querySelector('dialog.bot-panel:modal') && !document.querySelector('.model-trigger')");
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
 
   // Keyboard dismissal of the rename field returns focus to its menu button.
   for (const end of ['Escape', 'Enter']) {
@@ -3143,17 +3144,18 @@ try {
   assert.equal(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture-two', ${JSON.stringify(secondChat)}).then(() => 'changed', error => error.message)`), 'changed');
   assert.deepEqual(JSON.parse(await selectionOf(secondChat)), { providerId: fixtureProvider, model: 'fixture-two' });
   assert.deepEqual(JSON.parse(await selectionOf(firstChat)), { providerId: fixtureProvider, model: 'fixture' });
-  await until("document.querySelector('.model-trigger .model-name')?.textContent === 'fixture-two'");
-  // With two, the picker beside Send lists them and marks the current one.
-  assert.ok(await js("!!document.querySelector('#composer .composer-tools .model-picker')"), 'the picker sits under the message box');
-  await js("document.querySelector('.model-picker .model-trigger').click()");
+  // With two models, bot details list them and mark the chat's current one.
+  await clickBot('#bot-panel-toggle');
+  await until("document.querySelector('dialog.bot-panel:modal .model-trigger .model-name')?.textContent === 'fixture-two'");
+  assert.ok(await js("!document.querySelector('#composer .model-trigger')"), 'model selection stays outside the message box');
+  await clickBot('.model-picker .model-trigger');
   await until("document.querySelector('.model-option[aria-selected=true]')?.textContent.includes('fixture-two')");
   await shot('model-picker');
-  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
-  await until("!document.querySelector('.model-menu')");
   assert.match(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture', ${JSON.stringify(firstChat)}).then(() => 'changed', error => error.message)`), /Finish or stop the current task first/);
+  await clickBot('.model-option[aria-selected=false]');
+  await until("!document.querySelector('.bot-panel')");
+  await until(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(secondChat)})?.selection?.model === 'fixture')`);
   await shot('per-chat-model');
-  assert.equal(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture', ${JSON.stringify(secondChat)}).then(() => 'changed', error => error.message)`), 'changed');
 
   // Each chat has its own browser (#808): a tab the user opens belongs to the
   // chat in view, the panel's tabs follow the chat shown, and the panel
