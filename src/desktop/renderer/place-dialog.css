@@ -21,8 +21,9 @@
 .creation-dialog .field > span, .creation-dialog .avatar-options strong {
   font-size: var(--t-small); color: var(--muted); padding-inline: 8px;
 }
-.creation-dialog .field input { padding: 9px 13px; font-size: var(--t-ui); background: var(--panel); border-radius: 12px; }
-.creation-dialog .field input:focus-visible { outline-width: 1px; }
+.creation-dialog .field :is(input, textarea) { padding: 9px 13px; font-size: var(--t-ui); background: var(--panel); border-radius: 12px; }
+.creation-dialog .field :is(input, textarea):focus-visible { outline-width: 1px; }
+.creation-dialog .add-instructions { justify-self: start; }
 .creation-dialog .avatar-picker.compact { gap: 12px; grid-template-columns: minmax(0,1fr); }
 .compact .avatar-preview { padding: 0; background: transparent; }
 .compact .avatar-shapes, .compact .avatar-colors { background: var(--panel); border: 1px solid var(--line); padding: 10px 14px; }

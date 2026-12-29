@@ -1,6 +1,6 @@
 // Only an ordinary message from the composer can invite bots. Both sides
 // of the desktop bridge resolve exactly the same words before sharing it.
-import { savedSpecialty, templateSpecialty } from "./bot-profile.js";
+import { inferSpecialty, savedSpecialty } from "./bot-profile.js";
 
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
@@ -16,7 +16,7 @@ export const botNameKey = name => keyOf(handleOf(name));
 // another's handle. Renaming or reordering a duplicate never swaps them.
 export function botRosterHandles(bots) {
   const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name, specialty, prompt, mission }) => ({
-    id, name, handle: handleOf(name), specialty: savedSpecialty(specialty) || templateSpecialty(prompt ?? mission),
+    id, name, handle: handleOf(name), specialty: savedSpecialty(specialty) || inferSpecialty(prompt ?? mission),
   }));
   const counts = new Map();
   for (const { handle } of members) {

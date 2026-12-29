@@ -18,7 +18,7 @@ import {
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { botRosterHandles } from "../bot-mentions.js";
-import { checkSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
+import { checkSpecialty, inferSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
 import { botFolderUnavailable } from "../bot-computer.js";
 import { oneLine } from "../plain-text.js";
 import { MAX_NAME_CHARS } from "../schedule-spec.js";
@@ -33,7 +33,7 @@ const SCHEDULE_HELP = "Local time. Cron \"minute hour day month weekday\" (\"0 8
   "\"every 30m\"/\"every 2h\"/\"every 1d\", \"at 2026-09-26 09:00\" for once, or \"manual\" to run only when asked.";
 
 const ID = { id: param.string("Bot id (from bot_list or the BOTS section).") };
-const specialtyField = () => param.string("Summarize the agreed role for all bots. Omit private details and instructions. Empty restores the default.",
+const specialtyField = () => param.string("Public override only if requested. Omit to leave unchanged. Empty restores inference from the mission.",
   { maxLength: MAX_SPECIALTY_CHARS });
 
 // Approval and execution receive the same call's argument object. Keep
@@ -115,7 +115,7 @@ const definitions = [
 ];
 // Show the shared label separately from the bot's own instructions.
 definitions[0].approvalDetail = (args = {}, context) => {
-  const specialty = args.specialty === undefined ? "" : checkSpecialty(args.specialty);
+  const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) || inferSpecialty(args.mission);
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
 };
 // Subagents never create, change, run or delete bots (src/features/index.js).

@@ -130,7 +130,9 @@ that bot. A `bots.action` of `profile` changes the name and instructions.
 `bots.create` and the `profile` and `edit` actions accept `specialty`, a
 single line of up to 96 characters shared with every bot. Omit it to keep
 a saved value or send an empty string to clear the override. The window
-and the agent resolve template defaults from the saved instructions.
+and the agent infer the same public label from the saved instructions
+when the override is absent. Inferred labels are never written back to
+the schedule. Unrecognized instructions leave the label empty.
 Existing task restrictions survive profile and schedule edits. A `timing` action changes only the original mission's schedule
 (text, or null to stop scheduling it). Removing a profile stops and removes
 its own tasks, retaining saved conversation records. The desktop sends

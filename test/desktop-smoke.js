@@ -590,6 +590,10 @@ try {
     assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
+    await clickBot('.bot-editor .add-instructions');
+    await until("document.activeElement.matches('.bot-editor textarea')");
+    await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
+    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'Calendar and scheduling'");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
     await clickBot('#settings');
@@ -597,6 +601,8 @@ try {
     await key({ key: 'n', ctrlKey: true });
     await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
+    await fill('.bot-editor input[name=specialty]', '');
     assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
     await clickBot('.preview-button');
     await key({ key: 'n', ctrlKey: true });
@@ -635,9 +641,14 @@ try {
     assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
     const specialty = '.bot-editor input[name=specialty]';
-    assert.equal(await js(`document.querySelector('${specialty}').value`), 'Weekly planning');
-    await fill(specialty, '');
+    assert.equal(await js(`document.querySelector('${specialty}').value`), '');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Calendar and scheduling');
+    await fill('.bot-editor textarea', 'Track outstanding invoices for the team.');
+    await until(`document.querySelector('${specialty}').placeholder === 'Invoices and payments'`);
+    assert.ok(await js(`document.querySelector('${specialty}').getBoundingClientRect().bottom <= innerHeight`));
+    await shot('bot-specialty-preview');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'No specialty detected');
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
     const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
@@ -3897,7 +3908,8 @@ try {
   const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
-  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Weekly planning'`);
+  assert.equal(formBot.specialty, undefined, 'inference leaves the override empty');
+  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Calendar and scheduling'`);
   await checkBotProfile(formBot.id);
   await checkBotBoard();
   const teammates = await checkBotGroups(formBot.id);

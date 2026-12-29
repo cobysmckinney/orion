@@ -49,7 +49,7 @@ export function botRoster(data, jobs) {
   const byId = new Map(profiles.map((bot, i) => {
     const { handle, specialty } = members[i];
     bot.handle = handle;
-    // Keep the template fallback out of the editable override.
+    // An inferred role must never become a saved override.
     bot.rosterSpecialty = specialty;
     if (handle.includes('~')) bot.qualifiedName = `${bot.name} (@${handle})`;
     return [bot.id, bot];

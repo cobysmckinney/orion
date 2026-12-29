@@ -16,6 +16,15 @@ test("a specialty suggests a match after name matches and never grants an invita
   assert.deepEqual(ids("@Jane-s-Desk", profiles), [desk.id]);
 });
 
+test("an inferred specialty works in @ search without exposing instructions or inviting a match", () => {
+  const roster = botRosterHandles([{ ...desk, mission: "Track shipments for Northwind." }]);
+  const selection = botMentions("@order", roster, 6);
+  assert.deepEqual(selection.recipients, []);
+  assert.deepEqual(matchingBots(roster, selection).map(bot => bot.id), [desk.id]);
+  assert.deepEqual(matchingBots(roster, botMentions("@northwind", roster, 10)), []);
+  assert.doesNotMatch(JSON.stringify(roster), /Northwind|shipments/);
+});
+
 test("bot mentions use whole handles in first-mentioned order including non-Latin names", () => {
   assert.deepEqual(peers.map(bot => bot.handle), ["Inbox", "Research", "Jane-s-Desk", "杭州快讯"]);
   assert.deepEqual(ids("🫶 (@杭州快讯), @inbox: ask @research? Ask @Inbox again.\n@Jane-s-Desk!"),

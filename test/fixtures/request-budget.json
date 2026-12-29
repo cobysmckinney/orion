@@ -408,8 +408,8 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 48919,
-            "tools": 29891,
+            "chars": 48864,
+            "tools": 29883,
             "context": 10784,
             "tail": 541,
             "shared_prefix": 23366,
@@ -477,9 +477,9 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 50490,
-            "context": 41090,
-            "tail": 2646,
+            "chars": 50435,
+            "context": 41082,
+            "tail": 2599,
             "shared_prefix": 4022,
             "volatile_before_conversation": []
           },
@@ -542,7 +542,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 48665,
+            "chars": 48610,
             "context": 33820,
             "tail": 725,
             "shared_prefix": 38067,
@@ -607,7 +607,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 48665,
+            "chars": 48610,
             "context": 33820,
             "tail": 725,
             "shared_prefix": 38067,
@@ -721,8 +721,8 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 49657,
-            "tools": 30260,
+            "chars": 49602,
+            "tools": 30252,
             "context": 11152,
             "tail": 541,
             "shared_prefix": 23735,
@@ -923,9 +923,9 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 51195,
-            "context": 41781,
-            "tail": 2646,
+            "chars": 51140,
+            "context": 41773,
+            "tail": 2599,
             "shared_prefix": 4022,
             "volatile_before_conversation": []
           },
@@ -1110,7 +1110,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 49356,
+            "chars": 49301,
             "context": 34511,
             "tail": 725,
             "shared_prefix": 38758,
@@ -1297,7 +1297,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 49356,
+            "chars": 49301,
             "context": 34511,
             "tail": 725,
             "shared_prefix": 38758,
@@ -1533,8 +1533,8 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 45763,
-            "tools": 28775,
+            "chars": 45708,
+            "tools": 28767,
             "context": 8755,
             "tail": 541,
             "shared_prefix": 22250,
@@ -1602,9 +1602,9 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 47320,
-            "context": 37972,
-            "tail": 2646,
+            "chars": 47265,
+            "context": 37964,
+            "tail": 2599,
             "shared_prefix": 4022,
             "volatile_before_conversation": []
           },
@@ -1667,7 +1667,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 45547,
+            "chars": 45492,
             "context": 30702,
             "tail": 725,
             "shared_prefix": 34949,
@@ -1732,7 +1732,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 45547,
+            "chars": 45492,
             "context": 30702,
             "tail": 725,
             "shared_prefix": 34949,
@@ -1845,8 +1845,8 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 46501,
-            "tools": 29144,
+            "chars": 46446,
+            "tools": 29136,
             "context": 9123,
             "tail": 541,
             "shared_prefix": 22619,
@@ -2047,9 +2047,9 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 48025,
-            "context": 38663,
-            "tail": 2646,
+            "chars": 47970,
+            "context": 38655,
+            "tail": 2599,
             "shared_prefix": 4022,
             "volatile_before_conversation": []
           },
@@ -2234,7 +2234,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 46238,
+            "chars": 46183,
             "context": 31393,
             "tail": 725,
             "shared_prefix": 35640,
@@ -2421,7 +2421,7 @@
             "volatile_before_conversation": []
           },
           "turn3_round2": {
-            "chars": 46238,
+            "chars": 46183,
             "context": 31393,
             "tail": 725,
             "shared_prefix": 35640,

@@ -238,6 +238,8 @@ test("a model can load create_bot, create an on-demand specialist and verify the
   const proposed = { name: "Editor", specialty: "Proofreading drafts", mission: "Review drafts for clarity. Leave publishing to the user." };
   const review = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail(proposed);
   assert.match(review.approval_text, /Specialty shared with all bots: Proofreading drafts/);
+  const automatic = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail({ ...proposed, specialty: "" });
+  assert.match(automatic.approval_text, /Specialty shared with all bots: Writing and editing/);
   const requests = [];
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async messages => {
@@ -320,7 +322,7 @@ test("the BOTS context lists bots for the model", () => {
 
 test("a bot run reads its notebook and saves what it learned", async () => {
   const bot = bots.createBot({ name: "Price watch", mission: "Report the widget price." });
-  const peer = bots.createBot({ name: "Desk", specialty: "Tracking orders", mission: "Keep this supplier private." });
+  const peer = bots.createBot({ name: "Desk", mission: "Track orders. Keep this supplier private." });
   bots.writeNotebook(peer.id, "- Private customer details.");
   bots.writeNotebook(bot.id, "- Price is on the pricing page.");
   // Said in the bot's chat and not in the notebook yet: the run is shown it.
@@ -329,7 +331,7 @@ test("a bot run reads its notebook and saves what it learned", async () => {
   let step = 0;
   const api = async (messages) => {
     const request = JSON.stringify(messages);
-    assert.match(request, /@Desk.*Tracking orders/);
+    assert.match(request, /@Desk.*Order tracking/);
     assert.doesNotMatch(request, /Keep this supplier private|Private customer details/);
     firstPrompt ||= String(messages.find((message) => message.role === "user")?.content ?? "");
     step++;

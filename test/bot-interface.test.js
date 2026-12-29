@@ -332,7 +332,7 @@ test("new profiles use all nine hues before repeating and stay distinct through 
   }
 });
 
-test("specialties are searchable and the editor keeps overrides separate from template suggestions", () => {
+test("specialties are searchable and the editor keeps overrides separate from automatic suggestions", () => {
   const mission = BOT_STARTERS.find(item => item.label === "Writing").instructions;
   const roster = botRoster({ bots: [{ ...scout, mission }, { ...bots[1], specialty: "Overdue invoices" }] }, []);
   const [writer, ledger] = roster.bots;
@@ -340,9 +340,15 @@ test("specialties are searchable and the editor keeps overrides separate from te
   assert.equal(botPresence(writer, null).sub, writer.rosterSpecialty);
   assert.deepEqual(findBots(roster.mainBot, roster.bots, "editing"), [writer]);
   assert.deepEqual(findBots(roster.mainBot, roster.bots, "invoices"), [ledger]);
+  const custom = botRoster({ bots: [{ ...scout, mission: "Flag overdue invoices for review." }] }, []);
+  const [billing] = custom.bots;
+  assert.equal(billing.rosterSpecialty, "Invoices and payments");
+  assert.deepEqual(findBots(custom.mainBot, custom.bots, "payments"), [billing]);
   for (const duplicate of [false, true]) {
     const form = item => editorForm({ type: "bot", item }, botLook, duplicate);
     assert.equal(form(writer).specialty, "");
+    assert.equal(form(billing).specialty, "");
+    assert.equal(form(billing).instructions, billing.mission);
     assert.equal(form(ledger).specialty, ledger.specialty);
   }
 });

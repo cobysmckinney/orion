@@ -70,6 +70,7 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   assert.match(third.text, /check the time/);
   for (const req of [first, second, third]) {
     assert.match(req.text, /@Writing.*Editing reports/);
+    assert.match(req.text, /@Inbox.*Email and inbox management/);
     assert.match(req.text, /@Research.*Checking sources/);
     assert.doesNotMatch(req.text, /Buyer|Comparing bids|Private sourcing plan/);
     assert.doesNotMatch(req.text, /Writing private note|Writing own mission|Only the lead should see|Previous private reply/);
@@ -78,6 +79,7 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   }
   assert.equal(first.cwd, board.members[0].directory);
   assert.equal(second.cwd, board.members[1].directory);
+  assert.doesNotMatch(second.text, /Inbox own mission/);
   assert.match(last.text, /It is noon/);
   assert.match(last.text, /Deadline is Tuesday/);
   assert.match(last.text, /Writing private note/);

@@ -4,7 +4,7 @@
 
 ## Create a specialist
 
-1. Choose **New bot** (Ctrl+N) and enter a name. Optionally add a **Specialty**, such as “Supplier quotes and order tracking”. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
+1. Choose **New bot** (Ctrl+N) and enter a name. To give it a job now, choose **Add instructions**. As you type, the empty **Specialty** field previews what other bots will see. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
 2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
 3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**. Settings stay open so you can finish drafts on the other tabs. Save each draft before you leave.
 
@@ -24,7 +24,11 @@ Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy sta
 
 Gizmo and every specialist read the same roster at the start of each message and scheduled run. When you add, rename or delete a bot, even an open chat gets the change on the next message. Try asking “Who can compare these quotes?” or type `@quotes` and choose a bot from the suggestions.
 
-Edit **Specialty** under **Bot settings → Profile**. All bots can see this line, so keep private details out of it. The roster leaves out instructions, notebooks, messages and reports. If you leave the field blank, a bot with the default instructions offers general help. A bot whose instructions start with a template gets that template’s specialty. Other custom bots still appear by name and @handle.
+Leave **Specialty** blank to let it follow the instructions. For example, “Compare supplier quotes for my next order” gives the bot **Supplier quotes**. Change the instructions to “Track shipments” and the roster updates to **Order tracking**. This also works for existing bots.
+
+Gizmo recognizes common tasks in English on this computer and chooses a short label. The roster leaves out instructions, notebooks, messages and reports. A bot with the default instructions offers **General help**. If Gizmo doesn’t recognize the job, the bot still appears by name and @handle.
+
+To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions. Clear it and save to switch back to automatic suggestions.
 
 Pausing a schedule leaves the bot available for messages. Only you can [invite a bot](#invite-bots-to-a-message). Guests see the specialties of the bots on that board.
 

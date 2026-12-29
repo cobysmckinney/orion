@@ -3,6 +3,8 @@
 import { containsSecret } from "./learning/redact.js";
 import { oneLine } from "./plain-text.js";
 import { isDailyBrief } from "./daily-brief.js";
+import { customSpecialty } from "./bot-specialty.js";
+import { MAX_PROMPT_CHARS } from "./schedule-spec.js";
 
 export const MAX_SPECIALTY_CHARS = 96;
 export const DEFAULT_MISSION = "Help with requests I send here. Ask what I need before starting a task.";
@@ -29,13 +31,15 @@ export const BOT_TEMPLATES = {
   },
 };
 
-export function templateSpecialty(mission) {
+export function inferSpecialty(mission) {
   if (typeof mission !== "string") return "";
+  mission = mission.slice(0, MAX_PROMPT_CHARS).trim();
   if (mission === DEFAULT_MISSION) return "General help";
   if (isDailyBrief({ prompt: mission })) return BOT_TEMPLATES.Briefing.specialty;
   // A user can append private details to a starter. Share only the fixed
   // description, even when the instructions themselves have grown.
-  return Object.values(BOT_TEMPLATES).find(item => mission.startsWith(item.instructions))?.specialty ?? "";
+  const starter = Object.values(BOT_TEMPLATES).find(item => mission.startsWith(item.instructions));
+  return starter?.specialty ?? customSpecialty(mission);
 }
 
 export function checkSpecialty(value) {

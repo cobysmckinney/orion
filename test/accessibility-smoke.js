@@ -1517,7 +1517,7 @@ async function checkBotProfiles() {
   assert.ok(await js("document.querySelector('.bot-editor [type=submit]').disabled"), 'a bot needs a name');
   await window.webContents.insertText('Draft bot');
   assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
-  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.preview-button', '.avatar-shapes button',
+  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.add-instructions', 'input[name=specialty]', '.preview-button', '.avatar-shapes button',
     '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
   await js("document.querySelector('.creation-dialog .avatar-shapes button').focus()");
   await press('ArrowDown', 40);
@@ -1552,6 +1552,12 @@ async function checkBotProfiles() {
   await press('Escape', 27);
   await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .preview-button')", 'Escape returns to the profile');
   await checkCreation('bot');
+  await js("document.querySelector('.add-instructions').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
+  await window.webContents.insertText('Track shipments for me.');
+  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'Order tracking'", 'preview the shared specialty');
+  await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
   await openBotMenu(id);
@@ -1578,7 +1584,7 @@ async function checkBotProfiles() {
   for (const section of ['Profile', 'Tasks', 'Notebook', 'Computer']) {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
-      '.bot-appearance .avatar-colors button', '.bot-editor input', '.bot-starters button', '.bot-editor textarea'],
+      '.bot-appearance .avatar-colors button', '.bot-editor input', 'input[name=specialty]', '.bot-starters button', '.bot-editor textarea'],
       Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
       Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
