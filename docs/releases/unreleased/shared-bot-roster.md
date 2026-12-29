@@ -1,0 +1,1 @@
+Gizmo and your specialists now know which bots are available and what they specialize in. Add a **Specialty** when creating a bot or in **Bot settings → Profile**. Ask any bot who can help or type **@** and search by specialty. Open chats pick up changes on your next message.

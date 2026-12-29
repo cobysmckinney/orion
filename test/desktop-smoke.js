@@ -485,7 +485,7 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'b0b0b0b0', kind: 'bot', name: 'Supplier portal bot', schedule: null, prompt: 'Check the supplier portal for new orders.', workspace: fixture,
   allow_computer: true, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 3 }, {
-  id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
+  id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', specialty: 'Supplier quotes', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 }] }));
 // A run of the second bot that its chat has not been given yet.
@@ -590,11 +590,13 @@ try {
     assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
+    await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
     await clickBot('#settings');
     await until("!!document.querySelector('.settings-tabs')");
     await key({ key: 'n', ctrlKey: true });
     await until("document.querySelector('.bot-editor input')?.value === 'My planner'");
+    assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
     assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
     await clickBot('.preview-button');
     await key({ key: 'n', ctrlKey: true });
@@ -632,6 +634,9 @@ try {
   async function checkInstructionTemplates() {
     assert.deepEqual(await js("[...document.querySelectorAll('.bot-starters button')].map(b => b.textContent)"),
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
+    const specialty = '.bot-editor input[name=specialty]';
+    assert.equal(await js(`document.querySelector('${specialty}').value`), 'Weekly planning');
+    await fill(specialty, '');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
@@ -639,6 +644,8 @@ try {
     await until(`${selectedColor} === 'Pink'`);
     await clickBot('.bot-starters button:nth-child(3)');
     await until("document.querySelector('.bot-editor textarea').value.startsWith('Compare sources')");
+    assert.match(await js(`document.querySelector('${specialty}').placeholder`), /Research/);
+    await fill(specialty, 'Project planning');
     await fill('.bot-editor textarea', 'Compare these sources.');
     await clickBot('.bot-starters button:nth-child(4)');
     await clickBot('.bot-fields .profile-brief');
@@ -656,6 +663,7 @@ try {
     await until("document.querySelector('.bot-editor textarea').value === 'Compare these sources.'");
     await clickBot('.bot-starters button:last-child');
     await until("document.querySelector('.bot-editor textarea').value === 'Check the smoke fixture.'");
+    assert.equal(await js(`document.querySelector('${specialty}').value`), 'Project planning');
     assert.equal(await js("document.querySelector('.bot-editor input').value"), name);
     assert.equal(await js(selectedColor), 'Pink', 'switching templates keeps the chosen appearance');
   }
@@ -684,6 +692,10 @@ try {
     assert.deepEqual(await js(selection), [6, 12, 'backward']);
     await fill('#input', 'Review the price with @pr');
     await until("document.querySelector('#suggestions.bot-options strong')?.textContent === 'Price watch bot'");
+    await fill('#input', 'Review the price with @quotes');
+    await until("document.querySelector('#suggestions.bot-options [role=option]')?.textContent.includes('Supplier quotes')");
+    assert.equal(await js("!!document.querySelector('.invited-bots')"), false, 'a specialty match alone never shares a message');
+    await shot('bot-specialty');
     await key({ key: 'Tab' }, input);
     await until(`${input}.value === 'Review the price with @Price-watch-bot '`);
     await clickBot('#invite-bot');
@@ -1077,6 +1089,7 @@ try {
     await clickBot('#place-back');
     await until("document.getElementById('chat-title')?.textContent === 'Updated form bot'");
     const bot = await js(saved);
+    assert.equal(bot.specialty, 'Project planning');
     assert.deepEqual([bot.name, bot.schedule, bot.approvalMode, bot.notebook], ['Updated form bot', '0 8 * * 1-5', 'auto', 'A preference for this bot only.']);
     await checkSchedulePanel(saved);
     await checkBotComputer(id, saved, bot);
@@ -1099,6 +1112,7 @@ try {
     assert.equal((await js(saved)).notebook, bot.notebook);
     await clickBot('.bot-editor .duplicate');
     await until("document.querySelector('.bot-editor input')?.value === 'Updated form bot copy'");
+    assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Project planning');
     assert.equal(await js("!!document.querySelector('.when-fields select')"), false);
     assert.ok(await js("!document.querySelector('.creation-dialog .bot-editor textarea')"));
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
@@ -3883,6 +3897,7 @@ try {
   const formBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.name === 'Smoke form bot');
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
+  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Weekly planning'`);
   await checkBotProfile(formBot.id);
   await checkBotBoard();
   const teammates = await checkBotGroups(formBot.id);

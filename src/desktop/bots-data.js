@@ -12,7 +12,8 @@ import { hasTaskThread, ownerOf } from '../bot-tasks.js';
 import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
-import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
+import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
+import { savedSpecialty } from '../bot-profile.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
@@ -63,13 +64,13 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  const members = recipients.map(({ id, name, handle }) => {
+  const members = recipients.map(({ id, name, handle, specialty }) => {
     const profile = bots.find(bot => bot.id === id);
-    if (!profile) return { id, name, handle };
+    if (!profile) return { id, name, handle, specialty };
     let directory;
     try { directory = defaultFolder(profile) ?? profile.workspace; }
     catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
-    return { id, name, handle, directory, mission: profile.prompt, notebook: readNotebook(id) };
+    return { id, name, handle, specialty, directory, mission: profile.prompt, notebook: readNotebook(id) };
   });
   return { lead, members, text: text.trim() };
 }
@@ -139,13 +140,11 @@ function botView(bot, jobs, history) {
   const notebook = notebookInfo(bot.id);
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
-  let folderUnavailable = false;
-  if (bot.computer?.ownFolder) {
-    try { defaultFolder(bot); } catch { folderUnavailable = true; }
-  }
+  const specialty = savedSpecialty(bot.specialty);
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
-    ...jobTimingView(bot), computer: computerSettings(bot), ...(folderUnavailable ? { folderUnavailable } : {}),
+    ...(specialty && { specialty }),
+    ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
@@ -184,7 +183,7 @@ export async function createBotFromDesktop(fields, workspace) {
   checkFields(fields);
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
-  const bot = await createBotAsync({ name: fields.name, mission: fields.mission, schedule: fields.schedule, workspace,
+  const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
     computer: fields.computer, approvalMode: 'auto', firstTask });
   return { ...await botsViewAsync(), created: bot.id };
 }
@@ -242,10 +241,10 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
     await updateBotAsync(id, { schedule: payload });
   } else if (action === 'profile') {
     checkFields({ ...payload, schedule: null });
-    await updateBotAsync(id, { name: payload.name, mission: payload.mission });
+    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty });
   } else if (action === 'edit') {
     checkFields(payload);
-    await updateBotAsync(id, { name: payload.name, mission: payload.mission, schedule: payload.schedule });
+    await updateBotAsync(id, { name: payload.name, mission: payload.mission, specialty: payload.specialty, schedule: payload.schedule });
   } else if (action === 'notebook') {
     const text = record(payload) ? payload.text : payload;
     if (!shortText(text, MAX_NOTEBOOK_CHARS + 1_000)) throw new Error('Invalid notebook.');

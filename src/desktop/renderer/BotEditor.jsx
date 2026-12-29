@@ -10,6 +10,7 @@ import { BriefSources } from './SchedulePreview.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
+import { MAX_SPECIALTY_CHARS, templateSpecialty } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
 import { BOT_STARTERS, DEFAULT_MISSION, editorForm } from './bot-editor.js';
 
@@ -48,21 +49,28 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const change = fields => setForm(previous => ({ ...previous, ...fields }));
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
-  const nameField = <Field label="Bot name">
-    <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
-      autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
-  </Field>;
+  const automatic = templateSpecialty(form.instructions.trim() || DEFAULT_MISSION);
+  const profileFields = <>
+    <Field label="Bot name">
+      <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
+        autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
+    </Field>
+    <Field label="Specialty (optional)" hint="All bots can see this in the roster. Leave out private details.">
+      <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
+        placeholder={automatic || 'e.g. Comparing supplier quotes'} />
+    </Field>
+  </>;
   const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-    compact={creating} onExpand={() => setExpanded(true)}>{creating && nameField}</AvatarPicker>;
+    compact={creating} onExpand={() => setExpanded(true)}>{creating && profileFields}</AvatarPicker>;
   const submit = async () => {
     setSaved(null);
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
-    const { name, instructions, look, approvalMode, computer } = form;
+    const { name, specialty, instructions, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
+      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: instructions.trim() || DEFAULT_MISSION, look, approvalMode, computer });
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -97,7 +105,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
               <h3>Appearance</h3>
               {picker}
             </section>
-            {nameField}
+            {profileFields}
             <div className="profile-templates vstack">
               <span>Instruction template</span>
               <Starters form={form} selected={template} onChoose={change} />

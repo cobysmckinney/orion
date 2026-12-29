@@ -96,6 +96,15 @@ function Invitations({ invited, recipients, problem, attachments, onRemove }) {
   </div>;
 }
 
+function BotDescription({ bot }) {
+  if (bot.folderUnavailable) return <span className="truncate">Working folder unavailable</span>;
+  // In a narrow composer, show what matched before a long @handle.
+  const handle = !bot.qualifiedName && bot.name !== bot.handle ? '@' + bot.handle : '';
+  const main = bot.id === MAIN_BOT_IDENTITY.id;
+  const detail = [main && 'Main bot', bot.rosterSpecialty, handle].filter(Boolean).join(' · ') || 'No specialty listed';
+  return <span className="truncate" title={detail}>{detail}</span>;
+}
+
 function Suggestions({ items, highlighted, choose }) {
   if (!items.length) return null;
   const bots = Boolean(items[0].handle);
@@ -110,9 +119,8 @@ function Suggestions({ items, highlighted, choose }) {
       </> : bots ? <>
         <BotAvatar id={item.id} size={28} />
         <strong className="truncate">{item.name}</strong>
-        {item.qualifiedName ? <BotBadge bot={item} /> : <span className="truncate">
-          {item.name !== item.handle ? '@' + item.handle : item.id === MAIN_BOT_IDENTITY.id ? 'Main bot' : item.mission?.slice(0, 100)}
-        </span>}
+        {item.qualifiedName && <BotBadge bot={item} />}
+        <BotDescription bot={item} />
       </> : <>
         <strong>{item.command}</strong>{item.usage && <code className="suggestion-usage">{item.usage}</code>}<span>{item.description}</span>
       </>}

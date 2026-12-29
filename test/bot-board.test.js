@@ -44,7 +44,10 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
 }
 
 test("a specialist invites two bots, one asks the other a question, and the lead gets their shared posts", async t => {
-  const lead = make("Writing"), inbox = make("Inbox"), research = make("Research");
+  const lead = createBot({ name: "Writing", mission: "Writing own mission", specialty: "Editing reports" });
+  const inbox = make("Inbox");
+  const research = createBot({ name: "Research", mission: "Research own mission", specialty: "Checking sources" });
+  createBot({ name: "Buyer", mission: "Private sourcing plan", specialty: "Comparing bids" });
   for (const bot of [lead, inbox, research]) writeNotebook(bot.id, bot.name + " private note");
   const { agent, requests, events } = await setup(t, (_request, index) => answer([
     "Previous private reply", "Deadline is Tuesday.", "@Inbox can you check the time?", "It is noon.",
@@ -66,6 +69,9 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   assert.doesNotMatch(second.text, /Inbox private note/);
   assert.match(third.text, /check the time/);
   for (const req of [first, second, third]) {
+    assert.match(req.text, /@Writing.*Editing reports/);
+    assert.match(req.text, /@Research.*Checking sources/);
+    assert.doesNotMatch(req.text, /Buyer|Comparing bids|Private sourcing plan/);
     assert.doesNotMatch(req.text, /Writing private note|Writing own mission|Only the lead should see|Previous private reply/);
     assert.equal(req.conversation, null);
     assert.ok(req.tools.every(name => ["web_search", "web_fetch", "graph_status", "graph_request", "submit_report"].includes(name)));

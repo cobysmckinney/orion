@@ -12,7 +12,7 @@ Check the Bot board in this turn. Only the user can invite bots, by choosing up 
 
 ## Procedure
 
-1. Without a board, help the user phrase a short, self-contained question and choose the bot with @ in the message box. If they only need an earlier finding, use bot_get for the named specialist’s recent reports when available. Say which source you used.
+1. Without a board, suggest an available bot by specialty from the current roster. Use its exact @handle and help the user phrase a short, self-contained question. If the roster changed, refresh with bot_list. If they only need an earlier finding, use bot_get for the named specialist’s recent reports when available. Say which source you used.
 2. With a board, read the posts first. Invited bots already had a turn. Identify the specific fact that would change the answer and which bot can check it.
 3. Only if that fact is missing and the ask_bot tool is available, use the exact @handle still listed for a follow-up. Ask one short question. Each guest has at most one reply left, including replies to other guests. Check the returned post or refusal.
 

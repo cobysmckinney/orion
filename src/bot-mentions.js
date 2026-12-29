@@ -1,6 +1,8 @@
 // Only an ordinary message from the composer can invite bots. Both sides
 // of the desktop bridge resolve exactly the same words before sharing it.
-export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
+import { savedSpecialty, templateSpecialty } from "./bot-profile.js";
+
+export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true, specialty: "General help and coordination" });
 export const MAX_INVITES = 4;
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
@@ -13,7 +15,9 @@ export const botNameKey = name => keyOf(handleOf(name));
 // Reserve ~ for duplicate names, so a bot named "Inbox-1" can't take
 // another's handle. Renaming or reordering a duplicate never swaps them.
 export function botRosterHandles(bots) {
-  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name }) => ({ id, name, handle: handleOf(name) }));
+  const members = [MAIN_BOT_IDENTITY, ...(bots ?? [])].map(({ id, name, specialty, prompt, mission }) => ({
+    id, name, handle: handleOf(name), specialty: savedSpecialty(specialty) || templateSpecialty(prompt ?? mission),
+  }));
   const counts = new Map();
   for (const { handle } of members) {
     const key = keyOf(handle);
@@ -134,10 +138,17 @@ export function matchingBots(peers, { active, invited, recipients }) {
   }
   if (recipients.length >= MAX_INVITES) return [];
   const chosen = new Set(recipients.map(bot => bot.id));
-  const matches = peers.filter(bot => (bot.members ?? [bot]).some(member => !chosen.has(member.id)) &&
-    (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
-  const starts = bot => Number(keyOf(bot.handle).startsWith(query));
-  return matches.sort((a, b) => starts(b) - starts(a));
+  // A specialty can suggest a bot, but only its exact handle invites it.
+  // Keep handle and name matches ahead of specialty matches.
+  const matches = [[], [], []];
+  for (const bot of peers) {
+    if (!(bot.members ?? [bot]).some(member => !chosen.has(member.id))) continue;
+    const handle = keyOf(bot.handle);
+    if (handle.startsWith(query)) matches[0].push(bot);
+    else if (handle.includes(query) || keyOf(bot.name).includes(query)) matches[1].push(bot);
+    else if (query.length >= 2 && keyOf(bot.rosterSpecialty ?? bot.specialty ?? "").includes(query)) matches[2].push(bot);
+  }
+  return matches.flat();
 }
 
 // Complete the whole token at the cursor. Keep the rest of the draft in

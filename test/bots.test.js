@@ -235,7 +235,9 @@ test("a model can load create_bot, create an on-demand specialist and verify the
   const { createDesktopUI } = await import("../src/desktop/ui.js");
   const ui = createDesktopUI(() => {});
   ui.confirmTool = async () => true;
-  const proposed = { name: "Editor", mission: "Review drafts for clarity. Leave publishing to the user." };
+  const proposed = { name: "Editor", specialty: "Proofreading drafts", mission: "Review drafts for clarity. Leave publishing to the user." };
+  const review = TOOL_DEFINITIONS.find(def => def.function.name === "bot_create").approvalDetail(proposed);
+  assert.match(review.approval_text, /Specialty shared with all bots: Proofreading drafts/);
   const requests = [];
   const agent = createAgent(ui, { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async messages => {
@@ -263,6 +265,8 @@ test("a model can load create_bot, create an on-demand specialist and verify the
   const readBack = JSON.parse(agent.conversation.findLast(message => message.role === "tool").content);
   assert.equal(readBack.id, saved.id);
   assert.equal(readBack.mission, proposed.mission);
+  assert.equal(readBack.specialty, proposed.specialty);
+  assert.equal(readBack.handle, "@Editor");
   assert.equal(readBack.browser_profile, "separate");
   assert.equal(readBack.schedule, "manual");
   assert.equal(readBack.task_count, 0);
@@ -316,12 +320,17 @@ test("the BOTS context lists bots for the model", () => {
 
 test("a bot run reads its notebook and saves what it learned", async () => {
   const bot = bots.createBot({ name: "Price watch", mission: "Report the widget price." });
+  const peer = bots.createBot({ name: "Desk", specialty: "Tracking orders", mission: "Keep this supplier private." });
+  bots.writeNotebook(peer.id, "- Private customer details.");
   bots.writeNotebook(bot.id, "- Price is on the pricing page.");
   // Said in the bot's chat and not in the notebook yet: the run is shown it.
   bots.recordChatExchange(bot.id, { user: "Report the price in dollars.", reply: "Will do." });
   let firstPrompt = "";
   let step = 0;
   const api = async (messages) => {
+    const request = JSON.stringify(messages);
+    assert.match(request, /@Desk.*Tracking orders/);
+    assert.doesNotMatch(request, /Keep this supplier private|Private customer details/);
     firstPrompt ||= String(messages.find((message) => message.role === "user")?.content ?? "");
     step++;
     if (step === 1) return call("bot_notebook", { id: bot.id, notebook: "- Price is on the pricing page.\n- Last seen: $4." });

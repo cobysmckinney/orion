@@ -332,6 +332,21 @@ test("new profiles use all nine hues before repeating and stay distinct through 
   }
 });
 
+test("specialties are searchable and the editor keeps overrides separate from template suggestions", () => {
+  const mission = BOT_STARTERS.find(item => item.label === "Writing").instructions;
+  const roster = botRoster({ bots: [{ ...scout, mission }, { ...bots[1], specialty: "Overdue invoices" }] }, []);
+  const [writer, ledger] = roster.bots;
+  assert.equal(botPresence(ledger, null).sub, "Overdue invoices");
+  assert.equal(botPresence(writer, null).sub, writer.rosterSpecialty);
+  assert.deepEqual(findBots(roster.mainBot, roster.bots, "editing"), [writer]);
+  assert.deepEqual(findBots(roster.mainBot, roster.bots, "invoices"), [ledger]);
+  for (const duplicate of [false, true]) {
+    const form = item => editorForm({ type: "bot", item }, botLook, duplicate);
+    assert.equal(form(writer).specialty, "");
+    assert.equal(form(ledger).specialty, ledger.specialty);
+  }
+});
+
 test("starter profiles are on demand and a duplicate copies only its source's profile", () => {
   const fresh = editorForm(null, botLook);
   assert.deepEqual([fresh.label, fresh.name, fresh.instructions], [undefined, "", ""]);
