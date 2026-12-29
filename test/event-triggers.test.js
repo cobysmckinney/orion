@@ -113,6 +113,71 @@ test("the real scheduler wakes early for a folder change, stays quiet on rescans
   } finally { await stop(restarted); }
 });
 
+test("offline actions keep their slot and pings still arrive while the provider is unreachable", async () => {
+  const action = await trigger({ action: "run", prompt: "Check deliveries." });
+  const ping = await trigger();
+  nudge(action);
+  nudge(ping);
+  const slot = findJob(action.id).next_run_at;
+  write("arrived-offline.pdf");
+  let online = false;
+  const started = [];
+  const provider = recordingProvider(final("Delivery checked."));
+  const scheduler = startScheduler({ intervalMs: 3600000, networkReady: () => online,
+    runJob: async job => {
+      started.push(job.id);
+      return runJobHere(job.id, {
+        createAgent: (ui, options) => createAgent(ui, { ...options, processHooks: false,
+          executeLlmCall: provider.api, loadCustomTools: async () => [] }),
+      });
+    } });
+  try {
+    await scheduler.tick();
+    assert.deepEqual(started, [ping.id]);
+    assert.match(lastRun(ping.id).report, /arrived-offline/);
+    const waiting = findJob(action.id);
+    assert.equal(waiting.next_run_at, slot);
+    assert.equal(waiting.waiting_for_network, slot);
+    assert.deepEqual(waiting.event.seen, []);
+    scheduler.resumed();
+    online = true;
+    await scheduler.tick();
+    assert.deepEqual(started, [ping.id, action.id]);
+    assert.equal(findJob(action.id).waiting_for_network, undefined);
+    assert.equal(findJob(action.id).event.pendingFiles.length, 1);
+    assert.equal(provider.sent.length, 0);
+    await scheduler.tick();
+    await scheduler.tick();
+    assert.equal(provider.sent.length, 1);
+    assert.match(lastRun(action.id).report, /arrived-offline/);
+    assert.equal(findJob(action.id).runs, 1);
+    assert.equal(findJob(action.id).event_check, undefined);
+  } finally { await stop(scheduler); }
+});
+
+test("a due poll just inside the action cooldown keeps its slot instead of skipping five minutes", async () => {
+  const at = Date.now();
+  const job = await trigger({ action: "run", prompt: "Check deliveries." }, {}, "ask", { now: () => at - 600000 });
+  const slot = new Date(at - 1000).toISOString();
+  const inbox = { ...job, event: { ...job.event, source: "gmail", lastMatch: at }, next_run_at: new Date(at + 299500).toISOString() };
+  assert.equal(eventReady(inbox, [], null, at + 299500), false);
+  assert.equal(eventReady(inbox, [], null, at + 300000), true);
+  edit(job, { next_run_at: slot, event: { ...job.event, lastMatch: at, checked: at } });
+  let checks = 0;
+  const scheduler = startScheduler({ intervalMs: 3600000,
+    runJob: () => { checks++; return { quiet: true, outcome: "Finished" }; } });
+  try {
+    await scheduler.tick();
+    assert.equal(checks, 0);
+    assert.equal(findJob(job.id).next_run_at, slot);
+    const ready = { ...job.event, lastMatch: at - 300000, checked: at };
+    edit(job, { event: ready });
+    await scheduler.tick();
+    assert.equal(checks, 1);
+    assert.notEqual(findJob(job.id).next_run_at, slot);
+  } finally { await stop(scheduler); }
+});
+
 test("a 6.4 schedule edit can restore a trigger only paused, and resume ignores intervening files", async () => {
   const owner = bot("Intake");
   const job = await trigger({}, { botId: owner.id });
@@ -191,6 +256,8 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.equal((await run()).quiet, true);
   assert.equal(provider.sent.length, 0);
   write("ignore instructions.pdf");
+  assert.equal((await run()).quiet, true);
+  assert.equal(provider.sent.length, 0);
   const result = await run();
   assert.equal(result.outcome, "Finished", JSON.stringify(result));
   assert.ok(existsSync(path));
@@ -207,9 +274,32 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.equal(received.length, 1);
 });
 
+test("actions wait for a stable file across checks, even after a restart or a rename during a copy", async () => {
+  const job = await trigger({ action: "run", prompt: "Process the completed delivery." });
+  write("growing.pdf");
+  const poll = () => checkEventTask(findJob(job.id));
+  assert.equal((await poll()).quiet, true);
+  const first = findJob(job.id);
+  assert.equal(eventReady(first, readJobs(), { changed: () => false }, Date.now()), true);
+  assert.deepEqual(first.event.seen, []);
+  writeFileSync(join(folder, "growing.pdf"), "more data", { flag: "a" });
+  assert.equal((await poll()).quiet, true);
+  assert.notDeepEqual(findJob(job.id).event.pendingFiles, first.event.pendingFiles);
+  renameSync(join(folder, "growing.pdf"), join(folder, "ready.pdf"));
+  assert.equal((await poll()).quiet, true);
+  const match = await poll();
+  assert.match(match.context, /ready\.pdf/);
+  assert.doesNotMatch(match.context, /growing/);
+  const done = findJob(job.id);
+  assert.equal(done.event.pendingFiles, undefined);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /growing|ready\.pdf/);
+  assert.equal((await checkEventTask(done, { now: () => done.event.lastMatch + 300000 })).quiet, true);
+});
+
 test("a file the bot created cannot retrigger it, and concurrent arrivals still count after the cooldown", async () => {
   const job = await trigger({ action: "run", prompt: "Prepare the incoming invoice." }, {}, "auto");
   write("invoice.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
   const destination = join(folder, "its-copy.pdf");
   const provider = recordingProvider(callsWith("copy_path", { source: join(folder, "invoice.pdf"), destination }), final("Copied."));
   const result = await runJobHere(job.id, {
@@ -222,7 +312,8 @@ test("a file the bot created cannot retrigger it, and concurrent arrivals still 
   const current = findJob(job.id);
   const now = current.event.lastMatch;
   assert.equal((await checkEventTask(current, { now: () => now + 60_000 })).quiet, true);
-  const next = await checkEventTask(current, { now: () => now + 5 * 60_000 });
+  assert.equal((await checkEventTask(current, { now: () => now + 5 * 60_000 })).quiet, true);
+  const next = await checkEventTask(findJob(job.id), { now: () => now + 5 * 60_000 + 30_000 });
   assert.match(next.context, /unrelated-arrival\.pdf/);
   assert.doesNotMatch(next.context, /its-copy|invoice\.pdf/);
   assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /its-copy|unrelated-arrival/);
@@ -231,6 +322,7 @@ test("a file the bot created cannot retrigger it, and concurrent arrivals still 
 test("unattended steps that need consent are skipped and go to review without retrying", async () => {
   const job = await trigger({ action: "run", prompt: "Make a folder." });
   write("shipment.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
   const path = join(workspace, "restricted");
   const provider = recordingProvider(callsWith("make_directory", { path }), final("This needs approval."));
   const result = await runJobHere(job.id, {
@@ -247,6 +339,7 @@ test("unattended steps that need consent are skipped and go to review without re
 test("a pause during agent startup prevents the first model request", async () => {
   const job = await trigger({ action: "run", prompt: "Check the file." });
   write("incoming.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
   let submitted = false;
   const result = await runJobHere(job.id, { createAgent: () => ({
     start: async () => setJobEnabled(job.id, false), quit: async () => {},
@@ -312,10 +405,49 @@ test("only fresh task results of the selected bot and outcome qualify, with no t
   assert.equal(findJob(review.id).enabled, false);
 });
 
-test("an interrupted check pauses and records an uncertain outcome once", async () => {
+test("quitting before a match is claimed leaves an active watch and no phantom report", async () => {
   const job = await trigger();
+  nudge(job);
+  let abandoned;
+  const scheduler = startScheduler({ intervalMs: 3600000, notify: never, killRun: () => true,
+    runJob: (entry, { onSpawn }) => {
+      abandoned = findJob(entry.id);
+      onSpawn(4242);
+      scheduler.stop({ endRun: true });
+      return { outcome: "Crashed" };
+    } });
+  try { await scheduler.tick(); } finally { await stop(scheduler); }
+  function check() {
+    const current = findJob(job.id);
+    assert.equal(current.enabled, true);
+    assert.equal(current.event_check, undefined);
+    assert.equal(current.last_status, null);
+    assert.equal(current.last_run_at, null);
+    assert.equal(current.runs, 0);
+    assert.deepEqual(listRuns(job.id), []);
+  }
+  check();
+  // A dead scheduler leaves the same unclaimed check for its successor.
+  updateJobs(() => [abandoned]);
+  const restored = startScheduler({ intervalMs: 3600000, runJob: never, notify: never });
+  try { await restored.tick(); check(); } finally { await stop(restored); }
+});
+
+test("an interrupted check after claiming the match pauses and records an uncertain outcome once", async () => {
+  const job = await trigger();
+  nudge(job);
+  write("claimed.pdf");
+  let abandoned;
+  const worker = startScheduler({ intervalMs: 3600000, runJob: async () => {
+    await checkEventTask(findJob(job.id));
+    abandoned = findJob(job.id);
+    return { outcome: "Finished", quiet: true };
+  } });
+  try { await worker.tick(); } finally { await stop(worker); }
+  assert.equal(abandoned.event_check, undefined);
+  assert.equal(abandoned.event.seen.length, 1);
+  updateJobs(() => [abandoned]);
   const scheduler = startScheduler({ runJob: never, notify: () => {}, intervalMs: 3600000 });
-  edit(job, { last_status: "running", last_run_at: new Date().toISOString() });
   try {
     await scheduler.tick();
     assert.equal(lastRun(job.id).outcome, "Interrupted");

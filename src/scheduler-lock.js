@@ -56,7 +56,12 @@ function liveOrphanChild(jobs) {
   return jobs.find((job) => Number.isSafeInteger(job.child_pid) && processAlive(job.child_pid, job.child_started)) ?? null;
 }
 
-export const withoutChild = ({ child_pid, child_started, ...job }) => job;
+export const withoutChild = ({ child_pid, child_started, event_check, ...job }) => job;
+
+// Only this specific check is known to be side-effect free. An old or
+// missing marker is never sufficient to replay an interrupted action.
+export const checkingEvent = job => isEventTask(job) && typeof job.last_run_at === "string" &&
+  job.event_check?.started === job.last_run_at;
 
 // Jobs marked interrupted here whose run has not been recorded and announced
 // yet. Reclaiming a lock is synchronous; the scheduler that reclaimed it
@@ -78,6 +83,9 @@ export function recoverInterruptedJobs(jobs, unfinished) {
     // An interrupted watch needs a mailbox check by the user. Never
     // automatically replay a final slot capped at the same deadline.
     const next = withoutChild(job);
+    if (!saved && checkingEvent(job)) {
+      return { ...next, last_status: job.event_check.status, last_run_at: job.event_check.last };
+    }
     if (isEventTask(job) && !saved) {
       Object.assign(next, { enabled: false, next_run_at: null, disabled_reason: "paused", watch_revision: randomUUID() });
     }

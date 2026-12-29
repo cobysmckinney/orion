@@ -44,6 +44,7 @@ async function baseline(config, botId, deps) {
   const started = clock(deps);
   const event = { ...config, started, checked: started };
   delete event.seen;
+  delete event.pendingFiles;
   delete event.gap;
   delete event.failures;
   const verify = jobs => {
@@ -95,6 +96,12 @@ function sameTrigger(entry, job) {
     entry.approval_mode === job.approval_mode && entry.prompt === job.prompt && entry.schedule === job.schedule;
 }
 
+function validStamps(stamps, bound) {
+  return Array.isArray(stamps) && stamps.length <= bound &&
+    stamps.every(stamp => typeof stamp === "string" && /^[\w-]{43}$/.test(stamp)) &&
+    new Set(stamps).size === stamps.length;
+}
+
 function validCursor(job, at) {
   const event = job.event;
   const bound = mailSource(event.source) ? MAIL_MEMORY : MAX_FILES;
@@ -105,17 +112,19 @@ function validCursor(job, at) {
       : job.approval_mode === undefined) &&
     (event.lastMatch === undefined || (Number.isSafeInteger(event.lastMatch) && event.lastMatch <= event.checked)) &&
     Number.isSafeInteger(event.started) && Number.isSafeInteger(event.checked) && event.started <= event.checked &&
-    event.checked <= at && Array.isArray(event.seen) && event.seen.length <= bound &&
-    event.seen.every(stamp => typeof stamp === "string" && /^[\w-]{43}$/.test(stamp)) &&
-    new Set(event.seen).size === event.seen.length;
+    event.checked <= at && validStamps(event.seen, bound) &&
+    (event.pendingFiles === undefined || (event.source === "file" && action === "run" && validStamps(event.pendingFiles, MAX_BATCH)));
 }
 
-const tooSoon = (event, at) => event?.action === "run" && at - event.lastMatch < MIN_GAP;
+const tooSoon = (event, at) => event?.action === "run" && event.lastMatch <= at && at - event.lastMatch < MIN_GAP;
 
 export function eventReady(job, jobs, signals, now) {
   const event = job.event;
   if (!isEventTask(job) || !event || tooSoon(event, now)) return false;
-  if (event.source === "file") return signals.changed(job.id);
+  // A startup delay in the previous child can put its match just inside
+  // the cooldown. Leave even a due poll intact until the next tick.
+  if (Date.parse(job.next_run_at) <= now) return true;
+  if (event.source === "file") return Boolean(event.pendingFiles?.length || signals.changed(job.id));
   if (event.source !== "task") return false;
   const task = jobs.find(item => item.id === event.binding?.id);
   return !task || (task.last_status !== "running" && (task.last_run_at ?? null) !== event.version);
@@ -129,15 +138,16 @@ async function detect(job, at, deps) {
       if (!canRun() || !sameTrigger(findJob(job.id), job)) throw new Error("Trigger changed.");
     };
     verifyTarget(event, ownerBotId, readJobs(), deps);
-    const { rows, version } = await eventSnapshot(event, ownerBotId, at, { ...deps, guard });
+    const { rows, version, pendingFiles = [] } = await eventSnapshot(event, ownerBotId, at, { ...deps, guard });
     const previous = new Set(event.seen);
     const items = rows.filter(row => row.item && !previous.has(row.stamp)).map(row => row.item);
-    if (items.length > MAX_BATCH) return { gap: "More than 20 matches arrived together. Review the source before resuming." };
+    if (items.length + pendingFiles.length > MAX_BATCH) return { gap: "More than 20 matches arrived together. Review the source before resuming." };
     const stamps = rows.map(row => row.stamp);
     // A message moved away and back can still be in the overlap window.
     const seen = mailSource(event.source) ? [...new Set([...event.seen, ...stamps])].slice(-MAIL_MEMORY) : stamps;
-    const { failures, ...ready } = event;
+    const { failures, pendingFiles: previousFiles, ...ready } = event;
     return { items, next: { ...ready, seen, ...(version !== undefined && { version }), checked: at, gap: null,
+      ...(pendingFiles.length && { pendingFiles }),
       ...(items.length && { lastMatch: at }) } };
   } catch (error) {
     // Sleep and short network outages shouldn't disarm a standing trigger.
@@ -190,8 +200,11 @@ export async function checkEventTask(job, deps = {}) {
     if (!sameTrigger(entry, job) || !canRun()) return entry;
     try { verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
     catch (error) { batch.gap = problemFor(job.event.source, error); }
-    committed = batch.gap ? { ...entry, enabled: false, next_run_at: null, watch_revision: randomUUID(),
-      event: { ...job.event, gap: batch.gap } } : { ...entry, event: batch.next };
+    // Drop the read-only marker in the same write that claims the batch.
+    // A crash after this point can leave an action or notification pending.
+    const { event_check, ...claimed } = entry;
+    committed = batch.gap ? { ...claimed, enabled: false, next_run_at: null, watch_revision: randomUUID(),
+      event: { ...job.event, gap: batch.gap } } : { ...(batch.items.length ? claimed : entry), event: batch.next };
     return committed;
   }));
   if (!committed) return QUIET;

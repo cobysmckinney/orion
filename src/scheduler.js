@@ -36,7 +36,7 @@ import { reportIncident } from "./incidents.js";
 import { taskActionCounts, taskReceiptReport } from "./task-evidence.js";
 import { CLIPBOARD_TOOL_NAMES } from "./clipboard.js";
 import { processAlive } from "./process-owner.js";
-import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, acquireSchedulerLock, beatSchedulerLock,
+import { LOCK_PATH, INTERRUPTED_STATUS, INTERRUPTED_NOTE, interruptedRuns, recoverInterruptedJobs, withoutChild, checkingEvent, acquireSchedulerLock, beatSchedulerLock,
   releaseSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
 // Their callers import them from here, as before the lock had a module.
 export { acquireSchedulerLock, beatSchedulerLock, schedulerStatus } from "./scheduler-lock.js";
@@ -278,13 +278,17 @@ function unreadableSchedule(entry, error) {
     last_error: `Its schedule can no longer be read: ${error.message} Change the schedule, then turn it back on.` };
 }
 
+function jobDue(job, jobs, signals, now) {
+  if (!job.enabled || !job.next_run_at || job.last_status === "running") return false;
+  return isEventTask(job) ? eventReady(job, jobs, signals, now) : Date.parse(job.next_run_at) <= now;
+}
+
 function markStarted(job, now, signals) {
   let claimed = null;
   let unreadable = false;
   updateJobs((jobs) => jobs.map((entry) => {
     if (entry.id !== job.id) return entry;
-    if (!entry.enabled || entry.next_run_at !== job.next_run_at || entry.last_status === "running") return entry;
-    if (Date.parse(entry.next_run_at) > now && !eventReady(entry, jobs, signals, now)) return entry;
+    if (entry.next_run_at !== job.next_run_at || !jobDue(entry, jobs, signals, now)) return entry;
     // A previous run may have timed out without leaving yet, including
     // under another scheduler. Leave its next slot intact until it exits.
     if (stoppingChildren.has(job.id) || processAlive(entry.child_pid, entry.child_started)) return entry;
@@ -305,7 +309,9 @@ function markStarted(job, now, signals) {
     // A bot with no further slot stays active and waits to be run again.
     const enabled = !pauseAfterRun && Boolean(next || isBotJob(entry));
     const paused = pauseAfterRun && stoppedFor !== "completed";
-    return { ...withoutChild(rest), last_run_at: new Date(now).toISOString(), last_status: "running",
+    const started = new Date(now).toISOString();
+    return { ...withoutChild(rest), last_run_at: started, last_status: "running",
+      ...(isEventTask(entry) && { event_check: { started, last: entry.last_run_at, status: entry.last_status } }),
       next_run_at: next, enabled, ...(!enabled && !isBotJob(entry) && { disabled_reason: paused ? "paused" : "completed" }) };
   }));
   if (unreadable) recordDiagnostic("scheduled_job_schedule_unreadable", { job: job.id, phase: "scheduler" });
@@ -365,8 +371,7 @@ function markFailed(job) {
 }
 
 function dueJobs(jobs, signals, now = Date.now()) {
-  return jobs.filter((job) => job.last_status !== "running" && job.enabled && job.next_run_at &&
-    (Date.parse(job.next_run_at) <= now || eventReady(job, jobs, signals, now)));
+  return jobs.filter(job => jobDue(job, jobs, signals, now));
 }
 
 // ---------------------------------------------------------------------------
@@ -551,8 +556,13 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
     try { result = await runJob(job, { onSpawn: (pid) => { runPid = pid; recordChildProcess(job, pid); }, ...(ownerNotifies && notify ? { env: childEnv("OWNER_NOTIFIES", "1") } : {}) }); }
     catch (error) { result = { outcome: "Failed to start", error: error.message }; }
     finally { runPid = null; }
-    // Quit ended it (stop({ endRun })): recorded as interrupted, never retried.
-    if (runEnded) { runEnded = false; result = { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE }; }
+    // Quitting before an event has been claimed only stopped a read.
+    // Everything else is recorded as interrupted and never retried.
+    if (runEnded) {
+      runEnded = false;
+      result = isEventTask(job) && checkingEvent(findJob(job.id)) ? { outcome: "Finished", quiet: true }
+        : { outcome: INTERRUPTED_STATUS, error: INTERRUPTED_NOTE };
+    }
     // A process can die after writing its report but before handing the
     // outcome back. Its saved status and session also belong in the task.
     const began = new Date(started).toISOString();
@@ -607,7 +617,7 @@ export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, 
   // the failure itself. The wait is marked on the job (markWaitingForNetwork),
   // so the Bots and Schedule pages say so whichever process runs the scheduler.
   async function networkAllows(job) {
-    if (!networkReady || isDirectJob(job) || isEventTask(job) || isRunNow(job)) return true;
+    if (!networkReady || jobRunMode(job) === null || isRunNow(job)) return true;
     networkCheck ??= Promise.resolve().then(() => networkReady()).then((ready) => ready !== false, () => true);
     const ready = await networkCheck;
     if (stopped) return false;

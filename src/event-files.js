@@ -69,6 +69,11 @@ export async function folderSnapshot(event, policy) {
   const { binding, filter } = event;
   const version = checkFolder(binding, policy);
   const suffix = filter.toLowerCase();
+  // A copy may already have its final name while bytes are still arriving.
+  // An action waits for the same file and metadata on two scheduler ticks.
+  // The initial baseline and simple alerts only need the filename.
+  const prior = event.action === "run" && event.seen ? new Set(event.seen) : null;
+  const pendingFiles = [];
   const rows = [];
   let count = 0;
   for await (const entry of await opendir(binding.path)) {
@@ -76,17 +81,25 @@ export async function folderSnapshot(event, policy) {
     const name = entry.name;
     if (!entry.isFile() || !matchesFile(name, suffix)) continue;
     let info;
-    try { info = await lstat(join(binding.path, name)); }
+    try { info = await lstat(join(binding.path, name), { bigint: true }); }
     catch (error) {
       if (error.code === "ENOENT") continue; // Renamed or removed during enumeration.
       throw error;
     }
     if (!info.isFile() || info.nlink > 1) continue;
-    if (rows.length === MAX_FILES) throw new Error("Choose a folder or filter with at most 1,000 matching files.");
-    rows.push({ stamp: messageStamp(name), item: { name } });
+    if (rows.length + pendingFiles.length === MAX_FILES) throw new Error("Choose a folder or filter with at most 1,000 matching files.");
+    const stamp = messageStamp(name);
+    if (prior && !prior.has(stamp)) {
+      const revision = messageStamp([stamp, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":"));
+      if (!event.pendingFiles?.includes(revision)) {
+        pendingFiles.push(revision);
+        continue;
+      }
+    }
+    rows.push({ stamp, item: { name } });
   }
   checkFolder(binding, policy);
-  return { rows, version };
+  return { rows, version, pendingFiles };
 }
 
 // A hint only. Missing events (sleep, a restart, unsupported filesystems)
