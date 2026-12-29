@@ -1,5 +1,6 @@
 // Bounded, read-only UTF-8 document views. Handles are ephemeral, not artifacts.
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, read, readFileSync, statSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { resolveAbsPath, isPrivateConfigFile } from './paths.js';
@@ -30,23 +31,34 @@ const handles = new Map();
 // Parsed documents by content hash, so paging with read_document_excerpt
 // does not parse the whole file again for every page.
 const parsedCache = new Map();
+const pendingPdfs = new Map();
+const cacheKey = (sha, format) => `${sha}:${format}`;
 const formats = new Map([['.txt', 'text'], ['.md', 'text'], ['.log', 'text'], ['.csv', 'csv'], ['.tsv', 'tsv'], ['.docx', 'docx'], ['.xlsx', 'xlsx'], ['.pptx', 'pptx'], ['.pdf', 'pdf']]);
 const methods = { text: 'utf8-lines', csv: 'utf8-rfc4180', tsv: 'utf8-rfc4180', docx: 'bounded-ooxml', xlsx: 'bounded-ooxml', pptx: 'bounded-ooxml', pdf: 'pdf-text-layer' };
 // PDF and Office files: read_file cannot show them, extract_document can.
 export function isBinaryDocument(path) {
   return ['pdf', 'docx', 'xlsx', 'pptx'].includes(formats.get(extname(path).toLowerCase()));
 }
-function cachedParse(sha, format, parseNow) {
-  const key = `${sha}:${format}`;
+function cachedParse(sha, format, signal, parseNow) {
+  const key = cacheKey(sha, format);
   const cached = parsedCache.get(key);
   if (cached) {
     parsedCache.delete(key);
     parsedCache.set(key, cached);
     return cached;
   }
+  // Several queries in one tool batch can arrive before the first parse
+  // finishes. Only share within the same cancellation scope. Every caller
+  // still checks its own file, deadline and handle.
+  const pending = pendingPdfs.get(key);
+  if (pending && pending.signal === signal) return pending.promise;
   const result = parseNow();
   if (result && typeof result.then === 'function') {
-    return result.then(parsed => remember(key, parsed));
+    const promise = result.then(parsed => remember(key, parsed)).finally(() => {
+      if (pendingPdfs.get(key)?.promise === promise) pendingPdfs.delete(key);
+    });
+    pendingPdfs.set(key, { signal, promise });
+    return promise;
   }
   return remember(key, result);
 }
@@ -64,16 +76,57 @@ function bound(value, fallback, maximum, label) {
   if (!Number.isInteger(value) || value < 1 || value > maximum) throw new Error(`${label} must be 1 to ${maximum}.`);
   return value;
 }
-function load(path, signal, deadline) {
+function checkSource(path, signal, deadline) {
   check(signal, deadline);
   if (isPrivateConfigFile(path)) throw new Error('Gizmo private configuration is not exposed to the model.');
-  const stats = statSync(path);
+}
+function checkSize(stats) {
   if (!stats.isFile()) throw new Error('Path is not a regular file.');
   if (stats.size > MAX_BYTES) throw new Error(`Document exceeds the ${MAX_BYTES} byte extraction limit.`);
+}
+function load(path, signal, deadline) {
+  checkSource(path, signal, deadline);
+  checkSize(statSync(path));
   const bytes = readFileSync(path);
   check(signal, deadline);
   if (bytes.length > MAX_BYTES) throw new Error('Document changed or exceeds the extraction limit.');
   return { bytes, sha: createHash('sha256').update(bytes).digest('hex') };
+}
+// A large PDF is rehashed even on a cache hit. Read and hash in chunks so
+// the desktop can handle input and cancellation between them. The dedicated
+// array can be transferred to PDF.js without copying the file again.
+const readChunk = promisify(read);
+const PDF_CHUNK_BYTES = 1 << 20;
+async function loadPdf({ path, sha }, signal, deadline) {
+  checkSource(path, signal, deadline);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const before = fstatSync(fd, { bigint: true });
+    checkSize(before);
+    const size = Number(before.size);
+    // An excerpt already has a digest. Hold onto its cached parse while
+    // rechecking the source, so this read needs only one chunk of storage.
+    const cached = sha && parsedCache.get(cacheKey(sha, 'pdf'));
+    const bytes = new Uint8Array(cached ? Math.min(size, PDF_CHUNK_BYTES) : size);
+    const hash = createHash('sha256');
+    let offset = 0;
+    while (offset < size) {
+      const start = cached ? 0 : offset;
+      const { bytesRead } = await readChunk(fd, bytes, start, Math.min(size - offset, PDF_CHUNK_BYTES), null);
+      check(signal, deadline);
+      if (!bytesRead) break;
+      hash.update(bytes.subarray(start, start + bytesRead));
+      offset += bytesRead;
+    }
+    // An editor can replace the path while the open descriptor still reads
+    // the previous file. File IDs on Windows need all 64 bits.
+    const after = statSync(path, { bigint: true, throwIfNoEntry: false });
+    if (offset !== size || !after || after.dev !== before.dev || after.ino !== before.ino ||
+        after.size !== before.size || after.mtimeNs !== before.mtimeNs) {
+      throw new Error('Source changed while reading; extract again.');
+    }
+    return { bytes, sha: hash.digest('hex'), cached };
+  } finally { closeSync(fd); }
 }
 // A file longer than the record limit is read up to it, as a workbook is;
 // the warning names what was left out.
@@ -375,17 +428,20 @@ function readDocument(args, context, excerpt) {
   } catch (error) { return unavailable(error, excerpt); }
 }
 function readSource(document, args, signal, excerpt, start, count) {
-  const deadline = Date.now() + (document.format === 'pdf' ? PDF_TIME_MS : TIME_MS);
-  const { bytes, sha } = load(document.path, signal, deadline);
-  if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
-  const finish = parsed => {
-    if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
-    check(signal, deadline);
-    return excerpt ? laterPage(args.handle, document.path, sha, document.format, parsed, start, count, itemOffset(args.offset))
-      : openedResult(args, document.path, sha, document.format, parsed, signal, deadline);
+  const { path, format } = document;
+  const deadline = Date.now() + (format === 'pdf' ? PDF_TIME_MS : TIME_MS);
+  const extract = ({ bytes, sha, cached }) => {
+    if (excerpt && sha !== document.sha) throw new Error('Source changed since extraction; extract again.');
+    const finish = parsed => {
+      if (excerpt && start > parsed.items.length + 1) throw new Error('Excerpt start is past the end.');
+      check(signal, deadline);
+      return excerpt ? laterPage(args.handle, path, sha, format, parsed, start, count, itemOffset(args.offset))
+        : openedResult(args, path, sha, format, parsed, signal, deadline);
+    };
+    const parsed = cachedParse(sha, format, signal, () => cached ?? parse(bytes, format, signal, deadline));
+    return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
   };
-  const parsed = cachedParse(sha, document.format, () => parse(bytes, document.format, signal, deadline));
-  return typeof parsed?.then === 'function' ? parsed.then(finish) : finish(parsed);
+  return format === 'pdf' ? loadPdf(document, signal, deadline).then(extract) : extract(load(path, signal, deadline));
 }
 // A PDF's result is always a promise, its refusals too.
 const settled = (result, pdf) => (pdf ? Promise.resolve(result) : result);

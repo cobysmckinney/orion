@@ -6,7 +6,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOL_REGISTRY } from '../src/tools.js';
 import { boundToolResult } from '../src/tool-results.js';
-import { MAX_TOOL_RESULT_CHARS } from '../src/constants.js';
+import { referenceLargeResult } from '../src/result-store.js';
+import { MAX_TOOL_RESULT_CHARS, SENT_RESULT_CHARS } from '../src/constants.js';
 import { readBuiltInSkills } from '../src/extensions.js';
 import { basicDocx, paragraph } from './fixtures/docx-package.js';
 import { xlsxZip } from './fixtures/xlsx-package.js';
@@ -205,6 +206,68 @@ test('PDF: every page arrives once, in order', async () => {
   const { items, pages } = await readByFollowingPages(path);
   assert.deepEqual(items, texts.map((text, index) => ({ page: index + 1, text })));
   assert.ok(pages.length > 1);
+});
+
+// The agent has a smaller budget for sending a page than for extracting it.
+function sentPage(page) {
+  const sent = referenceLargeResult(page, { tool: page.method ? 'extract_document' : 'read_document_excerpt' });
+  assert.ok(JSON.stringify(sent).length <= SENT_RESULT_CHARS);
+  assert.equal(sent.source_sha256, page.source_sha256);
+  assert.equal(sent.handle, page.handle);
+  assert.equal(sent.complete, page.complete);
+  assert.deepEqual(sent.warnings, page.warnings);
+  return sent;
+}
+
+test('the model gets as many whole PDF pages as fit instead of repeatedly halving the count', async () => {
+  const texts = Array.from({ length: 16 }, (_, index) => `Page ${index + 1} `.padEnd(5_000, 'x'));
+  const path = source('model-pages.pdf', pdfFixture({ pages: texts, width: 100_000 }));
+  const { items, pages } = await readByFollowingPages(path, { bound: sentPage });
+  assert.deepEqual(items, texts.map((text, index) => ({ page: index + 1, text })));
+  assert.deepEqual(pages.map(page => page.items.length), Array(8).fill(2));
+});
+
+test('a PDF page too large for the model stays readable with its handle, warnings and next offset', async () => {
+  const texts = ['"'.repeat(7_500), 'The next page.'];
+  const path = source('model-quoted.pdf', pdfFixture({ pages: texts, width: 100_000 }));
+  const { items, pages } = await readByFollowingPages(path, { bound: sentPage });
+  assert.deepEqual(items, texts.map((text, index) => ({ page: index + 1, text })));
+  assert.equal(pages[0].item_offset, 0);
+  assert.equal(pages[0].next_start, 1);
+  assert.ok(pages[0].next_offset > 0);
+  assert.match(pages[0].note, new RegExp(`start 1 and offset ${pages[0].next_offset}`));
+  assert.equal(pages.at(-1).start, 2);
+});
+
+test('warnings from scanned pages cannot crowd the only text page out of a model request', async () => {
+  const text = 'v'.repeat(8_000);
+  const path = source('model-scans.pdf', pdfFixture({ pages: [text, ...Array(99).fill(null)], width: 100_000 }));
+  const { items, pages } = await readByFollowingPages(path, { bound: sentPage });
+  assert.deepEqual(items, [{ page: 1, text }]);
+  assert.equal(pages.length, 1);
+  assert.match(pages[0].warnings[0], /Pages 2-100 .*OCR unavailable/);
+  assert.equal(pages[0].complete, false);
+});
+
+test('warnings for many long PDF pages leave room for the full first excerpt and identify the affected pages', async () => {
+  const text = 'x'.repeat(8_100);
+  for (const [name, pages] of [
+    ['consecutive', Array(100).fill('X')],
+    ['alternating', Array.from({ length: 100 }, (_, i) => i % 2 ? 'Short' : 'X')],
+  ]) {
+    const path = source(`${name}.pdf`, pdfFixture({ pages, unicode: { X: text } }));
+    const first = sentPage(await TOOL_REGISTRY.extract_document({ path }));
+    assert.equal(first.complete, false);
+    assert.deepEqual(first.items[0], { page: 1, text: text.slice(0, 8_000) });
+    assert.equal(first.next_start, first.items.length + 1);
+    if (name === 'consecutive') {
+      assert.equal(first.warnings.length, 1);
+      assert.match(first.warnings[0], /Pages 1-100 .*truncated .*8000/);
+    } else {
+      assert.deepEqual(first.warnings.map(w => Number(w.match(/^Page (\d+) text truncated/)[1])),
+        Array.from({ length: 50 }, (_, i) => i * 2 + 1));
+    }
+  }
 });
 
 test('a line whose JSON form is larger than any page is read in slices, between ordinary lines', async () => {
