@@ -18,7 +18,7 @@ const time = value => Number.isSafeInteger(value) && value >= 0;
 const optional = (validate, value) => value === undefined || validate(value);
 const draftKey = key => isRecord(key) && [key.name, key.revision, key.session].every(stamp) &&
   typeof key.empty === "boolean" && typeof key.checklist === "boolean";
-const validBatch = batch => isRecord(batch) && time(batch.observed) && optional(stamp, batch.revision) &&
+const validBatch = batch => isRecord(batch) && time(batch.observed) && optional(stamp, batch.revision) && optional(stamp, batch.observing) &&
   Array.isArray(batch.pending) && batch.pending.length > 0 && batch.pending.length <= 20 && batch.pending.every(stamp);
 
 function validBatches(folder) {
@@ -38,7 +38,7 @@ function parseHistory(text) {
       (item.draft === undefined || (item.action && draftKey(item.draft))) &&
       (item.pending === undefined || (item.pending === true && time(item.next) && !item.sent))) ||
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
-        isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
+        isRecord(folder) && stamp(folder.directory) && optional(stamp, folder.access) && time(folder.at) && typeof folder.version === "string" &&
         Array.isArray(folder.seen) && folder.seen.length <= 200 && folder.seen.every(stamp) &&
         (folder.copies === undefined || (Array.isArray(folder.copies) && folder.copies.length <= 200 && folder.copies.every(stamp))) &&
         validBatches(folder))) {

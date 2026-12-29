@@ -24,34 +24,30 @@
 //   mutedFollowUps      bots excluded from automatic follow-ups
 //   automaticActions   allow follow-ups to include private work
 //   mutedActions       bots allowed to follow up only with a message
+//   automaticResumes   local revisions of the permissions above, never exported
 //   botGroups     sidebar group names and ordered bot ids
 //
 // The file is written whole on the first start that has none, so an install
 // that is new then stays new; fields it does not know are kept on save.
 import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-import { defineStore, jsonObjectParser } from "../core/store.js";
-import { CONFIG_DIR, CONFIG_PATH, USAGE_PATH, SESSION_DIR, PROVIDERS_PATH } from "../constants.js";
+import { PREFERENCES_PATH, parsePreferences, preferencesStore, recordResumes } from "../automatic-access.js";
+import { CONFIG_PATH, USAGE_PATH, SESSION_DIR, PROVIDERS_PATH } from "../constants.js";
 import { botLooks } from "./renderer/bot-appearance.js";
 import { botPins } from "./renderer/bot-pins.js";
 import { botGroups, moveToGroup } from "../bot-groups.js";
 import { isBotId, MAX_BOTS } from "../bot-tasks.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 
-export const PREFERENCES_PATH = join(CONFIG_DIR, "desktop-preferences.json");
+export { PREFERENCES_PATH };
 // The choices Settings, Behavior offers for automatic Done, in days.
 export const AUTO_DONE_CHOICES = Object.freeze([0, 1, 3, 7, 14, 30]);
 export const DEFAULT_AUTO_DONE_DAYS = 7;
 // Theme in Settings, General, Appearance; "system" follows the computer.
 export const THEMES = Object.freeze(["system", "light", "dark"]);
-// Every preference the file holds. None is a secret, so the file goes into
-// the data export as it is (src/data-transfer.js); test/data-transfer.test.js
-// fails when a name here looks like one.
+// User preferences included in the data export (src/data-transfer.js).
+// test/data-transfer.test.js fails when a name here looks like a secret.
 export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "botGroups", "pinnedBots",
   "automaticFollowUps", "mutedFollowUps", "automaticActions", "mutedActions"]);
-
-const parsePreferences = jsonObjectParser("Not a preferences file.");
-const preferencesStore = (path) => defineStore({ name: "desktop-preferences", path, parse: parsePreferences });
 
 function mutedBots(value) {
   if (!Array.isArray(value)) return [];
@@ -62,6 +58,8 @@ function mutedBots(value) {
 // nested data as an avatar, even from a hand-edited import or old storage.
 function portableCopy(value) {
   const copy = { ...value };
+  // Local observations are not part of an exported preference.
+  delete copy.automaticResumes;
   if (Object.hasOwn(value, "botLooks")) copy.botLooks = botLooks(value.botLooks);
   if (Object.hasOwn(value, "pinnedBots")) copy.pinnedBots = botPins(value.pinnedBots);
   if (Object.hasOwn(value, "mutedFollowUps")) copy.mutedFollowUps = mutedBots(value.mutedFollowUps);
@@ -169,7 +167,11 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
     // Saves checked changes and returns the new view.
     async set(changes) {
       const checked = checkPreferenceChanges(changes);
-      const saved = await store.updateAsync((current) => ({ ...current, ...checked }));
+      const saved = await store.updateAsync(current => {
+        const next = { ...current, ...checked };
+        recordResumes(preferencesView(current), checked, next);
+        return next;
+      });
       return preferencesView(saved, { fresh: false });
     },
     // A confirmed deletion in a chat or Bot settings is final. Never infer
@@ -182,8 +184,13 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
         const muted = mutedBots(current.mutedFollowUps);
         const messagesOnly = mutedBots(current.mutedActions);
         const hasLook = Object.hasOwn(current.botLooks ?? {}, id);
-        if (!groups && !hasLook && !pins.includes(id) && !muted.includes(id) && !messagesOnly.includes(id)) return undefined;
+        const resumed = Object.hasOwn(current.automaticResumes ?? {}, id);
+        if (!groups && !hasLook && !resumed && !pins.includes(id) && !muted.includes(id) && !messagesOnly.includes(id)) return undefined;
         const next = { ...current };
+        if (resumed) {
+          next.automaticResumes = { ...current.automaticResumes };
+          delete next.automaticResumes[id];
+        }
         if (groups) next.botGroups = groups;
         if (pins.includes(id)) next.pinnedBots = pins.filter(pin => pin !== id);
         if (muted.includes(id)) next.mutedFollowUps = muted.filter(botId => botId !== id);

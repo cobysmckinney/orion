@@ -281,7 +281,7 @@ test("automatic tool admission limits both inputs and outputs, even for tools ot
   }
 });
 
-for (const change of ["source", "link", "hard link", "output folder", "replacement folder", "mute", "disabled", "assignment", "slot"]) {
+for (const change of ["source", "link", "hard link", "output folder", "replacement folder", "mute", "short mute", "disabled", "assignment", "slot"]) {
   test(`the execution guard notices a changed ${change} before another operation`, async () => {
     const { bot, work, source, prefs, dependencies, verify } = await running();
     const call = { name: "edit_file", args: { path: join(work, "summary.md"), old_str: "", new_str: "New" } };
@@ -295,6 +295,10 @@ for (const change of ["source", "link", "hard link", "output folder", "replaceme
     if (change === "output folder") { renameSync(work, work + "-old"); writeFileSync(work, "blocked"); }
     if (change === "replacement folder") { renameSync(work, work + "-old"); mkdirSync(work); }
     if (change === "mute") await prefs.set({ mutedActions: [bot.id] });
+    if (change === "short mute") {
+      await prefs.set({ mutedActions: [bot.id] });
+      await prefs.set({ mutedActions: [] });
+    }
     if (change === "disabled") edit(bot, { enabled: false });
     if (change === "assignment") edit(bot, { prompt: "Another assignment." });
     if (change === "slot") edit(bot, { last_run_at: new Date(Date.now() + 10000).toISOString() });

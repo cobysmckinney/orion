@@ -248,7 +248,16 @@ function jobsChange(change, result) {
   return (stored) => {
     const jobs = stored.jobs.filter(identifiedJob);
     result.jobs = change(jobs);
-    return sameJobs(jobs, result.jobs) ? undefined : { ...stored, jobs: result.jobs };
+    if (sameJobs(jobs, result.jobs)) return undefined;
+    // Both profile edits and the schedule controls can resume a bot.
+    // Neither should revive work from before its pause.
+    const profiles = new Map(jobs.filter(isBotJob).map(job => [job.id, job]));
+    for (const job of result.jobs) {
+      const before = profiles.get(job.id);
+      if (!before || !isBotJob(job) || before === job || !job.enabled) continue;
+      if (!before.enabled || (jobRunMode(before) !== "auto" && jobRunMode(job) === "auto")) job.automatic_resume = randomUUID();
+    }
+    return { ...stored, jobs: result.jobs };
   };
 }
 

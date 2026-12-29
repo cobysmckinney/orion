@@ -80,6 +80,23 @@ test("automatic work defaults on and can be muted without losing messages", asyn
   assert.equal(createPreferences(data).read().automaticActions, false);
 });
 
+test("resuming a bot leaves its local permission revision out of the window and data transfer", async () => {
+  const data = dataFolder();
+  const preferences = createPreferences(data);
+  await preferences.ensure();
+  await preferences.set({ mutedActions: ["abeccbad"] });
+  const saved = await preferences.set({ mutedActions: [] });
+  const raw = () => JSON.parse(readFileSync(data.path, "utf8"));
+  const { automaticResumes } = raw();
+  assert.ok(automaticResumes.abeccbad);
+  assert.deepEqual(saved, defaults);
+  assert.equal(portablePreferences(readFileSync(data.path, "utf8")).automaticResumes, undefined);
+  await preferences.set({ theme: "dark", automaticActions: true, mutedActions: [] });
+  assert.deepEqual(raw().automaticResumes, automaticResumes);
+  await preferences.forgetBot("abeccbad");
+  assert.equal(raw().automaticResumes.abeccbad, undefined);
+});
+
 test("changes are checked whole, saved, and keep fields another release wrote", async () => {
   const data = dataFolder();
   const preferences = createPreferences(data);

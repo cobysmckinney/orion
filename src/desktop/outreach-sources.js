@@ -135,12 +135,12 @@ function newBatches(rows, prior, snapshot, add) {
   }
 }
 
-export async function inspectFiles(bot, jobs, state, now, policy, { createdHere, room }) {
+export async function inspectFiles(bot, jobs, state, now, policy, { createdHere, room, access }) {
   const binding = botFolder(bot, policy);
   if (!binding) return {};
   const owner = ownerKey(bot);
   const previous = state.folders[owner];
-  const sameFolder = previous?.directory === binding.key && now >= previous.at;
+  const sameFolder = previous?.directory === binding.key && previous.access === access && now >= previous.at;
   const prior = sameFolder && now - previous.at < DAY ? previous : null;
   const open = sameFolder ? openBatches(owner, previous, state.checks, now) : [];
   if (prior && !prior.copies && (!room || open.every(item => item.waiting)) && now - prior.at < 10 * MINUTE &&
@@ -150,30 +150,39 @@ export async function inspectFiles(bot, jobs, state, now, policy, { createdHere,
   // promises, but neither spend a check nor act on a partial listing.
   if (!files) return sameFolder ? { snapshot: previous } : {};
   const snapshot = { directory: binding.key, version: files.version, seen: files.seen, at: now };
+  if (access) snapshot.access = access;
   // A new folder starts empty only for a bot created since the last
   // scan. Resuming after a pause starts with the files already present.
   const newBot = !previous && createdHere && now - Date.parse(bot.created_at) < 10 * MINUTE;
   const baseline = !prior && !newBot;
   const seen = new Set(baseline ? files.seen : prior?.seen);
   const choices = [];
-  function add(batch, group) {
+  function add(batch, group, revision = batch.revision) {
     const names = group.map(row => row.item.name);
     const documents = group.every(row => row.details.document);
     const labels = documents ? [...documentNames(names).values()] : names;
     const evidence = labels.map(name => excerpt(name, 160)).filter(Boolean).sort().join("\n");
     if (!evidence) return;
     (snapshot.batches ??= []).push(batch);
-    choices.push({ selection: { directory: binding.key, ...batch }, documents: documents ? names : [],
+    choices.push({ selection: { directory: binding.key, ...batch, revision }, documents: documents && batch.revision ? names : [],
       reason: { source: "new filenames", owner, evidence: documents ? evidence : evidence.slice(0, 1000),
         observed: batch.observed, key: fileKey(owner, binding.key, batch) } });
   }
-  for (const { batch, waiting } of open) {
+  for (const { batch } of open) {
+    if (!batch.revision) {
+      // An older promise was about names alone. Verify stability without
+      // changing its original key, chat context, deadline or retry count.
+      // It may still prompt a message, never a new grant to read the files.
+      const group = files.uncovered.filter(row => batch.pending.includes(row.stamp));
+      if (group.length !== batch.pending.length) continue;
+      const observing = group.every(row => row.details.revision) ? groupVersion(group) : undefined;
+      if (observing && observing === batch.observing) add(batch, group, observing);
+      else (snapshot.batches ??= []).push({ ...batch, observing });
+      continue;
+    }
     const group = matchingFiles(batch, files.uncovered);
     if (group) add(batch, group);
-    else if (!batch.revision && waiting && batch.pending.every(id => files.uncovered.some(row => row.stamp === id))) {
-      // Honor an older name-only delay, then require two observations.
-      (snapshot.batches ??= []).push(batch);
-    } else if (!baseline) {
+    else if (!baseline) {
       for (const stamp of batch.pending) seen.delete(stamp);
     }
   }

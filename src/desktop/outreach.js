@@ -1,6 +1,7 @@
 // A change gives a bot a reason to think. Only the desktop that owns
 // the live chats can offer work, with no stored trigger or new schedule.
 import { existsSync } from "node:fs";
+import { accessRevision, readAutomaticAccess } from "../automatic-access.js";
 import { actionsEnabled, automaticMission } from "../automatic-work.js";
 import { MAIN_BOT_IDENTITY } from "../bot-mentions.js";
 import { isBotId, isBotJob, ownerOf } from "../bot-tasks.js";
@@ -47,6 +48,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
   now = Date.now, policy = machinePolicy, jobs = directory, store = outreachStore() }) {
   const launched = now();
   let knownBots = new Set();
+  let previousAccess = readAutomaticAccess();
   let controller = null;
   let closed = false;
 
@@ -58,10 +60,12 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const choices = [];
     const folders = {};
     const bots = [MAIN_BOT_IDENTITY, ...listBots(schedule).filter(bot => isBotId(bot.id))];
+    const permissions = readAutomaticAccess();
     for (const bot of bots) {
       if (!idle()) return [];
       if (!subscribed(bot, prefs)) continue;
       const owner = ownerKey(bot);
+      const access = accessRevision(bot, permissions);
       // Another process may be running this bot. Keep its pending checks
       // until it is idle, without asking the model or scanning its folder.
       if (bot.last_status === "running") {
@@ -73,12 +77,13 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const add = (reason, selection, documents) => {
         if (!room || !reason || !opportunity(state.checks, reason, time)) return;
         const previous = state.checks.findLast(item => item.key === reason.key);
-        choices.push({ bot, reason, previous, selection, documents });
+        choices.push({ bot, reason, previous, selection, documents, access });
       };
       if (isBotJob(bot)) {
         try {
-          const createdHere = knownBots?.has(owner) === false && Date.parse(bot.created_at) >= launched;
-          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { createdHere, room });
+          const createdHere = knownBots?.has(owner) === false && Date.parse(bot.created_at) >= launched &&
+            !bot.automatic_resume && accessRevision(bot, previousAccess) === access;
+          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { createdHere, room, access });
           if (snapshot) folders[owner] = snapshot;
           // Give arrivals one check before starting an assignment without
           // inputs. A long copy must never block the chat or other work.
@@ -121,13 +126,14 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       // Include muted bots without reading their folders. Their first
       // check on resuming should start with what is already there.
       knownBots = new Set(bots.map(ownerKey));
+      previousAccess = permissions;
     }
     return choices.sort((a, b) => Number(Boolean(b.previous)) - Number(Boolean(a.previous)) || b.reason.observed - a.reason.observed);
   }
 
   // Repeat the checks after waiting for the provider. A reply, deletion,
   // reassignment, resolved issue, mute or permission change wins the race.
-  async function current({ bot, reason, selection }, chat, context, notebook) {
+  async function current({ bot, reason, selection, access }, chat, context, notebook) {
     const prefs = preferences.read();
     const rules = policy();
     if (!idle() || !backgroundAllowed(prefs, rules) || !chats.outreachReady(chat) || chat.botId !== idOf(bot) ||
@@ -135,7 +141,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const schedule = jobs();
     if (!schedule) return false;
     const found = isBotJob(bot) ? listBots(schedule).find(row => row.id === bot.id) : MAIN_BOT_IDENTITY;
-    if (!active(found, prefs) || identity(found) !== identity(bot) || (isBotJob(bot) && readNotebook(bot.id) !== notebook)) return false;
+    if (!active(found, prefs) || accessRevision(found) !== access || identity(found) !== identity(bot) ||
+        (isBotJob(bot) && readNotebook(bot.id) !== notebook)) return false;
     if (selection) return confirmFiles(found, schedule, selection, rules);
     if (reason.taskId) {
       const issue = await unresolvedReason(found, schedule.find(job => job.id === reason.taskId), schedule, now(), rules);
@@ -206,12 +213,18 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return false;
   }
 
+  // Also check at the instant a claim, post or notification is delivered.
+  // A mission can finish after the user changes the bot's permissions.
+  function permitted({ bot, access }, action) {
+    const found = isBotJob(bot) ? jobs()?.find(row => row.id === bot.id) : bot;
+    const prefs = preferences.read();
+    return active(found, prefs) && ownerKey(found) === ownerKey(bot) && backgroundAllowed(prefs, policy()) &&
+      accessRevision(found) === access && (!action || actionsEnabled(found, prefs));
+  }
+
   async function act({ choice, chat, claim, decision, mission, valid, ready, signal }) {
     const { bot, reason, documents } = choice;
-    const enabled = () => {
-      const prefs = preferences.read();
-      return ready() && actionsEnabled(bot, prefs) && backgroundAllowed(prefs, policy());
-    };
+    const enabled = () => ready(true);
     if (!enabled()) return;
     if (decision.action === "mission") {
       const started = await runMission(bot, mission, async () => {
@@ -222,7 +235,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       // A different scheduler may hold the lease. A spent claim (even
       // for an interrupted run) is already final and cannot be retried.
       if (!started) await finishOpportunity(store, claim, null);
-      else if (!closed && actionsEnabled(bot, preferences.read()) && chats.historyChats(bot.id).includes(chat)) {
+      else if (!closed && permitted(choice, true) && chats.historyChats(bot.id).includes(chat)) {
         notify({ title: bot.name, body: "I have an update on my assignment.", chatId: chat.id });
       }
       return;
@@ -257,7 +270,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     if (previous && previous.context !== exchangeContext && previous.context !== context) return false;
     if (previous && reason.chatId && previous.chat !== fingerprint(chat.id)) return false;
     const notebook = isBotJob(bot) ? readNotebook(bot.id) : "";
-    const ready = () => idle() && chats.outreachReady(chat) && contextOf(chat) === context;
+    const ready = (action = false) => idle() && chats.outreachReady(chat) && contextOf(chat) === context && permitted(choice, action);
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
     const claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now());

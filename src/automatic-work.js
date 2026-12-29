@@ -4,6 +4,7 @@
 import { lstatSync } from "node:fs";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { loadApprovalRules } from "./approvals.js";
+import { accessRevision } from "./automatic-access.js";
 import { botComputer, checkBotFolder } from "./bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.js";
 import { readTunables } from "./config.js";
@@ -42,7 +43,8 @@ function assignment(bot, policy) {
   const { folder } = botComputer(bot);
   if (!folder) return null;
   const binding = eventFolder(checkBotFolder(folder), policy);
-  const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer, bot.approval_mode);
+  const key = digest(binding.key, bot.id, bot.name, bot.created_at, bot.mission_updated_at, bot.prompt, bot.computer,
+    bot.approval_mode, accessRevision(bot));
   return { key, binding };
 }
 

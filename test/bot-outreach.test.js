@@ -22,7 +22,7 @@ const { reviewed, reviewId } = await import("../src/run-issues.js");
 const { addJob, readJobs, updateJobs } = await import("../src/schedule.js");
 const { runStem, writeRunRecord } = await import("../src/run-records.js");
 const { machinePolicy } = await import("../src/machine-policy.js");
-const { saveConfig } = await import("../src/config.js");
+const { saveConfig, saveConfigAsync } = await import("../src/config.js");
 const { eventTarget } = await import("../src/event-sources.js");
 const { armEventTask, eventDefinition } = await import("../src/event-triggers.js");
 const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
@@ -493,6 +493,90 @@ test("a run in another process postpones a file review without discarding it", a
   await tick(1);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].input.reconsidering, true);
+});
+
+async function setPause(control, bot, pause) {
+  const preferences = createPreferences();
+  const ids = pause ? [bot.id] : [];
+  if (control === "bot mute") return preferences.set({ mutedFollowUps: ids });
+  if (control === "all bots") return preferences.set({ automaticFollowUps: !pause });
+  if (control === "bot actions") return preferences.set({ mutedActions: ids });
+  if (control === "all actions") return preferences.set({ automaticActions: !pause });
+  if (control === "profile") return updateBot(bot.id, { enabled: !pause });
+  if (control === "approval mode") return updateBot(bot.id, { approvalMode: pause ? "ask" : "auto" });
+  const save = control === "tray" ? saveConfigAsync : saveConfig;
+  return save({ SCHEDULER_ENABLED: pause ? "0" : "1" });
+}
+
+for (const control of ["bot mute", "all bots", "scheduler", "tray", "bot actions", "all actions", "profile", "approval mode"]) {
+  test(`a pause between two idle checks protects arrivals across restarts (${control})`, async t => {
+    const bot = make("Filing", mission, true);
+    updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+    const launches = [];
+    const options = { runMission: async (owner, task, reserve) => {
+      if (await reserve()) launches.push(task);
+      return true;
+    } };
+    const before = await desktop(t, () => quiet, options);
+    await before.tick();
+    await setPause(control, bot, true);
+    writeFileSync(join(bot.workspace, "private.txt"), "Arrived while paused");
+    await setPause(control, bot, false);
+    before.service.close();
+    await before.chats.quitAll();
+    const { tick, calls, notices } = await desktop(t, input => doMission(input.evidence), options);
+    await tick(1);
+    await tick(1);
+    assert.deepEqual(launches, []);
+    assert.deepEqual(notices, []);
+    assert.equal(calls.length, 0);
+    writeFileSync(join(bot.workspace, "later.txt"), "New arrival");
+    await tick(1);
+    await tick(1);
+    assert.equal(launches.length, 1);
+    assert.deepEqual(calls.map(call => call.input.evidence), ["later.txt"]);
+  });
+}
+
+test("a short mute invalidates an in-flight check without pausing another bot or unrelated preference edits", async t => {
+  const muted = make("One", DEFAULT_MISSION, true);
+  const active = make("Two", DEFAULT_MISSION, true);
+  const { tick, calls, preferences, notices } = await desktop(t, async input => {
+    if (input.bot === muted.name) {
+      await setPause("bot mute", muted, true);
+      await setPause("bot mute", muted, false);
+    }
+    return answer(input.evidence, "These minutes arrived.");
+  });
+  await tick();
+  writeFileSync(join(muted.workspace, "one.txt"), "One");
+  await tick(1);
+  writeFileSync(join(active.workspace, "two.txt"), "Two");
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(notices, []);
+  await preferences.set({ showUsage: true, theme: "dark" });
+  saveConfig({ NOTIFY_CHATS: "0" });
+  await tick(1);
+  assert.deepEqual(notices.map(notice => notice.title), [active.name]);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["one.txt", "two.txt"]);
+});
+
+test("a pause during a specialist run suppresses its alert and never starts the work twice", async t => {
+  make("Filing", mission, true);
+  let started = 0;
+  const { tick, notices, store } = await desktop(t, () => doMission(), { runMission: async (bot, proposal, reserve) => {
+    if (!await reserve()) return false;
+    started++;
+    await setPause("tray", bot, true);
+    await setPause("tray", bot, false);
+    return true;
+  } });
+  await tick(6);
+  await tick(60);
+  assert.equal(started, 1);
+  assert.equal(store.read().checks.filter(check => check.action).length, 1);
+  assert.deepEqual(notices, []);
 });
 
 test("a deferred file check confirms the same batch and never sends file contents", async t => {
@@ -1137,6 +1221,55 @@ test("a temporary 201st file pauses the folder without losing either promised re
   await tick(1);
   assert.deepEqual(calls.slice(2).map(call => call.input.evidence), original);
   assert.equal(calls.slice(2).every(call => call.input.reconsidering), true);
+});
+
+async function legacyPromise(t) {
+  const bot = make("Filing", DEFAULT_MISSION, true);
+  const env = await desktop(t, (input, count) => count === 1 ? later("review.pdf", env.now() + 30 * MINUTE)
+    : input.source === "new filenames" ? answer("review.pdf", "Do you still need a review?") : quiet);
+  await env.tick();
+  writeFileSync(join(bot.workspace, "review.pdf"), "Review");
+  await env.tick(1);
+  await env.tick(1);
+  assert.equal(env.calls.length, 1);
+  const history = await env.store.updateAsync(history => {
+    const [folder] = Object.values(history.folders);
+    const [{ pending, observed }] = folder.batches;
+    delete folder.batches;
+    Object.assign(folder, { pending, observed });
+    const check = history.checks.at(-1);
+    check.key = fingerprint(check.owner, folder.directory, pending, observed);
+    return history;
+  });
+  return { ...env, bot, key: history.checks.at(-1).key };
+}
+
+test("an overdue name-only promise keeps its key while establishing stability after a long shutdown", async t => {
+  const before = await legacyPromise(t);
+  before.service.close();
+  await before.chats.quitAll();
+  writeFileSync(join(before.bot.workspace, "offline.pdf"), "Unrelated arrival");
+  const { tick, calls, store } = await desktop(t, () => quiet);
+  await tick(2 * DAY / MINUTE);
+  assert.deepEqual(calls, []);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["review.pdf"]);
+  assert.equal(calls[0].input.reconsidering, true);
+  assert.equal(store.read().checks.at(-1).key, before.key);
+  await tick(1);
+  assert.equal(calls.length, 1);
+});
+
+test("a real answer supersedes a name-only promise even after migrating its file checks", async t => {
+  const { chats, bot, tick, calls, notices } = await legacyPromise(t);
+  const [chat] = chats.historyChats(bot.id);
+  chats.activate(chat.id);
+  await chats.submit(chat.id, "I handled that already.").done;
+  await tick(60);
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(notices, []);
+  assert.equal(calls.filter(call => call.input.source === "new filenames").length, 1);
 });
 
 test("a name-only record from an older installation must observe the actual document twice", async t => {
