@@ -405,6 +405,9 @@ for (const route of ['continue', 'update']) {
   const path = route + '-directions.txt';
   test('questions and renewed refusals in /' + route + ' cannot reprompt or reuse an allowance', async () => {
     for (const message of [
+      'Please make absolutely no changes to the file.', 'Please make zero changes.',
+      'Do not edit the file. Use bullet points in your answer.', 'Can you edit Word documents?', 'Can you edit files offline?',
+      'Use the browser to look up dates.', 'Make sure there are no more changes.',
       'Make no changes.', 'Update me on the report.', 'Can you edit files?', 'I now want to understand what happened.',
       'Make sure the file stays exactly as it is.', 'Write nothing to the file.', 'Use your judgment on the other questions.',
       'I said no.', 'You must not edit that file.', 'I do not want that file changed.',
@@ -438,12 +441,17 @@ for (const route of ['continue', 'update']) {
       [editNote(path, heading, 'Forecast')], heading);
     assert.deepEqual(changes, [heading]);
     assert.equal(readFileSync(path, 'utf8'), 'Forecast\ndate\nfooter\n');
-    for (const message of ['Keep the title and change the date.', 'Leave the title alone and change the date.']) {
+    for (const message of [
+      'Keep the title and change the date.', 'Leave the title alone and change the date.',
+      'Continue with the date change instead.', 'Let’s change the date instead.', 'Switch the date to Monday.',
+      "Don't touch the title but do change the date.",
+    ]) {
+      const date = message.startsWith('Switch') ? 'Monday' : 'Today';
       const prompts = await afterRefusal(route, message, [path], [
-        editNote(path, 'title', 'Draft'), editNote(path, 'date', 'Today'),
+        editNote(path, 'title', 'Draft'), editNote(path, 'date', date),
       ]);
       assert.deepEqual(prompts, ['date'], message);
-      assert.equal(readFileSync(path, 'utf8'), 'title\nToday\nfooter\n', message);
+      assert.equal(readFileSync(path, 'utf8'), 'title\n' + date + '\nfooter\n', message);
     }
   });
 

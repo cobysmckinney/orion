@@ -303,7 +303,7 @@ export function installToolDispatch(ctx) {
     const evidence = ctx.activeTaskEvidence;
     const denials = evidence?.denials;
     const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
-    let keys, editTarget, selection;
+    let keys, editTarget, selection, editArgs;
     function denialKeys() {
       if (keys) return keys;
       const args = ownToolArgs(tool.name, tool.args);
@@ -311,16 +311,15 @@ export function installToolDispatch(ctx) {
       let targets;
       try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
       ({ keys, editTarget, selection } = refusalKeys(name, args, targets));
-      // "Keep the title, change the date" protects the rejected
-      // selection even against a different proposed replacement.
-      if (selection && denials?.has(selection) && current.reconsider?.preserveSelection?.(args.old_str, args.new_str)) keys.push(selection);
+      if (editTarget) editArgs = args;
       return keys;
     }
     // A retry is always a fresh, one-time decision, even if another
     // file was just granted access to the entire workspace. The durable
     // denial still protects later proposals, other frames and restarts.
     const review = current.reconsider;
-    const retry = review?.keys.size && denialKeys().some(key => review.keys.has(key));
+    const retry = review?.keys.size && denialKeys().some(key => review.keys.has(key)) &&
+      (!review.revision || editArgs && review.revision(editArgs, denials.has(selection)));
     let confirmedRetry = false;
     const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
       denialKeys().some(key => set.has(key) && !exception?.has(key)));
@@ -332,7 +331,7 @@ export function installToolDispatch(ctx) {
         confirmedRetry = answer === true;
         // Each distinct edit still requires its own fresh approval. A
         // second refusal protects that file for the rest of this turn.
-        if (!review.differentEdits) current.reconsider = null;
+        if (!review.revision) current.reconsider = null;
         else if (!confirmedRetry) review.keys.delete(editTarget);
       }
       if (answer === false) {
