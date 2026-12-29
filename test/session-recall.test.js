@@ -108,3 +108,42 @@ test("a cold metadata listing reads in bounded steps, then uses saved time for s
   assert.equal(refreshSessionIndex({ maxReindex: 1 }).incomplete, false);
   assert.equal(searchSessions("Beacon").indexed, 3);
 });
+
+test("worker searches stay scoped to the requesting bot and never persist changing checkpoints", async () => {
+  const { deleteSession } = await import("../src/sessions.js");
+  const main = saveSession(chat("Orchid sky"));
+  const other = saveSession(chat("Orchid remote", { botChat: otherBot }));
+  const query = () => session_search({ query: "Orchid" }, { signal: new AbortController().signal });
+  const [ours, theirs] = await Promise.all([query(), withBotKnowledge(otherBot, query)]);
+  assert.deepEqual(ours.results?.map(item => item.session_id), [main.id], ours.error);
+  assert.deepEqual(theirs.results?.map(item => item.session_id), [other.id], theirs.error);
+  const baseline = readFileSync(INDEX_PATH, "utf8");
+  for (const value of ["spring", "autumn"]) {
+    saveRecovery(chat("Orchid " + value), "recovery-current", "writing");
+    const refreshed = await query();
+    assert.equal(refreshed.indexed, 2);
+    assert.match(JSON.stringify(refreshed.results), new RegExp(value));
+    assert.equal(readFileSync(INDEX_PATH, "utf8"), baseline);
+  }
+  deleteSession(main.id);
+  const latest = await query();
+  assert.equal(latest.indexed, 1);
+  assert.doesNotMatch(JSON.stringify(latest.results), /sky|spring|remote/);
+  assert.doesNotMatch(readFileSync(INDEX_PATH, "utf8"), /sky|autumn/);
+});
+
+test("a cancelled search gives the slot back, and publication rechecks deleted sources", async () => {
+  const { deleteSession, sessionKeyHolds } = await import("../src/sessions.js");
+  const { writeIndex } = await import("../src/learning/session-index-store.js");
+  const saved = saveSession(chat("Old tulip report"));
+  const controller = new AbortController();
+  const first = session_search({ query: "tulip" }, { signal: controller.signal });
+  controller.abort();
+  assert.match((await first).error, /cancel/);
+  const answer = await session_search({ query: "tulip" }, { signal: new AbortController().signal });
+  assert.equal(answer.results[0].session_id, saved.id);
+  const stale = JSON.parse(readFileSync(INDEX_PATH, "utf8"));
+  deleteSession(saved.id);
+  writeIndex(stale, sessionKeyHolds);
+  assert.doesNotMatch(readFileSync(INDEX_PATH, "utf8"), /tulip/);
+});

@@ -24,6 +24,7 @@ import { SCENARIOS, matchScenario } from "../site/demo/scenarios.js";
 import { assertCleanupPrompt, assertRecordingPrivate, assertRecordingOutcomes, displayActivity } from "../site/demo/recording-checks.js";
 import { createStore, receiveEvents, hydrate } from "../src/desktop/renderer/chat-store.js";
 import { isReplyRole } from "../src/ui-roles.js";
+import { readBuiltInSkills } from "../src/built-in-skills.js";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keys = generateReleaseKeyPair();
@@ -1146,6 +1147,15 @@ test("the website lists the real apps without collecting credentials or acceptin
   await assert.rejects(api.connections.apps.tanium("gateway.example.org", "fixture", false, false), /demo/);
 });
 
+test("the demo shows the same Gizmo workflows and examples as the desktop", async () => {
+  const { api } = createDemoBackend(recording);
+  const expected = readBuiltInSkills().map(({ name, display, description, example, content }) =>
+    ({ name, ...display, description, example, content }));
+  const actual = (await api.skills(null)).filter(skill => skill.builtIn).map(({ name, title, summary, description, example, content }) =>
+    ({ name, title, summary, description, example, content }));
+  assert.deepEqual(actual, expected, "Run npm run site:record after changing the built-in skills.");
+});
+
 test("demo skills are opt-in per bot, update the library and reset on reload", async () => {
   const { api } = createDemoBackend(recording);
   const specialist = (await api.bots.view()).bots[0].id;
@@ -1154,6 +1164,9 @@ test("demo skills are opt-in per bot, update the library and reset on reload", a
   assert.deepEqual(await enabled(specialist), []);
   await api.setOptionalSkill(specialist, "network-engineering", true);
   assert.deepEqual(await enabled(specialist), ["network-engineering"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", true);
+  assert.deepEqual(await enabled(specialist), ["network-engineering", "meeting-prep"]);
+  await api.setOptionalSkill(specialist, "meeting-prep", false);
   assert.deepEqual(await enabled(null), []);
   assert.deepEqual((await createDemoBackend(recording).api.optionalSkills(specialist)).enabled, []);
   await assert.rejects(api.setOptionalSkill(null, "unknown", true));
@@ -1203,7 +1216,8 @@ test("the demo uses local calendar times for Tasks and the expanded scheduling s
   const local = (day, hour, minute = 0) => new Date(2026, 2, day, hour, minute).toISOString();
   const original = JSON.stringify(recording);
   const scenario = SCENARIOS.find(item => item.id === "schedule");
-  assert.match(scenario.rounds.at(-1).content, /this chat.*Scheduled tasks.*Gizmo’s menu/);
+  assert.match(scenario.rounds.at(-1).content, /open the task in \*\*Activity\*\* to read each digest.*ask me about it here/);
+  assert.doesNotMatch(scenario.rounds.at(-1).content, /reports will appear in this chat/i);
   const now = Date.parse(local(6, 17, 14));
   const { api, chat } = await play(scenario.request, null, () => now);
   const { jobs } = await api.schedule();
@@ -1253,6 +1267,28 @@ test("a demo bot opens one chat of its own", async () => {
   assert.equal(view.chats.filter((chat) => chat.botId === bot.id).length, 1);
   assert.equal(view.chats.filter((chat) => chat.botId === null).length, 1, "the demo's first chat is an ordinary one");
   await assert.rejects(api.bots.chat("ffffffff"), /no longer exists/);
+});
+
+test("clearing the demo chat resets its messages and leaves the other bot alone", async () => {
+  const { api, chat, store, backend } = await play("Keep this message in Gizmo");
+  const [bot] = (await api.bots.view()).bots;
+  const { id } = await api.bots.chat(bot.id);
+  await api.chats.submit(id, "A separate task");
+  await assert.rejects(api.chats.submit(id, "/new"), /working/);
+  for (let i = 0; i < 20_000 && backend.isWorking(); i++) await new Promise(resolve => setImmediate(resolve));
+  await api.chats.submit(id, "/new");
+  const view = await api.chats.list();
+  assert.equal(view.activeChatId, id);
+  const cleared = view.chats.find(item => item.id === id);
+  assert.equal(cleared.title, bot.name);
+  assert.equal(cleared.sessionId, null);
+  const snapshot = await api.chats.snapshot(id);
+  assert.ok(snapshot.events.some(event => event.type === "initialize"));
+  assert.ok(!snapshot.events.some(event => event.type === "message"));
+  assert.deepEqual(store().chats[chat.id].entries, chat.entries);
+  await api.chats.submit(chat.id, "/new");
+  assert.deepEqual(store().chats[chat.id].entries, []);
+  assert.equal(store().chats[chat.id].focusRequest, chat.focusRequest + 1);
 });
 
 test("a demo side question fills the side panel and leaves the conversation alone", async () => {

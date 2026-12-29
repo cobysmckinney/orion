@@ -429,7 +429,8 @@ export function listFilesTool(args = {}) {
       ...(end < total ? {
         truncated: true,
         next_start: end + 1,
-        note: `Entries ${start}-${end} of ${total}, ordered by ${order}. Pass start ${end + 1} for the next page.`,
+        // The result budget can change next_start before the model sees it.
+        note: `Ordered by ${order}. Pass next_start as start and keep the same sort for the next page.`,
       } : {}),
     };
   } catch (err) {

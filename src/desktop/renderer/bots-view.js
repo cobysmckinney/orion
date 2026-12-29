@@ -60,7 +60,12 @@ export function botRoster(data, jobs) {
   }
   mainBot.recentRuns = mainBot.tasks.flatMap(task => (task.recentRuns ?? []).map(run => ({ ...run, taskName: task.name, taskId: task.id })))
     .sort((a, b) => (b.started ?? '').localeCompare(a.started ?? '')).slice(0, 8);
-  mainBot.unreadReports = mainBot.tasks.reduce((sum, task) => sum + (task.newResults || 0), 0);
+  for (const profile of profiles) {
+    // The timetable refreshes independently when a named task is read.
+    if (profile === mainBot || (jobs && Number.isInteger(profile.newResults))) {
+      profile.unreadReports = profile.tasks.reduce((sum, task) => sum + (task.newResults || 0), profile.newResults ?? 0);
+    }
+  }
   return { bots, mainBot, entries, profiles };
 }
 
@@ -74,24 +79,13 @@ export function taskCountText(bot, empty = 'No scheduled tasks') {
 // Derive the welcome brief from the live roster. In particular, a task
 // converted to a bot keeps its id but immediately gets a different owner.
 const RUN_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
-export function welcomeSchedule({ entries, profiles }, since, now = Date.now()) {
+export function welcomeSchedule({ entries }) {
   let next = null;
   for (const { item, owner } of entries) {
     if (!owner || !item.enabled || !RUN_TIME.test(item.nextRunAt) || (next && item.nextRunAt >= next.at)) continue;
     next = { name: item.name, at: item.nextRunAt, bot: owner.id !== MAIN_BOT, id: owner.id };
   }
-  const after = RUN_TIME.test(since) ? since : new Date(now - 86_400_000).toISOString();
-  const recentRuns = [];
-  // Each profile already holds the eight newest results across its tasks.
-  for (const profile of profiles) {
-    const bot = profile.id !== MAIN_BOT;
-    for (const { started, session, outcome, taskName, taskId } of profile.recentRuns ?? []) {
-      if (!RUN_TIME.test(started) || started <= after) continue;
-      recentRuns.push({ jobId: bot ? profile.id : taskId, name: taskName ?? profile.name, bot, outcome, started, session });
-    }
-  }
-  recentRuns.sort((a, b) => b.started.localeCompare(a.started));
-  return { next, recentRuns: recentRuns.slice(0, 5) };
+  return { next };
 }
 
 // --- All tasks and Upcoming ---------------------------------------------------
@@ -361,7 +355,7 @@ export function botRowLabel(bot, chat, presence, age) {
 export function botChatStarters(bot) {
   const template = BOT_STARTERS.find(item => item.instructions === bot?.mission);
   const starters = template?.starter ? [template.starter] : [];
-  if (bot?.runs > 0) starters.push({ icon: 'history', label: 'Last report', text: 'What did you find on your last run?' });
+  if (bot?.runs > 0 || bot?.tasks?.some(task => task.runStarts?.length)) starters.push({ icon: 'history', label: 'Last report', text: 'What did you find on your last run?' });
   if (bot?.mission === DEFAULT_MISSION) starters.push({ icon: 'layers', label: 'Plan a task', text: 'Help me plan ' });
   else starters.push({ icon: 'play', label: 'Work with me', text: bot?.teachPrompt || 'Walk me through your work and ask me about any decisions.' });
   starters.push({ icon: 'memory', label: 'Set a preference', text: 'From now on, ' });
@@ -369,13 +363,14 @@ export function botChatStarters(bot) {
   return starters;
 }
 
-// The newest run with a report, for the intro of a bot's chat, or null.
+// The chat intro can show an explicit on-demand mission. Scheduled
+// reports live only in the corresponding task's history.
 export function latestReport(bot) {
-  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && typeof run.report === 'string' && run.report.trim()) ?? null;
+  if (bot?.schedule || bot?.runStarts) return null;
+  return (Array.isArray(bot?.recentRuns) ? bot.recentRuns : []).find(run => run && !run.taskId && typeof run.report === 'string' && run.report.trim()) ?? null;
 }
 
-// How many run reports wait for the bot's chat (BotView.unreadReports): the
-// chat is given them when it opens.
+// Total unread across this bot's tasks and any pending on-demand mission.
 export function waitingReports(bot) {
   return Number.isInteger(bot?.unreadReports) && bot.unreadReports > 0 ? bot.unreadReports : 0;
 }

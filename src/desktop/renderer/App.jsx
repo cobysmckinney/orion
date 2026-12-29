@@ -192,8 +192,13 @@ export function App() {
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
   const summary = list.find(item => item.id === selectedId) ?? null;
+  const shownBot = botForSummary(summary, sidebarBots, directory.error);
+  const botId = summary?.botId ?? orion.id;
+  const profile = shownBot ?? mainBot;
+  const detail = useBotPanel({ width, layout, chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
+    available: Boolean(chat && profile.tasks && !layout.panelShown && !store.drawerOpen) });
   const { providers, setProviders } = useProviders(report, chat?.model, refresh);
-  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders });
+  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders, showResult: detail.showResult });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
   const [tabRequest, setTabRequest] = useState(null);
   const openWaiting = useStableCallback(row => {
@@ -282,7 +287,6 @@ export function App() {
   } : null), [tourOffered]);
   const firstRun = useFirstRun({ store, handlers, navigate });
 
-  const shownBot = botForSummary(summary, sidebarBots, directory.error);
   const bothFailed = directory.error && timetable.error;
   const failedView = directory.error ? directory : timetable;
   // Shortcuts follow the bot roster, including when the sidebar is hidden.
@@ -344,11 +348,7 @@ export function App() {
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
   const artifactCount = chat?.artifacts.length ?? 0;
   // The panel's head: one object per change, so the memoized panels keep still.
-  const botId = summary?.botId ?? orion.id;
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
-  const profile = shownBot ?? mainBot;
-  const detail = useBotPanel({ width, layout, chatId: selectedId, showChatRequest: store.showChatRequest,
-    available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
@@ -440,8 +440,8 @@ export function App() {
           </ErrorBoundary>
         </div>
         {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
-          <BotPanel key={profile.id} bot={profile} modal={detail.modal} notices={detailsDialog && notices}
-            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
+          <BotPanel key={profile.id} bot={profile} modal={detail.modal} source={detail.thread} notices={detailsDialog && notices}
+            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} onActivity={detail.showActivity} />
         </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}

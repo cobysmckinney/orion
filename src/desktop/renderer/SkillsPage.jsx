@@ -216,9 +216,15 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
   const searching = Boolean(query.trim());
   const shown = filterSkills(data, query);
   const personal = shown.filter(skill => !skill.builtIn);
-  const builtIn = shown.filter(skill => skill.builtIn);
-  const compose = text => onCompose(botId ?? MAIN_BOT, text);
-  const use = skill => compose(`/skills run ${skill.name} `);
+  const optional = shown.filter(skill => skill.optional);
+  const builtIn = shown.filter(skill => skill.builtIn && !skill.optional);
+  const compose = (text, options) => onCompose(botId ?? MAIN_BOT, text, options);
+  // Only a normal message can invite a bot. The user picks who to share it with.
+  const use = skill => skill.builtIn && skill.name === 'ask_bot'
+    ? compose('Use ask_bot to get a second opinion. ', { invite: true })
+    : compose(`/skills run ${skill.name} `);
+  const rows = skills => <div className="rows">{skills.map(skill =>
+    <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>;
   return <LibraryPanel label="Skills" embedded={embedded}>
     <PageHeader description="Ask for a skill by name or let the bot choose one that fits the task.">
       <Button icon="apps" iconSize={15} onClick={() => navigate('apps', botId ?? MAIN_BOT)}> Optional skills</Button>
@@ -241,12 +247,16 @@ export const SkillsPage = memo(function SkillsPage({ botId, refresh, onError, on
       <h2 className="section-title">Yours</h2>
       <SkippedFiles files={skippedSkillFiles(learning)} />
       {personal.length
-        ? <div className="rows">{personal.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+        ? rows(personal)
         : <Empty title="No skills of your own yet">Describe a task you repeat, or teach Gizmo from a document, folder or web page.</Empty>}
     </>}
-    {data && (!searching || builtIn.length > 0) && <>
-      <h2 className="section-title">Built in</h2>
-      <div className="rows">{builtIn.map(skill => <SkillRow botId={botId} key={skill.name} skill={skill} onUse={use} onChanged={changed} onError={onError} />)}</div>
+    {optional.length > 0 && <>
+      <h2 className="section-title">Optional skills in use</h2>
+      {rows(optional)}
+    </>}
+    {builtIn.length > 0 && <>
+      <h2 className="section-title">Gizmo skills</h2>
+      {rows(builtIn)}
     </>}
   </LibraryPanel>;
 });

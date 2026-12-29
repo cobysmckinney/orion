@@ -272,6 +272,13 @@ async function checkBotPanel() {
     await press(' ', 32);
     await until("!!document.activeElement.closest('dialog.bot-panel[open]')", 'compact bot details take focus');
     await check('compact bot details', { keys: false });
+    const task = "document.querySelector('dialog.bot-panel .bot-schedule [data-thread]')";
+    await js(`${task}.focus()`);
+    await press(' ', 32);
+    await until("document.activeElement.matches('.thread-back')", 'the task history focuses its back button');
+    await check('compact task history', { keys: false });
+    await press(' ', 32);
+    await until(`document.activeElement === ${task}`, 'back restores focus to the selected task');
     await press('Escape', 27);
     await until(`document.activeElement === ${toggle} && !document.querySelector('.bot-panel')`, 'Escape returns to the bot name');
     await press(' ', 32);
@@ -768,7 +775,7 @@ async function checkAttachments() {
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
   await check('chat: staged attachment', { keys: false });
-  await send('/skills run ticket-triage Read the agenda');
+  await send('/skills run recall_work Read the agenda');
   await until(`${files}.sent[1]?.ids.join() === 'file1' && ${chips} === 0`, 'a workflow takes the file once');
   await js(`${files}.restore()`);
   // The first IPC promise rejects after the user has started another
@@ -1592,7 +1599,7 @@ async function run() {
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat');
+  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);

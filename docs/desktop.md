@@ -12,7 +12,7 @@ Start by messaging **Gizmo**. You can use this one bot for everything. If you wa
 
 - Select a bot to go straight to its messages. You can keep typing where you left off. **Find a bot** (Ctrl+Shift+K) matches bot and group names, @handles and bot instructions, even with the sidebar hidden. Enter opens the first match. Use ↑ and ↓ to choose a different bot.
 - Choose **New group** in the expanded sidebar. Select up to four bots or drag them into the group. In a message, type **@** and choose the group to [invite its members](bots-and-schedules.md#group-bots-in-the-sidebar) to work together.
-- Select the bot’s name above the conversation to show or hide its details. **Activity** lists scheduled tasks and links to the bot’s computer, browser and history. **Library** opens memory, skills, files and apps. In a wide window these details can sit beside the chat. Opening Browser or Files uses that space.
+- Select the bot’s name above the conversation to show or hide its details. In **Activity**, select a scheduled task to read its reports beside the chat. You can also ask the bot about a result and open the report it checked from the link under its answer. **Library** opens memory, skills, files and apps. Opening Browser or Files uses the same space.
 - Ctrl+1 through Ctrl+9 switch to bots in sidebar order, starting with Gizmo. Ctrl+Tab and Ctrl+Shift+Tab move forward and back. **Compact bot list** leaves just the avatars.
 - Right-click a bot or point to it and select **⋯**. Open **Bot settings**, **Scheduled tasks**, [Skills](skills-and-subagents.md), [Memory](web-and-memory.md) or **Computer** for that bot. Specialists also have **Notebook** and **Duplicate bot**.
 - Choose **Usage** in the sidebar to review tokens and cost across conversations, helpers and scheduled tasks. To find earlier work, choose **History** in the bot’s header.
@@ -38,9 +38,11 @@ Restart (here or in Settings, Updates) brings back the selected bot, the text in
 
 ### Working with a bot
 
-An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, upcoming tasks and recent results when available. A specialist shows its instructions. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
+An empty message area shows the bot's face, a message box and a few ways to start. Gizmo shows unfinished work, the next scheduled task and a count of new results when available. To view or edit a specialist’s instructions, open **Bot settings → Profile**. Pick a suggestion to fill the message box, then edit it before sending. **Summarize a file** also opens the file picker. The optional tour covers messaging, watching work, answering questions and switching bots. In Settings, open Updates and choose **Take the tour** to replay it or **Feature guide** to explore individual topics.
 
 The header puts **History** on the left and **Browser** and **Files** on the right. Open **⋯** for **Bot settings**, **Scheduled tasks**, skills, memory and diagnostics. You can also copy messages or check usage there. **Stop** interrupts a running task. A specialist’s messages, notebook and reports stay with it when you end a session.
+
+Between tasks, select the green checkmark beside **⋯** to start a fresh conversation with the same bot. Your draft stays in the message box. The bot keeps its settings and working folder. You can read the previous conversation in that bot’s **History**. Gizmo asks before discarding any messages it couldn’t save or browser notes still waiting to be sent.
 
 Open **Browser** or **Files** beside the bot’s messages. Use the switch at the top of the panel to change views. **Expand** fills the window, and the back arrow returns to the bot. If a request needs an answer, the panel offers a way back to it.
 

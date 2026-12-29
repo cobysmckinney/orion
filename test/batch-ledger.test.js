@@ -321,13 +321,11 @@ test("a graph_request bound to a row that was not sent leaves the row free to re
   assert.equal(validateBatch(createBatch({ taskId: "t", methodVersion: "m", parameters: {}, source: [{ id: "a", content: "x" }] })).binding, undefined);
 });
 
-test("the data-entry skill names the batch ledger, and every built-in skill still fits the skill budget", async () => {
-  const { readBuiltInSkills } = await import("../src/built-in-skills.js");
-  const { buildSkillsPromptContext } = await import("../src/extensions.js");
-  const skills = readBuiltInSkills();
-  assert.match(skills.find((skill) => skill.name === "data-entry").content, /batch_link[\s\S]*batch_export/);
-  assert.match(skills.find((skill) => skill.name === "ticket-triage").content, /batch tools/);
-  assert.doesNotMatch(buildSkillsPromptContext(skills), /workflows omitted/);
+test("the optional web forms workflow tracks rows from the first proposal through export", async () => {
+  const { activeWorkflows } = await import("../src/optional-skills/workflows.js");
+  const [forms] = activeWorkflows(["web-forms"], []);
+  assert.match(forms.content, /batch_begin[\s\S]*batch_interpret[\s\S]*batch_link with revision and row_id[\s\S]*batch_report[\s\S]*batch_export/);
+  assert.match(forms.content, /never resubmit blindly/);
 });
 
 // 22a. Symlink detection compares no strings (Windows case/8.3 names).

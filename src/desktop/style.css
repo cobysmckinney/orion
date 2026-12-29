@@ -301,13 +301,15 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 #bot-panel-toggle .bot-owner { min-width: 0; }
 .chat-header .header-button, .chat-header .icon-button { justify-content: center; border-radius: 20px; min-width: 32px; padding: 0 6px; }
 .chat-header .header-button[aria-pressed=true] { color: var(--accent-ink); }
-.chat-workspace, .chat-header #history-toggle, .chat-header #chat-menu-toggle {
+.chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
   height: 36px; padding: 1px; border-radius: 18px; border: 1px solid var(--line); background: var(--well);
 }
-.chat-header #history-toggle, .chat-header #chat-menu-toggle { width: 36px; }
+.chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) { width: 36px; }
 .chat-workspace { gap: 1px; }
 .chat-header :is(#history-toggle,#chat-menu-toggle):hover { background: var(--hover); }
-.bot-mission { max-width: 56ch; max-height: 4.5em; line-height: 1.5; overflow: auto; margin: 12px auto 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+.chat-header #clear-chat { color: var(--success); }
+.chat-header #clear-chat svg { stroke-width: 2.5; }
+.chat-header #clear-chat:hover:enabled { background: var(--success-tint); border-color: var(--success); }
 .bot-runs.bot-latest { margin: 18px 0 4px; }
 .bot-latest .report { margin-top: 4px; max-height: 320px; overflow: auto; }
 .chat-tools { position: relative; gap: 8px; justify-self: end; flex-shrink: 0; }
@@ -344,7 +346,12 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 #conversation:focus:not(:focus-visible) { outline: 0; }
 #conversation:focus-visible { outline-offset: -2px; }
 .conversation-inner { max-width: var(--column); margin: 0 auto; }
-#messages { --row-estimate: 240px; display: flex; flex-direction: column; gap: 8px; }
+#messages { --row-estimate: 240px; --row-gap: 8px; --row-count: 1; }
+#messages, .saved-messages { display: flex; flex-direction: column; gap: var(--row-gap); }
+.saved-messages {
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(var(--row-count) * (var(--row-estimate) + var(--row-gap)) - var(--row-gap));
+}
 .earlier-message { height: var(--row-estimate); }
 /* A finished reply or message that is off screen is not laid out or painted
    until it comes near the viewport, so opening a long chat costs what is on
@@ -665,7 +672,6 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
 .whats-new-dismiss, .tour-offer .icon-button { position: absolute; top: 8px; right: 8px; }
 .brief { margin-top: 26px; padding-top: 12px; border-top: 1px solid var(--line); }
 .brief-row { display: grid; grid-template-columns: 18px 80px minmax(0, 1fr) 16px; align-items: center; gap: 12px; width: 100%; padding: 10px; border-radius: var(--radius); text-align: left; overflow-wrap: anywhere; }
-.brief-runs .brief-row { grid-template-columns: 18px minmax(0, 1fr) auto 16px; }
 .brief-row:hover, .starter:hover { background: var(--hover); color: var(--ink); }
 .brief-row strong { font-weight: 600; color: var(--ink); }
 .brief-row svg:last-child { transform: rotate(-90deg); }
@@ -1566,13 +1572,13 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-header:has(#stop:not([hidden]),.admin-pill,.header-rename) { grid-template-columns: 1fr auto; }
   .chat-header:has(#stop:not([hidden]),.admin-pill,.header-rename) .chat-heading { grid-column: 1 / -1; grid-row: 1; justify-self: center; max-width: 100%; }
 }
-@container chat-column (max-width: 310px) {
+@container chat-column (max-width: 342px) {
   .chat-header { grid-template-columns: 1fr auto; gap: 4px; }
   .chat-heading { grid-column: 1 / -1; grid-row: 1; justify-self: center; max-width: 100%; }
 }
 @container chat-column (max-width: 455px) {
   .chat-header { padding-inline: 6px; }
-  .chat-workspace, .chat-header #history-toggle, .chat-header #chat-menu-toggle {
+  .chat-workspace, .chat-header :is(#history-toggle, #clear-chat, #chat-menu-toggle) {
     height: 32px; width: auto; padding: 0; background: transparent; border: 0;
   }
   .chat-tools, .chat-workspace { gap: 0; }
@@ -1582,17 +1588,16 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
   .chat-tools .header-menu { max-height: calc(100dvh - 120px); }
   #welcome .starters { max-width: 290px; margin: auto; }
   #composer:has(#input:disabled) .model-trigger { max-width: 96px; }
-  .brief-row, .brief-runs .brief-row { grid-template-columns: 16px minmax(0, 1fr) 14px; row-gap: 2px; }
+  .brief-row { grid-template-columns: 16px minmax(0, 1fr) 14px; row-gap: 2px; }
   .brief-row > span { grid-area: 2 / 2; }
   .brief-row svg { grid-row: 1 / 3; }
 }
 /* Size the greeting to the room left after the bot toolbar wraps. */
 @container landing (max-height: 700px) {
   .landing #conversation { padding-block: 10px; }
-  .welcome { display: grid; grid-template-columns: auto minmax(0, max-content); gap: 3px 12px; align-items: center; justify-content: center; text-align: start; }
-  .welcome .bot-avatar { grid-area: 1 / 1 / 3 / 2; margin: 0; width: 45px; height: 45px; }
+  .welcome { display: flex; gap: 12px; align-items: center; justify-content: center; text-align: start; }
+  .welcome .bot-avatar { margin: 0; width: 45px; height: 45px; }
   .welcome h1 { margin: 0; font-size: 26px; line-height: 1.2; -webkit-line-clamp: 1; }
-  .bot-mission { margin: 0; max-height: 3em; font-size: var(--t-ui); }
   .landing .chat-footer { padding-bottom: 16px; }
   #composer { gap: 6px; padding-block: 8px; }
   #composer:has(.invitation-bar, .attachment-chips) #input { max-height: clamp(48px, 100cqh - 330px, 190px); }

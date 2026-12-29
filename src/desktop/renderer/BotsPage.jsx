@@ -211,9 +211,9 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     if (current.current === focus) onChat(orion.id);
   };
   const quietAct = (id, action, payload) => act(id, action, payload).catch(() => {});
-  const taskAct = async (id, action) => {
+  const taskAct = async (id, action, payload) => {
     try {
-      tasks.setData(await api.scheduleAction(id, action));
+      tasks.setData(await api.scheduleAction(id, action, payload));
       if (action === 'remove') bots.reload();
     } catch (problem) { onError(problem); }
   };

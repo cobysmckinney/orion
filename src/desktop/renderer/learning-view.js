@@ -10,7 +10,7 @@ export const LEARNING_MODE_LABELS = {
 
 // The tag next to a skill's name: "Learned v3", "Updated v2", "Built in".
 export function skillBadge(skill) {
-  if (skill?.builtIn) return { label: 'Built in', tone: 'tag-sage' };
+  if (skill?.builtIn) return { label: skill.optional ? 'Optional skill' : 'Built in', tone: 'tag-sage' };
   if (!skill?.learned) return null;
   const version = Number.isSafeInteger(skill.learned.version) ? ` v${skill.learned.version}` : '';
   return skill.learned.origin === 'learned'
@@ -89,7 +89,7 @@ export function skillTitle(skill) {
 const plainName = text => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 // The skill's id beside its title, when the title does not already say it
-// ("inbox-triage" is "Inbox triage"), or ''.
+// ("meeting-prep" is "Meeting prep"), or ''.
 export function skillIdText(skill) {
   const name = skill?.name ?? '';
   return name && plainName(skillTitle(skill)) !== plainName(name) ? name : '';
