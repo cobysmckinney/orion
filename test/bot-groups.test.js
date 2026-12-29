@@ -139,14 +139,14 @@ test("All is a single removable invitation to every other bot, independent of si
   assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @"), [all]);
   assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @Projects @"), [all]);
   assert.deepEqual(choices("@All @"), []);
-  const text = "Ask @Research @ALL and @Admin-Team then @all.";
+  const text = "Ask @Research @ALL and @Admin-Team @all please.";
   const grouped = invitationPeers(roster, resolved([admin, ops]), inbox.id);
   const parsed = botMentions(text, grouped);
   assert.deepEqual(ids(parsed.invited), [research.id, all.id, admin.id]);
   assert.deepEqual(ids(parsed.recipients), [research.id, main.id, sales.id, calendar.id, projects.id]);
   assert.equal(invitationProblem(parsed), "");
   const removed = removeMention(text, parsed.invited[1]);
-  assert.equal(removed.text, "Ask @Research and @Admin-Team then .");
+  assert.equal(removed.text, "Ask @Research and @Admin-Team please.");
   assert.deepEqual(ids(botMentions(removed.text, grouped).recipients), [research.id]);
   const solo = invitationPeers([main]);
   assert.deepEqual(matchingBots(solo, botMentions("@", solo, 1)), []);

@@ -287,7 +287,7 @@ function fakeProvider(request, response, body, models) {
   if (lastText.includes('Check in with @All')) {
     const speaker = /GIZMO BOT BOARD\nYou are @([\w-]+)\./.exec(lastText)?.[1];
     if (speaker) return say(response, speaker + ' checked in.');
-    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot'];
+    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot', 'Calendar'];
     return say(response, everyone.every(name => body.includes(name + ' checked in.'))
       ? 'Everyone checked in.' : 'Missing a check-in.');
   }
@@ -696,21 +696,35 @@ try {
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
-    await fill('#input', 'Check in with @al');
-    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
-    await key({ key: 'Tab' }, input);
-    await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
-    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
-    assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
-    await shot('invite-all');
-    await clickBot('#send');
-    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('Everyone checked in.') && " + idle);
-    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 4);
+    await checkAllInvitation(input);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);
     await clickBot('.group-editor [type=submit]');
     await until(`!document.querySelector('.group-dialog') && window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${removing}"))`);
     return ids;
+  }
+
+  // Add a fifth guest while the draft is open. The preview and the
+  // actual board must both follow the roster past the saved-group limit.
+  async function checkAllInvitation(input) {
+    await fill('#input', 'Check in with @al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
+    await key({ key: 'Tab' }, input);
+    await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
+    const id = await js("window.orion.bots.create({ name: 'Calendar', mission: 'Check dates.', schedule: null }).then(view => view.created)");
+    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    await until("document.querySelectorAll('.group-recipients li').length === 5 && document.querySelector('.group-recipients').textContent.includes('Calendar')");
+    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
+    assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
+    await shot('invite-all');
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('Everyone checked in.') && " + idle);
+    const board = "[...document.querySelectorAll('.board-team')].at(-1)";
+    assert.equal(await js(board + ".querySelectorAll('.bot-avatar').length"), 4);
+    assert.ok(await js(board + ".textContent.includes('+1')"));
+    await js(`window.orion.bots.action('${id}', 'remove')`);
+    window.webContents.send('orion:event', { type: 'schedule-changed' });
+    await until(`!document.querySelector('#bots-list [data-bot-id="${id}"]')`);
   }
 
   async function deleteBotGroup(ids) {

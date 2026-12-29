@@ -84,7 +84,7 @@ function Invitations({ invited, recipients, problem, attachments, onRemove }) {
         <CloseButton label={`Remove @${bot.handle}`} onClick={() => onRemove(bot)} />
       </li>)}
     </ul>
-    {grouped && !problem && <ul className="group-recipients wrap-row" aria-label="Bots receiving this message">
+    {grouped && !problem && <ul className="group-recipients wrap-row" aria-label="Bots receiving this message" tabIndex={0}>
       {recipients.map(bot => <li key={bot.id} className="inline-row">
         <BotAvatar id={bot.id} size={19} /><BotOwner bot={bot} />
       </li>)}
