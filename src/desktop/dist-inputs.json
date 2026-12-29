@@ -94,7 +94,7 @@
     "src/desktop/renderer/bot-editor.js": "b3fa0a2969e721e6d6774e9a0181c8ce3077f5f4511d772ca2e13fbe90b4462c",
     "src/desktop/renderer/bot-groups.css": "362b14980f0330bcfe1c7451a21e342016fd91a3cc6de42e54726a7f9ee6603b",
     "src/desktop/renderer/bot-motion.css": "4905b43f99161f5000e352abc80f364713919fac775c89ab1d9a811f7c23b59b",
-    "src/desktop/renderer/bot-motion.js": "24e3bdf8a99cec6cf00e41a5823f4fcc630ffdeaf778fae08b9b34db6f5bb1a2",
+    "src/desktop/renderer/bot-motion.js": "94abf403ee74bddaea9f0860d587b1a1c34a3f1bfac6475db6349cc7c783cbf0",
     "src/desktop/renderer/bot-panel.css": "8687edf0fdc45cc04dac3a0c6a4fd13998c4bdcc2f6aa3142e1364d61664b795",
     "src/desktop/renderer/bot-pins.js": "508a49e7969fcacf3ec2112bb51c1cff0eebfeb7f9124d2e17849ef0d6520a37",
     "src/desktop/renderer/bot-preferences.js": "b3e952f14fea01b0dff0c26d9f9bdc3a07149b78568f10ff44d1491c52a9d42b",
@@ -188,7 +188,7 @@
   },
   "outputs": {
     "assets/index.css": "e9e539694ceaba2d3be164eec7b9d77a6cbc796ca4932902c1593ef2ff1bac23",
-    "assets/index.js": "568fa9d65e683c79a7e7c6ac92247d3f7bae5643764923733be367390fafdc45",
+    "assets/index.js": "fda0576e5905a6a7ed18e2f4af3f9bf0af44ea17cca41c485918356f2db41ead",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

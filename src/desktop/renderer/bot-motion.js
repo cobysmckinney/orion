@@ -26,7 +26,7 @@ export function createBotMotion(random = Math.random) {
   const tracks = new Map();
   return (head, id, state, reply = false) => {
     const key = id + '/' + state;
-    if (!tracks.has(key)) tracks.set(key, { heads: new Set(), remaining: new Set(), recent: [] });
+    if (!tracks.has(key)) tracks.set(key, { heads: new Map(), remaining: new Set(), recent: [] });
     const track = tracks.get(key);
     function align(node, time) {
       const elapsed = track.start === null ? track.stagger : time - track.start;
@@ -37,13 +37,18 @@ export function createBotMotion(random = Math.random) {
       node.style.setProperty('--pace', track.pace);
       align(node, node.ownerDocument.timeline.currentTime);
     }
-    function choose(first) {
+    function advance(first) {
       track.gesture = draw(track, state, random);
       track.pace = (.94 + random() * .12).toFixed(3);
       // Stagger even identically shaped neighbours. Previews start at
       // the beginning so the short Play all sample includes the gesture.
       track.stagger = first && id && state === 'idle' ? random() * 5000 : 0;
       track.start = null;
+      // The row and header can reach Done before the reply. Match its
+      // finish without restarting any older replies still on screen.
+      for (const [node, isReply] of track.heads) {
+        if (state !== 'done' || !isReply) show(node);
+      }
     }
     function onMotion(event) {
       // Other copies can finish the old gesture in the very same frame.
@@ -57,13 +62,12 @@ export function createBotMotion(random = Math.random) {
         align(head, start);
         return;
       }
-      choose(false);
-      track.heads.forEach(show);
+      advance(false);
     }
     // A new reply can finish while the last one is still smiling.
     // A view joining later simply picks up the latest finish in place.
-    if (!track.heads.size || (reply && state === 'done')) choose(true);
-    track.heads.add(head);
+    if (!track.heads.size || (reply && state === 'done')) advance(true);
+    track.heads.set(head, reply);
     show(head);
     head.addEventListener('animationstart', onMotion);
     if (state !== 'done') head.addEventListener('animationiteration', onMotion);

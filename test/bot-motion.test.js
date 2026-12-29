@@ -106,6 +106,30 @@ test("a face returning from a hidden view resumes the first visible copy's gestu
   }
 });
 
+test("a new reply updates already mounted Done faces without replaying an earlier reply", () => {
+  const play = createBotMotion(() => .5);
+  const timeline = { currentTime: 100 };
+  const row = head(timeline), header = head(timeline), reply = head(timeline), next = head(timeline);
+  // An unread scheduled report can put both faces in Done before the reply.
+  const stopRow = play(row, "scout", "done");
+  const stopHeader = play(header, "scout", "done");
+  row.start();
+  timeline.currentTime += 2300;
+  const stopReply = play(reply, "scout", "done", true);
+  const first = reply.dataset.gesture;
+  assert.equal(row.dataset.gesture, first);
+  assert.equal(header.dataset.gesture, first);
+  assert.equal(row.properties.get("--offset"), "0ms");
+  reply.start();
+  timeline.currentTime += 400;
+  const stopNext = play(next, "scout", "done", true);
+  assert.notEqual(next.dataset.gesture, first);
+  assert.equal(row.dataset.gesture, next.dataset.gesture);
+  assert.equal(header.dataset.gesture, next.dataset.gesture);
+  assert.equal(reply.dataset.gesture, first);
+  stopRow(); stopHeader(); stopReply(); stopNext();
+});
+
 test("a fast second reply gets a full new finish without restarting the previous one", () => {
   const play = createBotMotion(() => .25);
   const timeline = { currentTime: 10 };
