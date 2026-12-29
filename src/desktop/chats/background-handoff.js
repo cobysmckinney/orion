@@ -76,6 +76,15 @@ export function createBackgroundHandoff({
     catch { /* the next window then restores the last saved list */ }
   }
 
+  // Once the window has closed, only this record can point the next
+  // window to a replacement checkpoint if the task is interrupted.
+  function reopenSessionChanged(chat) {
+    const entry = draining?.entries.get(chat.id);
+    if (!entry) return persistList();
+    entry.sessionId = chat.agent.recoveryId;
+    publishDrain();
+  }
+
   // Finished chats a window has opened are no longer published.
   function dropTaken() {
     let dropped = false;
@@ -204,7 +213,7 @@ export function createBackgroundHandoff({
   }
 
   return {
-    drain, stopInBackground, handoffSession, noteHandoff, watchBackground, stopWatching,
+    drain, stopInBackground, reopenSessionChanged, handoffSession, noteHandoff, watchBackground, stopWatching,
     // This window took the results of a process still running (restoreList).
     consume: (pid) => { consumed.add(pid); },
     commitHandoffs,

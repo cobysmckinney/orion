@@ -16,6 +16,11 @@ export function sourceDetails(result) {
   return { owner, taskId, task: task.slice(0, 200), started };
 }
 
+// Include the bounded source metadata in desktop batch and replay budgets.
+export function sourceChars(sources) {
+  return sources?.length ? JSON.stringify(sources).length : 0;
+}
+
 // Multiple pages of one report are one source. Retain a bounded list,
 // putting the most recently checked run first.
 export function taskSources(sources) {

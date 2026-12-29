@@ -36,10 +36,13 @@ export function botFolder(id) {
 
 // The saved conversation a bot's chat reopens: the newest session recorded
 // from that chat (features/bots.js saves the bot's id with it), or null.
-export function botChatSession(id) {
+export function botChatSession(id, clearedThrough = null) {
   if (!validBotId(id)) return null;
-  try { return listSessions().find(session => session.botChat === id)?.id ?? null; }
-  catch { return null; }
+  try {
+    const latest = listSessions().find(session => session.botChat === id);
+    if (!latest || (clearedThrough !== null && Date.parse(latest.savedAt) <= clearedThrough)) return null;
+    return latest.id;
+  } catch { return null; }
 }
 
 // Resolve from one current directory snapshot, before accepting the

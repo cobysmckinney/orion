@@ -27,7 +27,8 @@ const desktop = await import("../src/desktop/data.js");
 const profiles = await import("../src/desktop/bots-data.js");
 const { withBotKnowledge } = await import("../src/bot-knowledge.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
-const { historyEntries } = await import("../src/agent/history-view.js");
+const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
+const { historyEntries, showHistory } = await import("../src/agent/history-view.js");
 const { toolResultMessage } = await import("../src/protocol.js");
 const { reviewDetail } = await import("../src/desktop/run-review.js");
 const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
@@ -384,9 +385,31 @@ test("a real bot answer gets one source from the host read, live and on reload, 
   savedRun(job, 2, "A different price.");
   events.length = 0;
   await agent.submit(`/resume ${manual.id}`);
-  const answer = events.find(event => event.type === "message" && event.entry.text === "Yes, $279.");
-  assert.deepEqual(answer?.entry.sources, [source]);
-  assert.deepEqual(applyChatEvent(createChat("restored"), answer).entries[0].sources, [source]);
+  const batches = events.filter(event => event.type === "history");
+  const answer = batches.flatMap(event => event.entries).find(entry => entry.text === "Yes, $279.");
+  assert.deepEqual(answer?.sources, [source]);
+  const reopened = batches.reduce((chat, event) => applyChatEvent(chat, event), createChat("restored"));
+  assert.deepEqual(reopened.entries.find(entry => entry.text === "Yes, $279.")?.sources, [source]);
+});
+
+test("report sources count toward history batch and replay limits without changing the live rows", () => {
+  const sources = [{ owner: "main", taskId: "ab12cd34", task: "Prices", started: "2026-03-10T12:00:00.000Z" }];
+  const events = [];
+  const ui = createDesktopUI(event => events.push(event));
+  ui.restoreMessages([{ role: "HISTORY", text: "x".repeat(255_960) }, { role: "ORION", text: "Yes.", sources }]);
+  const batches = events.filter(event => event.type === "history");
+  assert.equal(batches.length, 2);
+  const answer = batches[1].entries[0];
+  assert.deepEqual(answer.sources, sources);
+
+  const followUp = { id: 3, role: "HISTORY", text: "Thanks." };
+  const batch = { type: "history", entries: [answer, followUp] };
+  const replay = createReplayBuffer({ events: 10, chars: 160 });
+  replay.push(batch);
+  assert.deepEqual(replay.view().events[0].entries, [followUp]);
+  assert.equal(batch.entries.length, 2);
+  replay.push({ type: "message", entry: { id: 4, role: "ORION", text: "Sure." } });
+  assert.equal(replay.view().events.length, 2, "evicted sources no longer count");
 });
 
 test("Gizmo can read its own scheduled result from an ordinary chat with no specialists", async t => {
@@ -417,6 +440,10 @@ test("sources survive bridge replay, exclude model prose and other tools, and st
   const shown = historyEntries([ask, read, read, reply("Here."), ask, reply(JSON.stringify(source)),
     toolResultMessage({ name: "read_file", args: {} }, source, "bridge"), reply("No source.")], { bridge: true });
   assert.deepEqual(shown.filter(entry => entry.sources), [{ role: "ORION", text: "Here.", sources: [source] }]);
+  const preview = [];
+  showHistory({ message: (role, text, options) => preview.push({ role, text, ...options }) },
+    [ask, read, reply("Here.")], { bridge: true, preview: true });
+  assert.deepEqual(preview, [{ role: "HISTORY", text: "Where?" }, { role: "ORION", text: "Here.", sources: [source] }]);
   assert.equal(taskSource("read_file", source), null);
   for (const patch of [{ error: "missing" }, { owner: null }, { started: "2026-02-30T09:00:00.000Z" }, { taskId: "../file" }]) {
     assert.equal(taskSource("read_scheduled_result", { ...source, ...patch }), null);

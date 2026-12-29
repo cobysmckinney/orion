@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "./constants.js";
 import { isRecord as record } from "./is-record.js";
 import { atomicWrite } from "./learning/skill-store.js";
+import { withStoreLock } from "./store-file.js";
 
 export const LISTING_PATH = join(CONFIG_DIR, "index", "session-list.json");
 // Raise when the listed fields or the rules that validate a session change:
@@ -33,6 +34,23 @@ export function readStoredListing() {
   } catch { return []; }
 }
 
-export function writeStoredListing(entries) {
+function write(entries) {
   atomicWrite(LISTING_PATH, JSON.stringify({ version: LISTING_VERSION, sessions: Object.fromEntries(entries) }));
+}
+
+// A delete and a slow worker's listing can cross. Under the publication
+// lock, either the worker sees a missing file or the delete removes its row.
+export function writeStoredListing(entries, current = () => true) {
+  withStoreLock(LISTING_PATH, () => {
+    write(entries.filter(([, { metadata, key }]) => current(metadata.id, key)));
+  }, { waitMs: 0 });
+}
+
+export function forgetStoredEntries(ids) {
+  const removed = new Set(ids.map(id => id + ".json"));
+  withStoreLock(LISTING_PATH, () => {
+    const entries = readStoredListing();
+    const kept = entries.filter(([name]) => !removed.has(name));
+    if (kept.length !== entries.length) write(kept);
+  });
 }

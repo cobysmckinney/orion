@@ -9,6 +9,7 @@
 //   4. otherwise a conservative window. Self-hosted servers often run far
 //      below a model's trained maximum and silently drop the start of an
 //      oversized prompt, which is where Gizmo's instructions are.
+import { createHash } from "node:crypto";
 import { DEFAULT_MAX_CONTEXT_CHARS, MIN_CONTEXT_CHARS, MAX_CONTEXT_CHARS_LIMIT } from "./constants.js";
 import { ENVISION_MESSAGE_BYTES } from "./provider-presets.js";
 
@@ -170,14 +171,19 @@ export function describeContextBudget(budget, model = "") {
 //     returns true when a known window changed. Failures are remembered for a
 //     while so a listing that is down does not delay every request.
 export function createWindowDetector({ list, now = Date.now, ttlMs = 30 * 60_000, failureTtlMs = 5 * 60_000 } = {}) {
-  const listings = new Map(); // apiUrl -> { windows: Map | null, at }
+  const listings = new Map();
+  const pending = new Map();
+  // Different accounts at a gateway can have different models and windows.
+  // Keep no raw credentials in either cache. One listing covers all models.
+  const keyOf = ({ apiUrl, apiKey, dialect }) => createHash("sha256")
+    .update(JSON.stringify([apiUrl ?? "", dialect || "openai", apiKey ?? ""])).digest("hex");
 
   function fresh(entry) {
     return entry && now() - entry.at < (entry.windows ? ttlMs : failureTtlMs);
   }
 
   function endpointWindow(endpoint) {
-    const listed = lookupWindow(listings.get(endpoint.apiUrl ?? "")?.windows, endpoint.model);
+    const listed = lookupWindow(listings.get(keyOf(endpoint))?.windows, endpoint.model);
     if (listed) return { tokens: listed, source: "detected" };
     const assumed = cloudProviderWindow(endpoint.apiUrl);
     return assumed ? { tokens: assumed, source: "provider" } : null;
@@ -194,18 +200,59 @@ export function createWindowDetector({ list, now = Date.now, ttlMs = 30 * 60_000
     return smallest;
   }
 
-  async function refresh(endpoints, signal) {
-    const before = known(endpoints)?.tokens ?? null;
-    const pending = [...new Map((endpoints ?? []).map((endpoint) => [endpoint.apiUrl ?? "", endpoint])).values()]
-      .filter((endpoint) => !fresh(listings.get(endpoint.apiUrl ?? "")));
-    await Promise.all(pending.map(async (endpoint) => {
+  function store(key, windows) {
+    listings.delete(key);
+    listings.set(key, { windows, at: now() });
+    if (listings.size > 128) listings.delete(listings.keys().next().value);
+  }
+
+  function remember(endpoint, entries) {
+    store(keyOf(endpoint), contextWindowsFromListing(entries));
+  }
+
+  function discover(key, endpoint) {
+    const flight = { controller: new AbortController(), waiting: 0 };
+    const previous = listings.get(key);
+    pending.set(key, flight);
+    flight.done = (async () => {
       let windows = null;
-      try { windows = contextWindowsFromListing(await list(endpoint.apiUrl, endpoint.apiKey, signal, undefined, endpoint.dialect)); }
-      catch (error) { if (signal?.aborted) throw signal.reason ?? error; }
-      listings.set(endpoint.apiUrl ?? "", { windows, at: now() });
-    }));
+      try {
+        const entries = await list(endpoint.apiUrl, endpoint.apiKey, flight.controller.signal, undefined, endpoint.dialect);
+        windows = contextWindowsFromListing(entries);
+      } catch { /* Briefly cache failures, never cancellation. */ }
+      if (pending.get(key) !== flight) return;
+      pending.delete(key);
+      // An explicit catalog refresh that finished meanwhile takes priority.
+      if (listings.get(key) === previous) store(key, windows);
+    })();
+    return flight;
+  }
+
+  function waitFor(key, endpoint, signal) {
+    const flight = pending.get(key) ?? discover(key, endpoint);
+    flight.waiting++;
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        if (--flight.waiting === 0 && pending.get(key) === flight) {
+          pending.delete(key);
+          flight.controller.abort(signal.reason);
+        }
+        reject(signal.reason);
+      };
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener("abort", cancel, { once: true });
+      flight.done.then(resolve, reject).finally(() => signal?.removeEventListener("abort", cancel));
+    });
+  }
+
+  async function refresh(endpoints, signal) {
+    signal?.throwIfAborted();
+    const before = known(endpoints)?.tokens ?? null;
+    const unique = new Map((endpoints ?? []).map(endpoint => [keyOf(endpoint), endpoint]));
+    await Promise.all([...unique].filter(([key]) => !fresh(listings.get(key)))
+      .map(([key, endpoint]) => waitFor(key, endpoint, signal)));
     return (known(endpoints)?.tokens ?? null) !== before;
   }
 
-  return { known, refresh };
+  return { known, refresh, remember };
 }

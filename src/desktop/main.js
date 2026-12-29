@@ -416,6 +416,15 @@ function createChats() {
     store: createChatListStore(OPEN_CHATS_PATH),
     background: createBackgroundRegistry(),
     maxWorking: configuredMaxWorking,
+    async confirmClear({ unsaved, queued }) {
+      const detail = [
+        unsaved && "Gizmo couldn’t save the latest messages. Clearing will discard any unsaved messages.",
+        queued && "Clearing will discard the browser notes waiting for your next message.",
+      ].filter(Boolean).join("\n\n");
+      const answer = await dialog.showMessageBox(window, { type: 'warning', message: 'Clear this chat?', detail,
+        buttons: ['Cancel', 'Clear chat'], defaultId: 0, cancelId: 0 });
+      return answer.response === 1;
+    },
     onExitRequest: () => { if (!closing && window && !window.isDestroyed()) window.close(); },
     // Save and Delete find their conversations here (History's grouping).
     conversations: { history: () => sessionList() },

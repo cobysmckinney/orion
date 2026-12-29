@@ -142,7 +142,7 @@ Ask the bot what it found, tell it what to do differently or have it work while 
 
 To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat.
 
-**End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
+To start a fresh conversation with the same specialist, select the green checkmark beside **⋯**. The bot keeps its instructions, notebook and scheduled tasks. **End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
 
 ### Finding earlier work
 

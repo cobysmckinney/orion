@@ -607,7 +607,8 @@ test("a problem is shown while the browser or an artifact has the whole pane (#6
 
 test("focus comes back after a prompt is answered, a rename ends, Escape closes a menu and Activity closes (#503)", async () => {
   const chatView = await rendererSource("ChatView.jsx");
-  assert.match(chatView, /useChange\(Boolean\(chat\.prompt\), shown => \{ if \(!shown && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
+  assert.match(chatView, /const waiting = Boolean\(chat\.prompt\) \|\| backgroundWork \|\| workspaceMismatch;/);
+  assert.match(chatView, /useChange\(waiting, locked => \{ if \(!locked && mayTakeFocus\(document\.activeElement, \{ ownField: input\.current \}\)\) input\.current\?\.focus\(\); \}\);/);
 
   const ui = await rendererSource("ui.jsx");
   const dismiss = componentBody(ui, "useMenu");
@@ -818,7 +819,7 @@ test("the Skills page lists the skill files that were skipped, as text, and noth
   assert.match(list, /if \(!files\.length\) return null;/, "nothing is drawn without warnings");
   assert.match(list, /<dt>\{file\}<\/dt><dd>\{reason\}<\/dd>/, "names and reasons are text nodes");
   assert.doesNotMatch(page, /dangerouslySetInnerHTML/);
-  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Built in</h2>'));
+  const yours = page.slice(page.indexOf('<h2 className="section-title">Yours</h2>'), page.indexOf('<h2 className="section-title">Optional skills in use</h2>'));
   assert.match(yours, /^<h2 className="section-title">Yours<\/h2>\n\s*<SkippedFiles files=\{skippedSkillFiles\(learning\)\} \/>/);
 });
 

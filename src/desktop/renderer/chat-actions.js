@@ -152,9 +152,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const openWork = useCallback(chatId => {
     layout.showChatInView(chatId);
   }, []);
-  const composeForBot = useCallback(async (botId, text) => {
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
     const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true });
+    if (chatId) compose(text, { chatId, append: true, invite });
   }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
@@ -206,6 +206,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
       const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);

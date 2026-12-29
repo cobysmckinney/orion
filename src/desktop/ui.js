@@ -14,7 +14,7 @@ import { isArtifactType } from '../artifacts/kinds.js';
 import { ARTIFACT_ID } from '../artifacts/store.js';
 import { configWarningList } from './config-warnings.js';
 import { botKnowledge } from '../bot-knowledge.js';
-import { taskSource } from '../task-sources.js';
+import { sourceChars, taskSource } from '../task-sources.js';
 
 // A subagent's report counts as a failed step when it failed or was stopped.
 function stepFailed(result) {
@@ -232,6 +232,22 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
+    // Preserve row ids and order, but keep a long resume to a few IPC
+    // messages. A single large entry travels whole, as it does in message().
+    restoreMessages(history) {
+      let entries = [], chars = 0;
+      for (const { role, text, sources } of history) {
+        const size = text.length + sourceChars(sources);
+        if (entries.length && (entries.length >= 1024 || chars + size > 256_000)) {
+          emit('history', { entries });
+          entries = [];
+          chars = 0;
+        }
+        entries.push({ id: ++serial, role: String(role), text: String(text), ...(sources?.length && { sources }) });
+        chars += size;
+      }
+      if (entries.length) emit('history', { entries });
+    },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };
@@ -336,6 +352,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
+    async confirmWorkspace() {
+      const answer = await request('choice', {
+        title: 'Continue in this folder?',
+        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+      });
+      return answer === 'here';
+    },
     // Resolves true (once), "always" (and remember a rule) or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety

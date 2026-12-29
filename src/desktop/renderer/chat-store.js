@@ -160,6 +160,16 @@ function appendText(chat, id, text) {
   return next;
 }
 
+// A restore is one ordered stream of ordinary messages. The entries belong
+// to this reducer until publication, just as they do during hydration.
+function addHistory(chat, event, now) {
+  if (!Array.isArray(event.entries) || !event.entries.length) return chat;
+  const building = chat.groups === BUILDING;
+  let next = building ? chat : { ...chat, entries: chat.entries.slice(), turns: { ...chat.turns }, groups: BUILDING };
+  for (const entry of event.entries) next = addMessage(next, { entry }, now);
+  return building ? next : { ...next, groups: groupByTurn(next.entries, chat.groups) };
+}
+
 function addMessage(chat, event, now) {
   const source = event.entry && typeof event.entry === 'object' ? event.entry : {};
   const entry = { id: source.id, role: String(source.role ?? 'SYSTEM'), text: String(source.text ?? ''), at: now,
@@ -393,6 +403,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'follow-up': return applyFollowUp(chat, event, now, replay);
     case 'side': return applySide(chat, event);
     case 'message': return addMessage(chat, event, now);
+    case 'history': return addHistory(chat, event, now);
     case 'append': return appendText(chat, event.id, String(event.text ?? ''));
     case 'step-start': return startStep(chat, event, now);
     case 'step-progress': return progressStep(chat, event);

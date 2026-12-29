@@ -694,7 +694,7 @@ async function checkAttachments() {
   await send('/status');
   await until(`${files}.sent[0]?.ids.length === 0 && ${chips} === 1`, 'a control command keeps the attachment');
   await check('chat: staged attachment', { keys: false });
-  await send('/skills run ticket-triage Read the agenda');
+  await send('/skills run recall_work Read the agenda');
   await until(`${files}.sent[1]?.ids.join() === 'file1' && ${chips} === 0`, 'a workflow takes the file once');
   await js(`${files}.restore()`);
   // The first IPC promise rejects after the user has started another
@@ -1517,7 +1517,7 @@ async function run() {
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat');
+  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);

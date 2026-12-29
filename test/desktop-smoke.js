@@ -509,7 +509,11 @@ try {
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(expectedUncaught, 'seen');
   assert.equal(await js('1 + 1'), 2, 'the window still answers after an uncaught error');
-  const key = (init, target = 'window') => js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  const key = (init, target = 'window') => {
+    // App shortcuts use Command on macOS, except for Ctrl+Tab.
+    if (process.platform === 'darwin' && init.ctrlKey && init.key !== 'Tab') init = { ...init, ctrlKey: false, metaKey: true };
+    return js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  };
   const fill = (selector, value) => js(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
@@ -1109,6 +1113,17 @@ try {
     await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
   };
   const selectedChat = () => js("document.querySelector('[data-chat-id].selected')?.dataset.chatId ?? null");
+  async function clearChat() {
+    const before = await js("window.orion.chats.list()");
+    await until("!!document.querySelector('#clear-chat:enabled + .chat-menu-root #chat-menu-toggle')");
+    await js("document.getElementById('clear-chat').focus(); document.getElementById('clear-chat').click()");
+    await until("!!document.querySelector('.landing #messages:empty') && document.activeElement?.id === 'input'");
+    assert.equal(await js("document.getElementById('clear-chat').disabled"), true);
+    const after = await js("window.orion.chats.list()");
+    assert.equal(after.activeChatId, before.activeChatId);
+    assert.equal(after.chats.length, before.chats.length);
+    assert.equal(after.chats.find(chat => chat.id === after.activeChatId).sessionId, null);
+  }
   const statusOf = id => js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(id)})?.status)`);
   // Waits for something in this (the main) process.
   async function waitFor(check, tries = 400) {
@@ -2165,6 +2180,18 @@ try {
     assert.match(await js("document.querySelector('.queued-follow-up .queued-label').textContent"), /reads this with your next message$/);
     assert.equal(await js(idle), true, 'the note starts no turn');
     await shot('browser-hand-back-note-queued');
+    // A queued note has not reached History. Cancel keeps it for the next message.
+    const originalMessageBox = dialog.showMessageBox;
+    let clearWarning;
+    try {
+      dialog.showMessageBox = async (_window, options) => { clearWarning = options; return { response: 0 }; };
+      await until("!!document.querySelector('#clear-chat:enabled')");
+      await js("document.getElementById('clear-chat').click()");
+      await waitFor(() => clearWarning);
+      assert.match(clearWarning.detail, /browser note/);
+      assert.equal(clearWarning.buttons[clearWarning.defaultId], 'Cancel');
+      assert.equal(await js("document.querySelector('.queued-note')?.textContent"), 'Use the blue folder');
+    } finally { dialog.showMessageBox = originalMessageBox; }
     for (let index = 2; index <= 5; index++) {
       assert.equal(await js(`window.orion.browser.takeOver(${quotedTab})`), true);
       assert.equal(await js(`window.orion.browser.handBack(${quotedTab}, 'Extra note ${index}')`), true);
@@ -2957,13 +2984,13 @@ try {
   await openMenuFor('keep-conversation');
   await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
   await closeMenu();
-  await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
-  await until("document.querySelectorAll('#messages .turn, #messages .message-user').length === 0");
+  await fill('#input', 'A draft for later');
+  await clearChat();
+  assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
   assert.equal(await js("typeof window.orion.sessions"), 'undefined');
   assert.equal(await js("!!document.getElementById('nav-history')"), false);
   // Pinned history is a local read. Opening the match while composing
   // must leave both the current conversation and its draft intact.
-  await fill('#input', 'A draft for later');
   await key({ key: 'k', ctrlKey: true });
   await until("document.activeElement?.id === 'history-search'");
   await js("document.querySelector('.history-page [data-filter=pinned]').click()");
@@ -3122,6 +3149,7 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('Hello from the second chat')"), false);
   assert.equal(await js("!!document.getElementById('prompt')"), false);
   assert.equal(await js("document.getElementById('input').value"), 'draft kept for later');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a running task cannot be cleared');
   await shot('first-chat-working');
   await fill('#input', '');
   await js("document.getElementById('stop').click()");
@@ -3136,6 +3164,7 @@ try {
   await until("!!document.querySelector('#prompt.approval-risky')");
   assert.equal(await selectedChat(), secondChat);
   assert.equal(await statusOf(secondChat), 'awaiting_approval');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a pending approval cannot be cleared');
   await js("document.getElementById('cancel').click()");
   await until(`!document.getElementById('prompt') && ${idle} && (${answerText}).includes('not run')`);
   // The finished reply folds its work into one line above the answer.
@@ -3291,6 +3320,37 @@ try {
   await until(`!!document.querySelector('${tanium} input[type=password]')`);
   assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
+  assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
+  // Exercise the session-only form even on Linux. Stand in for the native
+  // picker and card, keeping the actual renderer, IPC, validation and check.
+  const { TANIUM_APP } = await import('../src/apps/tanium.js');
+  const originalCredential = TANIUM_APP.credential;
+  const certificateCalls = [];
+  try {
+    TANIUM_APP.credential = (input, options) => originalCredential(input, options, async destination => async (address, init) => {
+      certificateCalls.push([address === destination, init.headers.get('session') === 'fixture-token', JSON.parse(init.body)]);
+      return Response.json({ data: { currentUser: { name: 'private-fixture-user' } } });
+    });
+    await fill(tanium + ' select', 'gateway-cac');
+    await until(`document.querySelector('${tanium} button[type=submit]')?.textContent === 'Choose certificate and connect'`);
+    assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]').length`), 1);
+    assert.equal(await js(`document.querySelector('${tanium} input[type=checkbox]').checked`), false);
+    assert.doesNotMatch(await js(`document.querySelector('${tanium} form').textContent`), /Remember on this computer|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} input[type=checkbox]').click()`);
+    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
+    await fill(tanium + ' input[type=password]', 'fixture-token');
+    await js(`document.querySelector('${tanium} form').requestSubmit()`);
+    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(certificateCalls, [[true, true, { query: 'query { currentUser { name } }' }]]);
+    const connected = await js(`document.querySelector('${tanium}').textContent`);
+    assert.match(connected, /Tanium Gateway \(CAC\)/);
+    assert.match(connected, /cached C2C/i);
+    assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
+    await until(`!!document.querySelector('${tanium} button.armed')`);
+    await js(`document.querySelector('${tanium} button.armed').click()`);
+    await until(`!!document.querySelector('${tanium} form')`);
+  } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
   // Invalid before any network call. Neither value should remain after submission.
   await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
@@ -3595,6 +3655,15 @@ try {
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
   await checkScheduleFor('Price watch bot');
+  await shotAcross('clear-chat');
+  await clearChat();
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot'");
+  assert.equal(await js(hasRunReport), false);
+  await shot('bot-chat-cleared');
+  await closeBotConversation();
+  await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot' && document.getElementById('input')?.disabled === false");
+  assert.equal(await js(hasRunReport), false, 'ending the session keeps the old report out of the new conversation');
   await closeBotConversation();
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");
@@ -3630,15 +3699,15 @@ try {
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   await clickBot('#place-back');
   await openPlace('skills');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // Skills are named for people (#753): a title and a plain summary, the id
   // beside a title that does not already say it. A built-in skill gives
   // both; the fixture skill's title is its own first heading.
   const skillTitleOf = name => `document.querySelector('main[aria-label=Skills] .row[data-skill-name=${name}] .row-title > span:first-child')?.textContent`;
-  assert.equal(await js(skillTitleOf('browser-research')), 'Web research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .skill-id')?.textContent"), 'browser-research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .row-sub').textContent"),
-    'Answers a question from sources it reads and checks, with dated links you can follow.');
+  assert.equal(await js(skillTitleOf('create_bot')), 'Create a specialist');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .skill-id')?.textContent"), 'create_bot');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .row-sub').textContent"),
+    'Set up a bot for a job you do often, with its own instructions, folder and browser.');
   assert.equal(await js(skillTitleOf('smoke-steps')), 'Smoke steps');
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] .row[data-skill-name=smoke-steps] .skill-id')"), false);
   // One Learning control, in Settings: the page names the mode and links there.
@@ -3648,7 +3717,7 @@ try {
   await fill('main[aria-label=Skills] .search-field input', 'smoke-steps');
   await until("[...document.querySelectorAll('main[aria-label=Skills] .row')].map(row => row.dataset.skillName).join() === 'smoke-steps'");
   await fill('main[aria-label=Skills] .search-field input', '');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // A personal skill is corrected in the app: main refuses an unsafe edit,
   // a saved one is version 2 with its change in Versions, and the changed
   // text shows as text.
@@ -3674,9 +3743,20 @@ try {
   await shot('skills-edit');
   assert.match(await js("window.orion.learning.edit(null, '../smoke-steps', 'x', 2).then(() => 'accepted', error => error.message)"), /Invalid skill name/);
   assert.match(await js("window.orion.learning.edit(null, 'smoke-steps', 7, 2).then(() => 'accepted', error => error.message)"), /Invalid skill edit/);
-  assert.match(await js("window.orion.learning.source(null, 'browser-research').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
+  assert.match(await js("window.orion.learning.source(null, 'create_bot').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
   assert.equal(await js("!!document.querySelector('#nav-scripts, #nav-changes')"), false);
   assert.equal(await js("!!(window.orion.scripts || window.orion.changes)"), false);
+  // A slash command cannot invite anyone. Ask another bot opens the ordinary
+  // picker, and selecting a guest still leaves the question for the user.
+  const askBotRow = "document.querySelector('[data-skill-name=ask_bot]')";
+  await js(`${askBotRow}.querySelector('.row-head').click()`);
+  await until(`!!${askBotRow}.querySelector('.row-actions button')`);
+  await js(`${askBotRow}.querySelector('.row-actions button').click()`);
+  await until("document.getElementById('input')?.value === 'Use ask_bot to get a second opinion. @' && !!document.querySelector('#suggestions.bot-options')");
+  await key({ key: 'Tab' }, "document.getElementById('input')");
+  await until("!!document.querySelector('.invited-bots button') && !document.querySelector('#suggestions.bot-options')");
+  assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
+  await fill('#input', '');
   await openPlace('usage');
   await until("!!document.querySelector('#usage-report .usage-tile')");
   assert.equal(await js("document.querySelectorAll('#usage-report .usage-bar').length"), 7);
