@@ -79,9 +79,10 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
   if (profiles?.length) {
     const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
     const handle = taken ? "All~everyone" : "All";
-    // A typed display name like "@All Stars" is ambiguous. Include the
-    // lead's name too, even though the lead can't be invited.
-    const conflicts = taken ? [] : profiles.map(bot => bot.name).filter(name => keyOf(name).startsWith("all "));
+    // A display name like "All Sales & Ops" may need a different handle.
+    // Guard the lead and saved groups too. Valid group mentions win below.
+    const conflicts = taken ? [] : [...profiles, ...groups].filter(item => keyOf(item.name).startsWith("all"))
+      .map(item => item.name.split(/\s+/u));
     peers.push({ id: ALL_GROUP_ID, name: "All", handle, members, conflicts });
   }
   return peers;
@@ -90,6 +91,22 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
 function matchesName(text, token, name) {
   const start = token.start + 1, end = start + name.length;
   return text[token.end] === " " && endsHandle(text, end) && keyOf(text.slice(start, end)) === keyOf(name);
+}
+
+// Extra spaces in a typed name must not widen its audience. Keep line
+// breaks significant so @All can stand on a line of its own.
+function matchesDisplayName(text, token, words) {
+  let end = token.start + 1;
+  for (const [index, word] of words.entries()) {
+    if (index) {
+      const space = /^[^\S\r\n]+/u.exec(text.slice(end));
+      if (!space) return false;
+      end += space[0].length;
+    }
+    if (keyOf(text.slice(end, end + word.length)) !== keyOf(word)) return false;
+    end += word.length;
+  }
+  return endsHandle(text, end);
 }
 
 export function botMentions(text, peers, caret = -1) {
@@ -112,7 +129,7 @@ export function botMentions(text, peers, caret = -1) {
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
       const target = invited.get(bot.id);
-      if (bot.id === ALL_GROUP_ID && bot.conflicts.some(name => matchesName(text, token, name))) target.ambiguous = true;
+      if (bot.id === ALL_GROUP_ID && bot.conflicts.some(words => matchesDisplayName(text, token, words))) target.ambiguous = true;
       target.tokens.push(token);
     }
   }
@@ -127,7 +144,7 @@ export function botMentions(text, peers, caret = -1) {
 
 export function invitationProblem({ invited, recipients, inviteAll }) {
   if (invited.some(target => target.ambiguous)) {
-    return "That matches a bot’s name. Use the bot’s exact @handle or put a comma after @All to invite everyone.";
+    return "That matches a bot or group name. Pick its @handle, or put a comma or a new line after @All to invite everyone.";
   }
   const incomplete = invited.find(target => target.members && target.unavailable);
   if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;

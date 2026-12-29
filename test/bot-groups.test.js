@@ -192,6 +192,21 @@ test("typing a bot's name starting with All cannot silently invite everyone", ()
   }
 });
 
+test("a saved group name that needs an exact handle cannot turn into a broadcast", () => {
+  for (const name of ["All Sales & Ops", "All Staff (EU)", "All  Stars", "All: Support", "All\u00a0Hands"]) {
+    const [group] = resolved([{ ...admin, name }]);
+    const peers = invitationPeers(roster, [group]);
+    for (const typed of [name, name.toLowerCase().replace(/\s+/g, " "), name.replace(/\s+/g, "   ")]) {
+      assert.match(invitationProblem(botMentions(`Ask @${typed} to check.`, peers)), /group.*comma/, typed);
+    }
+    const selected = botMentions(`Ask @${group.handle} to check.`, peers);
+    assert.equal(invitationProblem(selected), "");
+    assert.deepEqual(ids(selected.recipients), admin.botIds);
+    assert.equal(invitationProblem(botMentions("@All, check the dates.", peers)), "");
+    assert.equal(invitationProblem(botMentions("@All\nSales & Ops check in.", peers)), "");
+  }
+});
+
 test("typing a group's full name respects word boundaries, shared prefixes and the original selection", () => {
   const longer = { ...ops, name: "Admin Team West" };
   const peers = invitationPeers(roster, resolved([admin, longer]));

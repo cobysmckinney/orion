@@ -269,10 +269,13 @@ test("only the built-in All group authorizes more than four recipients and the h
   assert.throws(() => invitedBots(everyone, null, ids), /list changed/);
 });
 
-test("the host refuses an ambiguous broadcast even with the full list of recipients", () => {
+test("the host refuses an ambiguous broadcast even with the full list of recipients", async () => {
   const ids = [make("All Stars"), make("Inbox")].map(bot => bot.id);
   assert.throws(() => invitedBots("@All Stars check in.", null, ids), /list changed/);
   assert.deepEqual(invitedBots("@All, Stars check in.", null, ids).members.map(bot => bot.id), ids);
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All Sales & Ops", botIds: [ids[1]] }] });
+  assert.throws(() => invitedBots("@All Sales & Ops only.", null, ids), /list changed/);
+  assert.deepEqual(invitedBots("@All-Sales-Ops only.", null, [ids[1]]).members.map(bot => bot.id), [ids[1]]);
 });
 
 test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {
