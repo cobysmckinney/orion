@@ -12,7 +12,9 @@ Choose **Preview instructions** to read what will be saved without running tools
 
 Correct Gizmo in a message or update the running task. For example, “Actually, always exclude cancelled orders from these reports.” If Gizmo offers to remember it, choose **Just this time**, **Remember for this bot** or, when available, **Update the relevant skill**. Check the exact wording and edit it before saving. You can undo an eligible change under that reply in **Action history**.
 
-If you explicitly ask Gizmo to save a preference, the usual memory controls apply. When one message contains a temporary instruction and a separate request to remember something, check the proposed memory before allowing it. If you flag an incorrect result, Gizmo stops offering that answer as a workflow. It adjusts a skill’s reliability only when it can identify the responsible skill.
+If you explicitly ask Gizmo to save a preference, the usual memory controls apply. When one message contains a temporary instruction and a separate request to remember something, check the proposed memory before allowing it. You can also ask for a correction to go in a specialist’s notebook. Check the proposed notebook change before saving. If you decline, Gizmo leaves it alone until you ask again.
+
+Saying “Try again” or “Just finish” by itself gives Gizmo no new preference to learn. If you flag an incorrect result, Gizmo stops offering that answer as a workflow. It adjusts a skill’s reliability only when it can identify the responsible skill.
 
 The offer skips temporary directions, repeats and potentially sensitive details. It also respects the learning setting. Skills learned from a source stay protected. Update their original instructions and teach them again.
 

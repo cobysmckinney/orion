@@ -467,6 +467,12 @@ for (const route of ['continue', 'update']) {
       'Make no changes to budget.txt. Change the date.', 'Avoid editing budget.txt. Change the date.',
       'Change the date without making changes to budget.txt.', 'Change the date. budget.txt must stay unchanged.',
       'Change the date with the exception of budget.txt.', 'Change the date, not including budget.txt.',
+      'Change the date. budget.txt stays as it is.', 'Change the date. budget.txt should not change.',
+      'Hands off budget.txt. Change the date.', 'Ignore budget.txt and change the date.',
+      'Change the date. budget.txt must not be modified.', 'I want budget.txt left alone. Change the date.',
+      'Change the date while preserving budget.txt.', 'Change the date, leaving budget.txt alone.',
+      'Change the date in notes.txt while keeping budget.txt as is.', 'Change the date. Leave budget.txt untouched.',
+      'The file budget.txt is off limits. Change the date.', 'Change the date. Make sure budget.txt stays the same.',
     ]) {
       const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
         editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
@@ -488,10 +494,50 @@ for (const route of ['continue', 'update']) {
       editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),
     ]);
     assert.deepEqual(requested, ['date'], 'protecting one field is different from protecting a whole file');
-    const cancelled = await afterRefusal(route, 'Change the date. Never mind.', ['notes.txt'], [
-      editNote('notes.txt', 'date', 'Friday'),
-    ]);
-    assert.deepEqual(cancelled, []);
+    for (const withdrawn of ['Change the date. Never mind.', 'Change the date — never mind.',
+      'Change the date. Never mind, leave it.', 'Change the date – actually, scratch that.']) {
+      assert.deepEqual(await afterRefusal(route, withdrawn, ['notes.txt'], [
+        editNote('notes.txt', 'date', 'Friday'),
+      ]), [], withdrawn);
+    }
+    for (const message of ['Change the title. Never mind, change the date instead.',
+      'Change the date while preserving the title in notes.txt.']) {
+      assert.deepEqual(await afterRefusal(route, message, ['notes.txt'], [
+        editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),
+      ]), ['date'], message);
+    }
+  });
+
+  test('preserving a field in /' + route + ' leaves other fields in the same file available', async () => {
+    for (const message of [
+      'Change the date in notes.txt without changing the title in notes.txt.',
+      'Change the date without changing the title in notes.txt.',
+      'Keep all headings in notes.txt. Change the date in notes.txt.',
+      'Do not change any headings in notes.txt. Change the date in notes.txt.',
+      'Change the date in notes.txt, excluding the title of notes.txt.',
+      'Change the date in notes.txt except for the title of notes.txt.',
+    ]) {
+      const field = message.includes('headings') ? 'heading' : 'title';
+      const prompts = await afterRefusal(route, message, ['notes.txt'], [
+        editNote('notes.txt', field, 'NEW'), editNote('notes.txt', 'date', 'Today'),
+      ], field);
+      assert.deepEqual(prompts, ['date'], message);
+      assert.equal(readFileSync('notes.txt', 'utf8'), field + '\nToday\nfooter\n');
+    }
+  });
+
+  test('exempting a known extensionless file in /' + route + ' protects only that file', async () => {
+    for (const message of [
+      'Change the date without touching README.', 'Change the date in all files except for README.',
+      'Change the date everywhere except the README.', 'Change the date. Do not modify README.',
+      'Change the date. README can’t be edited.', 'Change the date, leaving README alone.',
+      'Keep everything in README. Change the date.', "I don't want README changed. Change the date.",
+    ]) {
+      const paths = ['README', 'notes.txt'];
+      const prompts = await afterRefusal(route, message, paths, paths.map(file => editNote(file, 'date', 'Today')));
+      assert.deepEqual(prompts, ['date'], message);
+      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today'], message);
+    }
   });
 
   test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {

@@ -4,7 +4,7 @@
 import { changeReply } from "./reply-record.js";
 import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
-import { looksLikeCorrection } from "../learning/digest.js";
+import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { cappedTuning } from "./output-cap.js";
 
 const MAX_TOOL_LOG = 200;
@@ -52,7 +52,7 @@ export function installLearningHook(ctx) {
     const turn = current.turn;
     if (!turn) return null;
     const corrections = [];
-    if (current.lastUpdate?.text) corrections.push(current.lastUpdate.text);
+    if (current.lastUpdate?.text && !isRoutineReply(current.lastUpdate.text)) corrections.push(current.lastUpdate.text);
     if (looksLikeCorrection(turn.userText)) corrections.push(turn.userText);
     // Skills loaded with use_skill, plus personal skills the request sent in
     // full because the task named or triggered them (src/protocol.js).

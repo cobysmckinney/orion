@@ -26,7 +26,13 @@ export function resolvedFailures(toolLog = []) {
 }
 
 export const isExplicitRequest = (text) => EXPLICIT.test(String(text ?? ""));
-export const looksLikeCorrection = (text) => CORRECTION.test(String(text ?? ""));
+// A bare request to retry or finish supplies no correction to remember.
+// Match the whole reply. Extra instructions still need normal review.
+export function isRoutineReply(value) {
+  const text = String(value ?? "").replace(/[\s,.!?]+/g, " ").trim();
+  return /^(?:(?:no|nope|actually|instead) )?(?:(?:thanks|thank you) )?(?:please )?(?:just )?(?:try(?: it| that)? again|retry|continue|go ahead|finish(?: it| the task)?|wrap (?:it |that )?up)(?: now)?(?: please| thanks| thank you)?$/i.test(text);
+}
+export const looksLikeCorrection = (text) => CORRECTION.test(String(text ?? "")) && !isRoutineReply(text);
 
 // info: { kind, outcome, headless, userText, toolLog, corrections, usedSkills }
 // config: { minToolCalls, scheduled }

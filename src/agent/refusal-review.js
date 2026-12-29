@@ -11,8 +11,18 @@ const editVerbs = new Set([
   "revise", "rewrite", "reword", "set", "shorten", "swap", "switch", "update", "use", "write",
 ]);
 // Separate "keep the title in this file" from "keep this file intact".
-const preserve = /^(?:(?:do not|don't|never)\s+\S+|(?:make )?no (?:changes?|edits?|modifications?)|keep|preserve|retain|leave|protect|skip|avoid|omit|exclude)\s+/;
-const unchanged = /^\0\d+\0(?: \0\d+\0)* (?:must |should |will |shall )?(?:remain|stay|be|is|are) (?:unchanged|unmodified|untouched|intact|as is|off limits)\b/;
+const preserve = /^(?:(?:i )?(?:do not|don't|never)\s+\S+|(?:make )?no (?:changes?|edits?|modifications?)|hands off|keep(?:ing)?|preserv(?:e|ing)|retain(?:ing)?|leav(?:e|ing)|protect(?:ing)?|skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|exclud(?:e|ing)|ignor(?:e|ing))\s+/;
+
+// In "budget.txt should stay as it is" the subject precedes the
+// restriction. Only recognise a file in that position, so a request to
+// preserve a field inside a file doesn't lock the entire document.
+function unchangedFile(part) {
+  const file = /^(?:(?:i (?:want|need|would like)|i'd like|(?:ensure|make sure)(?: that)?) )?(?:(?:the|my|our|files?|documents?) )*\0\d+\0(?: \0\d+\0)* (.+)$/.exec(part);
+  if (!file) return false;
+  const predicate = file[1].replace(/^(?:must|should|will|shall|can|could|would|to|is to|are to) /, "");
+  return /^(?:not|cannot|(?:must|should|wo|ca|could|would|does|do|is|are)n't|(?:does|do|is|are) not) (?:be |get )?(?:chang|modif|edit|updat|touch|rewrit|alter|replac)/.test(predicate) ||
+    /^(?:(?:remains?|stays?|be|is|are) )?(?:left )?(?:unchanged|unmodified|untouched|intact|alone|as[- ](?:(?:it|they) )?(?:is|are)|the same|off[- ]limits)\b/.test(predicate);
+}
 
 // A protected file can have a narrower subject ("keep the title in X").
 // If the person names the file itself, protecting it doesn't depend on
@@ -20,9 +30,11 @@ const unchanged = /^\0\d+\0(?: \0\d+\0)* (?:must |should |will |shall )?(?:remai
 function fieldInFile(subject) {
   const prefix = subject.split("\0", 1)[0].trim();
   const selection = /^(.+) (?:of|in|on|for|inside|within)(?: (?:the|my|our|file|document))*$/.exec(prefix);
-  return selection && !/\b(?:anything|everything|nothing|all|any)\b/.test(selection[1]) && words([selection[1]]).size > 0;
+  if (!selection || /\b(?:anything|everything|nothing)\b/.test(selection[1])) return false;
+  // "All headings" names a field. "All of" or "any part of" does not.
+  return [...words([selection[1]])].some(word => !/^(?:all|any|every|part|making|changing|editing|touching|modifying)$/.test(word));
 }
-const withdrawn = /(?:^|[.!?,;]\s*|\bbut\s+)(?:actually[, ]+)?(?:never ?mind|cancel (?:it|that)|scratch that|forget (?:it|that)|stop)[. !]*$/;
+const withdrawn = /^(?:(?:actually|wait|on second thought) )?(?:never ?mind|cancel (?:it|that)|scratch that|forget (?:it|that)|stop)(?: please)?$/;
 const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
 const modal = /^(?:can|will|could|would) you (?:please )?/;
@@ -85,8 +97,8 @@ function fileName(name, quoted, before, knownFiles) {
   if (/[\\/]/.test(name)) return true;
   // A bare name like README can be an actual destination. Use the
   // host's existing records, and avoid treating "the date" as a file.
-  const destination = /\b(?:in|of|from|on|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|besides|but|preserve)\s+$/i.test(before);
-  if ((quoted || destination) && knownFiles.has(fold(name))) return true;
+  const destination = /\b(?:in|of|from|on|for|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|touching|modify|ignore|besides|but|preserve)\s+$/i.test(before);
+  if (knownFiles.has(fold(name)) && (quoted || destination || /\p{Lu}/u.test(name))) return true;
   if (!quoted && (/^(?:\p{L}\.)+\p{L}$/u.test(name) || /\.(?:com|org|net|edu|gov|io|co\.uk)$/i.test(name))) return false;
   return /\.[\p{L}\p{N}][\p{L}\p{N}_-]{0,12}$/u.test(name);
 }
@@ -134,35 +146,39 @@ function mentions(text, terms) {
 // Split exceptions before classifying positive instructions. Neither
 // "all files except X" nor "in Y instead of X" proposes an edit to X.
 // The tokens are indexes into the original, case-preserving file list.
-function separateExceptions(value, names) {
-  const excluded = new Set();
+function separateExceptions(value) {
   // Capture a list before splitting at a comma or "and". The scope
   // applies to the whole list, including a final "and" after a comma.
   const group = /\0\d+\0(?:\s*(?:,(?:\s*(?:and|or)\b)?|(?:and|or)\b)\s*\0\d+\0)*/g;
   const grouped = value.replace(group, list => list.match(/\0\d+\0/g).join(" "));
-  const exception = /\b(?:(?:except|excluding|with the exception of|aside from|apart from|other than|instead of|rather than|besides|without|minus|save for|not including)\b[^,;!?.\n\0]{0,72}|(?:but|not) (?:in |on |for |the |file )*)(\0\d+\0(?: \0\d+\0)*)/g;
-  const instruction = grouped.replace(exception, (_, paths) => {
-    for (const match of paths.matchAll(/\0(\d+)\0/g)) excluded.add(names[match[1]]);
-    return " ";
-  });
-  return { instruction, excluded };
+  // Interpret an exception as a preservation clause. Keep its subject
+  // intact so "without changing the title in X" only protects that field.
+  const exception = /\b(?:(?:except|excluding|with the exception of|aside from|apart from|other than|instead of|rather than|besides|without|minus|save for|not including)\b([^,;!?.\n\0]{0,72})|(?:but|not) (?:in |on |for |the |file )*)(\0\d+\0(?: \0\d+\0)*)/g;
+  return grouped.replace(exception, (_, subject, paths) => ", keep " + (subject ?? "") + paths + ", ");
 }
 
 function editRequest(text, names) {
   const requested = [], kept = [];
-  const { instruction: value, excluded } = separateExceptions(text, names);
-  for (const clause of value.split(/[,;!?\n]|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
+  const value = separateExceptions(text);
+  for (const clause of value.split(/[,;!?\n–—]|\s-\s|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
     if (chatOnly.test(clause)) continue;
     // "Keep the date and change the title" has two instructions.
     // "Why edit the date and change the title?" has none.
     let current;
-    for (const phrase of clause.split(/\band\b/)) {
+    for (const phrase of clause.split(/\b(?:and|while|whilst)\b/)) {
       const part = phrase.trim().replace(leadIn, "");
+      // Retract earlier requests, never protections. A subsequent
+      // instruction can still name a different edit in the same message.
+      if (withdrawn.test(part)) {
+        requested.length = 0;
+        current = null;
+        continue;
+      }
       const request = direction(part);
       if (request) {
         current = { parts: [], specific: request.indirect || /\b(?:only|just)\b/.test(phrase) };
         requested.push(current);
-      } else if (preserve.test(part) || unchanged.test(part)) {
+      } else if (preserve.test(part) || unchangedFile(part)) {
         current = { parts: [], protectedPart: true };
         kept.push(current);
       } else if (!current && !/^(?:go ahead|continue|try again)?$/.test(part)) break;
@@ -178,7 +194,6 @@ function editRequest(text, names) {
   // the old or new value. Do not retain any file contents.
   return (args, refusedSelection) => {
     const file = fullName(args.path);
-    if (matchesFile(excluded, file)) return false;
     const old = typeof args.old_str === "string" ? args.old_str : "";
     if (protectedParts.some(scope => scope.applies(file) && (scope.entire || mentions(old, scope.terms)))) return false;
     return changes.some(scope => scope.applies(file) && (
@@ -224,7 +239,6 @@ export function reconsideration(evidence, text) {
   if (!evidence.denials.size || isPlanRequest(text)) return null;
   const { value: masked, names } = fileReferences(text, evidence.actions);
   const value = masked.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
-  if (withdrawn.test(value)) return null;
   if (evidence.heldEditTargets.size) {
     const revision = editRequest(value, names);
     if (revision) return { keys: new Set(evidence.heldEditTargets), revision };

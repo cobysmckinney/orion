@@ -1,7 +1,7 @@
 // A correction is a user's own message or applied update, never something
 // a model, tool, attachment, report or memory suggested. The saved reply
 // keeps pointers into that conversation, not another copy of the wording.
-import { looksLikeCorrection } from "./digest.js";
+import { isRoutineReply, looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
@@ -45,6 +45,14 @@ function requestsMemory(text) {
   return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:a|my|this|that)\s+)?(?:preference|memory|in memory)\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i.test(text);
 }
 
+// Only a direct request in the user's own clause can send a correction
+// to the notebook tool. A refusal to change it must not become an offer.
+function notebookInstruction(text) {
+  if (!/\bnotebook\b/i.test(text)) return null;
+  if (/\b(?:do not|don['’]?t|never|without|avoid|stop)\b[^.!?\n]{0,60}\bnotebook\b/i.test(text)) return false;
+  return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:(?:note|record|write|save|add|put|log|make a note)\s+(?:(?:this|that|it|a note)\s+)?(?:in|into|to)|update)\s+(?:(?:your|the|this|my|our)\s+)?notebook\b/i.test(text) || null;
+}
+
 // Return null for ordinary conversation. A temporary or unsafe correction
 // still suppresses automatic learning even though it has no offered text.
 export function correctionSignal(value, { update = false, prior = false } = {}) {
@@ -56,9 +64,15 @@ export function correctionSignal(value, { update = false, prior = false } = {}) 
     !durable && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
   // An explicit request to save a preference follows the existing
   // memory tool's safety checks. It needs no second learning offer.
-  if (requestsMemory(text)) return wrong || once ? { wrong, direction: "", explicitMemory: true, confirmMemory: once } : null;
+  const notebook = notebookInstruction(text);
+  if (requestsMemory(text)) {
+    const confirm = once || notebook === false;
+    return wrong || confirm ? { wrong, direction: "", requestedTool: "memory_save", confirm } : null;
+  }
+  if (notebook === false) return { wrong, direction: "" };
   const cue = looksLikeCorrection(text) || /^correction\b/i.test(text);
   if (!(wrong || once || cue || durable && (prior || update || specific.test(text) || /^i prefer\b/i.test(text)))) return null;
+  if (notebook) return { wrong, direction: "", requestedTool: "bot_notebook", confirm: true };
   const direction = trimCue(text);
   const enough = direction.length >= 12 && normalized(direction).split(" ").length >= 3;
   const offer = enough && !once && !/\?$/.test(direction) && !/\b(?:typo|spelling mistake)\b/i.test(direction)
@@ -94,17 +108,24 @@ export function noteDirection(ctx, turn, text, update = false) {
   if (turn.reviewedDirection?.retry) turn.reviewedDirection = null;
   const retry = turn.current?.reconsider;
   if (retry?.matches) {
-    if (ctx.activeTaskEvidence.learningRefusal && !turn.reviewedDirection) {
-      turn.reviewedDirection = { wrong: false, direction: "", retry };
+    if (ctx.activeTaskEvidence.learningRefusal && (!turn.reviewedDirection || turn.reviewedDirection.declined)) {
+      turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", retry };
     }
+    return;
+  }
+  // Finishing the task does not reopen a declined knowledge write, even
+  // if the model changes its wording. Keep any earlier correction too.
+  if (ctx.activeTaskEvidence?.learningRefusal && isRoutineReply(text)) {
+    turn.reviewedDirection ??= { wrong: false, direction: "" };
     return;
   }
   const signal = correctionSignal(text, { update, prior: ctx.replyRecords.length > 0 });
   if (!signal) {
     // An applied correction can be followed by an explicit request to
     // remember it before the task finishes.
-    if (update && turn.reviewedDirection && requestsMemory(text)) {
-      turn.reviewedDirection = { ...turn.reviewedDirection, direction: "", explicitMemory: true, confirmMemory: true };
+    if (update && turn.reviewedDirection) {
+      const requestedTool = requestsMemory(text) ? "memory_save" : notebookInstruction(text) ? "bot_notebook" : null;
+      if (requestedTool) turn.reviewedDirection = { ...turn.reviewedDirection, direction: "", requestedTool, confirm: true };
     }
     return;
   }

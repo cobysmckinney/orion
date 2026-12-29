@@ -74,6 +74,48 @@ test("direct requests to save preferences still use the ordinary memory tool", (
   assert.equal(correctionSignal("Actually, for this run exclude cancelled orders.", { prior: true }).direction, "");
 });
 
+test("a simple retry or closer does not block a separate memory or offer a correction", async () => {
+  for (const text of ["Try again.", "Try again, please.", "No, thanks, just finish.", "Actually, just continue."]) {
+    const input = { name: "office-hours", description: "Office hours", type: "fact",
+      content: "The office closes at five.", provenance: "user-explicit" };
+    const { send, agent } = await fixture({ api: scripted(final("Working on it."), callsWith("memory_save", input), final("Okay.")) });
+    try {
+      await send("Please remember the office closes at five.");
+      assert.equal((await send(text)).correction, undefined, text);
+      assert.equal(listMemories().find(row => row.name === input.name)?.content, input.content, text);
+    } finally {
+      await agent.quit();
+      if (listMemories().some(row => row.name === input.name)) deleteMemory(input.name);
+    }
+  }
+});
+
+test("a direct notebook instruction after a correction can be reviewed independently, never saved on a refusal", async () => {
+  const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+  const bot = createBot({ name: "Orders", mission: "Check orders." });
+  const original = "- Count each order once.";
+  writeNotebook(bot.id, original);
+  const input = { id: bot.id, notebook: original + "\n- Use the shipping date." };
+  for (const [text, allow, expected] of [
+    ["No, don't update your notebook.", true, 0],
+    ["Do not change your notebook.", true, 0],
+    ["No, note in your notebook that you should use the shipping date.", false, 1],
+    ["Actually, add a note to your notebook to always use the shipping date.", true, 1],
+  ]) {
+    const prompts = [];
+    const attempts = [callsWith("bot_notebook", input)];
+    if (!allow) attempts.push(callsWith("bot_notebook", { ...input, notebook: input.notebook + "\n- Reworded." }));
+    const { send, agent } = await fixture({ api: scripted(final("Order report."), ...attempts, final("Okay.")),
+      confirmTool: async (request, options) => { prompts.push([request.args.notebook, options.allowAlways]); return allow; } });
+    try {
+      await send("Review the orders.");
+      assert.equal((await send(text)).correction, undefined, text);
+      assert.deepEqual(prompts, expected ? [[input.notebook, false]] : [], text);
+      assert.equal(readNotebook(bot.id), expected && allow ? input.notebook : original, text);
+    } finally { await agent.quit(); }
+  }
+});
+
 test("a separate or trailing request to remember something can save it without a duplicate offer", async () => {
   for (const [name, text, content, mode] of [
     ["short-style", "I prefer short answers. Please save that preference.", "I prefer short answers.", "suggest"],
@@ -95,7 +137,8 @@ test("a mixed temporary and explicit memory request shows the proposed content o
   const input = { name: "mixed", description: "Office location", content: "My office is Room Four.", type: "fact", provenance: "user-explicit" };
   const prompts = [];
   const { send, agent } = await fixture({
-    api: scripted(callsWith("memory_save", input), callsWith("memory_save", input), final("Nothing saved.")),
+    api: scripted(callsWith("memory_save", input), callsWith("memory_save", input),
+      callsWith("memory_save", { ...input, content: "Room Four is my office." }), final("Nothing saved.")),
     confirmTool: async (request, options) => { prompts.push({ request, options }); return false; },
   });
   await send("For this report only, use bullets. Also remember my office is Room Four.");
@@ -121,6 +164,38 @@ test("a request not to save a document can separately ask to remember a preferen
   assert.equal(listMemories().find(item => item.name === "metric")?.content, input.content);
   await agent.quit();
   deleteMemory(input.name);
+});
+
+test("a retry during a mixed request reviews only the original memory after a refusal", async () => {
+  const input = { name: "shipping", content: "Use shipping dates.", description: "Reporting", type: "preference" };
+  const prompts = [];
+  for (const [message, allow] of [["No, thanks, just finish.", false], ["Try again, please.", true]]) {
+    const replies = scripted(callsWith("memory_save", input), final("Changed direction."),
+      callsWith("memory_save", { ...input, content: "Use order dates." }),
+      callsWith("memory_save", { ...input, name: "another-date" }), callsWith("memory_save", input), final("Okay."));
+    let step = 0;
+    const { agent, send } = await fixture({
+      api: async () => {
+        if (step++ === 1) await agent.submit("/update " + message);
+        return replies();
+      },
+      confirmTool: async (request, options) => {
+        prompts.push([request.args.name, request.args.content, options.allowAlways]);
+        return prompts.length > 1 && allow;
+      },
+    });
+    try {
+      await send("This time only, use a table. Also remember that I prefer shipping dates.");
+      const expected = [input.name, input.content, false];
+      assert.deepEqual(prompts, allow ? [expected, expected] : [expected], message);
+      assert.equal(listMemories().find(row => row.name === input.name)?.content, allow ? input.content : undefined);
+      assert.ok(!listMemories().some(row => row.name === "another-date"));
+    } finally {
+      await agent.quit();
+      if (listMemories().some(row => row.name === input.name)) deleteMemory(input.name);
+      prompts.length = 0;
+    }
+  }
 });
 
 test("one-time or negative directions cannot become implicit saved preferences", async () => {

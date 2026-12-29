@@ -85,6 +85,11 @@ export function installRootFrame(ctx) {
       // reason, leaves the task at best Partial (src/agent/request.js).
       onToolOutcome(tool, result, failed) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
+        // A declined exception to a correction is spent. A rewritten
+        // proposal for the same knowledge must not ask again on its own.
+        if (result?.approval_status === "denied" && turn.reviewedDirection?.requestedTool === tool.name) {
+          turn.reviewedDirection = { ...turn.reviewedDirection, requestedTool: null, declined: true };
+        }
         // save_skill checks its own writes and stays out of task evidence.
         // A failed or denied authoring save still leaves the request blocked
         // until a successful save clears the authorized name.
@@ -207,7 +212,7 @@ export function installRootFrame(ctx) {
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
       if (!turn.reviewedDirection || !isKnowledgeWrite(tool.name)) return null;
-      if (tool.name === "memory_save" && turn.reviewedDirection.explicitMemory) return null;
+      if (tool.name === turn.reviewedDirection.requestedTool) return null;
       const retry = turn.reviewedDirection.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
@@ -216,9 +221,10 @@ export function installRootFrame(ctx) {
       return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {
-      // A single message can include a temporary instruction and a separate
-      // request to remember something. Show the precise memory before saving.
-      return tool.name === "memory_save" && Boolean(turn.reviewedDirection?.confirmMemory);
+      // A separate request to save knowledge alongside a correction may
+      // need a fresh review of the exact proposal, even under an allow rule.
+      const direction = turn.reviewedDirection;
+      return Boolean(direction?.confirm && tool.name === direction.requestedTool);
     },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,
