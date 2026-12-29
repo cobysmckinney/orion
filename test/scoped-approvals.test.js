@@ -261,7 +261,8 @@ test('explicit refusal blocks retries across rounds, tool aliases, unrelated gra
 
 test('declined work stays declined through questions, other instructions and negative follow-ups', async () => {
   const path = 'quiet-refusal';
-  const directions = ['What else needs work?', 'Continue with the other steps.', 'Do not try again.', 'Update the report format.'];
+  const directions = ['What else needs work?', 'Continue with the other steps.', 'Do not try again.', 'Update the report format.',
+    'I now want a summary.', 'Go ahead with the other steps.', 'Try again with a different approach.'];
   const replies = Array.from({ length: directions.length + 2 }, () => [folder(path), final()]).flat();
   const run = await runner({ replies, answer: () => false });
   await run.agent.submit('Make a folder.');
@@ -354,13 +355,14 @@ test('a new instruction can revise several lines in previously refused files, ea
 
 test('a different change after a refusal does not require particular words or punctuation', async () => {
   setRules([{ tool: 'edit_file', decision: 'ask' }]);
-  for (const [i, wording] of [
+  for (const [i, instruction] of [
     'Add a footer line to that file', 'Remove the date line', 'Change the date. Keep the title',
     "Change the date but don't touch the title", 'Fix the date so there is no blank line.',
     'Now change the date', 'Also update the date', 'Can you change the date?',
-    'No, use the word final rather than draft.', 'Change the date in a.txt instead.',
+    'No, use the word final rather than draft.', 'Change the date in {file} instead.',
   ].entries()) {
     const path = 'revision-' + i + '.txt';
+    const wording = instruction.replace('{file}', path);
     writeFileSync(path, 'title\ndate\n');
     const revised = i === 0 ? 'date\nfooter' : i === 1 ? '' : 'final';
     const run = await runner({ replies: [editNote(path, 'title', 'DRAFT'), final(),
@@ -375,9 +377,9 @@ test('a different change after a refusal does not require particular words or pu
 // A model can propose anything, including exactly what the user declined.
 // Send the same steering text on either side of the end of the reply and
 // check the real prompt queue, the files and the active allowance.
-async function afterRefusal(route, message, paths, proposals, title = 'title') {
+async function afterRefusal(route, message, paths, proposals, title = 'title', date = 'date') {
   const before = paths.map(path => editNote(path, title, 'DRAFT'));
-  for (const path of paths) writeFileSync(path, title + '\ndate\nfooter\n');
+  for (const path of paths) writeFileSync(path, title + '\n' + date + '\nfooter\n');
   setRules([{ tool: 'edit_file', decision: 'ask' }]);
   const script = scripted(...before, final(), ...proposals, final());
   let round = 0;
@@ -405,6 +407,10 @@ for (const route of ['continue', 'update']) {
   const path = route + '-directions.txt';
   test('questions and renewed refusals in /' + route + ' cannot reprompt or reuse an allowance', async () => {
     for (const message of [
+      'Can you edit this type of file?', 'Can you edit this kind of document offline?',
+      'Can you edit this file type?', 'Can you edit this document offline?',
+      'Can you edit these types of files in general?', 'Make the date stay the same.',
+      'Do not edit the file. Put the date in your message.',
       'Please make absolutely no changes to the file.', 'Please make zero changes.',
       'Do not edit the file. Use bullet points in your answer.', 'Can you edit Word documents?', 'Can you edit files offline?',
       'Use the browser to look up dates.', 'Make sure there are no more changes.',
@@ -452,6 +458,56 @@ for (const route of ['continue', 'update']) {
       ]);
       assert.deepEqual(prompts, ['date'], message);
       assert.equal(readFileSync(path, 'utf8'), 'title\n' + date + '\nfooter\n', message);
+    }
+  });
+
+  test('a file name in /' + route + ' narrows the destination without reopening a refused selection', async () => {
+    const unrelated = await afterRefusal(route, 'Change the date in a.txt instead.', ['revision-9.txt'],
+      [editNote('revision-9.txt', 'date', 'Friday')]);
+    assert.deepEqual(unrelated, []);
+    assert.equal(readFileSync('revision-9.txt', 'utf8'), 'title\ndate\nfooter\n');
+    const title = 'Quarterly outlook';
+    for (const file of ['budget.txt', 'notes.txt', 'notes.md', 'my notes.txt']) {
+      const paths = [...new Set(['budget.txt', file])];
+      const message = 'Keep the title and change the date in ' + (file.includes(' ') ? '"' + file + '"' : file) + '.';
+      const prompts = await afterRefusal(route, message, paths, [
+        editNote('budget.txt', title, 'Forecast'),
+        ...(file !== 'budget.txt' ? [editNote('budget.txt', 'date', 'Friday')] : []),
+        editNote(file, 'date', 'Monday'),
+      ], title);
+      assert.deepEqual(prompts, ['date'], message);
+      assert.equal(readFileSync(file, 'utf8'), title + '\nMonday\nfooter\n', message);
+      if (paths.length > 1) assert.equal(readFileSync('budget.txt', 'utf8'), title + '\ndate\nfooter\n', message);
+    }
+    for (const dir of ['current', 'prior']) mkdirSync(dir, { recursive: true });
+    const named = await afterRefusal(route, 'Change the date in current/notes.txt.',
+      ['current/notes.txt', 'prior/notes.txt'], [
+        editNote('prior/notes.txt', 'date', 'Monday'), editNote('current/notes.txt', 'date', 'Tuesday'),
+      ]);
+    assert.deepEqual(named, ['date']);
+    assert.equal(readFileSync('prior/notes.txt', 'utf8'), 'title\ndate\nfooter\n');
+    assert.equal(readFileSync('current/notes.txt', 'utf8'), 'title\nTuesday\nfooter\n');
+    const separate = await afterRefusal(route, 'Keep the title in a.txt and change the title to Final in b.txt.',
+      ['a.txt', 'b.txt'], [editNote('a.txt', 'title', 'Final'), editNote('b.txt', 'title', 'Final')]);
+    assert.deepEqual(separate, ['title']);
+    assert.match(readFileSync('a.txt', 'utf8'), /^title\n/);
+    assert.match(readFileSync('b.txt', 'utf8'), /^Final\n/);
+  });
+
+  test('a revision in /' + route + ' can name a date without quoting its digits or authorizing other fields', async () => {
+    for (const [message, next] of [
+      ['Please make the date one week later.', '2026-12-21'],
+      ['Please use tomorrow’s date instead.', '2026-12-15'],
+      ['Keep the footer unchanged. Change only the date.', '2026-12-15'],
+      ['Change only the date.', '2026-12-15'],
+      ['Could you change the date?', '2026-12-15'],
+    ]) {
+      const date = '2026-12-14';
+      const prompts = await afterRefusal(route, message, [path], [
+        editNote(path, 'footer', 'New footer'), editNote(path, date, next),
+      ], 'title', date);
+      assert.deepEqual(prompts, [date], message);
+      assert.equal(readFileSync(path, 'utf8'), 'title\n' + next + '\nfooter\n', message);
     }
   });
 

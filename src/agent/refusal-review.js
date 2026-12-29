@@ -9,7 +9,7 @@ const editVerbs = new Set([
   "revise", "rewrite", "reword", "set", "shorten", "swap", "switch", "update", "use", "write",
 ]);
 const preserve = /^(?:(?:do not|don't|never|avoid)\s+(?:touch|chang|edit|modif|replac|remov|delet|alter|rewrit)|(?:keep|preserve|retain)\s+|leave\s+.*\b(?:alone|intact|unchanged|as is|in place)\b)/;
-const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply)|(?:answer|reply|respond|note|summary)(?: only)? (?:here|below)|chat only)\b/;
+const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
 const modal = /^(?:can|will|could|would) you (?:please )?/;
 const negative = /\b(?:no|not|never|don't|skip|cancel|without|avoid)\b/;
@@ -31,13 +31,16 @@ function direction(part) {
   const [, verb, subject] = /^(\w+) (.+)$/.exec(command) ?? [];
   if (!editVerbs.has(verb) || /^(?:no|nothing|neither|anything|me|us|sure)\b/.test(subject)) return null;
   if (/\b(?:0|zero|no|without)\b(?: \w+){0,3} (?:changes?|edits?|modifications?|revisions?)\b/.test(subject)) return null;
-  const general = command !== part && !/^(?:the|this|that|my|these|those|our|its)\b/.test(subject);
+  const question = command !== part;
+  if (question && /\b(?:(?:kinds?|types?|classes|formats?) of|in general)\b/.test(subject)) return null;
+  if (/\b(?:unchanged|unmodified|intact|(?:stay|remain|keep) (?:exactly )?the same|as (?:it )?is)\b/.test(subject)) return null;
+  const general = question && !/^(?:the|this|that|my|these|those|our|its)\b/.test(subject);
   if (general && /\b(?:documents|files|spreadsheets|reports)\b/.test(subject)) return null;
-  if (verb === "make" && /\b(?:don't|won't|not|never|unchanged|intact)\b/.test(subject)) return null;
+  if (verb === "make" && /\b(?:don't|won't|not|never)\b/.test(subject)) return null;
   // "Use Final for the title" specifies a value. "Use the browser to
   // look up titles" asks for a different tool.
   if (verb === "use" && /^(?:your (?:judge?ment|discretion)|(?:the )?original)\b|\bto \w+/.test(subject)) return null;
-  const indirect = general || ["make", "use", "write"].includes(verb);
+  const indirect = question || ["make", "use", "write"].includes(verb);
   return { subject, indirect };
 }
 
@@ -45,51 +48,71 @@ const term = word => word.length > 4 && word.endsWith("s") ? word.slice(0, -1) :
 function words(parts) {
   const tokens = parts.join(" ").match(/[\p{L}\p{N}_]+/gu) ?? [];
   return new Set(tokens.map(term).filter(word =>
-    !/^(?:a|an|the|to|of|it|that|this|for|in|on|as|my|please|file|document|instead|change|edit|new|other)$/.test(word)));
+    !/^(?:a|an|the|to|of|it|that|this|for|in|on|as|my|please|file|document|instead|change|edit|new|other|only|just)$/.test(word)));
 }
+// A named file can narrow the destination. Its name or extension must
+// never count as evidence that the user asked to change a specific line.
+function references({ parts, specific }) {
+  const files = [], labels = [];
+  for (const value of parts.join(" ").match(/"[^"]+"|'[^']+'|\S+/g) ?? []) {
+    const name = value.replace(/^[("'«“\x60]|[)"'»”\x60]$/g, "").replaceAll("\\", "/").replace(/^\.\//, "");
+    if (/.\.[a-z][a-z0-9]{0,9}$/.test(name)) files.push(name);
+    else labels.push(value);
+  }
+  const applies = file => !files.length || files.some(name => file === name || file.endsWith("/" + name));
+  return { applies, terms: words(labels), specific };
+}
+
 function mentions(text, terms) {
+  // Relative dates in the request can translate to all digits in the file.
+  if (terms.has("date") && /\b(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.]\d{2,4})\b/.test(text)) return true;
   for (const [word] of text.matchAll(/[\p{L}\p{N}_]+/gu)) if (terms.has(term(word.toLowerCase()))) return true;
   return false;
 }
 
 function editRequest(value) {
   const requested = [], kept = [];
-  let direct = false;
-  for (const clause of value.split(/[,;:!?\n]|\.(?=\s|$)|\b(?:but|then)\b/)) {
+  for (const clause of value.split(/[,;!?\n]|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
     if (chatOnly.test(clause)) continue;
     // "Keep the date and change the title" has two instructions.
     // "Why edit the date and change the title?" has none.
-    let list;
+    let current;
     for (const phrase of clause.split(/\band\b/)) {
       const part = phrase.trim().replace(leadIn, "");
       const request = direction(part);
       if (request) {
-        direct ||= !request.indirect;
-        list = requested;
-      } else if (preserve.test(part)) list = kept;
-      else if (!list && !/^(?:go ahead|continue|try again)?$/.test(part)) break;
-      list?.push(request?.subject ?? part);
+        current = { parts: [], specific: request.indirect || /\b(?:only|just)\b/.test(phrase) };
+        requested.push(current);
+      } else if (preserve.test(part)) {
+        current = { parts: [] };
+        kept.push(current);
+      } else if (!current && !/^(?:go ahead|continue|try again)?$/.test(part)) break;
+      current?.parts.push(request?.subject ?? part);
       if (negative.test(part)) break;
     }
   }
   if (!requested.length) return null;
-  const held = words(kept), edits = words(requested);
-  // In a mixed request the user can name either the old or new value.
-  // A heading could contain "Q1" even if the word "heading" is absent.
-  // Preserve an ambiguous refused selection. File text stays in the call.
+  const changes = requested.map(references), protectedParts = kept.map(references);
+  // Keep destinations and selections separate. A user can preserve the
+  // title in one file and change it in another. A request may identify
+  // the old or new value. Do not retain any file contents.
   return (args, refusedSelection) => {
+    const file = args.path.replaceAll("\\", "/").toLowerCase();
     const old = typeof args.old_str === "string" ? args.old_str : "";
-    if (refusedSelection && held.size && mentions(old, held)) return false;
-    if (direct && !refusedSelection) return true;
-    return mentions(old, edits) || mentions(args.new_str, edits) || mentions(args.path.split(/[\\/]/).at(-1), edits);
+    if (protectedParts.some(scope => scope.applies(file) && mentions(old, scope.terms))) return false;
+    return changes.some(scope => scope.applies(file) && (
+      !refusedSelection && !scope.specific || mentions(old, scope.terms) || mentions(args.new_str, scope.terms)));
   };
 }
 
 function repeatLast(value, lastEdit) {
-  if (/^(?:yes|ok(?:ay)?)[,\s]+(?:please\s+)?(?:do (?:it|that)(?: now)?|go ahead)[.! ]*$/.test(value)) return true;
+  if (/^(?:(?:yes|ok(?:ay)?)[,\s]+(?:please\s+)?(?:do (?:it|that)(?: now)?|go ahead)|(?:please )?go ahead and do (?:it|that))[.! ]*$/.test(value)) return true;
   if (negative.test(value) || /\binstead\b/.test(value) || chatOnly.test(value)) return false;
-  if (lastEdit && /^(?:please )?(?:go ahead (?:with|and)|try again with|i now want)\b/.test(value)) return false;
-  return /^(?:please\s+)?(?:retry|try (?:.{1,160}\s+)?again|ask (?:me )?again|reconsider|go ahead (?:with|and)|i (?:changed my mind|now want|now allow|approve|authorize)|you (?:may|can) now)\b/.test(value);
+  // Reopening an identical action requires reconsideration. A new goal
+  // ("I now want a summary", "go ahead with the other steps") is not one.
+  const changed = /^(?:please )?(?:go ahead with|try again with|i now want) (.*)$/.exec(value);
+  if (changed) return !lastEdit && /^(?:this|that|it)\b/.test(changed[1]);
+  return /^(?:please\s+)?(?:retry|try (?:(?:that|this|it) )?again|ask (?:me )?again|reconsider|i (?:changed my mind|now allow|approve|authorize)|you (?:may|can) now)\b/.test(value);
 }
 
 export function reconsideration(evidence, text) {
