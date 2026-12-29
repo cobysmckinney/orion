@@ -17,7 +17,7 @@ test("a specialty suggests a match after name matches and never grants an invita
 });
 
 test("an inferred specialty works in @ search without exposing instructions or inviting a match", () => {
-  const roster = botRosterHandles([{ ...desk, mission: "Track shipments for Northwind." }]);
+  const roster = botRosterHandles([{ ...desk, mission: "Track shipments for Northwind.", inferredSpecialty: "Order tracking" }]);
   const selection = botMentions("@order", roster, 6);
   assert.deepEqual(selection.recipients, []);
   assert.deepEqual(matchingBots(roster, selection).map(bot => bot.id), [desk.id]);

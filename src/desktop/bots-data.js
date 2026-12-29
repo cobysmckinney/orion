@@ -14,6 +14,7 @@ import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, botFolderUnavailable, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { savedSpecialty } from '../bot-profile.js';
+import { inferredSpecialty } from '../bot-specialty.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
@@ -54,7 +55,7 @@ export function botChatSession(id, clearedThrough = null) {
 export function invitedBots(text, sender, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
-  const roster = botRosterHandles(bots);
+  const roster = botRosterHandles(bots, inferredSpecialty);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
   const groups = groupRoster(createPreferences().read().botGroups, roster);
   const peers = invitationPeers(roster, groups, lead?.id);
@@ -141,9 +142,11 @@ function botView(bot, jobs, history) {
   const mission = missionResults(bot, history);
   const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   const specialty = savedSpecialty(bot.specialty);
+  const suggestion = inferredSpecialty(bot);
   return {
     id: bot.id, name: bot.name, mission: bot.prompt, schedule: bot.schedule ?? null, workspace: bot.workspace,
     ...(specialty && { specialty }),
+    ...(suggestion !== undefined && { inferredSpecialty: suggestion }),
     ...jobTimingView(bot), computer: computerSettings(bot), ...(botFolderUnavailable(bot) && { folderUnavailable: true }),
     lastStatus: bot.last_status, lastError: typeof bot.last_error === 'string' ? bot.last_error : null,
     lastSession: history.get(bot.id).lastSession, runs: bot.runs ?? 0, createdAt: bot.created_at ?? null, ...jobModeView(bot),

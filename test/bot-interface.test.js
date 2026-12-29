@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { botAccent, botAccentStyle, botLook, BOT_PALETTE, COLORS, SHAPES, MAIN_BOT, colorHex, facePaint } from "../src/desktop/renderer/bot-appearance.js";
 import { contrast, themeTokens } from "../scripts/check-contrast.js";
 import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/renderer/bot-shape.js";
-import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook } from "../src/desktop/renderer/bot-editor.js";
+import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook, specialtyPreview } from "../src/desktop/renderer/bot-editor.js";
 import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, sidebarRoster, upcomingDays } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
 import { toggleBotPin } from "../src/desktop/renderer/bot-pins.js";
@@ -340,9 +340,16 @@ test("specialties are searchable and the editor keeps overrides separate from au
   assert.equal(botPresence(writer, null).sub, writer.rosterSpecialty);
   assert.deepEqual(findBots(roster.mainBot, roster.bots, "editing"), [writer]);
   assert.deepEqual(findBots(roster.mainBot, roster.bots, "invoices"), [ledger]);
-  const custom = botRoster({ bots: [{ ...scout, mission: "Flag overdue invoices for review." }] }, []);
+  const custom = botRoster({ bots: [{ ...scout, mission: "Flag overdue invoices for review.", inferredSpecialty: "Invoices and payments" }] }, []);
   const [billing] = custom.bots;
   assert.equal(billing.rosterSpecialty, "Invoices and payments");
+  assert.equal(specialtyPreview(billing.mission, billing), billing.rosterSpecialty);
+  assert.equal(specialtyPreview("An unsaved change.", billing), "AI suggests on save");
+  assert.equal(specialtyPreview(billing.mission, null), "AI suggests on save");
+  assert.equal(specialtyPreview(mission, null), writer.rosterSpecialty);
+  assert.equal(specialtyPreview("Custom", { mission: "Custom", specialtyPending: true }), "Asking AI…");
+  assert.equal(specialtyPreview("Custom", { mission: "Custom" }), "Save to retry AI suggestion");
+  assert.equal(specialtyPreview("Custom", { mission: "Custom", inferredSpecialty: "" }), "No specialty suggested");
   assert.deepEqual(findBots(custom.mainBot, custom.bots, "payments"), [billing]);
   for (const duplicate of [false, true]) {
     const form = item => editorForm({ type: "bot", item }, botLook, duplicate);

@@ -2,16 +2,13 @@
 // excerpt of a bot's private instructions, notebook or scheduled work.
 import { containsSecret } from "./learning/redact.js";
 import { oneLine } from "./plain-text.js";
-import { isDailyBrief } from "./daily-brief.js";
-import { customSpecialty } from "./bot-specialty.js";
-import { MAX_PROMPT_CHARS } from "./schedule-spec.js";
+import { BRIEF_REQUEST } from "./daily-brief.js";
 
 export const MAX_SPECIALTY_CHARS = 96;
 export const DEFAULT_MISSION = "Help with requests I send here. Ask what I need before starting a task.";
 
-// Recognize templates by the instructions already saved by earlier
-// versions. Changing templates follows the new role unless the user has
-// supplied a more specific label.
+// Built-in profiles already have public labels. Any edit to the instructions
+// makes a custom profile, even if it still starts with the template.
 export const BOT_TEMPLATES = {
   Inbox: {
     specialty: "Inbox triage and reply drafts",
@@ -31,15 +28,12 @@ export const BOT_TEMPLATES = {
   },
 };
 
-export function inferSpecialty(mission) {
+export function templateSpecialty(mission) {
   if (typeof mission !== "string") return "";
-  mission = mission.slice(0, MAX_PROMPT_CHARS).trim();
+  mission = mission.trim();
   if (mission === DEFAULT_MISSION) return "General help";
-  if (isDailyBrief({ prompt: mission })) return BOT_TEMPLATES.Briefing.specialty;
-  // A user can append private details to a starter. Share only the fixed
-  // description, even when the instructions themselves have grown.
-  const starter = Object.values(BOT_TEMPLATES).find(item => mission.startsWith(item.instructions));
-  return starter?.specialty ?? customSpecialty(mission);
+  if (mission === BRIEF_REQUEST) return BOT_TEMPLATES.Briefing.specialty;
+  return Object.values(BOT_TEMPLATES).find(item => mission === item.instructions)?.specialty ?? "";
 }
 
 export function checkSpecialty(value) {

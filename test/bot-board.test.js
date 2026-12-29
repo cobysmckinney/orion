@@ -46,6 +46,8 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
 test("a specialist invites two bots, one asks the other a question, and the lead gets their shared posts", async t => {
   const lead = createBot({ name: "Writing", mission: "Writing own mission", specialty: "Editing reports" });
   const inbox = make("Inbox");
+  const { suggestSpecialty } = await import("../src/bot-specialty.js");
+  await suggestSpecialty(inbox, async () => answer('{"specific":true,"specialty":"Email and inbox management"}'));
   const research = createBot({ name: "Research", mission: "Research own mission", specialty: "Checking sources" });
   createBot({ name: "Buyer", mission: "Private sourcing plan", specialty: "Comparing bids" });
   for (const bot of [lead, inbox, research]) writeNotebook(bot.id, bot.name + " private note");

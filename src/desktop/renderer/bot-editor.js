@@ -1,12 +1,25 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
 import { containsSecret } from '../../learning/redact.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
-import { BOT_TEMPLATES } from '../../bot-profile.js';
+import { BOT_TEMPLATES, templateSpecialty } from '../../bot-profile.js';
 export { DEFAULT_MISSION } from '../../bot-profile.js';
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
 import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
+
+// The placeholder is never the value submitted as a manual override.
+// A reply for the saved profile cannot describe an unsaved edit or a copy.
+export function specialtyPreview(mission, profile) {
+  const template = templateSpecialty(mission);
+  if (template) return template;
+  if (profile?.mission === mission) {
+    if (profile.inferredSpecialty !== undefined) return profile.inferredSpecialty || 'No specialty suggested';
+    if (profile.specialtyPending) return 'Asking AI…';
+    if (!profile.specialty) return 'Save to retry AI suggestion';
+  }
+  return 'AI suggests on save';
+}
 
 // Alternate warm and cool colors for new faces. Black, white and gray
 // stay available in the picker, and Gizmo starts in white.

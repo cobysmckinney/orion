@@ -180,6 +180,7 @@ function botEdit(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
+    if (next.prompt !== job.prompt) delete next.specialty_ai;
     if (changes.specialty !== undefined) {
       const specialty = checkSpecialty(changes.specialty);
       if (specialty) next.specialty = specialty;

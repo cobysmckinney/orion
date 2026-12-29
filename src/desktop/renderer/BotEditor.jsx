@@ -10,9 +10,9 @@ import { BriefSources } from './SchedulePreview.jsx';
 import { briefFields, FOLLOW_UP_SCOPE, isBriefFollowUp, isDailyBrief } from '../../daily-brief.js';
 import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
-import { inferSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
+import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { BOT_STARTERS, DEFAULT_MISSION, editorForm } from './bot-editor.js';
+import { BOT_STARTERS, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
@@ -51,18 +51,19 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
-  const automatic = inferSpecialty(mission);
+  const automatic = specialtyPreview(mission, creating ? null : entry.item);
   const specialtyHint = form.specialty.trim()
-    ? 'All bots see this. Clear to restore automatic updates.'
-    : 'Shared with all bots. Updates with your instructions.';
+    ? 'All bots see this label. Clear it for automatic suggestions.'
+    : templateSpecialty(mission) ? 'All bots see this label. Enter your own to replace it.'
+      : 'Your AI provider reads saved instructions. All bots see the label.';
   const nameField = <Field label="Bot name">
     <input {...input('name')} maxLength={MAX_NAME_CHARS} required pattern=".*\S.*"
       autoFocus={creating} autoComplete="off" placeholder="Name your bot" />
   </Field>;
   const specialtyField = <Field label="Specialty (optional)" hint={specialtyHint}>
     <input {...input('specialty')} name="specialty" maxLength={MAX_SPECIALTY_CHARS} autoComplete="off"
-      placeholder={automatic || 'No specialty detected'} />
-    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && (automatic || 'No specialty detected')}</span>
+      placeholder={automatic} />
+    <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
   </Field>;
   const instructionsField = <Field label="Instructions (optional)">
     <textarea rows={creating ? 2 : 5} {...input('instructions')} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}

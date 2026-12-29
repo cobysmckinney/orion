@@ -416,13 +416,13 @@ export function featureRequiredGroups(states = {}, turn = {}, features = FEATURE
 }
 
 // Handlers bound to one agent's feature state. extras: { ui, headless, taskId,
-// prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
+// callModel, prompt, holdDeadline } where taskId() returns the active task's id (or null) at call time
 // and prompt is the agent's promptSerially (src/agent/agent-state.js).
-export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
+export function bindFeatureHandlers(states, agentId, { ui = null, headless = () => false, allows, callModel, taskId = () => null, prompt = (show) => show(), holdDeadline = () => () => {} } = {}) {
   const bound = {};
   for (const feature of FEATURES) {
     for (const [name, handler] of Object.entries(feature.handlers ?? {})) {
-      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, prompt, holdDeadline, taskId: taskId() });
+      bound[name] = (args, context = {}) => handler(args, { ...context, state: states[feature.name], featureStates: states, agentId, ui, headless, allows, callModel, prompt, holdDeadline, taskId: taskId() });
     }
   }
   return bound;

@@ -24,11 +24,13 @@ Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy sta
 
 Gizmo and every specialist read the same roster at the start of each message and scheduled run. When you add, rename or delete a bot, even an open chat gets the change on the next message. Try asking “Who can compare these quotes?” or type `@quotes` and choose a bot from the suggestions.
 
-Leave **Specialty** blank to let it follow the instructions. For example, “Compare supplier quotes for my next order” gives the bot **Supplier quotes**. Change the instructions to “Track shipments” and the roster updates to **Order tracking**. This also works for existing bots.
+Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away.
 
-Gizmo recognizes common tasks in English on this computer and chooses a short label. The roster leaves out instructions, notebooks, messages and reports. A bot with the default instructions offers **General help**. If Gizmo doesn’t recognize the job, the bot still appears by name and @handle.
+When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
 
-To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions. Clear it and save to switch back to automatic suggestions.
+All bots see the label. The roster leaves out the instructions, notebook, chats and reports. AI can make mistakes, so review the label in **Bot settings → Profile**. If there’s too little information, the bot still appears by name and @handle. If the provider is unavailable, Gizmo tries again when you next save the profile or open the app.
+
+To choose your own wording, enter a **Specialty** in **Bot settings → Profile**. All bots can see it, so leave out private details. Your label stays in place when you edit instructions and skips the AI request. Clear it and save to switch back to automatic suggestions.
 
 Pausing a schedule leaves the bot available for messages. Only you can [invite a bot](#invite-bots-to-a-message). Guests see the specialties of the bots on that board.
 

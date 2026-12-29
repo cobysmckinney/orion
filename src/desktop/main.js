@@ -21,6 +21,7 @@ import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
+import { createSpecialtyQueue } from './bot-specialties.js';
 import { installAutomationHandlers } from './automation-handlers.js';
 import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
@@ -149,6 +150,8 @@ const closeLaunchRecord = () => { try { closeLaunch('desktop', LAUNCHED_RELEASE)
 // Teardown on quit, held back while the open window may still cancel it (#499).
 const onQuit = createQuitTeardown({ app, decided: () => !window || window.isDestroyed() || closing || stopEverything,
   onError: error => recordDiagnostic('desktop_teardown_failed', { error }) });
+const specialties = createSpecialtyQueue({ changed: () => sendEvent({ type: 'schedule-changed' }) });
+onQuit(specialties.close);
 // A channel's handler. Its declaration (src/desktop/ipc/) checks every call
 // with the same checks the preload ran before the handler sees it.
 function handle(name, handler) {
@@ -512,7 +515,7 @@ function installChatHandlers() {
     markLaunch('renderer_ready');
     rendererDidMount();
     const activeChatId = chats.start({
-      onReady: () => markLaunch('active_chat_ready'),
+      onReady: () => { markLaunch('active_chat_ready'); specialties.start(); },
       onSetupRequired: error => {
         let chat;
         try { chat = chats.get(chats.activeChatId); } catch { return; }
@@ -1006,7 +1009,7 @@ function installDataHandlers(scheduler) {
   handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
-  installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
+  installAutomationHandlers({ handle, chats, specialties, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));

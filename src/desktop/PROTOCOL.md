@@ -129,10 +129,14 @@ specialist's task has a `botId`, and its reports and notifications lead to
 that bot. A `bots.action` of `profile` changes the name and instructions.
 `bots.create` and the `profile` and `edit` actions accept `specialty`, a
 single line of up to 96 characters shared with every bot. Omit it to keep
-a saved value or send an empty string to clear the override. The window
-and the agent infer the same public label from the saved instructions
-when the override is absent. Inferred labels are never written back to
-the schedule. Unrecognized instructions leave the label empty.
+a saved value or send an empty string to clear the override. A built-in
+template has a fixed default. For custom instructions the main process
+requests a short public label after save and fills missing labels once
+the first chat is ready. The bot view can include `specialtyPending` or
+`inferredSpecialty` (empty when the model abstained). Both are output
+only. A `schedule-changed` event refreshes the directory after a request.
+The schedule stores the suggestion and an instruction digest separately
+from the override. A late reply cannot replace a newer profile.
 Existing task restrictions survive profile and schedule edits. A `timing` action changes only the original mission's schedule
 (text, or null to stop scheduling it). Removing a profile stops and removes
 its own tasks, retaining saved conversation records. The desktop sends

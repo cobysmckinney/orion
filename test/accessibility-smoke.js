@@ -1556,7 +1556,7 @@ async function checkBotProfiles() {
   await press(' ', 32);
   await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
   await window.webContents.insertText('Track shipments for me.');
-  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'Order tracking'", 'preview the shared specialty');
+  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'", 'explain when AI suggests a specialty');
   await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");

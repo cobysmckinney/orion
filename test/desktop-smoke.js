@@ -231,6 +231,7 @@ function artifactScript(messages, response) {
   return say(response, `Made the documents: ${refused}, PDF of ${pages} pages, ${warned}.`);
 }
 
+let plannerSuggestions = 0, startupSuggestions = 0;
 function fakeProvider(request, response, body, models) {
   if (request.url.startsWith('/site/login') || request.url.startsWith('/site/account')) {
     const signIn = new URL(request.url, 'http://smoke').searchParams.get('user');
@@ -263,6 +264,15 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (lastText.startsWith('GIZMO BOT SPECIALTY')) {
+    if (lastText.includes('Check the supplier portal for new orders.')) {
+      startupSuggestions++;
+      return say(response, JSON.stringify({ specific: true, specialty: 'Order intake' }));
+    }
+    const planner = lastText.includes('Manage my calendar and schedule meetings.');
+    if (planner) plannerSuggestions++;
+    return say(response, JSON.stringify({ specific: planner, specialty: planner ? 'Meeting coordination' : '' }));
+  }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
@@ -593,7 +603,7 @@ try {
     await clickBot('.bot-editor .add-instructions');
     await until("document.activeElement.matches('.bot-editor textarea')");
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
-    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'Calendar and scheduling'");
+    await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
     await clickBot('#settings');
@@ -642,13 +652,14 @@ try {
       ['Inbox', 'Writing', 'Research', 'Briefing', 'Custom']);
     const specialty = '.bot-editor input[name=specialty]';
     assert.equal(await js(`document.querySelector('${specialty}').value`), '');
-    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Calendar and scheduling');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'Meeting coordination');
+    await shot('bot-specialty-ai');
     await fill('.bot-editor textarea', 'Track outstanding invoices for the team.');
-    await until(`document.querySelector('${specialty}').placeholder === 'Invoices and payments'`);
+    await until(`document.querySelector('${specialty}').placeholder === 'AI suggests on save'`);
     assert.ok(await js(`document.querySelector('${specialty}').getBoundingClientRect().bottom <= innerHeight`));
     await shot('bot-specialty-preview');
     await fill('.bot-editor textarea', 'Check the smoke fixture.');
-    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'No specialty detected');
+    assert.equal(await js(`document.querySelector('${specialty}').placeholder`), 'AI suggests on save');
     const name = await js("document.querySelector('.bot-editor input').value");
     await clickBot('.bot-appearance .avatar-colors [aria-label=Pink]');
     const selectedColor = "document.querySelector('.bot-appearance .avatar-colors [aria-pressed=true]')?.ariaLabel";
@@ -3841,6 +3852,8 @@ try {
   // earlier version is retained but is no longer a separate active memory.
   await clickBot('#place-back');
   await until("document.getElementById('welcome')?.textContent.includes('Review 4 saved memories')");
+  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b0b0b0b0')?.inferredSpecialty === 'Order intake')");
+  assert.equal(startupSuggestions, 1, 'an existing unlabeled bot is classified once at startup');
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
@@ -3901,6 +3914,7 @@ try {
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);
   await chooseAvatar();
+  assert.equal(plannerSuggestions, 0, 'drafts stay local until saved');
   await fill(`${botsPage} .editor input`, 'Smoke form bot');
   assert.equal(await js(`document.querySelector('${botsPage} .editor button[type=submit]').textContent`), 'Create bot');
   await js(`document.querySelector('${botsPage} .editor button[type=submit]').click()`);
@@ -3909,8 +3923,10 @@ try {
   assert.deepEqual([formBot.kind, formBot.approval_mode], ['bot', 'auto']);
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
   assert.equal(formBot.specialty, undefined, 'inference leaves the override empty');
-  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Calendar and scheduling'`);
+  await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"] .chat-sub')?.textContent === 'Meeting coordination'`);
+  assert.equal(plannerSuggestions, 1, 'one model request for the saved instructions');
   await checkBotProfile(formBot.id);
+  assert.equal(plannerSuggestions, 1, 'changing drafts and saving a manual override skip AI');
   await checkBotBoard();
   const teammates = await checkBotGroups(formBot.id);
   await closeBotConversation();

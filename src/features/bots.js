@@ -18,7 +18,8 @@ import {
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
 import { botRosterHandles } from "../bot-mentions.js";
-import { checkSpecialty, inferSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
+import { checkSpecialty, templateSpecialty, MAX_SPECIALTY_CHARS } from "../bot-profile.js";
+import { inferredSpecialty, needsSpecialty, suggestSpecialty } from "../bot-specialty.js";
 import { botFolderUnavailable } from "../bot-computer.js";
 import { oneLine } from "../plain-text.js";
 import { MAX_NAME_CHARS } from "../schedule-spec.js";
@@ -33,7 +34,7 @@ const SCHEDULE_HELP = "Local time. Cron \"minute hour day month weekday\" (\"0 8
   "\"every 30m\"/\"every 2h\"/\"every 1d\", \"at 2026-09-26 09:00\" for once, or \"manual\" to run only when asked.";
 
 const ID = { id: param.string("Bot id (from bot_list or the BOTS section).") };
-const specialtyField = () => param.string("Public override only if requested. Omit to leave unchanged. Empty restores inference from the mission.",
+const specialtyField = () => param.string("Public label only if requested. Omit to keep automatic AI suggestions or an existing override. Empty restores AI suggestions.",
   { maxLength: MAX_SPECIALTY_CHARS });
 
 // Approval and execution receive the same call's argument object. Keep
@@ -115,7 +116,8 @@ const definitions = [
 ];
 // Show the shared label separately from the bot's own instructions.
 definitions[0].approvalDetail = (args = {}, context) => {
-  const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) || inferSpecialty(args.mission);
+  const specialty = checkSpecialty(args.specialty === undefined ? "" : args.specialty) ||
+    templateSpecialty(args.mission) || "AI will suggest a label from the saved instructions.";
   return newJobApproval({ name: args.name, schedule: args.schedule, instruction: args.mission, specialty }, context);
 };
 // Subagents never create, change, run or delete bots (src/features/index.js).
@@ -142,7 +144,7 @@ const UNATTENDED_REFUSED = [...MANAGING_TOOLS, "schedule_task", "update_schedule
 // from the same snapshot as the task counts. No notebooks in the prefix.
 function roster(jobs) {
   const profiles = listBots(jobs).filter(bot => isBotId(bot.id) && typeof bot.name === "string" && bot.name.trim());
-  const [main, ...members] = botRosterHandles(profiles);
+  const [main, ...members] = botRosterHandles(profiles, inferredSpecialty);
   const specialists = profiles.map((bot, index) => ({
     bot, tasks: tasksOf(bot.id, jobs), handle: "@" + members[index].handle,
     specialty: members[index].specialty, available: !botFolderUnavailable(bot),
@@ -166,9 +168,18 @@ function rosterEntry(id) {
   return entry;
 }
 
+function profileResult(bot, context, details) {
+  const describe = () => ({ ...details, ...botSummary(rosterEntry(bot.id)) });
+  if (!context.callModel || !needsSpecialty(bot)) return describe();
+  return suggestSpecialty(bot, context.callModel, context.signal).then(describe);
+}
+
 function guarded(handler) {
   return (args = {}, context = {}) => {
-    try { return handler(args, context); }
+    try {
+      const result = handler(args, context);
+      return result instanceof Promise ? result.catch(error => ({ error: error.message })) : result;
+    }
     catch (error) { return { error: error.message }; }
   };
 }
@@ -193,8 +204,8 @@ const handlers = {
   bot_create: guarded((args, context) => {
     const bot = createBot({ name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule,
       computer: { ownFolder: true, ownBrowser: true }, approvalMode: jobModeFromChat(context.approvalMode?.()) });
-    return { action: "bot_created", ...botSummary(rosterEntry(bot.id)),
-      note: "Open the new bot to teach it. It has its own folder and browser. For sites that require sign-in, ask the user to sign in from that bot’s Browser before scheduling work. Website tasks need the desktop app running." };
+    return profileResult(bot, context, { action: "bot_created",
+      note: "Open the new bot to teach it. It has its own folder and browser. For sites that require sign-in, ask the user to sign in from that bot’s Browser before scheduling work. Website tasks need the desktop app running." });
   }),
   bot_list: guarded(() => {
     const { main, specialists } = roster(readJobs());
@@ -209,10 +220,11 @@ const handlers = {
       recent_runs: recentRuns(bot.id, 5, undefined, 600).map(({ started, outcome, report, truncated, taskName }) => ({ started, outcome,
         ...(taskName ? { task: taskName } : {}), report, ...(truncated && { truncated }) })) };
   }),
-  bot_update: guarded((args) => {
+  bot_update: guarded((args, context) => {
     requireBot(args.id);
     const bot = updateBot(args.id, { name: args.name, mission: args.mission, specialty: args.specialty, schedule: args.schedule, enabled: args.enabled });
-    return { action: "bot_updated", ...botSummary(rosterEntry(bot.id)) };
+    if (args.mission === undefined && args.specialty === undefined) return { action: "bot_updated", ...botSummary(rosterEntry(bot.id)) };
+    return profileResult(bot, context, { action: "bot_updated" });
   }),
   bot_run: guarded((args) => {
     requireBot(args.id);

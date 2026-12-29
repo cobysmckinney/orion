@@ -88,6 +88,10 @@ function fakeModel(request, response, body) {
     return;
   }
   const messages = (() => { try { return JSON.parse(body).messages ?? []; } catch { return []; } })();
+  if (messages.length === 1 && textOf(messages[0].content).startsWith('GIZMO BOT SPECIALTY')) {
+    respond(response, { content: JSON.stringify({ specific: true, specialty: 'Order tracking' }) }, 0);
+    return;
+  }
   // The scenario is picked by the user's request; its round by how many
   // assistant replies the turn has had so far.
   const users = messages.map((message, index) => ({ message, index })).filter(({ message }) => message.role === 'user');
@@ -201,6 +205,7 @@ try {
     throw new Error(`Timed out: ${code}`);
   }
   await until("window.orion.chats.list().then(view => view.chats.some(chat => chat.ready))");
+  await until("window.orion.bots.view().then(view => view.bots.find(bot => bot.id === 'b1b1b1b1')?.inferredSpecialty === 'Order tracking')");
   await js(`window.__events = [];
     window.orion.chats.onEvent(event => window.__events.push({ at: performance.now(), event }));
     true`);
