@@ -8,6 +8,7 @@ import { NETWORK_WAIT_LABEL, isHealthJob, healthOptionsText } from './schedule-v
 import { formatDate, formatTime } from './date-format.js';
 import { chatStatusView, chatTitle } from './chat-store.js';
 import { MAIN_BOT_IDENTITY, botRosterHandles } from '../../bot-mentions.js';
+import { groupRoster } from '../../bot-groups.js';
 import { MAIN_BOT, botExpression } from './bot-appearance.js';
 import { BOT_STARTERS, DEFAULT_MISSION } from './bot-editor.js';
 import { isDailyBrief } from '../../daily-brief.js';
@@ -132,7 +133,8 @@ function searchByOwner(rows, query, fields) {
   const token = /^@(\S*)\s*/u.exec(text);
   if (!token) return filterByWords(rows, text, fields);
   const prefix = token[1].toLowerCase();
-  const owned = (rows ?? []).filter(row => row.owner?.handle?.toLowerCase().startsWith(prefix));
+  const owned = (rows ?? []).filter(row => row.owner?.handle?.toLowerCase().startsWith(prefix) ||
+    row.group?.handle?.toLowerCase().startsWith(prefix));
   return filterByWords(owned, text.slice(token[0].length), fields);
 }
 
@@ -285,6 +287,17 @@ export function welcomeWork(list, profiles, selected, waiting, savedDraft) {
   return [...work.values(), ...other.sort((a, b) => a.rank - b.rank || b.at - a.at)].slice(0, 3);
 }
 
+// Keep Gizmo first, including when it belongs to a group. The compact
+// rail and number shortcuts use the same order as the expanded sidebar.
+export function sidebarRoster(profiles, saved) {
+  const hasMain = group => group.members[0]?.id === MAIN_BOT;
+  const groups = groupRoster(saved, profiles).sort((a, b) => Number(hasMain(b)) - Number(hasMain(a)));
+  const grouped = groups.flatMap(group => group.members);
+  const assigned = new Set(grouped.map(bot => bot.id));
+  const others = profiles.filter(bot => bot.id !== MAIN_BOT && !assigned.has(bot.id));
+  return { groups, others, ordered: [...grouped.filter(bot => bot.id !== MAIN_BOT), ...others], mainGrouped: assigned.has(MAIN_BOT) };
+}
+
 // There is one stop per bot, independent of how many chats are open.
 export function botForShortcut(bots, selected = MAIN_BOT, action, index) {
   const ids = [MAIN_BOT, ...(bots ?? []).map(bot => bot.id)];
@@ -295,7 +308,7 @@ export function botForShortcut(bots, selected = MAIN_BOT, action, index) {
 
 // Enter opens the first match. Prefer the bot a person named over
 // another bot whose instructions happen to mention that name.
-export function findBots(main, bots, query) {
+export function findBots(main, bots, query, groups = []) {
   const profiles = [main, ...(bots ?? [])];
   const text = query.trim().normalize('NFKC').toLowerCase();
   if (!text) return profiles;
@@ -304,9 +317,10 @@ export function findBots(main, bots, query) {
     const name = bot.name.normalize('NFKC').toLowerCase();
     const handle = '@' + handles[i].handle.toLowerCase();
     const rank = name === text || handle === text ? 0 : name.startsWith(text) || handle.startsWith(text) ? 1 : name.includes(text) ? 2 : 3;
-    return { bot, name, handle, rank, owner: handles[i] };
+    const group = groups.find(item => item.members.some(member => member.id === bot.id));
+    return { bot, name, handle, rank, owner: handles[i], group };
   });
-  return searchByOwner(matches, text, row => [row.name, row.handle, row.bot.mission])
+  return searchByOwner(matches, text, row => [row.name, row.handle, row.bot.mission, row.group?.name, row.group?.handle])
     .sort((a, b) => a.rank - b.rank).map(row => row.bot);
 }
 

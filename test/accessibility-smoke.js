@@ -462,6 +462,87 @@ async function checkNewChat() {
   await until(`!${field}.value`, 'clear the draft');
 }
 
+// Build and address a group without a pointer. A failed write must leave
+// the editor usable and keep the member choices for the next attempt.
+async function checkBotGroups() {
+  await js("document.getElementById('new-bot-group').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'a new group starts on its name');
+  await window.webContents.insertText('Admin Team');
+  await press('Tab'); // Gizmo
+  for (let i = 0; i < 2; i++) {
+    await press('Tab');
+    assert.ok(await js("document.activeElement.matches('.group-members input:not([value=main])')"));
+    await press(' ', 32);
+  }
+  await until("document.querySelectorAll('.group-members input:checked').length === 2", 'two specialists selected');
+  await check('new bot group', { keys: false });
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await click('.group-editor [type=submit]');
+    await until("a11yDemo.calls.length === 1 && document.querySelector('.group-editor fieldset').disabled", 'saving the group');
+    await js("a11yDemo.calls[0]()");
+    await until("!!document.querySelector('.group-editor [role=alert]') && !document.querySelector('.sidebar-group')", 'a failed save rolls back');
+    assert.equal(await js("document.querySelectorAll('.group-members input:checked').length"), 2);
+  } finally { await js('a11yDemo.calls.restore()'); }
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-toggle')", 'the new group receives focus');
+  await press(' ', 32);
+  await until("!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space collapses the group');
+  await press(' ', 32);
+  await until("!!document.querySelector('.sidebar-group .chat-open').offsetWidth", 'Space expands the group');
+  await js("document.getElementById('input').focus()");
+  await compose('@adm');
+  await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'", 'the group appears in autocomplete');
+  await press('Tab');
+  await until("document.querySelectorAll('.group-recipients li').length === 2", 'preview both recipients');
+  await check('group invitation', { from: 'sidebar-search', required: ['.group-toggle', '.group-head .icon-button', '.invited-bots button'] });
+  // A partial directory must neither narrow the invitation nor silently
+  // remove the missing member when the user edits the group.
+  const missing = await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+    return view.bots[1].id;
+  })()`);
+  await until("document.getElementById('invite-scope')?.textContent.includes('unavailable') && document.getElementById('send').disabled", 'partial group cannot be sent');
+  await click('.sidebar-group .empty-group');
+  await until(`document.querySelector('.group-members input[value="${missing}"]')?.checked`, 'the unavailable member is still checked');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog')", 'save the group with the unavailable member');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until("document.querySelectorAll('.group-recipients li').length === 2 && !document.getElementById('send').disabled", 'both recipients return with the directory');
+  // A confirmed deletion also updates preferences. An already open
+  // editor must not write the deleted member back when saving its draft.
+  await click('.group-head .icon-button');
+  await until("document.activeElement.id === 'group-name'", 'the editor is open before deletion');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    const [group] = (await orion.preferences()).botGroups;
+    await orion.setPreferences({ botGroups: [{ ...group, botIds: group.botIds.filter(id => id !== '${missing}') }] });
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.slice(0, 1) }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('.group-members input[value="${missing}"]') &&
+    document.querySelectorAll('.group-members input:checked').length === 1`, 'a confirmed deletion also clears the open draft');
+  await click('.group-editor [type=submit]');
+  await until("!document.querySelector('.group-dialog') && document.querySelectorAll('.group-recipients li').length === 1", 'the deleted member stays removed');
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await click('.invited-bots button');
+  await until("!document.getElementById('input').value", 'removing a group removes the mention');
+  await js("document.querySelector('.group-head .icon-button').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.id === 'group-name'", 'editing starts on the group name');
+  await js("document.querySelector('.group-editor .delete-profile').focus()");
+  await press(' ', 32);
+  await until("document.activeElement.matches('.group-editor .text-button')", 'the confirmation starts on Cancel');
+  await check('delete bot group', { keys: false });
+  await js("document.querySelector('.group-editor [type=submit]').focus()");
+  await press(' ', 32);
+  await until("!document.querySelector('.group-dialog, .sidebar-group') && document.activeElement.id === 'new-bot-group'", 'focus returns after deletion');
+}
+
 // A delayed reply to an older query must not replace a newer one. Keep
 // long names, detail, keyboard order and reflow in the same check.
 async function checkBotHistory() {
@@ -1511,6 +1592,7 @@ async function run() {
   await until("!!document.getElementById('input') && !document.getElementById('input').disabled && !document.querySelector('.splash')", 'the demo starts');
   await js(`${AXE}\n;true`);
   await checkNewChat();
+  await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();
 

@@ -337,7 +337,7 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
 
 // bot: set when this is the chat with one of the user's bots (bots view entry).
 // Its controls act through the window's chat actions (chat-actions.js).
-export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
+export const ChatView = memo(function ChatView({ chat, summary, bot = null, profiles, botGroups, mainBot = orion, providers, overview, setupRequired, onGuidedSetup, tourOffer = null, activityOpen, browserOpen, artifactOpen, savedDraft, savedScroll, detailsOpen, onDetails, covered,
   composeRequest, attachRequest, unfinished, onResumeWork }) {
   const actions = useChatActions();
   const conversation = useRef(null);
@@ -539,7 +539,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={text => actions.updateTask(chat.id, text)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
-          recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} done={settled}
+          recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}
           folder={{ directory: chat.meta?.directory, isDefault: chat.meta?.directory === bot?.workspace, ready: Boolean(chat.meta), onPick: () => actions.pickDirectory(chat.id),
             onClear: () => actions.clearDirectory(chat.id), onOpen: () => actions.openDirectory(chat.id) }}
           model={<ComposerModel summary={summary} providers={providers} busy={busy} unknownWindow={chat.unknownWindow} onUse={actions.useModel} onError={report}

@@ -284,6 +284,12 @@ function fakeProvider(request, response, body, models) {
     ].join('\n'));
   }
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
+  if (lastText.includes('Check orders with @Admin-Team')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
+    return say(response, body.includes('Three orders arrived.') && body.includes('Each order costs $4.')
+      ? 'The orders total $12.' : 'Missing a group contribution.');
+  }
   if (body.includes('Review the price with @Price-watch-bot')) {
     const text = messages.map(message => message.content).join('\n');
     if (text.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) {
@@ -642,6 +648,52 @@ try {
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await shot('bot-board');
+  }
+
+  // Save an empty group, fill it by dropping two bots, and send an
+  // ordinary message through the real bridge and the shared board.
+  async function checkBotGroups(removing) {
+    await clickBot('#new-bot-group');
+    await until("document.activeElement.id === 'group-name'");
+    await fill('#group-name', 'Admin Team');
+    await clickBot('.group-editor [type=submit]');
+    await until("!!document.querySelector('.empty-group') && !document.querySelector('.group-dialog')");
+    const ids = ['b0b0b0b0', 'b1b1b1b1'];
+    for (const [index, id] of ids.entries()) {
+      await js(`(() => {
+        const row = document.querySelector('[data-bot-id="${id}"] .chat-open');
+        const group = document.querySelector('.sidebar-group');
+        const dataTransfer = new DataTransfer();
+        const drag = (node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+        drag(row, 'dragstart'); drag(group, 'dragover'); drag(group, 'drop'); drag(row, 'dragend');
+      })()`);
+      await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === ${index + 1})`);
+    }
+    assert.deepEqual(await js("window.orion.preferences().then(view => view.botGroups[0].botIds)"), ids);
+    const input = "document.getElementById('input')";
+    await js(input + '.focus()');
+    await fill('#input', 'Check orders with @adm');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'");
+    await key({ key: 'Tab' }, input);
+    await until(`${input}.value === 'Check orders with @Admin-Team ' && document.querySelectorAll('.group-recipients li').length === 2`);
+    await shot('group-invitation');
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await clickBot('.group-head .icon-button');
+    await clickBot(`.group-editor input[value="${removing}"]`);
+    await clickBot('.group-editor [type=submit]');
+    await until(`!document.querySelector('.group-dialog') && window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${removing}"))`);
+    return ids;
+  }
+
+  async function deleteBotGroup(ids) {
+    assert.deepEqual(await js("window.orion.preferences().then(view => view.botGroups[0].botIds)"), ids);
+    await clickBot('.group-head .icon-button');
+    await clickBot('.group-editor .delete-profile');
+    await clickBot('.group-editor [type=submit]');
+    await until("!document.querySelector('.group-dialog, .sidebar-group') && window.orion.preferences().then(view => !view.botGroups.length)");
+    for (const id of ids) assert.equal(await js(`document.querySelectorAll('[data-bot-id="${id}"]').length`), 1);
   }
 
   const browserState = () => js('window.orion.browser.state()');
@@ -3501,7 +3553,7 @@ try {
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
-  assert.equal(await js("[...document.querySelectorAll('#bots-list > li')].map(row => row.dataset.botId ?? `task:${row.dataset.taskId}`).join('|')"),
+  assert.equal(await js("[...document.querySelectorAll('#bots-list :is([data-bot-id], [data-task-id])')].map(row => row.dataset.botId ?? `task:${row.dataset.taskId}`).join('|')"),
     'main|b0b0b0b0|b1b1b1b1');
   await botOptions('b0b0b0b0', 'Scheduled tasks');
   await until("document.querySelector('.profile-header h2')?.textContent.includes('Supplier portal bot') && !!document.querySelector('#new-task')");
@@ -3567,6 +3619,7 @@ try {
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
   await checkBotProfile(formBot.id);
   await checkBotBoard();
+  const teammates = await checkBotGroups(formBot.id);
   await closeBotConversation();
   await botOptions(formBot.id, 'Bot settings');
   await clickBot('.bot-editor .delete-profile');
@@ -3580,6 +3633,7 @@ try {
   await until("document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
   await clickBot('.delete-bot [type=submit]');
   await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('task list changed') && document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
+  assert.ok(await js(`window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${formBot.id}"))`), 'a refused deletion keeps group membership');
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false, 'a fresh review needs a fresh choice to clear');
   await clickBot('#delete-bot-browser');
   await clickBot('.delete-bot [type=submit]');
@@ -3587,6 +3641,9 @@ try {
   assert.ok(existsSync(formBot.workspace));
   assert.equal(await js(`window.orion.schedule().then(view => view.jobs.some(job => job.botId === "${formBot.id}"))`), false);
   await until(`!document.querySelector('#bots-list [data-bot-id="${formBot.id}"]')`);
+  await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"])`);
+  await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
+  await deleteBotGroup(teammates);
   await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
   const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');
   assert.equal(madeBot.kind, 'bot');

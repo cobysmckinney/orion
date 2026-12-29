@@ -206,7 +206,6 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
       await Promise.all([bots.reload(), tasks.reload()]);
       throw error;
     }
-    saveLook(removing, null);
     tasks.reload();
     setRemoving(null);
     if (current.current === focus) onChat(orion.id);

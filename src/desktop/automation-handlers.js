@@ -4,7 +4,7 @@ import * as data from './data.js';
 import { reviewList, reviewDetail, setReviewed } from './run-review.js';
 import { outlookPicker } from '../graph/outlook-watch.js';
 
-export function installAutomationHandlers({ handle, chats, clearBotProfile, openWorkingFolder, withBackground }) {
+export function installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile, openWorkingFolder, withBackground }) {
   const picker = outlookPicker();
   handle('outlook-threads', subject => picker.threads(subject));
   handle('outlook-watch', async (...args) => {
@@ -33,6 +33,7 @@ export function installAutomationHandlers({ handle, chats, clearBotProfile, open
     const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
       : action === 'computer' ? chats.computerChange(id) : undefined;
     const view = await bots.botActionFromDesktop(id, action, payload, controls);
+    if (action === 'remove') await onBotDeleted(id);
     return withBackground(view);
   });
   // Shows the chat with a bot (its last conversation, or a new one).

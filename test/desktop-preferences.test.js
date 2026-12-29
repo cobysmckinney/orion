@@ -12,7 +12,7 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -61,6 +61,25 @@ test("changes are checked whole, saved, and keep fields another release wrote", 
   assert.deepEqual(preferences.read(), expected, "nothing of a refused change is saved");
 });
 
+test("bot groups persist, transfer only names and ids and reject malformed edits atomically", async () => {
+  const data = dataFolder(), preferences = createPreferences(data);
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", "abcdef01"] };
+  await preferences.set({ botGroups: [team], theme: "dark" });
+  await assert.rejects(preferences.set({ theme: "light", botGroups: [{ ...team, botIds: ["main", "main"] }] }), /bot groups/);
+  const restored = createPreferences(data).read();
+  assert.equal(restored.theme, "dark");
+  assert.deepEqual(restored.botGroups, [team]);
+  const imported = portablePreferences(JSON.stringify({ botGroups: [
+    { ...team, profiles: [{ prompt: "unrelated" }] }, { id: "bad", botIds: ["main"] },
+  ] }));
+  assert.deepEqual(imported, { botGroups: [team] });
+  const other = dataFolder();
+  restorePreferences(imported, other.path);
+  assert.deepEqual(createPreferences(other).read().botGroups, [team]);
+  await preferences.set({ botGroups: [] });
+  assert.deepEqual(createPreferences(data).read().botGroups, []);
+});
+
 test("unusable saved values read as the defaults", () => {
   assert.deepEqual(preferencesView({ autoDoneDays: 9, showUsage: "on" }, { fresh: true }), defaults);
   assert.deepEqual(preferencesView({}, { fresh: false }), { ...defaults, showUsage: true });
@@ -79,6 +98,19 @@ test("the theme is System, Light or Dark, kept in this file that 6.4 does not re
 });
 
 const looks = { main: { shape: 2, color: 0 }, ab123456: { shape: { ...shapeSettings(3), tilt: 25 }, color: "#aabbcc" } };
+
+test("confirmed bot removal updates just its appearance and membership under the preferences lock", async () => {
+  const data = dataFolder(), prefs = createPreferences(data);
+  await prefs.ensure();
+  const group = { id: "group-12345678", name: "Admin Team", botIds: ["main", "ab123456", "1234abcd"] };
+  const other = { id: "group-87654321", name: "Research", botIds: ["42424242"] };
+  const saved = await prefs.set({ botGroups: [group, other], botLooks: looks, theme: "dark" });
+  await assert.rejects(prefs.forgetBot("main"), /Invalid bot id/);
+  await prefs.forgetBot("87654321");
+  assert.deepEqual(prefs.read(), saved);
+  await Promise.all([prefs.forgetBot("ab123456"), createPreferences(data).forgetBot("1234abcd")]);
+  assert.deepEqual(prefs.read(), { ...saved, botGroups: [{ ...group, botIds: ["main"] }, other], botLooks: { main: looks.main } });
+});
 
 test("portable bot looks retain presets and custom faces and cannot carry arbitrary nested data", async () => {
   const data = dataFolder(), prefs = createPreferences(data);

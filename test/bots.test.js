@@ -274,7 +274,12 @@ test("bot deletion through a message protects the task list shown at approval", 
   const add = () => schedule.addJob({ name: "Evening", botId: bot.id, prompt: "Read prices.", schedule: "every 1d" });
   const first = add();
   const { createDesktopUI } = await import("../src/desktop/ui.js");
-  const ui = createDesktopUI(() => {});
+  const { createPreferences } = await import("../src/desktop/preferences.js");
+  const prefs = createPreferences();
+  const team = { id: "group-12345678", name: "Admin Team", botIds: ["main", bot.id] };
+  await prefs.set({ botGroups: [team] });
+  const removals = [];
+  const ui = createDesktopUI(() => {}, undefined, id => removals.push(prefs.forgetBot(id)));
   const prompts = [];
   ui.confirmTool = async request => {
     prompts.push(request.approval_text);
@@ -291,10 +296,15 @@ test("bot deletion through a message protects the task list shown at approval", 
   assert.match(prompts[0], /Price watch and its 2 scheduled tasks/);
   assert.ok(bots.findBot(bot.id));
   assert.equal(bots.tasksOf(bot.id).length, 1);
+  assert.equal(removals.length, 0);
+  assert.deepEqual(prefs.read().botGroups, [team]);
   await agent.submit("Delete the bot and the new task.");
   assert.equal(prompts.length, 2);
   assert.equal(bots.findBot(bot.id), null);
   assert.equal(bots.tasksOf(bot.id).length, 0);
+  assert.equal(removals.length, 1);
+  await Promise.all(removals);
+  assert.deepEqual(prefs.read().botGroups, [{ ...team, botIds: ["main"] }]);
 });
 
 test("the BOTS context lists bots for the model", () => {

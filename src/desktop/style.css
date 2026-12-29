@@ -217,7 +217,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .bot-item.bot-paused .chat-title { color: var(--muted); }
 .side-list.with-tiles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: start; gap: 4px; }
 .with-tiles > :not([data-tile]) { grid-column: 1 / -1; }
-.roster-heading { margin: 16px 10px 4px; }
 .bot-item[data-tile] .chat-open { flex-direction: column; padding: 6px 3px 8px; gap: 4px; text-align: center; }
 .bot-item[data-tile] .chat-text { width: 100%; gap: 2px; }
 .bot-item[data-tile] .roster-name { padding: 0; justify-content: center; gap: 3px; }

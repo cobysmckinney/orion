@@ -47,6 +47,7 @@ import { pruneRetiredCuaFolders } from '../image-store.js';
 import { readProviders } from '../providers.js';
 import { routingView } from '../load-balancer.js';
 import { createChatManager, createChatListStore } from './chats.js';
+import { createDesktopUI } from './ui.js';
 import { windowInFront } from './chats/model-done.js';
 import { SESSION_ID_PATTERN } from './ids.js';
 import { activityFields } from './activity-event.js';
@@ -397,6 +398,15 @@ const attention = createAttentionNotifier({
 // The window's own preferences (./preferences.js): automatic Done and
 // whether usage figures show.
 const preferences = createPreferences();
+const writePreferences = orderedSettingsWriter(write => write());
+// The bot has already been deleted. A settings failure must not report
+// that the deletion failed, or remove any other bot from its group.
+async function onBotDeleted(id) {
+  try { await writePreferences(() => preferences.forgetBot(id)); }
+  catch { globalActivity('The bot was deleted, but its group and appearance settings could not be updated.', 'warning'); }
+  sendEvent({ type: 'schedule-changed' });
+}
+
 // How often idle chats are checked for automatic Done (Settings, Behavior).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
@@ -413,6 +423,7 @@ function runAutoDone() {
 function createChats() {
   const manager = createChatManager({
     createAgent, send: sendEvent,
+    createUI: (send, close) => createDesktopUI(send, close, onBotDeleted),
     store: createChatListStore(OPEN_CHATS_PATH),
     background: createBackgroundRegistry(),
     maxWorking: configuredMaxWorking,
@@ -539,7 +550,7 @@ function installChatHandlers() {
   handle('chats:delete', chatId => chats.deleteChat(chatId));
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
-  handle('preferences:set', orderedSettingsWriter(async changes => {
+  handle('preferences:set', changes => writePreferences(async () => {
     const view = await preferences.set(changes);
     if (changes?.autoDoneDays !== undefined) runAutoDone();
     if (changes?.theme !== undefined) showTheme(view.theme);
@@ -979,7 +990,7 @@ function installDataHandlers(scheduler) {
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
-  installAutomationHandlers({ handle, chats, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
+  installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
