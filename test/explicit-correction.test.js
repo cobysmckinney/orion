@@ -27,10 +27,10 @@ function settings(mode = "auto", tools = "native") {
 const direction = "Actually, always exclude cancelled orders from these reports.";
 const skill = (name, source = "") => saveSkillText({ name, source, description: "Report totals", body: "# Report\n\nCheck all totals.\n" });
 
-async function fixture({ mode, tools, api, deps, confirmTool = async () => true } = {}) {
+async function fixture({ mode, tools, api, deps, setPlan, confirmTool = async () => true } = {}) {
   settings(mode, tools);
   const changed = [];
-  const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt), confirmTool });
+  const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt), confirmTool, ...(setPlan && { setPlan }) });
   const agent = createAgent(ui, { processHooks: false, executeLlmCall: api ?? scripted(final("Understood.")), loadCustomTools: async () => [], ...deps });
   await agent.start();
   const chats = { activeChatId: "chat", get: () => ({ agent }) };
@@ -344,6 +344,39 @@ for (const tools of ["native", "bridge"]) {
     }
   });
 
+  test(tools + " withdrawing an unread plan instruction prevents saving before and after the update", async () => {
+    const { loadSession } = await import("../src/sessions.js");
+    const memory = { name: "withdraw-plan-" + tools, type: "preference", description: "Dates", content: "Use shipping dates." };
+    const prompts = [];
+    let revision, checkpoint, round = 0;
+    const { agent, send } = await fixture({ tools,
+      setPlan: (_items, control) => { revision = control?.revision; },
+      confirmTool: async tool => { prompts.push(tool.name); return true; },
+      api: async () => {
+        if (++round === 1) return propose("update_plan", { items: [
+          { text: "Open orders", status: "in_progress" }, { text: "Check dates", status: "pending" },
+        ] });
+        if (round === 2) {
+          await agent.controlPlan(revision, 1, "instruct", "Please remember that I prefer shipping dates.");
+          await agent.submit("/update I take that back.");
+          checkpoint = loadSession(agent.recoveryId);
+          return final("Stale answer.");
+        }
+        return round === 3 || round === 5 ? propose("memory_save", memory) : final("Checked.");
+      },
+    });
+    try {
+      await send("Check the order report.");
+      assert.equal(checkpoint.taskUpdate.status, "received");
+      assert.equal(checkpoint.taskUpdate.text, "I take that back.");
+      assert.ok(checkpoint.knowledgeHolds.length);
+      await send("What else did you check?");
+      assert.equal(round, 6);
+      assert.deepEqual(prompts, []);
+      assert.ok(!listMemories().some(row => row.name === memory.name));
+    } finally { await agent.quit(); }
+  });
+
   test(tools + " a withdrawal follows the typed request across an attachment and restart", async () => {
     const { storeAttachmentFromBytes } = await import("../src/attachments.js");
     const request = "Please remember that I use shipping dates.";
@@ -506,8 +539,9 @@ for (const tools of ["native", "bridge"]) {
   });
 
   test(tools + " overlapping skill names never open a review for a different skill", async () => {
-    const name = "profit-and-loss-" + tools, other = "billing-guide-" + tools;
-    if (!readSkillFile("profit")) skill("profit");
+    const shortName = tools + "-profit";
+    const name = shortName + "-and-loss", other = "billing-guide-" + tools;
+    skill(shortName);
     skill(name);
     skill(other);
     const prior = readSkillFile(other);

@@ -212,7 +212,11 @@ function namedSkills(names, text) {
 }
 
 function requestedSave(text) {
-  return text && (requestsMemory(text) || notebookInstruction(text) || requestsSkillEdit(text));
+  // A newer update can withdraw a save inside an unread plan control.
+  // Inspect each typed direction, without the host's step wording. This
+  // check can only restrict a save, never grant permission to write.
+  return !!text && followUpDirections(text).split(/\r?\n\r?\n/).some(part =>
+    requestsMemory(part) || notebookInstruction(part) || requestsSkillEdit(part));
 }
 
 // A withdrawal can refer to an unfulfilled request in the prior message,
@@ -224,7 +228,7 @@ function previousSave(prior, history) {
   for (const stamp of [prior.updates?.at(-1), prior.sentAt]) {
     if (!stamp) continue;
     const message = history.findLast(item => item.role === "user" && item.sent_at === stamp);
-    if (requestedSave(followUpDirections(messageBeforeAttachments(message)))) return true;
+    if (requestedSave(messageBeforeAttachments(message))) return true;
   }
   return false;
 }
