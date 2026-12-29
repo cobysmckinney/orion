@@ -514,20 +514,12 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     denials,
     heldEditTargets,
     recordRefusal(keys, editTarget) {
-      lastRefusal = [];
-      for (const key of keys) {
-        if (denials.size >= MAX_DENIALS || denials.has(key)) continue;
-        denials.add(key);
-        lastRefusal.push(key);
-      }
+      for (const key of keys) if (denials.size < MAX_DENIALS) denials.add(key);
+      lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
       if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
     },
-    revisitRefusal() {
-      for (const key of lastRefusal) {
-        denials.delete(key);
-        heldEditTargets.delete(key);
-      }
-      lastRefusal = [];
+    refusedProposal({ differentEdit = false } = {}) {
+      return new Set(lastRefusal.filter(key => !differentEdit || heldEditTargets.has(key)));
     },
     objective: taskObjective,
     actions,
@@ -537,7 +529,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       if (actions.length > 90) compact();
       return { version: 1, taskId, actions, observations, archived, nextSerial: serial, verifiedCount,
         ...(denials.size && { denials: [...denials] }),
-        ...(denials.size && { lastRefusal: lastRefusal.filter(key => denials.has(key)) }),
+        ...(denials.size && { lastRefusal: [...lastRefusal] }),
         ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),

@@ -246,7 +246,7 @@ export function installToolDispatch(ctx) {
     turn.sink.setState(count > 1 ? `Tools (${count})` : `Tool: ${tool.name}`, true);
   }
 
-  async function confirmCall(turn, request, options, refused, rememberDenial) {
+  async function confirmCall(turn, request, options, refused, recordDecision) {
     turn.pendingApprovals = (turn.pendingApprovals ?? 0) + 1;
     try {
       turn.sink.setState(WAITING_FOR_ANSWER, true);
@@ -255,7 +255,7 @@ export function installToolDispatch(ctx) {
       return await ctx.promptSerially(async () => {
         if (refused()) return false;
         const answer = await ctx.ui.confirmTool(request, options);
-        if (answer === false && !options.signal.aborted) rememberDenial();
+        if (!options.signal.aborted) recordDecision(answer);
         return answer;
       }, options);
     } finally {
@@ -318,11 +318,23 @@ export function installToolDispatch(ctx) {
       }
       return keys;
     }
-    const refusedBy = set => set?.size && (set.size >= MAX_DENIALS || denialKeys().some(key => set.has(key)));
-    const deniedBefore = () => refusedBy(denials) || refusedBy(ctx.ui.previousDenials);
-    const rememberDenial = () => {
+    // A retry is always a fresh, one-time decision, even if another
+    // file was just granted access to the entire workspace. The durable
+    // denial still protects later proposals, other frames and restarts.
+    const review = current.reconsider;
+    const retry = review?.size && denialKeys().some(key => review.has(key));
+    let confirmedRetry = false;
+    const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
+      denialKeys().some(key => set.has(key) && !exception?.has(key)));
+    const deniedBefore = () => refusedBy(ctx.ui.previousDenials) ||
+      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review : null);
+    const recordDecision = answer => {
       if (!denials || proposalRefusal()) return;
-      evidence.recordRefusal(denialKeys(), editTarget);
+      if (retry) {
+        confirmedRetry = answer === true;
+        current.reconsider = null;
+      }
+      if (answer === false) evidence.recordRefusal(denialKeys(), editTarget);
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {
@@ -369,7 +381,7 @@ export function installToolDispatch(ctx) {
       readOnly: readOnly(turn, tool), confirmTools: ctx.confirmTools(),
       approval, rules: approvalRules.rules,
       parsedFindings: preflight?.findings, toolFindings: assessment?.findings, policy: assessment?.policy,
-      alwaysConfirm: Boolean(current.review) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
+      alwaysConfirm: Boolean(current.review || retry) || definition?.alwaysConfirm === true || managed.requireApproval.includes(tool.name) ||
         Boolean(current.turn?.policy?.confirmProposal?.(current.turn, tool)),
       location, learning: Boolean(context.learningSource),
     };
@@ -438,7 +450,7 @@ export function installToolDispatch(ctx) {
       if (scoped?.offer) Object.assign(always, { allowTask: scoped.task, allowBot: true, approvalOwner: scoped.name });
       const approved = await confirmCall(turn, request, { ...context, ...always, ...(request.risk ? { risk: request.risk } : {}),
         ...(elevated ? { elevated: true } : {}), ...(targets ? { targets } : {}), ...(turn.agent ? { agent: turn.agent.label } : {}) },
-      () => deniedBefore() || proposalRefusal(), rememberDenial);
+      () => deniedBefore() || proposalRefusal(), recordDecision);
       if (approved === "always" && offer?.rule || approved === "task" && always.allowTask || approved === "bot" && always.allowBot) {
         return rememberAfterSuccess(offer, approved);
       }

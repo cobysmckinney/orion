@@ -36,7 +36,7 @@ Open **Settings → Rules** and filter **Task and bot permissions** by bot. Choo
 
 In the terminal, press **y** to allow once or **n** to decline. When offered, **t** means this task, **b** this bot and **a** all bots. In the full-screen terminal you can also select a choice with the arrow keys and Enter. **No** is selected initially, and Esc declines. The line-by-line terminal treats an empty line or any unrecognized answer as a refusal. File edits show a diff. Risky requests list the findings.
 
-Declining an action stops repeated prompts for it in the same task. If you change your mind, ask Gizmo to **ask again**. This reopens only the most recent decision. Earlier refusals still apply. You can also request a different edit to the same file without authorizing the edit you declined.
+Declining an action stops repeated prompts for it in the same task. If you change your mind, ask Gizmo to **ask again**. This reopens only the most recent decision. Earlier refusals still apply. You can also request a different edit to the same file without authorizing the edit you declined. Gizmo asks for a fresh one-time confirmation in either case, even if you later allowed changes across the folder.
 
 ## Review a scheduled run
 

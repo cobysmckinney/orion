@@ -10,6 +10,8 @@ import { SCHEDULE_RUNS_DIR } from '../constants.js';
 import { savedAttachmentPath } from '../attachment-path.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
+import { isReplyWatch } from '../outlook-watch.js';
+import { headerText } from '../reply-watch.js';
 import { groupSessionsByConversation, loadSession, recallCandidates, sessionFileBytes, sessionTitle } from '../sessions.js';
 import { historyEntries } from '../agent/history-view.js';
 import { listArtifacts } from '../artifacts/store.js';
@@ -218,10 +220,14 @@ function chatMatches({ saved, chat, at }, owner, jobs, request, words) {
 }
 
 async function jobMatch({ job, type, stem, at }, owner, words) {
-  const row = { type, jobId: job.id, title: plain(job.name).slice(0, 200), at };
+  // Subjects help the user identify a watch, but never enter the task
+  // names the model sees. Keep the mailbox and thread identifiers private.
+  const subject = isReplyWatch(job) && headerText(job[job.kind]?.title);
+  const title = [plain(job.name), subject].filter(Boolean).join(' · ').slice(0, 200);
+  const row = { type, jobId: job.id, title, at };
   if (type === 'task') {
     return match({ ...row, status: job.last_status === 'running' ? 'Running' : oneOffRan(job) ? 'Done' : job.enabled ? 'Scheduled' : 'Paused' }, words,
-      [job.outlook?.title, job.prompt, job.schedule].filter(Boolean).join(' · '));
+      [job.prompt, job.schedule].filter(Boolean).join(' · '));
   }
   const run = await readRunAsync(job.id, stem);
   if (!run) throw new Error('Report unavailable.');

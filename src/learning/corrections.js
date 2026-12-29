@@ -37,7 +37,11 @@ const trimCue = text => text.replace(/^(?:actually|nope|no|instead|correction|pl
 // correction. Questions about recall, quotes and negative requests are
 // not permission to store a preference.
 function requestsMemory(text) {
-  if (/\b(?:(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?(?:save|remember|store|keep|learn)|forget (?:that|this))\b/i.test(text)) return false;
+  // "Don't save the report" isn't a refusal to remember a separate
+  // preference. Keep the original text for the mandatory mixed-request
+  // preview below. Ambiguous negatives ("don't save this") still win.
+  const memoryClauses = text.replace(/\b(?:do not|don['’]?t)\s+save\s+(?:(?:the|my|that|this|your)\s+)?(?:report|file|document|draft|workbook|spreadsheet|presentation)\b/gi, ' ');
+  if (/\b(?:(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?(?:save|remember|store|keep|learn)|forget (?:that|this))\b/i.test(memoryClauses)) return false;
   return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:a|my|this|that)\s+)?(?:preference|memory|in memory)\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i.test(text);
 }
 

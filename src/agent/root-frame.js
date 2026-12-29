@@ -45,18 +45,24 @@ export function openActionsNotice(outcome, open) {
 // before its history gets there (frame.storage).
 const SESSION_LIMITS = Object.freeze({ maxBytes: MAX_SESSION_BYTES, maxMessages: MAX_SESSION_MESSAGES });
 
-// A follow-up can change an unrelated part of the task. Keep explicit
-// refusals until the user asks to revisit one, including across a resume.
-// A new destination has its own operation key and needs no reset here.
-function reviseDenials(evidence, text) {
-  if (!evidence.denials.size || isPlanRequest(text)) return;
-  if (newDirection(text)) return evidence.revisitRefusal();
-  // A user can request a different edit on the same file without
-  // withdrawing the earlier refusal. Keep every specific edit hash.
-  if (!evidence.heldEditTargets.size || isContinuation(text) || /\?\s*$/.test(text)) return;
-  if (!/(?:^|[,;:!.\n]|\b(?:instead|but|then))\s*(?:please\s+)?(?:edit|change|fix|replace|use|add|remove|update|correct|revise|write|keep|insert|rename)\b/i.test(text)) return;
-  for (const key of evidence.heldEditTargets) evidence.denials.delete(key);
-  evidence.heldEditTargets.clear();
+// User wording can make one new confirmation appropriate. It cannot
+// erase a refusal, authorize an action or let an existing grant do so.
+// Never persist the opportunity to ask, or give it to a later update.
+function reconsideration(evidence, text) {
+  if (!evidence.denials.size || isPlanRequest(text) || /\?\s*$/.test(text)) return null;
+  if (newDirection(text)) return evidence.refusedProposal();
+  if (!evidence.heldEditTargets.size || isContinuation(text)) return null;
+  // A different edit may be requested while the original one is still
+  // refused. An instruction to keep the original or answer in chat isn't
+  // an edit request. In a negative message require an explicit alternative.
+  const negated = /\b(?:no|not|never|don['’]?t|skip|cancel|without|avoid|leave|keep)\b/i.test(text);
+  const alternative = /\b(?:instead|rather than|in place of)\b/i.test(text);
+  if (negated && !alternative) return null;
+  if (/\b(?:in (?:the )?chat|answer here|leave .{0,100} alone|unchanged|untouched|as is)\b/i.test(text)) return null;
+  const clauses = text.split(/[,;:!.\n]|\b(?:instead|but|then)\b/i).map(part => part.trim().replace(/^please\s+/i, ''));
+  if (!clauses.some(part => /^(?:edit|change|fix|replace|update|correct|revise|insert|rename)\s/i.test(part) ||
+      alternative && /^(?:use|add|remove|write)\s/i.test(part))) return null;
+  return evidence.refusedProposal({ differentEdit: true });
 }
 
 function newDirection(text) {
@@ -127,7 +133,7 @@ export function installRootFrame(ctx) {
   async function runTurn(text, current, { attachments, attachmentText, accepted, board, independent, direction }, linkedTaskId = null) {
     // Only an explicit host-validated link carries obligations across turns.
     // New tasks retain conversation history, but never inherit prior effects.
-    if (linkedTaskId && direction) reviseDenials(ctx.activeTaskEvidence, text);
+    if (linkedTaskId && direction) current.reconsider = reconsideration(ctx.activeTaskEvidence, text);
     if (!linkedTaskId) {
       forgetTaskPermissions(ctx.activeTaskEvidence);
       ctx.activeTaskEvidence = createTaskEvidence(randomUUID(), null, text);
@@ -307,7 +313,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
-    reviseDenials(ctx.activeTaskEvidence, update.text);
+    current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
     current.lastUpdate = update;
     turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
     if (!isPlanRequest(update.text)) noteDirection(ctx, turn, update.text, true);

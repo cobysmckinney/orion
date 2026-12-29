@@ -175,6 +175,21 @@ test('inclusive local dates filter each file, attachment and report by its own t
   assert.deepEqual((await search('', 'tasks', 0, 'all')).items.map(item => [item.owner, item.jobId]), [[bot.id, job.id]]);
 });
 
+test('Gmail and Outlook watches are searchable by subject only in the selected bot libraries', async () => {
+  const bot = profile('Supplier desk');
+  const started = Date.now();
+  const jobs = ['gmail', 'outlook'].map(kind => addJob({ name: kind + ' reply watch', kind, botId: bot.id,
+    schedule: 'every 15m', prompt: 'Check this thread.',
+    [kind]: { title: 'Updated quote', id: 'private-id', account: { address: 'hidden@example.org' },
+      started, checked: started, deadline: started + 3_600_000, mode: 'reply', minutes: 15 } }));
+  const { search } = host();
+  assert.equal((await search('updated quote', 'tasks')).items.length, 0);
+  const { items } = await search('updated quote', 'tasks', 0, 'all');
+  assert.deepEqual(items.map(row => row.jobId).sort(), jobs.map(job => job.id).sort());
+  assert.ok(items.every(row => row.owner === bot.id && row.title.includes('Updated quote')));
+  assert.doesNotMatch(JSON.stringify(items), /hidden@example|private-id/);
+});
+
 test('a large report cannot exhaust the search or hide another bot’s ordinary report', async () => {
   const large = task('Large', profile('Books')), ordinary = task('Ordinary', profile('Trips'));
   const record = { started: stamp, finished: stamp, outcome: 'Finished', reply: 'Weekly summary' };

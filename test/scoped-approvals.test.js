@@ -234,8 +234,13 @@ test('shell grants never retain shell text, follow another cwd or silently upgra
 
 test('explicit refusal blocks retries across rounds, tool aliases, unrelated grants and bare continuations', async () => {
   const path = 'refused';
+  let offered = 0;
   const run = await runner({ replies: [folder(path), folder('./' + path), final(), folder(path), final(), folder(path), final(), folder(path), final(), folder(path)],
-    answer: (_request, options) => { assert.ok(options.allowTask); return false; } });
+    answer: (_request, options) => {
+      if (offered++ === 0) { assert.ok(options.allowTask); return false; }
+      assert.equal(options.allowAlways, false);
+      return true;
+    } });
   await run.agent.submit('Make a folder.');
   assert.equal(run.prompts.length, 1);
   assert.deepEqual(run.results.map(value => value.approval_status), ['denied', 'denied']);
@@ -250,6 +255,7 @@ test('explicit refusal blocks retries across rounds, tool aliases, unrelated gra
   assert.equal(run.prompts.length, 1);
   assert.equal(existsSync(path), false);
   await run.agent.submit('/continue ' + idOf(run.agent) + ' I now want this folder. Create it.');
+  assert.equal(run.prompts.length, 2, 'a newer allow rule cannot undo a refusal');
   assert.equal(existsSync(path), true);
 });
 
@@ -290,6 +296,42 @@ test('revising an edit on the same file can prompt again without reviving the re
   assert.equal(readFileSync(path, 'utf8'), 'title\nDATE\n');
 });
 
+for (const route of ['continue', 'update']) {
+  test('a repeated refusal during /' + route + ' protects the file even after another edit receives a workspace grant', async t => {
+    const note = route + '-protected.txt', other = route + '-other.txt';
+    writeFileSync(note, 'title\ndate\n');
+    writeFileSync(other, 'draft');
+    setRules([{ tool: 'edit_file', decision: 'ask' }]);
+    const edit = (path, old_str, new_str) => callsWith('edit_file', { path, old_str, new_str });
+    const refusal = "No, don't change the title. Keep the original.";
+    let round = 0;
+    const script = scripted(edit(note, 'title', 'TITLE'), edit(other, 'draft', 'final'), final(),
+      edit(note, 'title', 'Title'), final(), edit(note, 'title', 'Other'), final(),
+      edit(note, 'title', 'Changed'), final(), edit(note, 'date', 'DATE'), edit(note, 'title', 'Changed'), final());
+    const run = await runner({
+      executeLlmCall: async () => {
+        if (round++ === 2 && route === 'update') await run.agent.submit('/update ' + refusal);
+        return script();
+      },
+      answer: proposal => proposal.args.path === other ? 'task' : proposal.args.old_str === 'date',
+    });
+    t.after(() => run.agent.quit());
+    await run.agent.submit('Edit the two notes.');
+    const follow = message => run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
+    if (route === 'continue') await follow(refusal);
+    await follow('Leave that file alone, but add a summary to the chat.');
+    await follow('Do not edit the file; write the answer here.');
+    assert.equal(readFileSync(other, 'utf8'), 'final');
+    assert.equal(readFileSync(note, 'utf8'), 'title\ndate\n');
+    assert.equal(run.prompts.length, 2, 'no re-prompt or automatic change');
+    await follow("Don't change the title, fix the date instead.");
+    assert.equal(run.prompts.length, 3, 'the revised edit must ask even under a standing grant');
+    assert.equal(run.prompts[2].request.args.old_str, 'date');
+    assert.equal(run.prompts[2].options.allowAlways, false);
+    assert.equal(readFileSync(note, 'utf8'), 'title\nDATE\n', 'one fresh confirmation cannot cover a second edit');
+  });
+}
+
 test('a request to reconsider can reopen an identical proposal, but cannot authorize execution', async () => {
   for (const [index, message] of ['Yes, please do it now.', 'ok go ahead'].entries()) {
     const path = 'declined-' + index;
@@ -308,11 +350,11 @@ test('reconsidering the last approval cannot reopen a separately refused action,
   assert.equal(run.prompts.length, 2);
   const saved = run.agent.sessionSnapshot().taskEvidence;
   const restored = createTaskEvidence(saved.taskId, saved);
-  restored.revisitRefusal();
-  assert.deepEqual([...restored.denials], [denialKey('make_directory', { path: first })]);
+  assert.deepEqual([...restored.refusedProposal()], [denialKey('make_directory', { path: last })]);
+  assert.equal(restored.denials.size, 2, 'no stored refusal was withdrawn');
   const older = createTaskEvidence(saved.taskId, restored.snapshot());
-  older.revisitRefusal();
-  assert.equal(older.denials.size, 1);
+  assert.equal(older.denials.size, 2);
+  assert.ok(!older.refusedProposal().has(denialKey('make_directory', { path: first })));
   await run.agent.submit('OK go ahead.');
   assert.equal(run.prompts.length, 3);
   assert.equal(run.prompts.at(-1).request.args.path, last);

@@ -106,9 +106,28 @@ test("a mixed temporary and explicit memory request shows the proposed content o
   await agent.quit();
 });
 
+test("a request not to save a document can separately ask to remember a preference with a fresh preview", async () => {
+  const text = "Don't save the report yet, but remember that I prefer metric units.";
+  const input = { name: "metric", description: "Units", content: "I prefer metric units.", type: "preference", provenance: "user-explicit" };
+  const prompts = [];
+  const { send, agent } = await fixture({
+    api: scripted(final("Draft."), callsWith("memory_save", input), final("Saved.")),
+    confirmTool: async request => { prompts.push(request.args.content); return true; },
+  });
+  await send("Prepare the report");
+  const response = await send(text);
+  assert.deepEqual(prompts, [input.content]);
+  assert.equal(response.correction, undefined);
+  assert.equal(listMemories().find(item => item.name === "metric")?.content, input.content);
+  await agent.quit();
+  deleteMemory(input.name);
+});
+
 test("one-time or negative directions cannot become implicit saved preferences", async () => {
   for (const text of ["Only this time use metric units.", "Actually, do not remember this, always use a short summary.",
-    "Just this once use bullets. What do you remember about my office?"]) {
+    "Just this once use bullets. What do you remember about my office?",
+    "Don't save the report or remember the details. Do not save this preference.",
+    "Don't save this, but remember that I prefer morning meetings."]) {
     const input = { name: "temporary", content: "Only use bullets", description: "Temporary" };
     const { send, agent } = await fixture({ api: scripted(callsWith("memory_save", input), final("OK.")) });
     await send(text);
