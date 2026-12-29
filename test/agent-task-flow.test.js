@@ -4,7 +4,7 @@
 import { askBefore } from "./helpers/approval-rules.js";
 import test, { beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -24,7 +24,7 @@ const { validOpenTask } = await import("../src/agent/continuation.js");
 const { isFailure } = await import("../src/outcomes.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createHeadlessUI } = await import("../src/headless-ui.js");
-const { saveSession, loadSession, saveRecovery } = await import("../src/sessions.js");
+const { saveSession, loadSession, saveRecovery, sessionPath } = await import("../src/sessions.js");
 const { readBuiltInSkills } = await import("../src/extensions.js");
 const { applyChatEvent, createChat } = await import("../src/desktop/renderer/chat-store.js");
 mkdirSync(CONFIG_DIR);
@@ -79,6 +79,36 @@ async function savingTurn(t) {
   assert.deepEqual(endRuns(ui), []);
   return { agent, ui, done, waiting, writes: () => writes };
 }
+
+test("a final checkpoint that changed files is reused on quit and remains the reopen target", async t => {
+  let writes = 0;
+  const reopened = [];
+  const { agent } = await agentWith(async () => final("Last reply."), { deps: {
+    saveRecovery(...args) {
+      writes++;
+      return saveRecovery(...args);
+    },
+    onReopenSessionChanged() { reopened.push(agent.reopenSessionId); },
+  } });
+  t.after(() => agent.quit());
+  await agent.submit("First message.");
+  const old = agent.recoveryId;
+  unlinkSync(sessionPath(old));
+  await agent.submit("Save a second message.");
+  const fresh = agent.recoveryId;
+  assert.notEqual(fresh, old);
+  assert.equal(reopened.at(-1), fresh);
+  assert.equal(loadSession(fresh).messages.at(-1).content, "Last reply.");
+  const afterTurn = writes;
+  assert.equal(agent.persistConversation({ unsavedOnly: true }), fresh);
+  assert.equal(writes, afterTurn, "quit should reuse the completed write under the new id");
+  assert.equal(existsSync(sessionPath(old)), false);
+  await agent.quit();
+  const { agent: next } = await agentWith(async () => final());
+  t.after(() => next.quit());
+  await next.submit(`/resume ${fresh}`);
+  assert.equal(next.conversation.at(-1).content, "Last reply.");
+});
 
 test("a final checkpoint finishes before Ready, can be reused on quit and hands late steering back", async t => {
   const { agent, ui, done, waiting, writes } = await savingTurn(t);

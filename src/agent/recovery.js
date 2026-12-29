@@ -1,7 +1,7 @@
 // Session state snapshots and crash-recovery checkpoints. A checkpoint saves
 // the conversation and task state atomically at tool and turn boundaries so a
 // crash never presents a possibly-run operation as not executed.
-import { saveRecovery, saveRecoveryAsync, releaseRecovery, sessionExists } from "../sessions.js";
+import { saveRecovery, saveRecoveryAsync, releaseRecovery, recoveryIsCurrent, sessionExists } from "../sessions.js";
 import { toolResultMessage } from "../protocol.js";
 import { reportIncident } from "../incidents.js";
 import { createTaskEvidence } from "../task-evidence.js";
@@ -127,12 +127,14 @@ export function installRecovery(ctx) {
   let recorded = null;
   // Remember which copy advanced, even if the next checkpoint fails.
   let latestId = null;
-  function noteCheckpoint(id) {
-    if (id !== ctx.recoveryId) return;
+  function noteCheckpoint(id, saved) {
+    if (ctx.closed || saved?.superseded || (saved?.previousId ?? id) !== ctx.recoveryId) return;
+    // Only switch once the same snapshot is safely in place. The desktop
+    // must reopen it even if this turn never reaches its final checkpoint.
+    if (saved?.previousId) ctx.recoveryId = saved.id;
     if (ctx.operation) ctx.operation.recoveryConflict = false;
-    const switched = latestId && latestId !== id;
-    latestId = id;
-    // A running turn may be cut short before its normal end-of-turn save.
+    const switched = saved?.previousId || (latestId && latestId !== ctx.recoveryId);
+    latestId = ctx.recoveryId;
     if (switched) {
       try { dependencies.onReopenSessionChanged?.(); } catch { /* the checkpoint itself succeeded */ }
     }
@@ -141,9 +143,10 @@ export function installRecovery(ctx) {
   function checkpoint(messages = ctx.conversation) {
     recorded = null;
     try {
-      (dependencies.saveRecovery ?? saveRecovery)(recoveryState(messages), ctx.recoveryId, recoveryOwner);
+      const id = ctx.recoveryId;
+      const saved = (dependencies.saveRecovery ?? saveRecovery)(recoveryState(messages), id, recoveryOwner, { allowNewId: true });
+      noteCheckpoint(id, saved);
       recorded = saveMark(ctx.recoveryId, messages);
-      noteCheckpoint(ctx.recoveryId);
       return true;
     } catch (err) { return checkpointFailed(err); }
   }
@@ -162,15 +165,15 @@ export function installRecovery(ctx) {
     try {
       const state = recoveryState(messages);
       const mark = complete ? saveMark(id, messages) : null;
-      const saved = await (dependencies.saveRecovery ?? saveRecoveryAsync)(state, id, recoveryOwner);
+      const saved = await (dependencies.saveRecovery ?? saveRecoveryAsync)(state, id, recoveryOwner, { allowNewId: true });
       if (!stillHere() || saved?.superseded) return true;
+      noteCheckpoint(id, saved);
       if (mark) {
         // A rename or pin is allowed during a task. Do not acknowledge an
         // earlier snapshot as the new state if it changed during the write.
         if (!unchangedSince(mark, ctx.conversation)) return checkpoint();
-        recorded = mark;
+        recorded = { ...mark, id: ctx.recoveryId };
       }
-      noteCheckpoint(id);
       return true;
     } catch (err) { return stillHere() && checkpointFailed(err); }
   }
@@ -222,7 +225,7 @@ export function installRecovery(ctx) {
   function persistIdle(messages, unsavedOnly = false) {
     if (!messages.length || ctx.operation) return null;
     if (unsavedOnly && recorded?.id === ctx.recoveryId && recorded.conversationId === ctx.conversationId &&
-        unchangedSince(recorded, messages) && sessionExists(ctx.recoveryId)) return ctx.recoveryId;
+        unchangedSince(recorded, messages) && recoveryIsCurrent(ctx.recoveryId, recoveryOwner)) return ctx.recoveryId;
     return checkpoint(messages) ? ctx.recoveryId : null;
   }
 

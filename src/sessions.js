@@ -280,21 +280,27 @@ function removeTemporary(temporary) {
 // save or removal supersedes every checkpoint already issued for that id.
 const saveOrder = new Map();
 function beginSave(id, ownerToken) {
-  const order = saveOrder.get(id) ?? { issued: 0, placed: 0, pending: 0, ownerToken };
+  const order = saveOrder.get(id) ?? { id, issued: 0, placed: 0, pending: 0, ownerToken };
   saveOrder.set(id, order);
   order.pending++;
-  return ++order.issued;
+  return { order, serial: ++order.issued };
 }
-const overtaken = (id, serial) => saveOrder.get(id).placed > serial;
-function markPlaced(id, serial) {
+function markPlaced(id, serial, destination = id) {
   const order = saveOrder.get(id);
-  if (order) order.placed = serial ?? order.issued + 1;
+  if (!order) return;
+  order.placed = serial ?? order.issued + 1;
+  // A later snapshot may already be writing. It follows the live chat to
+  // its new file, and a slower, older snapshot stays superseded.
+  if (destination !== id) {
+    saveOrder.delete(id);
+    order.id = destination;
+    saveOrder.set(destination, order);
+  }
 }
-function endSave(id) {
-  const order = saveOrder.get(id);
+function endSave(order) {
   if (--order.pending) return;
-  saveOrder.delete(id);
-  if (order.release && order.placed) releaseRecovery(id, order.ownerToken, order.release);
+  saveOrder.delete(order.id);
+  if (order.release && order.placed) releaseRecovery(order.id, order.ownerToken, order.release);
 }
 
 // What a listing shows of a session: the fields History, the desktop, the
@@ -342,28 +348,29 @@ function unchangedCheckpoint(file, current, { stats, revision }) {
   } finally { closeSync(fd); }
 }
 
-function requireUnchanged(file, expected, checkpoint) {
-  if (expected === undefined) return;
+function unchanged(file, expected, checkpoint) {
+  if (expected === undefined) return true;
   const current = fileStats(file);
-  if (keyOf(current) === expected || (checkpoint?.revision && unchangedCheckpoint(file, current, checkpoint))) return;
-  throw Object.assign(new Error("The saved conversation changed or was removed. It was left alone."), { code: "ESTALE" });
+  return keyOf(current) === expected || (checkpoint?.revision && unchangedCheckpoint(file, current, checkpoint));
 }
 
-// Puts a completely written temporary file in place as the file of session id.
-function placeSession(id, temporary, payload, { serial, ownerToken, revision, expectedKey, metadata = writtenMetadata(id, payload) } = {}) {
+const changedSession = () => Object.assign(new Error("The saved conversation changed or was removed. It was left alone."), { code: "ESTALE" });
+
+// Returns null only for a conflicting destination. I/O and lock errors
+// still fail the save, including when trying a fresh name.
+function tryPlaceSession(id, temporary, payload, { serial, ownerToken, revision, expectedKey, metadata = writtenMetadata(id, payload) }) {
   const file = sessionPath(id);
-  // A checkpoint may spend considerable time in the worker. The file we
-  // owned at dispatch may have been replaced or removed in the meantime.
   const checkpoint = ownerToken && ownedRecoveries.get(id);
   const expected = ownerToken ? checkpoint?.key ?? null : expectedKey;
   const place = () => retryWhileBusy(() => {
-    requireUnchanged(file, expected, checkpoint);
+    if (!unchanged(file, expected, checkpoint)) return false;
     renameSync(temporary, file);
+    return true;
   });
   // Serialize a first claim or a History edit with other Gizmo writers.
   // Later checkpoints already have a single live owner.
-  if (expected === null || expectedKey !== undefined) withStoreLock(file, place, { waitMs: 0 });
-  else place();
+  const placed = expected === null || expectedKey !== undefined ? withStoreLock(file, place, { waitMs: 0 }) : place();
+  if (!placed) return null;
   markPlaced(id, serial);
   ownedRecoveries.delete(id);
   // Persist the directory entry on POSIX. Windows directory fsync is not
@@ -372,9 +379,25 @@ function placeSession(id, temporary, payload, { serial, ownerToken, revision, ex
   // (some network and FUSE mounts; Windows, where the request-budget
   // scenario stands in for Linux) does not make the save fail.
   if (process.platform !== "win32") syncDirectory(SESSION_DIR);
-  const written = rememberWritten(id, file, metadata);
+  const written = rememberWritten(id, file, metadata.id === id ? metadata : { ...metadata, id, file });
   if (ownerToken && written) ownedRecoveries.set(id, { ownerToken, revision, ...written });
   return { id, file, payload };
+}
+
+// Only a live chat can move its already written snapshot to a fresh name.
+// Don't release the conflicting file, even if it still names us. Move the
+// outstanding writes only once the new checkpoint has succeeded.
+function placeSession(id, temporary, payload, options) {
+  const saved = tryPlaceSession(id, temporary, payload, options);
+  if (saved) return saved;
+  if (!options.allowNewId || !options.ownerToken || saveOrder.get(id)?.release) throw changedSession();
+  const next = `recovery-${makeSessionId()}`;
+  if (ownedRecoveries.has(next) || saveOrder.has(next)) throw changedSession();
+  const fresh = tryPlaceSession(next, temporary, payload, options);
+  if (!fresh) throw changedSession();
+  markPlaced(id, options.serial, next);
+  ownedRecoveries.delete(id);
+  return { ...fresh, previousId: id };
 }
 
 function writeSession(id, payload, options) {
@@ -556,7 +579,7 @@ function dropStoredResults(conversations) {
 function removeRecord(id, key) {
   const file = sessionPath(id);
   withStoreLock(file, () => {
-    requireUnchanged(file, key);
+    if (!unchanged(file, key)) throw changedSession();
     unlinkSync(file);
   }, { waitMs: 0 });
   ownedRecoveries.delete(id);
@@ -1129,6 +1152,15 @@ export function updateSavedConversation(ids, changes = {}) {
 const ownedRecoveries = new Map();
 const RECOVERY_IN_USE = "Recovery belongs to another instance (possibly a running Gizmo process). Use a fresh checkpoint ID; old files are never reclaimed.";
 
+// An idle chat can skip its last write only if the file still holds the
+// checkpoint it saved. Otherwise let a normal save verify it or move on.
+export function recoveryIsCurrent(id, ownerToken) {
+  const checkpoint = ownedRecoveries.get(id);
+  if (!checkpoint || checkpoint.ownerToken !== ownerToken) return false;
+  try { checkSessionDir(); return fileKey(sessionPath(id)) === checkpoint.key; }
+  catch { return false; }
+}
+
 function assertRecoveryWritable(id, ownerToken) {
   // A missing path does not free an id that this process is still using.
   const owned = ownedRecoveries.get(id);
@@ -1151,11 +1183,13 @@ function recoveryPayload(state, id, ownerToken) {
     ...run, owner: { pid: process.pid, token: ownerToken, startedAt: PROCESS_STARTED_AT } };
 }
 
-export function saveRecovery(state, id, ownerToken) {
+// A caller that can update its reopen target may opt into a fresh id on
+// conflict. The result then includes previousId. Fixed-id writes stay strict.
+export function saveRecovery(state, id, ownerToken, { allowNewId = false } = {}) {
   // No prune here: checkpoints run at every tool boundary, and pruning parses
   // every session file. New recovery records only appear per conversation, so
   // startup and releaseRecovery prune often enough.
-  return writeSession(id, recoveryPayload(state, id, ownerToken), { ownerToken });
+  return writeSession(id, recoveryPayload(state, id, ownerToken), { ownerToken, allowNewId });
 }
 
 // The same checkpoint without holding the thread while it is written. The
@@ -1164,22 +1198,23 @@ export function saveRecovery(state, id, ownerToken) {
 // in place, with superseded: true when a later save of the same record (a
 // turn boundary, a release, a delete) was put in place first: the newer state
 // is then the one on disk.
-export async function saveRecoveryAsync(state, id, ownerToken) {
+export async function saveRecoveryAsync(state, id, ownerToken, { allowNewId = false } = {}) {
   const payload = recoveryPayload(state, id, ownerToken);
   const metadata = writtenMetadata(id, payload);
   ensureSessionDir();
-  const serial = beginSave(id, ownerToken);
+  const { order, serial } = beginSave(id, ownerToken);
   let temporary, revision;
   try {
     ({ temporary, revision } = await writeTemporary(payload));
-    if (overtaken(id, serial)) return { id, file: sessionPath(id), payload, superseded: true };
+    if (order.placed > serial) return { id, file: sessionPath(id), payload, superseded: true };
     checkSessionDir();
-    const saved = placeSession(id, temporary, payload, { serial, metadata, ownerToken, revision });
+    if (order.id !== id && !allowNewId) throw changedSession();
+    const saved = placeSession(order.id, temporary, payload, { serial, metadata, ownerToken, revision, allowNewId });
     temporary = null;
     return saved;
   } finally {
     try { if (temporary) removeTemporary(temporary); }
-    finally { endSave(id); }
+    finally { endSave(order); }
   }
 }
 
@@ -1213,13 +1248,14 @@ export function savedSessionInfo(id) {
 
 export function releaseRecovery(id, ownerToken, prune = pruneRecoverySessions) {
   if (!id) return;
-  if (!existsSync(sessionPath(id))) {
-    // The first checkpoint may still be writing. Keep its contents and
-    // release ownership when the last outstanding write settles.
-    const order = saveOrder.get(id);
-    if (order && order.ownerToken === ownerToken) order.release = prune;
-    return;
+  const order = saveOrder.get(id);
+  if (order && order.ownerToken === ownerToken) {
+    // A closed chat must not switch files when a late write finishes.
+    // Keep a first checkpoint still being written, then release it.
+    if (ownedRecoveries.has(id)) markPlaced(id);
+    else order.release = prune;
   }
+  if (!existsSync(sessionPath(id))) return;
   const stored = readStoredSession(id);
   const payload = stored.session;
   if (!payload.recovery || payload.owner?.pid !== process.pid || payload.owner?.token !== ownerToken) return;

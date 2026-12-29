@@ -15,7 +15,7 @@ import { fixtureHome } from "./helpers/fixture-home.js";
 // Isolate the home folder and the start directory before any module reads them.
 const { root: fixture, home, workspace } = fixtureHome("file-tools-listing", { workspace: "home" });
 
-const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR } = await import("../src/constants.js");
+const { CONFIG_DIR, CONFIG_PATH, SKILLS_DIR, SENT_RESULT_CHARS } = await import("../src/constants.js");
 const { TOOL_REGISTRY, readFileTool, editFileTool } = await import("../src/tools.js");
 const { listFilesTool, copyPathTool } = await import("../src/file-tools.js");
 const { TOOL_DEFINITIONS, getToolEffect } = await import("../src/tool-definitions.js");
@@ -104,7 +104,7 @@ test("list_files is bounded and pages with start and next_start", () => {
   assert.equal(first.total_items, 7);
   assert.equal(first.truncated, true);
   assert.equal(first.next_start, 4);
-  assert.match(first.note, /Entries 1-3 of 7, ordered by name\. Pass start 4 for the next page\./);
+  assert.match(first.note, /ordered by name.*next_start as start/i);
 
   const second = listFilesTool({ path: root, max_items: 3, start: first.next_start });
   assert.deepEqual(namesOf(second), ["file-4.txt", "file-5.txt", "file-6.txt"]);
@@ -127,6 +127,15 @@ test("a large folder returns the first 200 entries unless more are asked for", (
   assert.equal(result.files.length, 200);
   assert.equal(result.total_items, 230);
   assert.equal(result.next_start, 201);
+  // The model sees fewer files than the tool prepared. Its instructions
+  // must follow the adjusted next_start or it can skip an entire batch.
+  const sent = boundToolResult(result, SENT_RESULT_CHARS);
+  assert.ok(sent.files.length < result.files.length);
+  assert.equal(sent.next_start, sent.files.length + 1);
+  assert.match(sent.note, /next_start as start/);
+  assert.doesNotMatch(sent.note, /start 201/);
+  const rest = listFilesTool({ path: root, start: sent.next_start });
+  assert.equal(rest.files[0].name, "item-" + String(sent.files.length).padStart(3, "0"));
   assert.equal(listFilesTool({ path: root, max_items: 5_000 }).files.length, 230, "max_items is capped at 500");
   assert.deepEqual(namesOf(listFilesTool({ path: root, start: 229 })), ["item-228", "item-229"]);
 });
