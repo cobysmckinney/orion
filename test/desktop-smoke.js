@@ -3599,7 +3599,8 @@ try {
   const beforeOpen = await js(botRows);
   await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0] .chat-open').click()");
   await until("document.getElementById('chat-title')?.textContent === 'Supplier portal bot'");
-  await until("document.querySelector('.landing .bot-mission')?.textContent.includes('supplier portal')");
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Supplier portal bot'");
+  assert.doesNotMatch(await js("document.querySelector('.landing').textContent"), /Check the supplier portal/);
   assert.equal(await js(botRows), beforeOpen, "opening a specialist keeps one row per bot");
   assert.equal(await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0]').classList.contains('selected')"), true);
   await openMenuFor('bot-tasks');
@@ -3630,7 +3631,7 @@ try {
   await until(`${priceBotSub} === 'New report'`);
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
-  assert.equal(await js("!!document.querySelector('.bot-mission')"), false);
+  assert.equal(await js("!!document.querySelector('.welcome')"), false);
   await until(`${priceBotSub} !== 'New report'`);
   await shot('bot-report');
   await js("document.getElementById('history-toggle').click()");

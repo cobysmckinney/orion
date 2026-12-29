@@ -311,7 +311,6 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .chat-header #clear-chat { color: var(--success); }
 .chat-header #clear-chat svg { stroke-width: 2.5; }
 .chat-header #clear-chat:hover:enabled { background: var(--success-tint); border-color: var(--success); }
-.bot-mission { max-width: 56ch; max-height: 4.5em; line-height: 1.5; overflow: auto; margin: 12px auto 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
 .bot-runs.bot-latest { margin: 18px 0 4px; }
 .bot-latest .report { margin-top: 4px; max-height: 320px; overflow: auto; }
 .chat-tools { position: relative; gap: 8px; justify-self: end; flex-shrink: 0; }
@@ -1597,10 +1596,9 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 /* Size the greeting to the room left after the bot toolbar wraps. */
 @container landing (max-height: 700px) {
   .landing #conversation { padding-block: 10px; }
-  .welcome { display: grid; grid-template-columns: auto minmax(0, max-content); gap: 3px 12px; align-items: center; justify-content: center; text-align: start; }
-  .welcome .bot-avatar { grid-area: 1 / 1 / 3 / 2; margin: 0; width: 45px; height: 45px; }
+  .welcome { display: flex; gap: 12px; align-items: center; justify-content: center; text-align: start; }
+  .welcome .bot-avatar { margin: 0; width: 45px; height: 45px; }
   .welcome h1 { margin: 0; font-size: 26px; line-height: 1.2; -webkit-line-clamp: 1; }
-  .bot-mission { margin: 0; max-height: 3em; font-size: var(--t-ui); }
   .landing .chat-footer { padding-bottom: 16px; }
   #composer { gap: 6px; padding-block: 8px; }
   #composer:has(.invitation-bar, .attachment-chips) #input { max-height: clamp(48px, 100cqh - 330px, 190px); }
