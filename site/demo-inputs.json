@@ -49,7 +49,7 @@
     "src/desktop/renderer/Briefing.jsx": "09ce3ed8b18c0206b77c2e41bdd35731e7d5bdac05ab3426694b299450649613",
     "src/desktop/renderer/BrowserPanel.jsx": "555166bf4b8d232a575335204273e86f9aafef1ce35235043caa8f67851e80ce",
     "src/desktop/renderer/ChatView.jsx": "1dc718209303630461188b201f5ff8436c06e307ec7284f712cd55def691316c",
-    "src/desktop/renderer/Composer.jsx": "e7293b56ef8dcdffbaa8f8f4ceea727ef26b7271c50847db4f4959357a8bde9b",
+    "src/desktop/renderer/Composer.jsx": "c92478bcc9c23888ad7712b6d99460b747521e070ed97e6b6b0953b024fa9f46",
     "src/desktop/renderer/ConnectionsSettings.jsx": "42a92f0942418bb815055bac850dccce34ccea962f7c0aeb9f91fc1bb8f1bd2e",
     "src/desktop/renderer/CustomToolsSettings.jsx": "61b850943a0b6f473d1a794a95a366fee4da47edf58315ad647c90908546642c",
     "src/desktop/renderer/DataTransferSettings.jsx": "f74091e8022bf16da9e04901396086b6d3995f5ee7d59401f22824bc018b4c55",
@@ -196,9 +196,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index--3zxPJb-.js": "54ce0d80e1eceb19a11587f6561609a7d2ccfc6f69be58af2cfa8f2addd7fa2b",
     "assets/index-CQxyOugW.css": "2047699f81d59c2ce29a011c71be4365bd282412fefc424cc8afa6006af01399",
+    "assets/index-DrDgQawd.js": "45141b04358609765383fd4201a2e12cb7642eb654f982f6366b8e51cbf8783c",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "05e17a3c0996809b561c658f430898fa9353442c328e1d21092c9ca440505f55"
+    "index.html": "a452bce49445d79ba55f0e0a95b803a53d28f4b0a00a270fe38c306679371db5"
   }
 }

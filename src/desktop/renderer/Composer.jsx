@@ -372,6 +372,9 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       const result = finishDictation(base, text, words);
       if (!result) return;
       if (words?.trim()) setText(result.text);
+      // A dialog stopped the microphone. Even if Escape closes it before
+      // the next frame, focus belongs to the control that opened it.
+      if (covered) return;
       const field = input.current;
       requestAnimationFrame(() => {
         if (!field || field !== input.current || dictationBase.current || !mayTakeFocus(document.activeElement, { ownField: field })) return;

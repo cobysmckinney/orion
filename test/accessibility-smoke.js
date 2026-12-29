@@ -713,6 +713,8 @@ async function checkDictation() {
   await until(`!!document.querySelector('dialog[open] .delete-bot') && ${mic}.stops === 6 && !${input}.readOnly && ${input}.value === ${expected}`,
     'the deletion review stops the microphone and keeps the draft');
   await press('Escape', 27);
+  // Wait through dictation's deferred focus restoration.
+  await nextPaint();
   await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
     'one Escape cancels deletion after dictation');
   await js(`${mic}.restore()`);
