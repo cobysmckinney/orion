@@ -11,6 +11,7 @@ const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { invitedBots } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
+const { DEFAULT_REQUEST_DEADLINE_MS } = await import("../src/settings-registry.js");
 const { finishReply } = await import("../src/api.js");
 const { createBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
@@ -140,20 +141,68 @@ test("a group never authorizes a stale, partial or expanded recipient list", asy
   assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
 });
 
-test("@All reaches a full roster once, including Gizmo when a specialist leads", async t => {
-  const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
-  const members = ["main", ...bots.map(bot => bot.id)];
-  const text = "@All check the plan with @Bot1 and @all.";
-  const board = invitedBots(text, lead.id, members);
-  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? "Checked by " + bot + "." : "Combined."));
-  agent.featureAction("bindBotChat", lead.id);
-  await agent.submit(text, { board });
-  assert.deepEqual(requests.map(request => request.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
-  for (const request of requests.slice(0, -1)) {
-    assert.ok(request.text.includes(text));
-    assert.ok(requests.at(-1).text.includes("Checked by " + request.bot + "."));
+for (const mode of ["native", "bridge"]) {
+  test("@All reaches a full roster once and the lead combines long posts in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+    const members = ["main", ...bots.map(bot => bot.id)];
+    const text = "@All check the plan with @Bot1 and @all. ".padEnd(mode === "bridge" ? 22_000 : 46_000, "a");
+    const board = invitedBots(text, lead.id, members);
+    const { agent, requests, events } = await setup(t, ({ bot }) =>
+      answer(bot ? ("Checked by " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    agent.featureAction("bindBotChat", lead.id);
+    await agent.submit(text, { board });
+    assert.deepEqual(requests.map(request => request.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
+    for (const request of requests.slice(0, -1)) {
+      assert.ok(request.text.includes(text));
+      assert.ok(requests.at(-1).text.includes("Checked by " + request.bot + "."));
+    }
+    assert.equal(events.filter(event => event.type === "step-finish" && event.detail?.length >= 1_600).length, MAX_BOTS);
+    assert.equal(agent.conversation.at(-1).content, "Combined.");
+  });
+}
+
+test("a busy board keeps each addressed question intact and gives the lead every reply", async t => {
+  const bots = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+  const text = "@All check the figures.";
+  const seen = new Set();
+  // Each guest but the first asks the previous one a long, heavily escaped
+  // question. The lead uses the one remaining follow-up.
+  const { agent, requests } = await setup(t, ({ bot }, round) => {
+    if (!bot) return round === MAX_BOTS * 2
+      ? calls(["ask_bot", { bot: "@" + bots.at(-1).name, question: "Check".padEnd(780, " ") + "the last entry?" }])
+      : answer("Combined.");
+    if (seen.has(bot)) return answer(("Reply by " + bot + ".").padEnd(1_600, "x"));
+    seen.add(bot);
+    const index = Number(bot.slice(3));
+    const request = index ? "@Bot" + (index - 1) + " check " : "Start ";
+    return answer(request.padEnd(1_580, '"') + "entry " + index + "?");
+  });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.equal(requests.length, MAX_BOTS * 2 + 2);
+  for (const [index, bot] of bots.entries()) {
+    const [first, reply] = requests.filter(request => request.bot === bot.name);
+    assert.ok(first.text.includes(text));
+    assert.ok(reply.text.includes(index === bots.length - 1 ? "the last entry?" : "entry " + (index + 1) + "?"));
+    assert.ok(requests.at(-1).text.includes("Reply by " + bot.name + "."));
   }
   assert.equal(agent.conversation.at(-1).content, "Combined.");
+});
+
+test("an expired board gives the lead completed posts and names the outstanding checks", async t => {
+  const bots = [make("Inbox"), make("Calendar")];
+  const { agent, requests, events } = await setup(t, ({ bot }) => {
+    if (bot) t.mock.timers.tick(DEFAULT_REQUEST_DEADLINE_MS);
+    return answer(bot ? "The parcel shipped." : "Calendar is outstanding.");
+  });
+  const text = "@All please check.";
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  await agent.submit(text, { board: invitedBots(text, null, bots.map(bot => bot.id)) });
+  assert.deepEqual(requests.map(request => request.bot), ["Inbox", null]);
+  assert.match(requests[1].text, /The parcel shipped\./);
+  assert.match(requests[1].text, /Outstanding: @Calendar/);
+  assert.equal(requests[1].tools.includes("ask_bot"), false);
+  assert.equal(events.findLast(event => event.type === "finished").outcome, "Partial");
 });
 
 test("only the built-in All group authorizes more than four recipients and the host requires the exact current list", async () => {
@@ -174,6 +223,12 @@ test("only the built-in All group authorizes more than four recipients and the h
   assert.deepEqual(invitedBots(everyone, null, ids).members.map(bot => bot.id), ids);
   make("Newcomer");
   assert.throws(() => invitedBots(everyone, null, ids), /list changed/);
+});
+
+test("the host refuses an ambiguous broadcast even with the full list of recipients", () => {
+  const ids = [make("All Stars"), make("Inbox")].map(bot => bot.id);
+  assert.throws(() => invitedBots("@All Stars check in.", null, ids), /list changed/);
+  assert.deepEqual(invitedBots("@All, Stars check in.", null, ids).members.map(bot => bot.id), ids);
 });
 
 test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {

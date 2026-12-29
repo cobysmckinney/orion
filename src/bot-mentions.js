@@ -79,23 +79,17 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
   if (profiles?.length) {
     const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
     const handle = taken ? "All~everyone" : "All";
-    peers.push({ id: ALL_GROUP_ID, name: "All", handle, members });
+    // A typed display name like "@All Stars" is ambiguous. Include the
+    // lead's name too, even though the lead can't be invited.
+    const conflicts = taken ? [] : profiles.map(bot => bot.name).filter(name => keyOf(name).startsWith("all "));
+    peers.push({ id: ALL_GROUP_ID, name: "All", handle, members, conflicts });
   }
   return peers;
 }
 
-// Match the longest complete name and keep the original span so removing
-// the chip takes out both words, leaving following punctuation in place.
-function spelledGroup(text, token, candidates) {
-  if (!candidates || text[token.end] !== " ") return;
-  const start = token.start + 1;
-  for (const group of candidates) {
-    const end = start + group.name.length;
-    if (!endsHandle(text, end) || keyOf(text.slice(start, end)) !== keyOf(group.name)) continue;
-    token.end = end;
-    token.word = group.name;
-    return group;
-  }
+function matchesName(text, token, name) {
+  const start = token.start + 1, end = start + name.length;
+  return text[token.end] === " " && endsHandle(text, end) && keyOf(text.slice(start, end)) === keyOf(name);
 }
 
 export function botMentions(text, peers, caret = -1) {
@@ -106,13 +100,20 @@ export function botMentions(text, peers, caret = -1) {
     const names = Map.groupBy(peers.filter(bot => bot.firstWord).sort((a, b) => b.name.length - a.name.length), bot => bot.firstWord);
     for (const token of tokens(text)) {
       const key = keyOf(token.word);
-      // A full group name beats a shorter group handle. Bot handles
-      // already took priority when invitationPeers reserved their names.
-      const bot = spelledGroup(text, token, names.get(key)) ?? byHandle.get(key);
+      // Match the longest complete group name before a shorter handle.
+      // Keep the original span so removing the chip takes out both words.
+      const group = names.get(key)?.find(candidate => matchesName(text, token, candidate.name));
+      const bot = group ?? byHandle.get(key);
+      if (group) {
+        token.end = token.start + 1 + group.name.length;
+        token.word = group.name;
+      }
       if (caret > token.start && caret <= token.end) active = token;
       if (!bot) continue;
       if (!invited.has(bot.id)) invited.set(bot.id, { ...bot, tokens: [] });
-      invited.get(bot.id).tokens.push(token);
+      const target = invited.get(bot.id);
+      if (bot.id === ALL_GROUP_ID && bot.conflicts.some(name => matchesName(text, token, name))) target.ambiguous = true;
+      target.tokens.push(token);
     }
   }
   const recipients = new Map();
@@ -125,6 +126,9 @@ export function botMentions(text, peers, caret = -1) {
 }
 
 export function invitationProblem({ invited, recipients, inviteAll }) {
+  if (invited.some(target => target.ambiguous)) {
+    return "That matches a bot’s name. Use the bot’s exact @handle or put a comma after @All to invite everyone.";
+  }
   const incomplete = invited.find(target => target.members && target.unavailable);
   if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
   const empty = invited.find(target => target.members?.length === 0);
@@ -149,7 +153,8 @@ export function matchingBots(peers, mentions) {
   if (exact) {
     // Keep @Admin first while also offering @Admin-Team. Choosing the
     // longer handle replaces the token under the cursor.
-    const longer = peers.filter(bot => bot.members?.length && bot.id !== exact.id && keyOf(bot.handle).startsWith(query));
+    const longer = peers.filter(bot => bot.id !== exact.id && (bot.members?.length || (!bot.members && exact.id === ALL_GROUP_ID)) &&
+      keyOf(bot.handle).startsWith(query));
     return exact.members?.length === 0 ? longer : [exact, ...longer];
   }
   const chosen = new Set(recipients.map(bot => bot.id));

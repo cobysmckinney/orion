@@ -176,6 +176,22 @@ test("All cannot widen an existing bot or group mention, including a lead or a d
   assert.deepEqual(ids(botMentions("@All, please", peers).recipients), ids(roster.slice(1)));
 });
 
+test("typing a bot's name starting with All cannot silently invite everyone", () => {
+  const people = botRosterHandles([{ ...sales, name: "All Stars" }, inbox, research]);
+  for (const lead of [main.id, sales.id]) {
+    const peers = invitationPeers(people, [], lead);
+    const options = matchingBots(peers, botMentions("@All", peers, 4));
+    assert.deepEqual(options.map(option => option.handle), lead === sales.id ? ["All"] : ["All", "All-Stars"]);
+    assert.match(invitationProblem(botMentions("Check with @all stars.", peers)), /comma/);
+    assert.deepEqual(ids(botMentions("@All-Stars please", peers).recipients), lead === sales.id ? [] : [sales.id]);
+    for (const message of ["@All", "@All, stars please.", "@All start here"]) {
+      const parsed = botMentions(message, peers);
+      assert.equal(invitationProblem(parsed), "");
+      assert.deepEqual(ids(parsed.recipients), ids(people).filter(id => id !== lead));
+    }
+  }
+});
+
 test("typing a group's full name respects word boundaries, shared prefixes and the original selection", () => {
   const longer = { ...ops, name: "Admin Team West" };
   const peers = invitationPeers(roster, resolved([admin, longer]));
