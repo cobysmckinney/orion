@@ -39,6 +39,13 @@ export function denialKey(name, args = {}) {
 // revises the task. Even then the exact refused edit stays refused. Ignore
 // descriptions, preconditions and spelling variations of the same path.
 export function refusalKeys(name, args, targets) {
+  // Labels, categories and provenance can change without changing the
+  // preference. Hold the content too, but only an exact proposal is
+  // eligible for a requested retry. No text is added to the session.
+  if (name === 'memory_save' && typeof args?.content === 'string') {
+    const content = args.content.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+    return { keys: [denialKey(name, args)], equivalent: operationHash('memory-content', { content }) };
+  }
   if (name !== 'edit_file' || typeof args?.new_str !== 'string' || typeof args.path !== 'string') {
     return { keys: (targets?.length ? targets : [args]).map(target => denialKey(name, target)) };
   }
@@ -366,6 +373,7 @@ export function validTaskEvidence(value) {
     ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
     ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
     ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
+    ...(value.denials?.length && value.knowledgeHeld === true && { knowledgeHeld: true }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
       verifiedAt: item.verifiedAt, predicate: item.predicate,
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
@@ -420,6 +428,9 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // This bit restricts replacement drafts during a retry. It cannot
   // grant access, and needs no operation, name or content in the session.
   let learningRefusal = own?.learningRefusal === true;
+  // The last prompt can change. A later file decision must not reopen a
+  // knowledge write under a different name or with a rewritten body.
+  let knowledgeHeld = learningRefusal || own?.knowledgeHeld === true;
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
   const familyRecords = () => [family.root, ...family.children];
   // The time a result is recorded. Never the same twice within one task, so
@@ -522,10 +533,12 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     denials,
     heldEditTargets,
     get learningRefusal() { return learningRefusal; },
+    get knowledgeHeld() { return knowledgeHeld; },
     recordRefusal(keys, editTarget, name) {
       for (const key of keys) if (denials.size < MAX_DENIALS) denials.add(key);
       lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
       learningRefusal = lastRefusal.length > 0 && isKnowledgeWrite(name);
+      knowledgeHeld ||= learningRefusal;
       if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
     },
     refusedProposal() { return new Set(lastRefusal); },
@@ -539,6 +552,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
         ...(denials.size && { denials: [...denials] }),
         ...(denials.size && { lastRefusal: [...lastRefusal] }),
         ...(learningRefusal && { learningRefusal }),
+        ...(knowledgeHeld && !learningRefusal && { knowledgeHeld }),
         ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),

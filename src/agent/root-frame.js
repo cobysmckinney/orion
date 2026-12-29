@@ -85,11 +85,9 @@ export function installRootFrame(ctx) {
       // reason, leaves the task at best Partial (src/agent/request.js).
       onToolOutcome(tool, result, failed) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
-        // A declined exception to a correction is spent. A rewritten
-        // proposal for the same knowledge must not ask again on its own.
-        if (result?.approval_status === "denied" && turn.reviewedDirection?.requestedTool === tool.name) {
-          turn.reviewedDirection = { ...turn.reviewedDirection, requestedTool: null, declined: true };
-        }
+        // A model retry of an explicitly declined internal save is still
+        // unfinished work. The user can finish without it or start fresh.
+        if (isKnowledgeWrite(tool.name) && result?.approval_status === "denied") current.knowledgeDeclined = true;
         // save_skill checks its own writes and stays out of task evidence.
         // A failed or denied authoring save still leaves the request blocked
         // until a successful save clears the authorized name.
@@ -159,7 +157,10 @@ export function installRootFrame(ctx) {
     // whole and only older tasks' results are shortened.
     turn.userMessage = turn.history.at(-1);
     startReply(turn);
-    if (!independent) noteDirection(ctx, turn, text);
+    // A queued task has no correction target in the previous task, but
+    // a one-off instruction or a declined save still needs protection.
+    turn.independent = Boolean(independent);
+    noteDirection(ctx, turn, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
@@ -208,16 +209,38 @@ export function installRootFrame(ctx) {
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Run before another frame can take the prompt. The permission was
+    // for one draft, not for a renamed memory or a rewritten notebook.
+    onApprovalDecision(turn, tool, approved) {
+      if (!isKnowledgeWrite(tool.name)) return;
+      if (approved) {
+        // Only an explicit retry of that proposal can settle this refusal.
+        if (turn.reviewedDirection?.retry?.keys.has(denialKey(tool.name, tool.args))) {
+          turn.current.knowledgeDeclined = false;
+        }
+        return;
+      }
+      turn.current.knowledgeDeclined = true;
+      if (!ctx.learningSource()) {
+        turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", declined: true };
+      }
+    },
     // Keep a provisional correction out of durable knowledge until the
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
-      if (!turn.reviewedDirection || !isKnowledgeWrite(tool.name)) return null;
-      if (tool.name === turn.reviewedDirection.requestedTool) return null;
-      const retry = turn.reviewedDirection.retry;
+      if (!isKnowledgeWrite(tool.name)) return null;
+      const direction = turn.reviewedDirection;
+      if (!direction && !turn.declinedSaves?.has(tool.name)) return null;
+      if (tool.name === direction?.requestedTool) return null;
+      const retry = direction?.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
       if (retry && retry === turn.current.reconsider && retry.matches(tool) &&
           retry.keys.has(denialKey(tool.name, tool.args))) return null;
+      if (!direction || direction.declined) {
+        return { error: "The user declined saving this knowledge. Do not retry without new direction.",
+          denied: true, not_executed: true, approval_status: "denied" };
+      }
       return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {

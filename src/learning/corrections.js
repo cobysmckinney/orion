@@ -1,7 +1,7 @@
 // A correction is a user's own message or applied update, never something
 // a model, tool, attachment, report or memory suggested. The saved reply
 // keeps pointers into that conversation, not another copy of the wording.
-import { isRoutineReply, looksLikeCorrection } from "./digest.js";
+import { looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
@@ -49,8 +49,16 @@ function requestsMemory(text) {
 // to the notebook tool. A refusal to change it must not become an offer.
 function notebookInstruction(text) {
   if (!/\bnotebook\b/i.test(text)) return null;
-  if (/\b(?:do not|don['’]?t|never|without|avoid|stop)\b[^.!?\n]{0,60}\bnotebook\b/i.test(text)) return false;
-  return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:(?:note|record|write|save|add|put|log|make a note)\s+(?:(?:this|that|it|a note)\s+)?(?:in|into|to)|update)\s+(?:(?:your|the|this|my|our)\s+)?notebook\b/i.test(text) || null;
+  let requested = null;
+  // An unrelated negative clause ("don't worry about the chart, ...")
+  // doesn't cancel a direct notebook instruction. A real refusal wins.
+  for (const clause of text.split(/[.!?;,\n]|\b(?:and|also|then|but)\b/i)) {
+    if (!/\bnotebook\b/i.test(clause)) continue;
+    if (/\b(?:do not|don['’]?t|never|without|avoid|stop)\b.{0,60}\bnotebook\b/i.test(clause)) return false;
+    const instruction = clause.trim().replace(/^(?:(?:can|could|would) you )?(?:please )?(?:just )?/i, "");
+    if (/^(?:(?:note|record|write|save|add|put|log|make a note)\s+(?:(?:this|that|it|a note)\s+)?(?:in|into|to)|update)\s+(?:(?:your|the|this|my|our)\s+)?notebook\b/i.test(instruction)) requested = true;
+  }
+  return requested;
 }
 
 // Return null for ordinary conversation. A temporary or unsafe correction
@@ -99,38 +107,57 @@ export function relevantSkills(target) {
   return [...new Set(target.sources.filter(source => source.kind === "skill" && source.access === "loaded" && !source.helper).map(source => source.label))];
 }
 
+// A completed reply can start a new task on the next message. Keep an
+// unsolicited save from slipping through that boundary. Only the last
+// recorded decision for each kind of save matters, in this chat alone.
+// This can restrict a write, never authorize it or reopen a past task.
+function declinedSaves(replies) {
+  const held = new Set();
+  for (const reply of replies) {
+    for (const { tool, state } of reply.actions) {
+      if (tool !== "memory_save" && tool !== "bot_notebook") continue;
+      if (state === "denied") held.add(tool);
+      if (state === "completed" || state === "submitted" || state === "verified") held.delete(tool);
+    }
+  }
+  return held;
+}
+
 export function noteDirection(ctx, turn, text, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
-  // A retry is not a correction. Only a declined knowledge write needs
-  // protection against a different draft. A retry of a file edit must
-  // leave an independently requested memory alone. Never clear a real
-  // correction when later instructions reach the same turn.
+  // A user may decline the same knowledge under any name. Do not try
+  // to enumerate all the ways they can ask us to finish without saving.
+  // Keep the hold for the task, even after a later, unrelated denial.
+  if (!update) turn.declinedSaves = declinedSaves(ctx.replyRecords);
+  const evidence = ctx.activeTaskEvidence;
+  const held = evidence?.knowledgeHeld;
   if (turn.reviewedDirection?.retry) turn.reviewedDirection = null;
+  if (held) turn.reviewedDirection ??= { wrong: false, direction: "", declined: true };
   const retry = turn.current?.reconsider;
   if (retry?.matches) {
-    if (ctx.activeTaskEvidence.learningRefusal && (!turn.reviewedDirection || turn.reviewedDirection.declined)) {
-      turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", retry };
+    // A general retry refers only to the last decision. It never lifts
+    // the hold on replacement drafts or an earlier live correction.
+    if (evidence.learningRefusal && turn.reviewedDirection?.declined) {
+      turn.reviewedDirection = { wrong: !!turn.reviewedDirection.wrong, direction: "", retry };
     }
     return;
   }
-  // Finishing the task does not reopen a declined knowledge write, even
-  // if the model changes its wording. Keep any earlier correction too.
-  if (ctx.activeTaskEvidence?.learningRefusal && isRoutineReply(text)) {
-    turn.reviewedDirection ??= { wrong: false, direction: "" };
-    return;
-  }
-  const signal = correctionSignal(text, { update, prior: ctx.replyRecords.length > 0 });
+  const signal = correctionSignal(text, { update, prior: !turn.independent && ctx.replyRecords.length > 0 });
   if (!signal) {
-    // An applied correction can be followed by an explicit request to
-    // remember it before the task finishes.
-    if (update && turn.reviewedDirection) {
+    // A later explicit request can still propose separate knowledge.
+    // Show the exact draft once, regardless of a previous allow rule.
+    if (held || turn.declinedSaves?.size || update && turn.reviewedDirection) {
       const requestedTool = requestsMemory(text) ? "memory_save" : notebookInstruction(text) ? "bot_notebook" : null;
-      if (requestedTool) turn.reviewedDirection = { ...turn.reviewedDirection, direction: "", requestedTool, confirm: true };
+      if (requestedTool && (held || turn.declinedSaves?.has(requestedTool) || update && turn.reviewedDirection)) {
+        turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", requestedTool, confirm: true };
+      }
     }
     return;
   }
   if (!ctx.ui.reviewCorrections && signal.direction) return;
-  turn.reviewedDirection = { ...signal, ...(update && { at: turn.history.at(-1).sent_at }) };
+  const review = signal.requestedTool && (held || turn.declinedSaves?.has(signal.requestedTool));
+  turn.reviewedDirection = { ...signal, ...(review && { confirm: true }),
+    ...((update || turn.independent) && { at: turn.history.at(-1).sent_at }) };
 }
 
 export function offerCorrection(ctx, turn, record) {

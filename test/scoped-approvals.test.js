@@ -473,6 +473,11 @@ for (const route of ['continue', 'update']) {
       'Change the date while preserving budget.txt.', 'Change the date, leaving budget.txt alone.',
       'Change the date in notes.txt while keeping budget.txt as is.', 'Change the date. Leave budget.txt untouched.',
       'The file budget.txt is off limits. Change the date.', 'Change the date. Make sure budget.txt stays the same.',
+      'Change the date. budget.txt is not to be modified.', 'Change the date. The date in budget.txt must remain unchanged.',
+      'Change the date in notes.txt and budget.txt is not to be edited.',
+      'Change the date in notes.txt and budget.txt should not be changed.',
+      'Change the date in notes.txt and do nothing to budget.txt.',
+      'Change the date in notes.txt with budget.txt untouched.',
     ]) {
       const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
         editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
@@ -484,6 +489,7 @@ for (const route of ['continue', 'update']) {
     for (const instruction of [
       'Change the date except for budget.txt, and summary.txt.',
       "Don't edit budget.txt and summary.txt. Change the date.",
+      'budget.txt and summary.txt must remain unchanged. Change the date.',
     ]) {
       const paths = ['budget.txt', 'summary.txt', 'notes.txt'];
       const opened = await afterRefusal(route, instruction, paths, paths.map(file => editNote(file, 'date', 'Today')));
@@ -495,12 +501,15 @@ for (const route of ['continue', 'update']) {
     ]);
     assert.deepEqual(requested, ['date'], 'protecting one field is different from protecting a whole file');
     for (const withdrawn of ['Change the date. Never mind.', 'Change the date — never mind.',
-      'Change the date. Never mind, leave it.', 'Change the date – actually, scratch that.']) {
+      'Change the date. Never mind, leave it.', 'Change the date – actually, scratch that.',
+      'Change the date. Never mind that.', 'Change the date. Actually, don’t.',
+      'Change the date in notes.txt... actually don’t.']) {
       assert.deepEqual(await afterRefusal(route, withdrawn, ['notes.txt'], [
         editNote('notes.txt', 'date', 'Friday'),
       ]), [], withdrawn);
     }
     for (const message of ['Change the title. Never mind, change the date instead.',
+      'Change the date in notes.txt and the title should stay as it is.',
       'Change the date while preserving the title in notes.txt.']) {
       assert.deepEqual(await afterRefusal(route, message, ['notes.txt'], [
         editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),

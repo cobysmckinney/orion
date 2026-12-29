@@ -211,7 +211,7 @@ export function installToolDispatch(ctx) {
   function readOnlyRefusal(turn, tool) {
     const root = turn.current?.turn;
     const refusal = ctx.dependencies?.admitTool?.(tool) ?? root?.policy?.admitProposal?.(root, tool);
-    if (refusal) return { ...refusal, approval_status: "blocked" };
+    if (refusal) return { ...refusal, approval_status: refusal.approval_status === "denied" ? "denied" : "blocked" };
     if (!ctx.dependencies?.readOnly || readOnly(turn, tool)) return null;
     return { error: "Not executed. This run is read-only. Report the missing step without retrying it.",
       denied: true, not_executed: true, approval_status: "blocked" };
@@ -303,14 +303,14 @@ export function installToolDispatch(ctx) {
     const evidence = ctx.activeTaskEvidence;
     const denials = evidence?.denials;
     const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
-    let keys, editTarget, selection, editArgs;
+    let keys, editTarget, selection, equivalent, editArgs;
     function denialKeys() {
       if (keys) return keys;
       const args = ownToolArgs(tool.name, tool.args);
       const name = definition?.shellCommand === "local" ? "run_shell" : tool.name;
       let targets;
       try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
-      ({ keys, editTarget, selection } = refusalKeys(name, args, targets));
+      ({ keys, editTarget, selection, equivalent } = refusalKeys(name, args, targets));
       if (editTarget) editArgs = args;
       return keys;
     }
@@ -324,9 +324,16 @@ export function installToolDispatch(ctx) {
       ? denialKeys().some(key => review.keys.has(key)) && editArgs && review.revision(editArgs, denials.has(selection))
       : denialKeys().every(key => review.keys.has(key)) && review.matches(tool));
     let confirmedRetry = false;
-    const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
-      denialKeys().some(key => set.has(key) && !exception?.has(key)));
-    const deniedBefore = () => refusedBy(ctx.ui.previousDenials) ||
+    const refusedBy = (set, exception) => {
+      if (!set?.size) return false;
+      const refused = key => set.has(key) && !exception?.has(key);
+      return set.size >= MAX_DENIALS || denialKeys().some(refused) || Boolean(equivalent && refused(equivalent));
+    };
+    const root = current.turn;
+    // A parallel frame may have spent a one-time exception while this
+    // proposal was waiting for the prompt or its final dispatch.
+    const deniedBefore = () => !confirmedRetry && root?.policy?.admitProposal?.(root, tool) ||
+      refusedBy(ctx.ui.previousDenials) ||
       refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
     const recordDecision = answer => {
       if (!denials || (!retry && answer !== false) || proposalRefusal()) return;
@@ -339,8 +346,9 @@ export function installToolDispatch(ctx) {
       }
       if (answer === false) {
         const refused = denialKeys();
-        evidence.recordRefusal(selection ? [...refused, selection] : refused, editTarget, tool.name);
+        evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], editTarget, tool.name);
       }
+      if (answer === false || confirmedRetry) root?.policy?.onApprovalDecision?.(root, tool, confirmedRetry);
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {

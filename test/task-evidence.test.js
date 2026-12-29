@@ -32,6 +32,9 @@ test('the latest refusal can protect a learning retry across a restart without s
   assert.equal(loaded.learningRefusal, false);
   assert.deepEqual([...loaded.refusedProposal()], [revisionB]);
   assert.equal(loaded.snapshot().learningRefusal, undefined);
+  assert.equal(loaded.knowledgeHeld, true);
+  assert.equal(createTaskEvidence('refusals', validTaskEvidence(loaded.snapshot())).knowledgeHeld, true);
+  assert.equal(createTaskEvidence('another-task', loaded.snapshot()).knowledgeHeld, false);
   assert.deepEqual([...loaded.denials], [revisionA, revisionB]);
   assert.equal(createTaskEvidence('refusals', { ...saved, learningRefusal: undefined }).learningRefusal, false);
 });

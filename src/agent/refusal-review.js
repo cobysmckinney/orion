@@ -11,17 +11,23 @@ const editVerbs = new Set([
   "revise", "rewrite", "reword", "set", "shorten", "swap", "switch", "update", "use", "write",
 ]);
 // Separate "keep the title in this file" from "keep this file intact".
-const preserve = /^(?:(?:i )?(?:do not|don't|never)\s+\S+|(?:make )?no (?:changes?|edits?|modifications?)|hands off|keep(?:ing)?|preserv(?:e|ing)|retain(?:ing)?|leav(?:e|ing)|protect(?:ing)?|skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|exclud(?:e|ing)|ignor(?:e|ing))\s+/;
+const preserve = /^(?:(?:i )?(?:do not|don't|never)\s+\S+|(?:make )?no (?:changes?|edits?|modifications?)|nothing (?:in|to|with)|hands off|keep(?:ing)?|preserv(?:e|ing)|retain(?:ing)?|leav(?:e|ing)|protect(?:ing)?|skip(?:ping)?|avoid(?:ing)?|omit(?:ting)?|exclud(?:e|ing)|ignor(?:e|ing))\s+/;
 
-// In "budget.txt should stay as it is" the subject precedes the
-// restriction. Only recognise a file in that position, so a request to
-// preserve a field inside a file doesn't lock the entire document.
-function unchangedFile(part) {
-  const file = /^(?:(?:i (?:want|need|would like)|i'd like|(?:ensure|make sure)(?: that)?) )?(?:(?:the|my|our|files?|documents?) )*\0\d+\0(?: \0\d+\0)* (.+)$/.exec(part);
-  if (!file) return false;
-  const predicate = file[1].replace(/^(?:must|should|will|shall|can|could|would|to|is to|are to) /, "");
-  return /^(?:not|cannot|(?:must|should|wo|ca|could|would|does|do|is|are)n't|(?:does|do|is|are) not) (?:be |get )?(?:chang|modif|edit|updat|touch|rewrit|alter|replac)/.test(predicate) ||
-    /^(?:(?:remains?|stays?|be|is|are) )?(?:left )?(?:unchanged|unmodified|untouched|intact|alone|as[- ](?:(?:it|they) )?(?:is|are)|the same|off[- ]limits)\b/.test(predicate);
+// "The heading should stay as it is" and "the file must not be
+// edited" put the protected object before the instruction. Return the
+// object alone, so a word in the predicate never matches file content.
+const fixedState = / (?:(?:must|should|will|shall|can|could|would|to|is to|are to) )?(?:(?:remains?|stays?|be|is|are) )?(?:left )?(?:unchanged|unmodified|untouched|intact|alone|as[- ](?:(?:it|they) )?(?:is|are)|the same|off[- ]limits)\b/;
+const noChange = / (?:(?:must|should|will|shall|can|could|would|does|do|is|are) not|cannot|(?:must|should|wo|ca|could|would|does|do|is|are)n't) (?:to )?(?:be |get )?(?:chang|modif|edit|updat|touch|rewrit|alter|replac)/;
+function restrictionIndex(text) {
+  const negative = text.search(noChange);
+  const fixed = text.search(fixedState);
+  return negative < 0 ? fixed : fixed < 0 ? negative : Math.min(negative, fixed);
+}
+
+function protectedSubject(part) {
+  const phrase = part.replace(/^(?:i (?:want|need|would like)|i'd like|(?:ensure|make sure)(?: that)?) /, "");
+  const index = restrictionIndex(phrase);
+  return index > 0 ? phrase.slice(0, index) : null;
 }
 
 // A protected file can have a narrower subject ("keep the title in X").
@@ -34,7 +40,7 @@ function fieldInFile(subject) {
   // "All headings" names a field. "All of" or "any part of" does not.
   return [...words([selection[1]])].some(word => !/^(?:all|any|every|part|making|changing|editing|touching|modifying)$/.test(word));
 }
-const withdrawn = /^(?:(?:actually|wait|on second thought) )?(?:never ?mind|cancel (?:it|that)|scratch that|forget (?:it|that)|stop)(?: please)?$/;
+const withdrawn = /^(?:(?:actually|wait|on second thought) )?(?:never ?mind(?: that| it)?|cancel (?:it|that)|scratch that|forget (?:it|that)|don't|do not|stop)(?: please)?$/;
 const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
 const modal = /^(?:can|will|could|would) you (?:please )?/;
@@ -110,7 +116,7 @@ function fileReferences(text, actions) {
   }
   const names = [];
   const value = text.replaceAll("\0", " ").replace(nameTokens, (token, index, input) => {
-    const raw = token.replace(/[.:]$/, "");
+    const raw = token.replace(/[.:…]+$/, "");
     const name = raw.replace(quotedPart, part => part.slice(1, -1));
     if (!fileName(name, name !== raw, input.slice(Math.max(0, index - 32), index), knownFiles)) return token;
     const key = basename(name) === name ? fold(name) : fullName(name);
@@ -146,11 +152,24 @@ function mentions(text, terms) {
 // Split exceptions before classifying positive instructions. Neither
 // "all files except X" nor "in Y instead of X" proposes an edit to X.
 // The tokens are indexes into the original, case-preserving file list.
+const clauseBreak = /[,;!?\n…–—]|\s-\s|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/;
 function separateExceptions(value) {
   // Capture a list before splitting at a comma or "and". The scope
   // applies to the whole list, including a final "and" after a comma.
   const group = /\0\d+\0(?:\s*(?:,(?:\s*(?:and|or)\b)?|(?:and|or)\b)\s*\0\d+\0)*/g;
-  const grouped = value.replace(group, list => list.match(/\0\d+\0/g).join(" "));
+  const grouped = value.replace(group, (list, offset) => {
+    const paths = list.match(/\0\d+\0/g);
+    if (paths.length === 1) return list;
+    // In "edit X and Y should stay unchanged", Y starts a separate
+    // instruction. In "X and Y should stay unchanged", both are protected.
+    const before = value.slice(Math.max(0, offset - 200), offset).split(clauseBreak).at(-1).trim();
+    const after = value.slice(offset + list.length, offset + list.length + 100);
+    if (restrictionIndex(after) === 0 && before && !preserve.test(before + " ") &&
+        !/^(?:(?:the|files?|documents?|my|our) *)+$/.test(before)) {
+      return paths[0] + ", " + paths.slice(1).join(" ");
+    }
+    return paths.join(" ");
+  });
   // Interpret an exception as a preservation clause. Keep its subject
   // intact so "without changing the title in X" only protects that field.
   const exception = /\b(?:(?:except|excluding|with the exception of|aside from|apart from|other than|instead of|rather than|besides|without|minus|save for|not including)\b([^,;!?.\n\0]{0,72})|(?:but|not) (?:in |on |for |the |file )*)(\0\d+\0(?: \0\d+\0)*)/g;
@@ -160,12 +179,17 @@ function separateExceptions(value) {
 function editRequest(text, names) {
   const requested = [], kept = [];
   const value = separateExceptions(text);
-  for (const clause of value.split(/[,;!?\n–—]|\s-\s|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
+  for (const clause of value.split(clauseBreak)) {
     if (chatOnly.test(clause)) continue;
     // "Keep the date and change the title" has two instructions.
     // "Why edit the date and change the title?" has none.
     let current;
-    for (const phrase of clause.split(/\b(?:and|while|whilst)\b/)) {
+    // Split "with X untouched", but leave "replace X with Y" intact.
+    const separate = clause.replace(/\bwith /g, (word, i) => {
+      const following = clause.slice(i + word.length, i + word.length + 160).split(/\band\b/)[0];
+      return protectedSubject(following) ? "and " : word;
+    });
+    for (const phrase of separate.split(/\b(?:and|while|whilst)\b/)) {
       const part = phrase.trim().replace(leadIn, "");
       // Retract earlier requests, never protections. A subsequent
       // instruction can still name a different edit in the same message.
@@ -174,15 +198,16 @@ function editRequest(text, names) {
         current = null;
         continue;
       }
+      const subject = preserve.test(part) ? part.replace(preserve, "") : protectedSubject(part);
       const request = direction(part);
       if (request) {
         current = { parts: [], specific: request.indirect || /\b(?:only|just)\b/.test(phrase) };
         requested.push(current);
-      } else if (preserve.test(part) || unchangedFile(part)) {
+      } else if (subject) {
         current = { parts: [], protectedPart: true };
         kept.push(current);
       } else if (!current && !/^(?:go ahead|continue|try again)?$/.test(part)) break;
-      current?.parts.push(request?.subject ?? part.replace(preserve, ""));
+      current?.parts.push(request?.subject ?? subject ?? part);
       if (negative.test(part)) break;
     }
   }

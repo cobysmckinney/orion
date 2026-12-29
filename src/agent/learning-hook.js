@@ -64,7 +64,7 @@ export function installLearningHook(ctx) {
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
-      replyId: turn.replyRecord?.id, reviewCorrection: !!turn.reviewedDirection, feedback: turn.feedback,
+      replyId: turn.replyRecord?.id, reviewCorrection: !!turn.reviewedDirection || !!current.knowledgeDeclined, feedback: turn.feedback,
       finalText: finalReply(turn.history, Math.max(0, start)) };
   }
 

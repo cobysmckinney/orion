@@ -16,16 +16,16 @@ const { saveSkillText, readSkillFile, recordSkillUse, skillHistory } = await imp
 const { learningIdle } = await import("../src/learning/learner.js");
 const { applyChatEvent, createChat } = await import("../src/desktop/renderer/chat-store.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
-function settings(mode = "auto") {
-  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=native\nLEARNING=" + mode + "\n");
-  process.env.TOOL_MODE = "native";
+function settings(mode = "auto", tools = "native") {
+  writeFileSync(CONFIG_PATH, "API_URL=https://fixture.invalid/v1\nAPI_KEY=fixture-key\nMODEL=fixture\nTOOL_MODE=" + tools + "\nLEARNING=" + mode + "\n");
+  process.env.TOOL_MODE = tools;
   process.env.LEARNING = mode;
 }
 const direction = "Actually, always exclude cancelled orders from these reports.";
 const skill = (name, source = "") => saveSkillText({ name, source, description: "Report totals", body: "# Report\n\nCheck all totals.\n" });
 
-async function fixture({ mode, api, deps, confirmTool = async () => true } = {}) {
-  settings(mode);
+async function fixture({ mode, tools, api, deps, confirmTool = async () => true } = {}) {
+  settings(mode, tools);
   const changed = [];
   const ui = recordingUi({ reviewCorrections: true, replyChanged: receipt => changed.push(receipt), confirmTool });
   const agent = createAgent(ui, { processHooks: false, executeLlmCall: api ?? scripted(final("Understood.")), loadCustomTools: async () => [], ...deps });
@@ -100,6 +100,8 @@ test("a direct notebook instruction after a correction can be reviewed independe
     ["No, don't update your notebook.", true, 0],
     ["Do not change your notebook.", true, 0],
     ["No, note in your notebook that you should use the shipping date.", false, 1],
+    ["No, don't worry about the chart, just add this to your notebook: use the shipping date.", false, 1],
+    ["Actually, do not change your notebook but add this to your notebook.", true, 0],
     ["Actually, add a note to your notebook to always use the shipping date.", true, 1],
   ]) {
     const prompts = [];
@@ -195,6 +197,133 @@ test("a retry during a mixed request reviews only the original memory after a re
       if (listMemories().some(row => row.name === input.name)) deleteMemory(input.name);
       prompts.length = 0;
     }
+  }
+});
+
+for (const tools of ["native", "bridge"]) {
+  const propose = (name, args) => tools === "native" ? callsWith(name, args)
+    : final("gizmo: " + name + "(" + JSON.stringify(args) + ")");
+
+  test(tools + " keeps a declined notebook save pending, even if there is no other task evidence", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const bot = createBot({ name: "Dates " + tools, mission: "Check the dates." });
+    const before = "- Count each order once.";
+    writeNotebook(bot.id, before);
+    const input = { id: bot.id, notebook: before + "\n- Use shipping dates." };
+    const note = (args = input) => propose("bot_notebook", args);
+    const prompts = [];
+    const { agent, send } = await fixture({ tools,
+      api: scripted(final("Report complete."), note(), final("No note saved."), note(),
+        note({ ...input, notebook: before + "\n- Dates should be shipping dates." }), final("Done."),
+        note(), final("Nothing more saved.")),
+      confirmTool: async (request, options) => {
+        prompts.push([request.args.notebook, options.allowAlways]);
+        return false;
+      } });
+    try {
+      await send("Review the orders.");
+      const declined = await send("Actually, add a note to your notebook to always use shipping dates.");
+      const first = agent.sessionSnapshot();
+      assert.equal(declined.outcome, "Blocked");
+      assert.equal(first.openTask.taskId, first.taskEvidence.taskId);
+      assert.equal(first.taskEvidence.learningRefusal, true);
+      await send("No, thanks, just finish.");
+      assert.equal(first.taskEvidence.taskId, agent.sessionSnapshot().taskEvidence.taskId);
+      await send("Please leave it alone.");
+      assert.deepEqual(prompts, [[input.notebook, false]]);
+      assert.equal(readNotebook(bot.id), before);
+    } finally { await agent.quit(); }
+  });
+
+  test(tools + " keeps a notebook refusal local to the conversation after the task closes", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const bot = createBot({ name: "Pending " + tools, mission: "Review orders." });
+    const before = "- Count each order once.";
+    const note = text => propose("bot_notebook", { id: bot.id, notebook: before + "\n- " + text });
+    const declined = "Use shipping dates.";
+    const approved = "List results by region.";
+    const prompts = [];
+    writeNotebook(bot.id, before);
+    const { agent, send } = await fixture({ tools,
+      api: scripted(final("Orders reviewed."), note(declined), final("No note saved."), final("All done."),
+        note(declined), final("No change."), note(approved), final("Updated.")),
+      confirmTool: async (request, options) => {
+        prompts.push([request.args.notebook, options.allowAlways]);
+        return prompts.length > 1;
+      } });
+    try {
+      await send("Review the orders.");
+      await send("Actually, add a note to your notebook to always use shipping dates.");
+      await send("Just finish.");
+      assert.equal(agent.sessionSnapshot().openTask, null);
+      await send("What did you check?");
+      assert.equal(readNotebook(bot.id), before);
+      assert.equal(prompts.length, 1);
+      await send("Please add to your notebook that reports should list results by region.");
+      assert.deepEqual(prompts, [[before + "\n- " + declined, false], [before + "\n- " + approved, false]]);
+      assert.equal(readNotebook(bot.id), before + "\n- " + approved);
+    } finally { await agent.quit(); }
+  });
+
+  test(tools + " holds renamed and reworded memories after refusal, including after reopening a conversation", async () => {
+    const input = { name: "unit-preference", description: "Units", content: "I prefer metric units.",
+      type: "preference", provenance: "user-explicit" };
+    const other = { ...input, name: "paper-size", description: "Paper", content: "Use A4 paper." };
+    const renamed = { ...input, name: "other-units" };
+    const save = args => propose("memory_save", args);
+    for (const route of ["plain", "continue", "restore"]) {
+      const prompts = [];
+      const confirmTool = async (request, options) => {
+        prompts.push([request.args.name, options.allowAlways, request.reviewRequired]);
+        return request.args.name === other.name;
+      };
+      const api = scripted(save(input), final("No preference saved."), save(renamed),
+        save({ ...input, description: "Reports", content: "Prefer metric units for reports." }),
+        final("No change."), save(renamed), save(other), final("Recorded the paper size."));
+      let f = await fixture({ tools, api, confirmTool });
+      try {
+        await f.send("Only this time, use bullets. Also remember that I prefer metric units.");
+        const snapshot = f.agent.sessionSnapshot();
+        if (route === "restore") {
+          const session = saveSession(snapshot);
+          await f.agent.quit();
+          f = await fixture({ tools, api, confirmTool });
+          await f.send("/resume " + session.id);
+        }
+        await f.send((route === "continue" ? "/continue " + snapshot.taskEvidence.taskId + " " : "") +
+          (route === "restore" ? "Just summarize what you did." : "Please leave it alone."));
+        assert.equal(f.agent.sessionSnapshot().taskEvidence.taskId, snapshot.taskEvidence.taskId);
+        assert.deepEqual(prompts, [[input.name, false, true]], route);
+        assert.ok(!listMemories().some(item => [input.name, renamed.name].includes(item.name)), route);
+        await f.send("Please remember that I use A4 paper.");
+        assert.deepEqual(prompts, [[input.name, false, true], [other.name, false, true]], route);
+        assert.equal(listMemories().find(item => item.name === other.name)?.content, other.content);
+      } finally {
+        await f.agent.quit();
+        for (const { name } of [input, renamed, other]) {
+          if (listMemories().some(item => item.name === name)) deleteMemory(name);
+        }
+      }
+    }
+  });
+}
+
+test("queued tasks respect temporary instructions without attributing feedback to their predecessor", async () => {
+  const memory = { name: "queued-metric", content: "Always use metric units.", description: "Units", type: "preference" };
+  const { agent, send, last } = await fixture({
+    api: scripted(final("First report."), callsWith("memory_save", memory), final("No memory saved.")),
+  });
+  try {
+    const first = await send("Prepare the first report.");
+    await agent.submit("The total was wrong. Just this time use metric units.", { independent: true, plainText: true });
+    await learningIdle();
+    assert.ok(!listMemories().some(item => item.name === memory.name));
+    assert.equal(agent.sessionSnapshot().replyRecords.find(item => item.id === first.id).feedback, undefined);
+    assert.equal(last().corrects, undefined);
+    assert.equal(last().correction, undefined);
+  } finally {
+    await agent.quit();
+    if (listMemories().some(item => item.name === memory.name)) deleteMemory(memory.name);
   }
 });
 
