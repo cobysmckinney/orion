@@ -81,7 +81,8 @@ test("a bot's name includes the status, step, time, draft and pin even in the co
   assert.equal(label(chat("a", "idle")), "Scout, Compare quotes");
   assert.equal(label(null, "3d", { text: "Send email" }), "Scout, 3d, Draft, Send email");
   const main = chat("b", "awaiting_approval", { promptKind: "choice", kept: true });
-  assert.equal(botRowLabel(orion, main, botPresence(orion, main), "1h"), "Gizmo, Main bot, 1h, Needs your answer, Pinned");
+  assert.equal(botRowLabel(orion, main, botPresence(orion, main), "1h"), "Gizmo, Main bot, 1h, Needs your answer, Pinned conversation");
+  assert.equal(botRowLabel(orion, main, botPresence(orion, main), "1h", true), "Gizmo, Main bot, Pinned bot, 1h, Needs your answer, Pinned conversation");
 });
 
 test("the arrow keys move through a menu's items, wrapping", async () => {

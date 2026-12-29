@@ -16,7 +16,7 @@ For a website that needs a sign-in, open **Browser** with that bot selected. Sig
 
 ## Check the schedule and result
 
-- Choose **⋯ → Scheduled tasks** above the bot’s messages to check the next start time, edit the schedule, pause it or start it now. The bot’s other tasks keep their own schedules.
+- Choose **⋯ → Scheduled tasks** beside the bot in the sidebar to check the next start time, edit the schedule, pause it or start it now. The bot’s other tasks keep their own schedules.
 - Installed copies of Gizmo start at sign-in. On Windows and macOS the desktop app can keep working in the notification area or menu bar. Website tasks need the desktop app.
 - A scheduled task skips and reports steps that require your approval. To finish one of those steps, ask the bot while you’re there to review it.
 - Open the notification to see the result. A specialist also posts reports in its messages. You can ask follow-up questions there.

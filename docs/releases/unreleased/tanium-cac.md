@@ -1,0 +1,1 @@
+If your Tanium ARAD site requires a CAC, choose Tanium Gateway (Windows CAC) in Apps & skills and select your authentication certificate in Windows. The connection lasts for this session. You can also allow Gizmo to count cached C2C compliance results for up to 25 endpoints at a time.

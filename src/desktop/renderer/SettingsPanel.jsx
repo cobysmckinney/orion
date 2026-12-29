@@ -127,7 +127,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
     </SettingsGroup>
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
-        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the bot menu."
+        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
           checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
       }
     </SettingsGroup>
@@ -195,7 +195,16 @@ function ContextSettings({ values, commit }) {
         <option value="model">Summarize with the model</option>
         <option value="deterministic">Keep a plain record</option>
       </SettingSelect>
-      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="In tokens, if you know your model's limit. Empty uses a character budget.">
+      <Toggle setting="BACKGROUND_COMPACTION" label="Prepare summaries in the background"
+        description="Keep long chats responsive. A model summary can use an extra paid request. A plain record stays local."
+        checked={values.backgroundCompaction} onChange={backgroundCompaction => commit({ backgroundCompaction })} />
+      <SettingRow setting="AUTO_COMPACT_TOKENS" label="Use a prepared summary at"
+        description="Estimated input tokens. Gizmo starts preparing earlier and adjusts for smaller windows.">
+        <TextSetting inputMode="numeric" className="short-input" value={String(values.autoCompactTokens ?? 275000)}
+          disabled={!values.backgroundCompaction} onCommit={value => commit({ autoCompactTokens: Number(value) })}
+          aria-label="Automatic compaction threshold in tokens" />
+      </SettingRow>
+      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="The model's actual limit in tokens. Leave empty for automatic selection.">
         <TextSetting inputMode="numeric" className="short-input" value={values.contextTokens}
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>

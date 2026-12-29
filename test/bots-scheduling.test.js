@@ -445,22 +445,19 @@ test("the lock says which kind of process runs the scheduler", async () => {
   assert.equal(status.role, "background");
 });
 
-test("the welcome brief counts bots in next up and lists the runs since the user last looked", () => {
-  const now = Date.parse("2026-11-27T12:00:00.000Z");
+test("the welcome brief shows the next task without listing completed runs in chat", () => {
   const bot = bots.createBot({ name: "Inbox bot", mission: "Triage.", schedule: "every 1h" });
   schedule.updateJobs((jobs) => jobs.map((job) => ({ ...job, next_run_at: "2026-11-27T13:00:00.000Z" })));
   writeRun(bot.id, "2026-11-27T11:00:00.000Z", "Needs attention", "A client wrote.");
   writeRun(bot.id, "2026-11-27T09:00:00.000Z", "Finished");
   const roster = botRoster(botsData.botsView(), data.scheduleView().jobs);
-  const overview = welcomeSchedule(roster, "2026-11-27T10:00:00.000Z", now);
+  const overview = welcomeSchedule(roster);
   assert.deepEqual(overview.next, { name: "Inbox bot", at: "2026-11-27T13:00:00.000Z", bot: true, id: bot.id });
   // Only what the welcome screen and the sidebar read is sent (#689).
   assert.deepEqual(Object.keys(data.overviewView()).sort(), ["memories", "personalSkills"]);
-  assert.deepEqual(overview.recentRuns, [{ jobId: bot.id, name: "Inbox bot", bot: true, outcome: "Needs attention", started: "2026-11-27T11:00:00.000Z", session: null }]);
+  assert.equal(overview.recentRuns, undefined);
+  assert.equal(roster.bots[0].runStarts.length, 2);
   assert.equal(JSON.stringify(overview).includes("A client wrote"), false, "no report text on the welcome screen");
-  // No time given: the last day; an invalid one is ignored.
-  assert.equal(welcomeSchedule(roster, null, now).recentRuns.length, 2);
-  assert.equal(welcomeSchedule(roster, "yesterday", now).recentRuns.length, 2);
 });
 
 // --- #227: running while Gizmo is closed ------------------------------------------

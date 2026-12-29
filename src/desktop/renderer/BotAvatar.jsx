@@ -1,5 +1,5 @@
-import React, { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { botAccentStyle, botLook, facePaint, MAIN_BOT } from './bot-appearance.js';
+import React, { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { botLook, facePaint, MAIN_BOT } from './bot-appearance.js';
 import { createBotMotion } from './bot-motion.js';
 import { faceShape } from './bot-shape.js';
 import { localBotPreferences, mirrorBotPreferences, missingBotPreferences } from './bot-preferences.js';
@@ -25,7 +25,7 @@ export function BotOwner({ bot }) {
 
 // The same ordered writer and optimistic preview as the theme control.
 // Wait for a real settings read before migrating legacy window storage.
-export function BotProfiles({ preferences, saved, onPreferences, activeId, children }) {
+export function BotProfiles({ preferences, saved, onPreferences, children }) {
   const [local] = useState(localBotPreferences);
   const [motion] = useState(createBotMotion);
   const migrated = useRef(false);
@@ -56,14 +56,6 @@ export function BotProfiles({ preferences, saved, onPreferences, activeId, child
       },
     };
   }, [looks, animate, motion, onPreferences]);
-  // Dialogs mounted on document.body share the active bot's accent too.
-  const { color } = profiles.lookFor(activeId);
-  useLayoutEffect(() => {
-    const root = document.documentElement.style;
-    const variables = botAccentStyle(color);
-    for (const [key, value] of Object.entries(variables)) root.setProperty(key, value);
-    return () => { for (const key of Object.keys(variables)) root.removeProperty(key); };
-  }, [color]);
   return <Profiles.Provider value={profiles}>{children}</Profiles.Provider>;
 }
 

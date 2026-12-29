@@ -158,3 +158,33 @@ test('excerpt rejects changed sources, cancellation and invalid bounds without l
     assert.doesNotMatch(JSON.stringify(result), /SENSITIVE/);
   }
 });
+
+test('agent document calls page in a worker, verify equal-length rewrites and bind handles to the chat', async () => {
+  const { runInWorkspace } = await import('../src/workspace.js');
+  const path = source('worker.csv', 'one,two\na,b\nc,d\n');
+  const context = { signal: new AbortController().signal };
+  const run = (conversationId, work) => runInWorkspace({ directory: root, conversationId }, work);
+  const first = run('first', () => TOOL_REGISTRY.extract_document({ path: 'worker.csv', max_items: 1 }, context));
+  assert.equal(typeof first.then, 'function');
+  const result = await first;
+  assert.ok(result.handle, result.error);
+  assert.deepEqual(result.items, [{ row: 2, start_line: 2, end_line: 2, cells: ['a', 'b'] }]);
+  const next = id => run(id, () => TOOL_REGISTRY.read_document_excerpt({ handle: result.handle, start: 2 }, context));
+  assert.match((await next('other')).error, /expired/);
+  assert.deepEqual((await next('first')).items[0].cells, ['c', 'd']);
+  writeFileSync(path, 'one,two\na,b\nc,e\n');
+  assert.match((await next('first')).error, /Source changed/);
+});
+
+test('cancelling an active worker page allows a queued read to complete and keeps earlier handles usable', async () => {
+  const path = source('cancel.txt', 'start\nsecond\nthird');
+  const initial = TOOL_REGISTRY.extract_document({ path, max_items: 1 });
+  const controller = new AbortController();
+  const stopped = TOOL_REGISTRY.extract_document({ path }, { signal: controller.signal });
+  const queued = TOOL_REGISTRY.read_document_excerpt({ handle: initial.handle, start: 2 }, { signal: new AbortController().signal });
+  controller.abort();
+  assert.match((await stopped).error, /cancelled/);
+  const result = await queued;
+  assert.equal(result.source_sha256, initial.source_sha256, result.error);
+  assert.deepEqual(result.items.map(item => item.text), ['second', 'third']);
+});

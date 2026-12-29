@@ -2,7 +2,7 @@
 // ~/.edith/index/sessions.json (term counts per session file), refreshed
 // incrementally by file size and modification time, and ranked with BM25.
 // Snippets are read from the session file at query time and redacted.
-import { loadSession, recallCandidates } from "../sessions.js";
+import { loadSession, recallCandidates, sessionKeyHolds } from "../sessions.js";
 import { HOST_RESULT_PREFIX, isInternalUserMessage, startsWithMarker } from "../context.js";
 import { readIndex, writeIndex } from "./session-index-store.js";
 import { recallFilter } from "./recall.js";
@@ -96,11 +96,23 @@ function selectSessions(sessions, docs, allowed, maxDocs) {
   return { selected, retained, omitted: newest.length + earlier.length - selected.length };
 }
 
+// Keep working records in this worker only. Every tool call can change
+// their checkpoint. Rewriting the entire saved index each time was more
+// expensive than re-indexing the one changed chat.
+let working = new Map();
+
 // Pending counts only changed records this bot can read. A cold listing
 // may have records of unknown ownership: never report their count.
-export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, allowed = () => true } = {}) {
-  const index = readIndex();
-  const { sessions, incomplete } = recallCandidates(maxReindex);
+export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxDocs = MAX_DOCS, allowed = () => true, check } = {}) {
+  const stored = readIndex();
+  const index = { ...stored, docs: { ...stored.docs } };
+  const { sessions, incomplete } = recallCandidates(maxReindex, check);
+  const transient = new Set();
+  for (const { id, changing, key } of sessions) {
+    if (!changing) continue;
+    transient.add(id);
+    if (working.get(id)?.key === key) index.docs[id] = working.get(id);
+  }
   const { selected, retained, omitted } = selectSessions(sessions, index.docs, allowed, maxDocs);
   // A read can fail briefly while the file stays unchanged. Retry after
   // new and changed sessions so a busy file cannot monopolize the budget.
@@ -113,6 +125,7 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
   }
   let changed = 0, reindexed = 0, pending = 0;
   for (const { id, key } of [...fresh, ...retry]) {
+    check?.();
     const doc = index.docs[id];
     if (reindexed >= maxReindex) {
       if (doc?.key === key) continue;
@@ -130,7 +143,17 @@ export function refreshSessionIndex({ maxReindex = MAX_REINDEX_PER_REFRESH, maxD
     changed++;
   }
   for (const id of Object.keys(index.docs)) if (!retained.has(id)) { delete index.docs[id]; changed++; }
-  if (changed) writeIndex(index);
+  check?.();
+  const stable = { ...index.docs };
+  working = new Map();
+  for (const id of transient) {
+    if (stable[id]) working.set(id, stable[id]);
+    delete stable[id];
+  }
+  if (Object.keys(stable).length !== Object.keys(stored.docs).length ||
+      Object.keys(stable).some(id => stable[id] !== stored.docs[id])) {
+    writeIndex({ ...index, docs: stable }, sessionKeyHolds);
+  }
   return { index, changed, pending, omitted, incomplete };
 }
 
@@ -201,21 +224,25 @@ function snippets(id, terms, allowed) {
 
 // session_search: the best match per conversation (saved sessions and
 // recovery checkpoints of one conversation share a conversation id).
-export function searchSessions(query, limit = 5) {
+export function searchSessions(query, limit = 5, check, onIndex) {
   if (typeof query !== "string" || !query.trim() || query.length > 500) throw new Error("query must be 1-500 characters.");
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5;
   const allowed = recallFilter();
-  const { index, pending, omitted, incomplete } = refreshSessionIndex({ allowed });
+  const indexingAt = Date.now();
+  const { index, changed, pending, omitted, incomplete } = refreshSessionIndex({ allowed, check });
+  onIndex?.(Date.now() - indexingAt, changed);
   // Filter before scoring, deduplication and limits, so other bots' matches
   // cannot affect this bot's rankings or crowd its results out.
   const docs = Object.entries(index.docs).filter(([, doc]) => !doc.invalid && allowed(doc));
   const terms = [...new Set(tokenize(query))];
   const seen = new Set();
   const results = [];
+  const visible = recallFilter();
   for (const { id, doc, score } of rankEntries(docs, terms)) {
+    check?.();
     if (seen.has(doc.conversationId)) continue;
-    const excerpts = snippets(id, terms, allowed);
-    if (!excerpts) continue;
+    const excerpts = snippets(id, terms, visible);
+    if (!excerpts || !sessionKeyHolds(id, doc.key)) continue;
     seen.add(doc.conversationId);
     results.push({ session_id: id, title: doc.title, date: doc.savedAt, score: Number(score.toFixed(3)),
       ...(doc.scheduled ? { scheduled: true } : {}), ...(doc.unresolved ? { unresolved: doc.unresolved } : {}), snippets: excerpts });

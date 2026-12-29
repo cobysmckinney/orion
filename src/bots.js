@@ -12,8 +12,8 @@
 // with who wrote it, for its diffs and Restore.
 //
 // Each bot also has a chat (botChatBrief below): the user talks to the bot
-// about its work, corrects it, or has it do the task while they watch. The
-// report of every unattended run is placed in that chat (unreportedRuns).
+// about its work, corrects it, or has it do the task while they watch. Each
+// schedule keeps its own reports. Only manual-only missions post to chat.
 import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
@@ -194,6 +194,9 @@ function botEdit(id, changes, now) {
     // real change moves the next run (renaming an "every 1d" bot must not
     // push it a day out).
     const scheduleChanged = changes.schedule !== undefined && next.schedule !== job.schedule;
+    // Removing the timing must not suddenly deliver the old schedule's
+    // backlog to chat. Keep its history available under Activity.
+    if (scheduleChanged && !next.schedule) next.missionThread = true;
     const enabledChanged = changes.enabled !== undefined && next.enabled !== job.enabled;
     if (scheduleChanged || enabledChanged) {
       // A queued run (Run now) survives a schedule edit; otherwise the next
@@ -602,10 +605,10 @@ function recentRunLines(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Run reports in the bot's chat. The report of every unattended run is placed
-// in the chat with the bot, whenever that chat is next open and idle
-// (src/desktop/chats.js). ~/.edith/bots/<id>.reported holds the start time of
-// the newest run the chat has been given; later runs are still owed to it.
+// The older, merged delivery marker. The desktop now uses it only for a
+// manual mission, passing just that profile as the set of jobs. Scheduled
+// tasks use the per-task markers beside their own run records instead.
+// ~/.edith/bots/<id>.reported holds the newest run given to the chat.
 // ---------------------------------------------------------------------------
 
 export const MAX_REPORTS_AT_ONCE = 5;
@@ -642,8 +645,8 @@ export function unreportedRunCount(id, jobs, history) {
 // The reports the chat is owed: { runs, earlier }. runs: the newest ones,
 // oldest first, at most MAX_REPORTS_AT_ONCE; earlier: how many older ones are
 // left out (they stay in the bot's run history).
-export function unreportedRuns(id) {
-  const names = unreportedNames(id, { options: DELIVERY_READ });
+export function unreportedRuns(id, jobs) {
+  const names = unreportedNames(id, { jobs, options: DELIVERY_READ });
   if (!names.length) return { runs: [], earlier: 0 };
   const written = notebookVersionsByRun(id);
   const runs = names.slice(0, MAX_REPORTS_AT_ONCE).reverse()
@@ -924,8 +927,8 @@ export function botChatBrief(bot) {
     chatRunLines(bot.id),
     "",
     "IN THIS CHAT",
-    "- Gizmo places the report of each unattended run in this chat as a message of yours headed \"Unattended run\". The user may reply to one; it is your own report.",
-    "- Asked what you did or found: answer from the run reports and the notebook (bot_get has older runs). When no run covers it, say so; never invent a result.",
+    "- Scheduled reports stay with each task in Activity. When asked about a scheduled result, use read_scheduled_result to check and link the run. For a scheduled mission use your bot id.",
+    "- Answer from the run reports and the notebook. If no run covers the question, say so. Never invent a result.",
     `- Your unattended runs start from the mission and the notebook, not from this conversation. When the user corrects you, states a preference or ` +
       `teaches you something that should hold for future runs, save it before you reply: bot_notebook with id "${bot.id}" and the complete ` +
       "updated notebook (keep what is still true). Gizmo also reviews this chat into the notebook later, but saving it yourself is what makes it " +

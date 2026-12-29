@@ -4,7 +4,7 @@ import { EditorForm } from './EditorForm.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
 import { createBotMotion } from './bot-motion.js';
 import { AvatarCustomizer, PreviewActivity } from './AvatarCustomizer.jsx';
-import { botAccentStyle, BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
+import { BOT_PALETTE, colorHex, SHAPES, EXPRESSIONS } from './bot-appearance.js';
 import { randomLook } from './bot-editor.js';
 import { Icon, IconButton } from './Icons.jsx';
 
@@ -78,7 +78,7 @@ export function AvatarPicker({ look, onChange, name, onExpand, compact, children
   return <div className={large ? 'avatar-picker expanded' : compact ? 'avatar-picker compact' : 'avatar-picker'}>
     <div className="avatar-preview vstack">
       {large ? avatar : <>
-        <button type="button" className="preview-button" onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
+        <button type="button" className="preview-button" autoFocus={!compact} onClick={onExpand} title="Preview expressions" aria-label="Preview expressions">{avatar}</button>
         {!compact && <PreviewActivity pose={pose} onChange={preview} />}
       </>}
     </div>
@@ -113,7 +113,7 @@ export function AvatarEditor({ name, initial, onSave, onCancel, children }) {
     await onSave(look);
     setSaved(look);
   };
-  return <EditorForm className="avatar-editor" aria-label="Bot appearance" style={botAccentStyle(look.color)}
+  return <EditorForm className="avatar-editor" aria-label="Bot appearance"
     onSubmit={submit} submitLabel="Use this look" onCancel={onCancel} cancelLabel={saved === look ? 'Done' : 'Cancel'}>
     <AvatarPicker name={name} look={look} onChange={setLook} />
     {children}
