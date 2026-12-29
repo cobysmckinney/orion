@@ -33,7 +33,7 @@ test("Markdown alone checks the manual and release notes without installing depe
 });
 
 test("Markdown the app, the tests or the evals read runs the suite", () => {
-  for (const path of ["src/skills/browser-research.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
+  for (const path of ["src/skills/ask_bot.md", "src/desktop/PROTOCOL.md", "test/fixtures/wingman-6.4/README.md", "eval/skills/trip-approval.md"]) {
     assert.deepEqual(classifyChanges([path]), { linux: true, windows: false, powershell: false }, path);
   }
   assert.equal(classifyChanges(["docs/deploying.md", "AGENTS.md", "site/README.md"]).linux, false);

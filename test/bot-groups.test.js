@@ -1,0 +1,185 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { botGroups, editGroup, groupRoster, MAX_GROUPS, moveToGroup } from "../src/bot-groups.js";
+import { botMentions, botRosterHandles, insertMention, invitationPeers, invitationProblem, matchingBots, removeMention } from "../src/bot-mentions.js";
+import { botForShortcut, findBots, groupedRoster } from "../src/desktop/renderer/bots-view.js";
+
+const roster = botRosterHandles(["Inbox", "Research", "Sales", "Calendar", "Projects"]
+  .map((name, i) => ({ id: String(i + 1).padStart(8, "0"), name })));
+const [main, inbox, research, sales, calendar, projects] = roster;
+const admin = { id: "group-00000001", name: "Admin Team", botIds: [inbox.id, research.id] };
+const ops = { id: "group-00000002", name: "Operations", botIds: [sales.id] };
+const ids = list => list.map(item => item.id);
+const resolved = groups => groupRoster(groups, roster);
+
+test("group names, ids and assignments are unambiguous and bounded", () => {
+  const strict = groups => botGroups(groups, { strict: true });
+  assert.deepEqual(strict([{ ...admin, name: "   Admin Team " }]), [admin]);
+  for (const changes of [
+    { id: "main" }, { id: admin.id }, { id: "../invalid" }, { name: "" }, { name: "a".repeat(61) },
+    { name: "🗒️" }, { name: "Admin\nTeam" }, { name: "ＡＤＭＩＮ--team" }, { botIds: "main" },
+    { botIds: [admin.id] }, { botIds: [inbox.id] }, { botIds: ["main", "main"] }, { botIds: Array(1) },
+    { botIds: ids(roster.slice(1)) }, { members: [inbox] },
+  ]) assert.throws(() => strict([admin, { ...ops, ...changes }]), /Invalid bot groups/);
+  const many = Array.from({ length: MAX_GROUPS + 1 }, (_, i) => ({
+    id: "group-" + String(i).padStart(8, "0"), name: "Team " + i, botIds: [],
+  }));
+  assert.throws(() => strict(many), /Invalid bot groups/);
+  assert.equal(botGroups(many).length, MAX_GROUPS);
+  assert.deepEqual(botGroups([null, { ...admin, botIds: [main.id, "bad"] }, ops]), [ops]);
+});
+
+test("edits, drops, moving out and deletion leave each bot in the sidebar once", () => {
+  const saved = editGroup(resolved([admin]), { id: ops.id, name: ops.name, botIds: [] });
+  const groups = resolved(saved);
+  const moved = moveToGroup(groups, inbox.id, groups[1]);
+  assert.deepEqual(moved, [{ ...admin, botIds: [research.id] }, { ...ops, botIds: [inbox.id] }]);
+  assert.equal(moveToGroup(groups, inbox.id, groups[0]), null);
+  assert.equal(moveToGroup(groups, sales.id, null), null);
+  assert.deepEqual(moveToGroup(resolved(moved), inbox.id, null), moved.map(group => group.id === ops.id ? { ...group, botIds: [] } : group));
+  const renamed = editGroup(resolved(moved), { ...ops, name: "Planning", botIds: [research.id, sales.id] });
+  assert.deepEqual(renamed[0].botIds, []);
+  assert.equal(renamed[1].name, "Planning");
+  const remaining = editGroup(resolved(renamed), { id: ops.id });
+  assert.deepEqual(ids(groupedRoster(roster, remaining).others), ids(roster.slice(1)));
+  const full = resolved([{ ...admin, botIds: ids(roster.slice(1, 5)) }]);
+  assert.throws(() => moveToGroup(full, projects.id, full[0]), /up to 4/);
+});
+
+test("group and compact orders agree with shortcut and search results, including Gizmo", () => {
+  const { groups, ordered, mainGrouped } = groupedRoster(roster, [ops, { ...admin, botIds: [research.id, main.id] }]);
+  assert.equal(mainGrouped, true);
+  assert.deepEqual(ids(groups), [admin.id, ops.id]);
+  assert.deepEqual(ids(groups[0].members), [main.id, research.id]);
+  assert.deepEqual(ids(ordered), [research.id, sales.id, inbox.id, calendar.id, projects.id]);
+  assert.equal(botForShortcut(ordered, main.id, "next-chat"), research.id);
+  assert.equal(botForShortcut(ordered, main.id, "chat-number", 2), sales.id);
+  for (const query of ["Admin Team", "@admin-team", "@ad", "team admin"]) {
+    assert.deepEqual(ids(findBots(main, ordered, query, groups)), [main.id, research.id]);
+  }
+  assert.deepEqual(ids(findBots(main, ordered, "@admin research", groups)), [research.id]);
+});
+
+test("members follow bot ids through renames and a new bot with the old name never replaces one", () => {
+  const changed = botRosterHandles([{ ...inbox, name: "Updates" }, { ...sales, name: research.name }]);
+  const [group] = groupRoster([admin], changed);
+  assert.deepEqual(group.members.map(bot => bot.name), ["Updates"]);
+  assert.deepEqual(ids(group.members), [inbox.id]);
+});
+
+test("an edit preserves other groups' saved members while the directory is incomplete", () => {
+  const partial = roster.filter(bot => bot.id !== research.id);
+  const groups = groupRoster([admin, ops], partial);
+  assert.deepEqual(ids(groups[0].members), [inbox.id]);
+  const renamed = editGroup(groups, { ...ops, name: "Projects" });
+  assert.deepEqual(renamed[0], admin);
+  assert.deepEqual(ids(resolved(renamed)[0].members), admin.botIds);
+  const moved = moveToGroup(groups, inbox.id, groups[1]);
+  assert.deepEqual(moved[0].botIds, [research.id]);
+  assert.deepEqual(moved[1].botIds, [sales.id, inbox.id]);
+  assert.deepEqual(moveToGroup(groups, inbox.id, null)[0].botIds, [research.id]);
+});
+
+test("a missing bot keeps its place through edits and drops but never leads to a partial invitation", () => {
+  const partial = roster.filter(bot => bot.id !== research.id);
+  const groups = groupRoster([admin, ops], partial);
+  assert.equal(groups[0].unavailable, 1);
+  const renamed = editGroup(groups, { ...groups[0], name: "Team" });
+  assert.deepEqual(renamed[0].botIds, admin.botIds);
+  const moved = moveToGroup(groups, calendar.id, groups[0]);
+  assert.deepEqual(moved[0].botIds, [...admin.botIds, calendar.id]);
+  const peers = invitationPeers(partial, groups);
+  assert.match(invitationProblem(botMentions("@Admin Team", peers)), /unavailable/);
+  assert.equal(invitationProblem(botMentions("@Admin Team", invitationPeers(roster, resolved(moved)))), "");
+  const full = groupRoster([{ ...admin, botIds: [inbox.id, research.id, sales.id, calendar.id] }], partial);
+  assert.throws(() => moveToGroup(full, projects.id, full[0]), /up to 4/);
+  // Confirmed bot deletion uses the saved preferences, even after the row is gone.
+  assert.deepEqual(moveToGroup([admin, ops], research.id, null), [{ ...admin, botIds: [inbox.id] }, ops]);
+});
+
+test("a group cannot take a bot's handle, including the lead and duplicate bot names", () => {
+  const people = botRosterHandles([inbox, { ...sales, name: "INBOX" }, research]);
+  for (const name of ["Gizmo", "Inbox", "Research"]) {
+    const [group] = groupRoster([{ ...admin, name }], people);
+    assert.equal(group.handle, name + "~group");
+    const peers = invitationPeers(people, [group], research.id);
+    assert.ok(!ids(botMentions("@" + name, peers).invited).includes(group.id));
+    assert.deepEqual(ids(botMentions("@" + group.handle, peers).recipients), [inbox.id]);
+  }
+});
+
+test("autocomplete, recipient preview and chip removal treat a group as one mention", () => {
+  const peers = invitationPeers(roster, resolved([admin, ops]), main.id);
+  const draft = "Review with @adm";
+  const parsed = botMentions(draft, peers, draft.length);
+  const choices = matchingBots(peers, parsed);
+  assert.deepEqual(ids(choices), [admin.id]);
+  assert.equal(insertMention(draft, parsed.active, choices[0].handle).text, "Review with @Admin-Team ");
+  const text = "Ask @Research @Admin-Team and @Operations with @admin-team again";
+  const mentions = botMentions(text, peers);
+  assert.deepEqual(ids(mentions.invited), [research.id, admin.id, ops.id]);
+  assert.deepEqual(ids(mentions.recipients), [research.id, inbox.id, sales.id]);
+  assert.equal(invitationProblem(mentions), "");
+  const removed = removeMention(text, mentions.invited[1]);
+  assert.equal(removed.text, "Ask @Research and @Operations with again");
+  assert.deepEqual(ids(botMentions(removed.text, peers).recipients), [research.id, sales.id]);
+  const next = "@Admin-Team @";
+  assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, calendar.id, projects.id, ops.id]);
+});
+
+test("typing a group's full name respects word boundaries, shared prefixes and the original selection", () => {
+  const longer = { ...ops, name: "Admin Team West" };
+  const peers = invitationPeers(roster, resolved([admin, longer]));
+  const text = "🌤 Ask @admin team WEST, then @Admin Team.";
+  const parsed = botMentions(text, peers, text.indexOf("WEST") + 2);
+  assert.deepEqual(ids(parsed.invited), [longer.id, admin.id]);
+  assert.equal(text.slice(parsed.active.start, parsed.active.end), "@admin team WEST");
+  assert.equal(removeMention(text, parsed.invited[0]).text, "🌤 Ask , then @Admin Team.");
+  assert.deepEqual(ids(botMentions("@Admin Team and @Admin-Team", peers).invited), [admin.id]);
+  for (const example of ["@Admin Teamwork", "@Admin Team.com", "@Admin Team/path", "@Admin\nTeam", "> @Admin Team",
+    "me@Admin Team", "@Admin Team@host", "\\@Admin Team", "`@Admin Team`"]) {
+    assert.deepEqual(botMentions(example, peers).recipients, [], example);
+  }
+  const people = botRosterHandles([inbox, research, { ...sales, name: "Admin" }]);
+  const groups = groupRoster([admin], people);
+  const choices = invitationPeers(people, groups);
+  assert.deepEqual(ids(matchingBots(choices, botMentions("@Admin", choices, 6))), [sales.id, admin.id]);
+  assert.deepEqual(ids(botMentions("@Admin Team", invitationPeers(people, groups)).recipients), [sales.id]);
+  assert.deepEqual(botMentions("@Admin Team", invitationPeers(people, groups, sales.id)).recipients, []);
+  assert.deepEqual(ids(botMentions("@Admin-Team", invitationPeers(people, groups, sales.id)).recipients), admin.botIds);
+});
+
+test("the full group name wins over a shorter group, even when the shorter one is empty", () => {
+  for (const botIds of [[], [sales.id]]) {
+    const groups = resolved([{ ...ops, name: "Admin", botIds }, admin]);
+    const peers = invitationPeers(roster, groups);
+    const mentions = botMentions("Ask @Admin Team, please.", peers);
+    assert.deepEqual(ids(mentions.invited), [admin.id]);
+    assert.deepEqual(ids(mentions.recipients), admin.botIds);
+    assert.equal(invitationProblem(mentions), "");
+    assert.deepEqual(ids(botMentions("Ask @Admin for a summary.", peers).invited), [ops.id]);
+  }
+});
+
+test("the current bot leads once and a message cannot silently skip a group or exceed the board size", () => {
+  const groups = resolved([admin, { ...ops, botIds: [sales.id, calendar.id, projects.id] }]);
+  const ownPeers = invitationPeers(roster, groups, inbox.id);
+  const message = "@Admin-Team @Operations";
+  const own = botMentions(message, ownPeers);
+  assert.deepEqual(ids(own.recipients), [research.id, sales.id, calendar.id, projects.id]);
+  assert.equal(invitationProblem(own), "");
+  assert.match(invitationProblem(botMentions(message, invitationPeers(roster, groups))), /up to 4/);
+  for (const botIds of [[], [main.id]]) {
+    const peers = invitationPeers(roster, resolved([{ ...admin, botIds }]));
+    assert.match(invitationProblem(botMentions("@Inbox @Admin-Team", peers)), /has no other bots/);
+    assert.deepEqual(matchingBots(peers, botMentions("@adm", peers, 4)), []);
+  }
+});
+
+test("an email, URL, command, quote, escape or code example never shares a message with a group", () => {
+  const peers = invitationPeers(roster, resolved([admin]));
+  for (const text of ["a@Admin-Team", "https://example.org/@Admin-Team", "@Admin-Team.com", "/learn @Admin-Team",
+    "> @Admin-Team", "\\@Admin-Team", "`@Admin-Team`", "~~~\n@Admin-Team\n~~~"]) {
+    assert.deepEqual(botMentions(text, peers).recipients, [], text);
+  }
+});

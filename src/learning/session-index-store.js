@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
 import { isRecord } from "../is-record.js";
 import { atomicWrite } from "./skill-store.js";
+import { withStoreLock } from "../store-file.js";
 
 export const INDEX_DIR = join(CONFIG_DIR, "index");
 export const INDEX_PATH = join(INDEX_DIR, "sessions.json");
@@ -16,14 +17,14 @@ export const INDEX_VERSION = 4;
 
 // The parsed index, kept while the file's identity, size and modification
 // time are unchanged: it can hold tens of megabytes, and every search and
-// every session delete reads it (#526). Callers change the object they are
-// given and write it back with writeIndex.
+// every session delete reads it (#526). Callers build a fresh document
+// map so an interrupted refresh cannot mutate this snapshot.
 let cached = { key: null, index: null };
 
 function fileKey() {
   try {
     const stats = statSync(INDEX_PATH, { bigint: true });
-    return `${stats.mtimeNs}:${stats.size}:${stats.ino}`;
+    return `${stats.mtimeNs}:${stats.size}:${stats.ino}:${stats.ctimeNs}`;
   } catch { return null; }
 }
 
@@ -60,11 +61,21 @@ export function readIndex() {
   return loadIndex() ?? { version: INDEX_VERSION, docs: {} };
 }
 
-export function writeIndex(index) {
+function publish(index, text) {
   cached = { key: null, index: null };
-  atomicWrite(INDEX_PATH, JSON.stringify(index));
+  atomicWrite(INDEX_PATH, text);
   const key = fileKey();
   if (key !== null) cached = { key, index };
+}
+
+// The worker may have spent seconds tokenizing a session another thread
+// just deleted. Serialize outside the lock, then recheck each source under
+// the same lock used by deletion. A stale snapshot is never published.
+export function writeIndex(index, current) {
+  const text = JSON.stringify(index);
+  withStoreLock(INDEX_PATH, () => {
+    if (Object.entries(index.docs).every(([id, doc]) => current(id, doc.key))) publish(index, text);
+  });
 }
 
 // Sessions that were deleted or pruned leave the index at once: it holds
@@ -74,10 +85,15 @@ export function writeIndex(index) {
 // new one). Returns how many entries were removed.
 export function forgetIndexedSessions(ids) {
   if (!ids.length) return 0;
-  const index = loadIndex();
-  if (!index) { rmSync(INDEX_PATH, { force: true }); return 0; }
-  const indexed = ids.filter((id) => Object.hasOwn(index.docs, id));
-  for (const id of indexed) delete index.docs[id];
-  if (indexed.length) writeIndex(index);
-  return indexed.length;
+  return withStoreLock(INDEX_PATH, () => {
+    const index = loadIndex();
+    if (!index) { rmSync(INDEX_PATH, { force: true }); return 0; }
+    const indexed = ids.filter((id) => Object.hasOwn(index.docs, id));
+    if (indexed.length) {
+      const next = { ...index, docs: { ...index.docs } };
+      for (const id of indexed) delete next.docs[id];
+      publish(next, JSON.stringify(next));
+    }
+    return indexed.length;
+  });
 }

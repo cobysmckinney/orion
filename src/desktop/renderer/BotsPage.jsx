@@ -122,7 +122,6 @@ function BotDetails({ bot, section, profile, notebook, skills, memory, onCompute
 
 // The sidebar and the profile editor review the same live task list.
 export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
-  const { saveLook } = useBotProfiles();
   // The schedule can drop the bot before cleanup finishes. Keep its review
   // for any error, but only a bot still in the directory can be retried.
   const [submitted, setSubmitted] = useState(null);
@@ -144,7 +143,7 @@ export function BotRemoval({ id, directory, tasks, onCancel, onDeleted }) {
       await Promise.all([directory.reload(), tasks.reload()]);
       throw error;
     }
-    saveLook(id, null);
+    // The host retires the pin, appearance and group membership together.
     tasks.reload();
     onDeleted(id);
   };
@@ -234,9 +233,9 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
     }
   };
   const quietAct = (id, action, payload) => act(id, action, payload).catch(() => {});
-  const taskAct = async (id, action) => {
+  const taskAct = async (id, action, payload) => {
     try {
-      tasks.setData(await api.scheduleAction(id, action));
+      tasks.setData(await api.scheduleAction(id, action, payload));
       if (action === 'remove') bots.reload();
     } catch (problem) { onError(problem); }
   };

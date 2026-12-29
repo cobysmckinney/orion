@@ -1,10 +1,5 @@
-// Structured research mode: a section of the built-in web research workflow
-// (src/skills/browser-research.md), not a new tool or skill. It rests on
-// mechanisms Gizmo already has: web_fetch for dated sources, create_artifact
-// for the report, read_file to read the earlier report, schedule_task for
-// repeats. These tests check the workflow's text, that every tool it names
-// exists, that the workflow still fits the request's workflow budget, and that
-// the refresh round trip it describes works with the real tools.
+// The optional evidence brief refreshes a saved report with the same tools
+// as any other workflow. Exercise the refresh against a real artifact.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -20,71 +15,55 @@ const { readFileTool } = await import("../src/tools.js");
 const { default: feature, createArtifactTool } = await import("../src/features/artifacts.js");
 const { default: bots } = await import("../src/features/bots.js");
 
-const skill = (name) => readBuiltInSkills().find((item) => item.name === name);
-const research = () => skill("browser-research").content;
-const structured = () => research().split("## Structured mode\n")[1].split("\n## ")[0];
+const { activeWorkflows } = await import("../src/optional-skills/workflows.js");
+const [brief] = activeWorkflows(["evidence-brief"], []);
+const [mail] = activeWorkflows(["mail-digest"], []);
 
-test("structured mode asks for claim ids, source dates, freshness, conflicts and open questions", () => {
-  const text = structured();
-  assert.match(text, /id \(C1, C2/);
-  assert.match(text, /source URL and title, source date or "undated"/);
-  assert.match(text, /date you fetched it/);
-  assert.match(text, /No fetched source means unavailable, never supported/);
-  assert.match(text, /Never guess a date/);
-  assert.match(text, /current, aging or stale/);
-  assert.match(text, /Conflicts and open questions/);
-  assert.match(text, /what could not be verified/);
+test("the optional brief covers claim ids, source dates, freshness, conflicts and open questions", () => {
+  assert.ok(!readBuiltInSkills().some(skill => [brief.name, mail.name].includes(skill.name)));
+  assert.match(brief.description, /^Use for research/);
+  assert.match(brief.content, /id \(C1, C2/);
+  assert.match(brief.content, /source URL and title, source date or “undated”/);
+  assert.match(brief.content, /date you fetched it/);
+  assert.match(brief.content, /Mark unsupported claims unavailable/);
+  assert.match(brief.content, /Never guess a date/);
+  assert.match(brief.content, /current, aging or stale/);
+  assert.match(brief.content, /conflicts and open questions/);
+  assert.match(brief.content, /what could not be verified/);
 });
 
-test("a refresh re-reads the earlier report, fetches the sources again and is honest when it cannot compare or verify", () => {
-  const text = structured();
-  assert.match(text, /Open the earlier report with read_file, then web_fetch every source again; the old copy is not evidence/);
-  assert.match(text, /unchanged, changed \(old to new\), newly stale, new or dropped/);
-  assert.match(text, /changes since last verified run/i);
-  assert.match(text, /same path and overwrite: true/);
-  assert.match(text, /missing or unreadable, say there is no earlier verified run; never rebuild one from memory/);
-  assert.match(text, /keep the old "Last verified" date and say the run did not verify/);
+test("a refresh re-reads the earlier report and sources, with explicit handling of incomplete checks", () => {
+  assert.match(brief.content, /open the earlier report with read_file, then web_fetch every public source again/);
+  assert.match(brief.content, /unchanged, changed \(old to new\), newly stale, new or dropped/);
+  assert.match(brief.content, /changes since last verified run/i);
+  assert.match(brief.content, /same path with overwrite: true when authorized/);
+  assert.match(brief.content, /missing or unreadable baseline/);
+  assert.match(brief.content, /preserve the last verified date/);
 });
 
 test("a recurring run gets a self-contained prompt and says when an unattended save was skipped", () => {
-  const text = structured();
-  assert.match(text, /schedule_task with a self-contained prompt: topic, criteria, path/);
-  assert.match(text, /Unattended runs skip steps that need approval: if saving is skipped, put the report in the run report and say it was not saved/);
+  assert.match(brief.content, /schedule_task with a self-contained prompt covering topic, criteria, sources, path/);
+  assert.match(brief.content, /saving needs approval unattended, return the findings in the run report and say the file was not saved/);
 });
 
-test("the workflow keeps its other rules and is still chosen by the same name and description", () => {
-  const entry = skill("browser-research");
-  assert.match(entry.description, /^Use for research/);
-  assert.match(entry.content, /Gizmo's own browser/);
-  assert.match(entry.content, /^## Verification$/m);
-  assert.match(entry.content, /^## Pitfalls$/m);
-  // Structured mode sits between the procedure and the pitfalls.
-  assert.ok(entry.content.indexOf("## Procedure") < entry.content.indexOf("## Structured mode"));
-  assert.ok(entry.content.indexOf("## Structured mode") < entry.content.indexOf("## Pitfalls"));
-  assert.equal(readBuiltInSkills().length, 6, "structured mode is part of the existing workflow, not a seventh skill");
+test("the optional digest can compare runs without enabling a second skill", () => {
+  assert.match(mail.content, /sender, subject and received date/);
+  assert.match(mail.content, /last verified report/);
+  assert.match(mail.content, /new, changed and resolved threads/);
+  assert.match(mail.content, /unattended run keep the mailbox read-only/);
 });
 
-test("the inbox workflow points a recurring report at structured mode", () => {
-  const inbox = skill("inbox-triage").content;
-  assert.match(inbox, /browser-research's structured mode/);
-  assert.match(inbox, /sender, subject and received date/);
-  assert.match(inbox, /new, changed or resolved since the last verified one/);
-  assert.match(inbox, /Unattended scheduled runs are read-only/, "the inbox workflow's read-only rule is unchanged");
+test("both workflows fit one request's workflow budget together", () => {
+  const sections = [brief, mail].map(skill => `### Skill: ${skill.name}\n${skill.content}`).join("\n\n");
+  assert.ok(sections.length <= MAX_WORKFLOW_CHARS);
 });
 
-test("both workflows still fit one request's workflow budget with room to spare", () => {
-  for (const name of ["browser-research", "inbox-triage"]) {
-    const section = `### Skill: ${name}\n${skill(name).content}`;
-    assert.ok(section.length <= MAX_WORKFLOW_CHARS - 50, `${name} is ${section.length} characters; the budget is ${MAX_WORKFLOW_CHARS}`);
-  }
-});
-
-test("every tool the research workflow names exists", () => {
+test("the tools used to refresh the research report exist", () => {
   const known = new Set(TOOL_DEFINITIONS.map((definition) => definition.name ?? definition.function?.name));
   for (const definition of [...feature.definitions, ...bots.definitions]) known.add(definition.name ?? definition.function?.name);
-  const named = new Set(structured().match(/\b(?:create_artifact|read_file|web_fetch|schedule_task|memory_save)\b/g));
-  assert.deepEqual([...named].sort(), ["create_artifact", "memory_save", "read_file", "schedule_task", "web_fetch"]);
-  for (const name of named) assert.ok(known.has(name), `${name} is a tool`);
+  for (const name of ["create_artifact", "read_file", "web_fetch", "web_search", "extract_document", "schedule_task"]) {
+    assert.ok(brief.content.includes(name) && known.has(name), name);
+  }
 });
 
 test("the report is a real artifact file that a refresh reads back and replaces at the same path", async () => {

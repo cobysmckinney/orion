@@ -3,7 +3,8 @@ import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
 import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
-import { botForShortcut, botForSummary, orion, welcomeWork } from './bots-view.js';
+import { BotGroupEditor } from './BotGroupEditor.jsx';
+import { botForShortcut, botForSummary, orion, groupedRoster, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
@@ -181,14 +182,27 @@ export function App() {
     sidebarBots?.map(bot => bot.id), timetable.data?.jobs?.map(job => job.id)]);
   const review = useLoader(() => api.review.list(), reviewKey);
   const reviewCount = useMemo(() => reviewRunCount(review.data?.items), [review.data]);
-  const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow, storeRef });
+  const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
+    storeRef, scheduleVersion: store.scheduleVersion });
   const { navigate } = requests;
+  const { pinnedBots } = requests.displayed.preferences;
+  const { appearance } = requests.loads;
+  const canPin = appearance.data && !appearance.error && sidebarBots && !directory.error;
+  const [groupEditor, setGroupEditor] = useState(null);
+  const savedGroups = requests.displayed.preferences.botGroups;
+  const roster = useMemo(() => groupedRoster(directory.profiles, savedGroups), [directory.profiles, savedGroups]);
+  const saveGroups = useStableCallback(botGroups => requests.savePreferences({ botGroups }, groupEditor));
 
   const selectedId = store.selectedChatId;
   const chat = selectedId ? store.chats[selectedId] : null;
   const summary = list.find(item => item.id === selectedId) ?? null;
+  const shownBot = botForSummary(summary, sidebarBots, directory.error);
+  const botId = summary?.botId ?? orion.id;
+  const profile = shownBot ?? mainBot;
+  const detail = useBotPanel({ width, layout, chatId: selectedId, owner: botId, showChatRequest: store.showChatRequest,
+    available: Boolean(chat && profile.tasks && !layout.panelShown && !store.drawerOpen) });
   const { providers, setProviders } = useProviders(report, chat?.model, refresh);
-  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders });
+  const handlers = useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages: requests, reloadBots, setProviders, showResult: detail.showResult });
   const waiting = useMemo(() => waitingNow(list, sidebarBots, browser.view.waitingTabs), [list, sidebarBots, browser.view.waitingTabs]);
   const [tabRequest, setTabRequest] = useState(null);
   const openWaiting = useStableCallback(row => {
@@ -277,7 +291,6 @@ export function App() {
   } : null), [tourOffered]);
   const firstRun = useFirstRun({ store, handlers, navigate });
 
-  const shownBot = botForSummary(summary, sidebarBots, directory.error);
   const bothFailed = directory.error && timetable.error;
   const failedView = directory.error ? directory : timetable;
   // Shortcuts follow the bot roster, including when the sidebar is hidden.
@@ -285,7 +298,7 @@ export function App() {
     switch (id) {
       case 'new-chat': handlers.newBot(); break;
       case 'next-chat': case 'previous-chat': case 'chat-number': {
-        const target = botForShortcut(sidebarBots, shownBot?.id, id, index);
+        const target = botForShortcut(roster.ordered, shownBot?.id, id, index, pinnedBots);
         if (target) handlers.openBot(target);
         break;
       }
@@ -339,11 +352,7 @@ export function App() {
   const { toggleWide, closeBrowser, pickArtifact, switchPanel, showChatInView, openLink: openArtifactLink } = layout;
   const artifactCount = chat?.artifacts.length ?? 0;
   // The panel's head: one object per change, so the memoized panels keep still.
-  const botId = summary?.botId ?? orion.id;
   const botName = shownBot?.name ?? (botId === orion.id ? orion.name : 'Bot');
-  const profile = shownBot ?? mainBot;
-  const detail = useBotPanel({ width, layout, chatId: selectedId, showChatRequest: store.showChatRequest,
-    available: Boolean(chat && profile.tasks && !panelShown && !store.drawerOpen) });
   const bound = browser.view.chatId === selectedId ? browser.view.ownBrowser : undefined;
   const ownBrowser = bound ?? (botId === orion.id ? false : shownBot?.computer?.ownBrowser);
   const panelHead = useMemo(() => ({ botId, botName, ownBrowser, onManage: handlers.manageBot, kind: layout.panel.kind, files: artifactCount, solo: browserSolo, canSplit: layout.canSplit, wide: layout.panel.wide,
@@ -357,13 +366,17 @@ export function App() {
   // A modal makes the underlying chat inert. Keep notices and a route to
   // waiting requests inside it, or above a full-width native panel.
   const detailsDialog = detail.open && detail.modal;
-  const covered = dialog || detailsDialog;
+  const covered = dialog || detailsDialog || Boolean(groupEditor);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
+  // The sidebar overlay makes the workspace inert. Keep errors such as
+  // a failed pin save visible and dismissible in the active view.
+  const toastInSidebar = sidebarOverlay && !covered;
+  const toastMessage = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+  </div>;
   const notices = (toast || hiddenRequest) && <>
-    {toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
-      <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
-    </div>}
+    {!toastInSidebar && toastMessage}
     {hiddenRequest && <div className="browser-waiting-bar" role="alert">
       <span>{hiddenRequest.text}</span>
       <Button variant="primary" small onClick={event => {
@@ -371,6 +384,7 @@ export function App() {
         // focus on the request. Opening the request never answers it.
         event.currentTarget.closest('dialog')?.close();
         if (detailsDialog) detail.toggle();
+        if (groupEditor) setGroupEditor(null);
         showChatInView(hiddenRequest.chatId);
       }}>View request</Button>
     </div>}
@@ -403,6 +417,8 @@ export function App() {
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
     <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+      pinnedBots={pinnedBots} onPreferences={canPin ? requests.savePreferences : null} notice={toastInSidebar && toastMessage}
+      roster={roster} onEditGroup={requests.loads.appearance.data && sidebarBots ? setGroupEditor : null} onSaveGroups={saveGroups}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
@@ -423,7 +439,7 @@ export function App() {
               label={bothFailed ? 'bots and tasks' : directory.error ? 'bots' : 'scheduled tasks'} />}
           <UncleanExitBar notice={unclean.notice} onDetails={unclean.details} onDismiss={unclean.dismiss} />
           {showChat && (chat
-            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} mainBot={mainBot} providers={providers} overview={overview}
+            ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} providers={providers} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
               detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || Boolean(handlers.removingBot)}
@@ -443,8 +459,8 @@ export function App() {
           </ErrorBoundary>
         </div>
         {showChat && detail.open && <ErrorBoundary area="bot-panel" resetKey={profile.id}>
-          <BotPanel key={profile.id} bot={profile} modal={detail.modal} notices={detailsDialog && notices}
-            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} />
+          <BotPanel key={profile.id} bot={profile} modal={detail.modal} source={detail.thread} notices={detailsDialog && notices}
+            onClose={detail.toggle} onTask={requests.showBots} onSchedule={changeSchedule} onActivity={detail.showActivity} />
         </ErrorBoundary>}
         {browserShown && <ErrorBoundary key={selectedId} area="browser"><BrowserPanel view={browser.view.chatId === selectedId ? browser.view : { ...EMPTY_BROWSER_VIEW, chatId: selectedId }} bookmarks={browser.bookmarks} head={panelHead}
           revealTab={tabRequest?.tab} shortcut={browser.shortcut} findResult={browser.findResult} onAsk={askOrion} onError={report} /></ErrorBoundary>}
@@ -458,6 +474,8 @@ export function App() {
       reasoning={Boolean(chat?.reasoning)} onReasoningChange={changeReasoning} refresh={refresh} packRequest={packRequest} onPackShown={packShown} onError={report} />
     </ErrorBoundary>
     <Splash ready={launched} version={store.updateStatus?.current?.version} onGone={() => setSplashGone(true)} />
+    {groupEditor && <BotGroupEditor group={groupEditor} groups={roster.groups} profiles={directory.profiles}
+      notices={notices} onSave={saveGroups} onClose={() => setGroupEditor(null)} />}
     {handlers.workspacePrompt && <WorkspacePrompt onCancel={handlers.cancelWorkspacePrompt}
       onResumeHere={() => handlers.resume(handlers.workspacePrompt.sessionId, true)} />}
     {tour && page === 'chat' && <ErrorBoundary area="tour" overlay><Tour tour={tour} onStep={tourStep} onClose={closeTour} /></ErrorBoundary>}
