@@ -64,9 +64,10 @@ export function parseMemory(text, fallbackName = "") {
     project: SCOPE_PATTERN.test(fields.project ?? '') ? fields.project : undefined,
     application: SCOPE_PATTERN.test(fields.application ?? '') ? fields.application : undefined,
     observed_at: DATE_PATTERN.test(fields.observed_at ?? '') ? fields.observed_at : undefined,
-    status: ['active', 'replaced'].includes(fields.status) ? fields.status : 'active',
+    status: fields.status === "replaced" && fields.auto_recall !== "excluded" ? "replaced" : "active",
     replaces: NAME_PATTERN.test(fields.replaces ?? '') ? fields.replaces : undefined,
     replaced_by: NAME_PATTERN.test(fields.replaced_by ?? '') ? fields.replaced_by : undefined,
+    ...(["off", "excluded"].includes(fields.auto_recall) && { auto_recall: "off" }),
     learned_from: CONVERSATION_PATTERN.test(fields.learned_from ?? '') ? fields.learned_from : undefined,
     content: (match ? text.slice(match[0].length) : text).trim(),
   };
@@ -91,6 +92,14 @@ const memoryPath = name => join(botKnowledge().memory, `${name}.md`);
 const memoryStore = (name) => libraryStore({ name: "memory", path: memoryPath(name), parse: checkMemoryText, format: checkMemoryText, empty: () => null });
 
 function formatMemory({ content, ...fields }, original) {
+  // On a channel switch, earlier versions only know active and replaced.
+  // Give them an inactive record with no stale backlink to reactivate it.
+  // Here we still derive genuine successors from their own files.
+  if (fields.auto_recall === "off" && (fields.status === "active" || fields.replaced_by)) {
+    fields.status = "replaced";
+    fields.auto_recall = "excluded";
+    fields.replaced_by = undefined;
+  }
   return `${formatFrontMatter(fields, original)}\n${content}\n`;
 }
 
@@ -176,7 +185,7 @@ export function readMemory(name) {
 // A request uses one consistent read for its index, changes and excerpts.
 // The opaque token lets a turn reuse its ranking without holding the files.
 export function memoryView() {
-  const memories = listMemories();
+  const memories = listMemories().filter(memory => memory.auto_recall !== "off");
   return { memories, generation: parsedCache().generation };
 }
 
@@ -185,7 +194,7 @@ export function memoryView() {
 export function memoryRevision(memory) {
   const { description, type, updated, content, provenance, project, application, observed_at, replaces, learned_from } = memory;
   return createHash("sha256").update(JSON.stringify([description, type, updated, content, provenance,
-    project, application, observed_at, replaces, learned_from])).digest("hex");
+    project, application, observed_at, replaces, learned_from, ...(memory.auto_recall === "off" ? ["off"] : [])])).digest("hex");
 }
 
 const staleMemory = () => Object.assign(new Error("This memory changed elsewhere. Reopen Memory and review the latest copy before trying again."), { code: "ESTALE" });
@@ -229,7 +238,7 @@ const DELETE_FAILED = 'Memory storage failed; nothing was deleted.';
 
 // The proposed memory and the check to run under the file lock.
 function memoryToSave({ name, description, type = "fact", content, provenance, project, application, observed_at, replaces, ...unsupported },
-    { learnedFrom, expectedRevision, reviewedRevision } = {}) {
+    { learnedFrom, expectedRevision, reviewedRevision, checkBeforeSave } = {}) {
   if (Object.keys(unsupported).length) throw new Error('Unsupported memory fields; contradiction invalidation requires host-verified source and value evidence.');
   if (typeof name !== "string" || !NAME_PATTERN.test(name)) throw new Error("name must be lowercase letters, digits and dashes (1-64), like home-address or prefers-short-replies.");
   if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(", ")}.`);
@@ -253,17 +262,17 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     throw new Error('Older memory observation cannot overwrite a newer record.');
   if (existing?.provenance === 'user-explicit' && provenance !== 'user-explicit')
     throw new Error('Inferred memory cannot overwrite an explicit record.');
+  // Repeating the same replaces field edits the successor, not its
+  // predecessor. It must still be the active record at commit time.
+  const alreadyReplacedByThis = existing?.replaces === replaces && replaced?.replaced_by === name;
   // A review names the active fact it saw, or null for a new fact. An
   // update under a new name must still claim a free destination.
   if (reviewedRevision !== undefined) {
-    const original = replaced ?? existing;
-    if ((replaced && existing) || (original && original.status !== "active")) throw staleMemory();
+    const original = existing ?? replaced;
+    if ((replaced && existing && !alreadyReplacedByThis) || (original && original.status !== "active")) throw staleMemory();
     if ((original ? memoryRevision(original) : null) !== reviewedRevision) throw staleMemory();
   }
   if (replaces && existing && existing.replaces !== replaces) throw new Error('Replacement needs a new name.');
-  // Saving a successor again with the same `replaces` is an update: its
-  // predecessor is already marked replaced, by this very memory.
-  const alreadyReplacedByThis = existing?.replaces === replaces && replaced?.replaced_by === name;
   if (replaces !== undefined && (!NAME_PATTERN.test(replaces) || replaces === name || !replaced || (replaced.status !== 'active' && !alreadyReplacedByThis) ||
       (project ?? existing?.project) !== replaced.project || (application ?? existing?.application) !== replaced.application))
     throw new Error('Replacement must name an active memory in the same scope.');
@@ -274,13 +283,15 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const memory = { name, description: oneLine(description, MAX_DESCRIPTION_CHARS), type, updated: new Date().toISOString(), content: content.trim(),
     provenance: provenance ?? existing?.provenance ?? 'inferred', project: project ?? existing?.project, application: application ?? existing?.application,
     observed_at: observed_at ?? existing?.observed_at, status: existing?.status ?? 'active', replaces: replaces ?? existing?.replaces,
+    ...(existing?.auto_recall === "off" && { auto_recall: "off" }),
     replaced_by: existing?.replaced_by, learned_from: learnedFrom ?? existing?.learned_from };
   // Provenance and date checks apply to the record we just read. Another
   // writer can change it (or claim a free name) before we get the lock.
   const revision = expectedRevision === undefined ? (existing ? memoryRevision(existing) : null) : expectedRevision;
   const change = text => {
+    checkBeforeSave?.();
     checkRevision(text, revision);
-    if (reviewedRevision && !replaced) checkSuccessor(existing);
+    if (reviewedRevision && existing) checkSuccessor(existing);
     ensureMemoryDir();
     return formatMemory(memory, text);
   };
@@ -312,6 +323,22 @@ export async function deleteMemoryAsync(name, expectedRevision) {
   const deletion = memoryDeletion(name, expectedRevision);
   await updateMemoryAsync(name, deletion.change);
   return deletion.result();
+}
+
+// Only the user changes this preference. It is distinct from replacement
+// and forgetting, and an ordinary edit preserves it. A model cannot set it.
+export async function setMemoryRecall(name, revision, enabled) {
+  if (!NAME_PATTERN.test(name) || !/^[0-9a-f]{64}$/.test(revision) || typeof enabled !== "boolean") throw staleMemory();
+  try {
+    await updateMemoryAsync(name, text => {
+      if (!text) throw staleMemory();
+      const memory = parseMemory(text, name);
+      if (memory.name !== name || memoryRevision(memory) !== revision) throw staleMemory();
+      if (memory.status !== "active") throw staleMemory();
+      checkSuccessor(memory);
+      return formatMemory({ ...memory, auto_recall: enabled ? undefined : "off" }, text);
+    });
+  } finally { invalidateMemoryCache(name); }
 }
 
 async function updateMemoryAsync(name, change) {
@@ -369,7 +396,7 @@ function memoryDeletion(name, expectedRevision) {
 // Whether a memory belongs to the given project/application context (an
 // unscoped memory belongs everywhere).
 function inScope(memory, context = {}) {
-  return memory.status === 'active' && (!memory.project || memory.project === context.project) &&
+  return memory.status === 'active' && memory.auto_recall !== "off" && (!memory.project || memory.project === context.project) &&
     (!memory.application || memory.application === context.application);
 }
 
@@ -393,7 +420,7 @@ function memoryTerms(memory, files) {
 export function automaticRecallCandidates(userText, memories) {
   const message = " " + String(userText).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
   const named = slug => !slug || message.includes(" " + slug.replaceAll("-", " ") + " ");
-  return memories.filter(memory => memory.status === "active" && named(memory.project) && named(memory.application));
+  return memories.filter(memory => memory.status === "active" && memory.auto_recall !== "off" && named(memory.project) && named(memory.application));
 }
 
 // A full store can contain four million characters. Prepare cold caches
@@ -476,7 +503,7 @@ export async function relatedMemories(query) {
 // carry their scope); with one, only that scope and unscoped memories.
 function searchCandidates(all, context, hasTerms) {
   const everyScope = hasTerms && !hasScope(context);
-  return all.filter(memory => everyScope ? memory.status === "active" : inScope(memory, context));
+  return all.filter(memory => memory.auto_recall !== "off" && (everyScope ? memory.status === "active" : inScope(memory, context)));
 }
 
 function searchEntries(query, limit, context) {
@@ -495,7 +522,7 @@ export function searchMemories(query, limit = 8, context = {}) {
 function scopeCounts(memories, context) {
   const counts = new Map();
   for (const memory of memories) {
-    if (memory.status !== 'active' || inScope(memory, context)) continue;
+    if (memory.status !== 'active' || memory.auto_recall === "off" || inScope(memory, context)) continue;
     const label = scopeLabel(memory);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
@@ -600,10 +627,41 @@ function publicMemory({ name, description, type, updated, content, provenance, p
     replaces, replaced_by, ...(project || application ? { scope: scopeLabel({ project, application }) } : {}), ...(redacted ? { redacted: true } : {}) };
 }
 
+// Bind the committed version to the exact host result, outside the JSON
+// sent to the model. A custom tool cannot forge an undo by returning the
+// same object shape. Replacing an existing memory has no restore copy.
+const creations = new WeakMap();
+export const memoryCreation = result => creations.get(result);
+
+// A required review covers only the version and library the user saw.
+// Reuse the same validation before showing the proposal and at dispatch.
+const memoryReviews = new WeakMap();
+function memoryApprovalDetail(args) {
+  const existing = readMemory(args.name);
+  const original = existing ?? (args.replaces ? readMemory(args.replaces) : null);
+  const check = { reviewedRevision: original ? memoryRevision(original) : null };
+  memoryToSave(args, check);
+  const owner = botKnowledge().id;
+  memoryReviews.set(args, { owner, check });
+  return { effect: {
+    kind: "save_memory",
+    what: existing ? "Replace the saved memory with the proposed text." :
+      original ? "Save a new memory and retire the one it replaces." : "Save this for future conversations and tasks.",
+    where: owner ? "This specialist’s memory" : "Gizmo’s memory",
+    undo: existing ? "Editing replaces the previous text. No restore copy is kept." : "You can remove the new entry in Memory.",
+    undoable: existing ? "no" : "yes",
+  } };
+}
+
 export function memorySaveTool(args = {}) {
   try {
-    const saved = saveMemory(args);
-    return { action: saved.created ? "memory_created" : "memory_updated", name: saved.name };
+    const reviewed = memoryReviews.get(args);
+    memoryReviews.delete(args);
+    if (reviewed && reviewed.owner !== botKnowledge().id) throw staleMemory();
+    const saved = saveMemory(args, reviewed?.check);
+    const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name };
+    if (saved.created) creations.set(result, saved);
+    return result;
   } catch (error) { return { error: error.message }; }
 }
 
@@ -670,6 +728,7 @@ export const MEMORY_TOOL_DEFINITIONS = [
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
     }, ["name", "description", "type", "content"], {
       approval: "never",
+      approvalDetail: memoryApprovalDetail,
       // Subagents never get it (src/agent/subagents.js).
       subagents: false,
     }),

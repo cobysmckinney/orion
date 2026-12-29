@@ -103,7 +103,7 @@ function occurrences(text, query) {
   }
   // In plain ASCII with single spaces or line breaks, folding preserves
   // offsets. Avoid building a character map for each page of a long PDF.
-  const simple = !/[^\x00-\x7f]|\s\s/.test(text);
+  const simple = !/[^\x00-\x7f]/.test(text) && (query.probe === query.folded || !/\s\s/.test(text));
   const { text: folded, map } = simple ? { text: lowered.replace(/[\t-\r]/g, " ") } : foldText(text);
   const first = folded.indexOf(query.folded);
   if (first < 0) return null;

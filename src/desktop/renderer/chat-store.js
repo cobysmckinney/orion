@@ -174,6 +174,7 @@ function addMessage(chat, event, now) {
   const source = event.entry && typeof event.entry === 'object' ? event.entry : {};
   const entry = { id: source.id, role: String(source.role ?? 'SYSTEM'), text: String(source.text ?? ''), at: now,
     // A problem "Try again" can repeat (a failed chat turn; src/agent/request.js).
+    ...(source.receipt && { receipt: source.receipt }),
     ...(source.retry === true && /ERROR/.test(String(source.role)) ? { retry: true } : {}) };
   if (Array.isArray(source.sources)) {
     entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
@@ -292,14 +293,24 @@ function startTurn(chat, event, now, replay) {
   return { ...chat, currentTurn: id, turns: withTurn(chat, id, { id, startedAt: now, replayed: Boolean(replay) }) };
 }
 
+function changeReceipt(chat, receipt) {
+  if (!receipt?.id) return chat;
+  const turn = Object.values(chat.turns).find(item => item.receipt?.id === receipt.id);
+  if (turn) return { ...chat, turns: withTurn(chat, turn.id, { ...turn, receipt }) };
+  const index = chat.entries.findLastIndex(entry => entry.receipt?.id === receipt.id);
+  if (index < 0) return chat;
+  return withGroups(chat, chat.entries.with(index, { ...chat.entries[index], receipt }));
+}
+
 function finishTurn(chat, event, now) {
   const id = chat.currentTurn;
-  let next = { ...chat, currentTurn: null, busy: false };
+  let next = { ...chat, currentTurn: null, busy: false, planControl: null };
   if (!id) return next;
   // A notice can split one turn into several visible groups. Attach
   // sources once, to the completed answer, even when a read was earlier.
   const sources = taskSources(chat.entries.filter(entry => entry.turnId === id && entry.source).map(entry => entry.source));
   next.turns = withTurn(chat, id, { ...chat.turns[id], finishedAt: now, outcome: event.outcome ? String(event.outcome) : 'Finished',
+    ...(event.receipt && { receipt: event.receipt }),
     ...(sources.length && { sources }),
     ...(event.hasActions === true && { hasActions: true }) });
   // Steps whose result never arrived (a stop) must not keep spinning.
@@ -408,7 +419,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'step-start': return startStep(chat, event, now);
     case 'step-progress': return progressStep(chat, event);
     case 'step-finish': return finishStep(chat, event, now);
-    case 'plan': return { ...chat, plan: Array.isArray(event.plan) ? event.plan : [] };
+    case 'plan': return { ...chat, plan: Array.isArray(event.plan) ? event.plan : [], planControl: event.control ?? null };
     case 'continuation': return { ...chat, continuation: typeof event.continuation?.objective === 'string'
       ? { objective: event.continuation.objective, outcome: String(event.continuation.outcome ?? ''), ...(event.continuation.manual === true && { manual: true }) } : null };
     case 'usage': return { ...setTurnUsage(chat, event.text), sessionUsage: String(event.sessionText ?? '') };
@@ -418,6 +429,7 @@ export function applyChatEvent(chat, event, now = Date.now(), replay = false) {
     case 'prompt': return { ...chat, prompt: event };
     case 'dismiss-prompt': return chat.prompt?.id === event.id ? { ...chat, prompt: null } : chat;
     case 'reset': return resetChat(chat);
+    case 'reply-changed': return changeReceipt(chat, event.receipt);
     case 'learned': return addLearned(chat, event, now);
     case 'artifact': return addArtifact(chat, event, now, replay);
     case 'restore-input': return { ...chat, restoreInput: withStagedFiles(chat.restoreInput, { text: String(event.text ?? ''), nonce: event.seq ?? now }) };
@@ -879,6 +891,8 @@ export function approvalView(prompt) {
     findings: approvalWarnings(findings, effect), elevated, targets,
     agent,
     allowAlways, defaultAction: careful || elevated ? 'deny' : 'approve',
+    ...(allowAlways && prompt?.allowBot === true && text(prompt.approvalOwner, 100) && text(prompt.alwaysScope, 2_000)
+      ? { allowTask: prompt.allowTask === true, allowBot: true, approvalOwner: text(prompt.approvalOwner, 100) } : {}),
     // What "Always allow" saves, or why it is not offered.
     alwaysScope: allowAlways ? text(prompt?.alwaysScope, 2_000) : '',
     alwaysUnavailable: prompt?.allowAlways === true || elevated ? '' : text(prompt?.alwaysUnavailable, 500),

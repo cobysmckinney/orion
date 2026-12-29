@@ -11,6 +11,7 @@ export function actionRows(evidence) {
       const verified = action.verifiedAt ?? action.verification?.observation?.observedAt;
       rows.push({ id: action.id, label: describeAction(action),
         state: action.unchanged ? 'unchanged' : action.verifiedAt ? 'verified' : action.state, at: verified ?? action.observedAt,
+        ...(action.state === 'not_executed' && ['skipped', 'denied', 'blocked'].includes(action.approvalStatus) && { approvalStatus: action.approvalStatus }),
         ...(action.inspectedAt && { inspectedAt: action.inspectedAt }),
         ...(verified && { fileChecked: (action.predicate ?? action.verification?.predicate) === 'revision_equal' }) });
     }

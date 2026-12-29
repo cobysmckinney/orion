@@ -19,9 +19,12 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `config` | Your configuration, `KEY=value` lines; see [Configuration](configuration.md). API keys typed into Gizmo are kept in the protected store, with a plain-text copy here for now (see [Saved API keys](configuration.md#saved-api-keys)). |
 | `providers.json` | Saved model providers, with a plain-text copy of their keys for now. Owner-only; never sent to the window or put in debug packs. |
 | `keys/` | Saved API keys in the protected store on Windows (DPAPI), and `index.json`, which lists them without the keys; see [Saved API keys](configuration.md#saved-api-keys). |
-| `approvals.json` | Optional [approval rules](approvals.md#approval-rules). |
+| `approvals.json` | [Approval rules](approvals.md#approval-rules) shared by all bots. |
+| `bot-permissions.json` | Permissions for individual bots on this computer. Task permissions last only while the original task is live. Neither goes into the shared rules or a data export. |
 | `desktop-preferences.json` | Desktop preferences including bot shapes, colors and animation. Open the updated app once before exporting to bring over choices saved by older versions. |
-| `sessions/` | Saved conversations and recovery checkpoints, private plain text; see [Context and recovery](context-and-recovery.md). |
+| `sessions/` | [Saved conversations and recovery checkpoints](context-and-recovery.md) in private plain text. Recent replies can include a bounded list of sources and actions. |
+| `task-queues/` | Pending messages in plain text, references to their files and a record of which requests have started. Queues stay on this computer. |
+| `brief-decisions.json` | Local dismissal, resolution and snooze decisions with item fingerprints and expiration times. |
 | `file-undo/` | [File change history](guide/undo-something.md#undo-a-file-change) and private, unencrypted restore copies, kept locally for up to seven days. Scheduled runs by specialists skip file undo. Copies stay out of exports and diagnostics. |
 | `index/` | A cached session listing and search index. Each bot can recall its own conversations and scheduled work. |
 | `memory/` | Gizmo’s memories, one Markdown file each. |
@@ -29,7 +32,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `learning/` | Gizmo’s suggestions, undo records and skill usage counts, plus the daily review count for all bots. |
 | `tools/` | Custom JavaScript tools; see [Tools](tools.md#custom-tools). |
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
-| `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks and bots, their run reports, and the runner lock. |
+| `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |
 | `run/` | On macOS and Linux, the sockets of the scheduler's leases: one is connectable only while the process holding it runs. On Windows they are named pipes and leave no files. |
 | `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Each bot's notebook, its previous version and its last 30 versions. |
 | `bots/<id>.chat.json` | What was said in the bot's chat that its notebook has not taken in yet. Removed once it has. |

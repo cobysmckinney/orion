@@ -113,19 +113,21 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   }, [settings, preferences, textSize, pendingSettings]);
 
   // The bot may have just opened, before the active id reaches the window.
-  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false, invite = false } = {}) => {
+  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false, attachments, invite = false } = {}) => {
     if (!chatId) return;
-    setComposeRequest({ chatId, text, append, invite });
+    setComposeRequest({ chatId, text, append, attachments, invite });
     openPage('chat');
   }, []);
   const consumeCompose = useCallback(request => setComposeRequest(current => current === request ? null : current), []);
   const requestAttach = useCallback(chatId => setAttachRequest({ chatId, nonce: Date.now() }), []);
 
-  const showBots = useStableCallback((target, section = 'profile', taskId = null, taskDraft = null) => {
+  const showBots = useStableCallback((target, section = 'profile', item = null, taskDraft = null, specialist = null) => {
     closeSidebarIfNarrow();
     if (target === 'new' && page === 'bots' && botFocus?.target === target) return;
-    const draft = target === 'new' ? newBotDraft : null;
-    setBotFocus({ target, section, taskId, draft, taskDraft, nonce: Date.now() });
+    // A workflow draft never replaces a different, unfinished New bot form.
+    const draft = target === 'new' && !specialist ? newBotDraft : null;
+    const focus = section === 'skills' ? { skillName: item } : { taskId: item };
+    setBotFocus({ target, section, ...focus, draft, taskDraft, specialist, nonce: Date.now() });
     openPage(['skills', 'memory', 'apps'].includes(section) ? section : 'bots');
   });
   const showMemory = useCallback((botId, name) => {

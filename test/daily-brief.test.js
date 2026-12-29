@@ -399,7 +399,8 @@ test("a read-only helper cannot create drafts or replace a real mail check with 
   assert.match(JSON.stringify(sent[2].messages), /This run is read-only/);
   assert.equal(result.outcome, "Partial");
   assert.match(result.reply, /Mail not checked.*Calendar checked/);
-  assert.equal(lastRun(job.id).approval.refused, 1);
+  assert.equal(lastRun(job.id).approval.refused, 0, "a read-only restriction cannot be approved later");
+  assert.equal(lastRun(job.id).review.blocked, 1);
 });
 
 test("the text bridge refuses shell and file writes but accepts actual Graph reads", async t => {
@@ -475,7 +476,8 @@ test("a read-only run offers safe reads, skips custom module loading, and enforc
   assert.deepEqual(graph.method.enum, ["GET", "POST"]);
   assert.ok(!Object.hasOwn(graph, "body_file"));
   assert.match(JSON.stringify(sent[2].messages), /unchanged/);
-  assert.ok(lastRun(job.id).approval.refused >= 1, "a POST matching an allow rule must still be refused");
+  assert.equal(lastRun(job.id).approval.refused, 0);
+  assert.ok(lastRun(job.id).review.blocked >= 1, "a POST matching an allow rule must still be blocked by the brief’s policy");
   assert.match(JSON.stringify(sent[4].messages), /This run is read-only/);
 });
 

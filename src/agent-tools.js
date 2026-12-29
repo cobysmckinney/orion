@@ -2,6 +2,7 @@
 // request's image, subagents). Definitions are static so custom tools cannot reuse the
 // names; handlers are created per agent by createAgentToolHandlers.
 import { statSync, readFileSync } from "node:fs";
+import { stepNote } from "./plan-details.js";
 import { allowsAutomaticUse } from "./built-in-skills.js";
 import { inspectImage, MAX_IMAGE_BYTES } from "./image-format.js";
 import { resolveAbsPath, isPrivateConfigFile } from "./paths.js";
@@ -15,7 +16,7 @@ const MAX_PLAN_TEXT = 200;
 
 export const AGENT_TOOL_DEFINITIONS = [
   toolDefinition("update_plan",
-    "Show the user a checklist for a multi-step task and keep it current. Send the complete list each time (it replaces the last): one step in_progress while you work on it, done when verified, blocked when waiting on the user. GIZMO TURN CONTEXT repeats it.",
+    "Keep the multi-step checklist current. Replace the whole list each time. Use one in_progress, done when verified, blocked when waiting. Include short results or blockers in note. GIZMO TURN CONTEXT repeats the plan.",
     {
       items: {
         type: "array",
@@ -25,6 +26,7 @@ export const AGENT_TOOL_DEFINITIONS = [
           properties: {
             text: param.string("One short step."),
             status: { type: "string", enum: PLAN_STATUSES },
+            note: param.string("Result or blocker, without secrets."),
           },
           required: ["text", "status"],
           additionalProperties: false,
@@ -67,7 +69,7 @@ export function normalizePlan(items) {
     const text = typeof item?.text === "string" ? item.text.replace(/\s+/g, " ").trim() : "";
     if (!text) throw new Error(`Step ${index + 1} needs text.`);
     if (!PLAN_STATUSES.includes(item.status)) throw new Error(`Step ${index + 1} status must be one of ${PLAN_STATUSES.join(", ")}.`);
-    return { text: text.slice(0, MAX_PLAN_TEXT), status: item.status };
+    return { text: text.slice(0, MAX_PLAN_TEXT), status: item.status, ...stepNote(item) };
   });
 }
 

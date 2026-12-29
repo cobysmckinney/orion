@@ -136,7 +136,22 @@ export function formatGenericApproval(tool, color) {
   return lines.join("\n");
 }
 
+// Keep the full proposal and the destination together, including on a
+// small window where the approval heading may have scrolled out of view.
+function formatMemoryApproval(tool, color) {
+  const { name, content, ...fields } = tool.args ?? {};
+  if (!tool.effect?.where || !name || typeof content !== "string") return formatGenericApproval(tool, color);
+  const labels = { description: "Summary", type: "Type", project: "Project", application: "Application",
+    provenance: "Source label", observed_at: "Observation date", replaces: "Replaces" };
+  const lines = [color.bold(`${tool.effect.where} · ${name}`)];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) lines.push(`${Object.hasOwn(labels, key) ? labels[key] : key} · ${formatArgValue(value)}`);
+  }
+  return [...lines, "", content].join("\n");
+}
+
 const TOOL_APPROVAL_FORMATTERS = {
+  memory_save: formatMemoryApproval,
   run_shell: formatShellApproval,
   delete_path: formatFieldApproval(["path"]),
   move_path: formatFieldApproval(["source", "destination"]),

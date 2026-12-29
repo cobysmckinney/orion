@@ -144,6 +144,8 @@ export function describeCheck([check, options = {}]) {
     }
     case 'oneOf': return either(options.map((choice) => code(literal(choice))));
     case 'nullOr': return `${code('null')} or ${describeCheck(options)}`;
+    case 'attachmentIds': return 'up to 10 distinct staged attachment IDs';
+    case 'reviewEdit': return 'a single new name (up to 100 characters) and, only for a plain text note, text up to 700 characters';
     case 'appScopes': return 'a list of 1 to 20 distinct app permission IDs';
     case 'plainObject': return 'an object';
     case 'bounds': return `${code('{ x, y, width, height }')} (whole numbers from 0 to ${MAX_BOUNDS}) or ${code('null')}`;

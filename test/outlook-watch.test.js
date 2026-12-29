@@ -200,6 +200,67 @@ test('ten unchanged checks make no reports, a new incoming reply alerts once acr
   assert.equal(findJob(job.id), null);
 });
 
+test('Outlook checks the live watch before each page, credential request and mailbox read', async () => {
+  const failures = [];
+  for (const step of ['before', 'opening', 'paginating', 'renewing', 'redirect']) {
+    for (const change of ['pause', 'resume', 'remove']) {
+      const box = mailbox();
+      const created = await box.create();
+      const job = findJob(created.id);
+      const interrupt = () => {
+        if (change === 'remove') updateJobs(jobs => jobs.filter(entry => entry.id !== job.id));
+        else {
+          setJobEnabled(job.id, false);
+          if (change === 'resume') setJobEnabled(job.id, true);
+        }
+      };
+      if (step === 'before') interrupt();
+      let tokens = 0, fetches = 0, sends = 0;
+      const { session } = box.deps.connection;
+      const access = session.accessToken;
+      session.accessToken = async options => {
+        const result = await access(options);
+        if (++tokens === 1 && step === 'opening') interrupt();
+        return result;
+      };
+      const fetch = async () => {
+        if (++fetches === 1 && ['paginating', 'renewing', 'redirect'].includes(step)) {
+          interrupt();
+          if (step === 'redirect') return Response.redirect('https://synthetic.invalid/download', 302);
+          if (step === 'renewing') return Response.json({}, { status: 401 });
+          return Response.json({ value: box.messages, '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=next' });
+        }
+        return Response.json({ value: box.messages });
+      };
+      const send = (args, options) => { sends++; return sendGraphRequest(args, { ...options, fetch }); };
+      const result = await checkOutlook(job, { ...box.deps, send });
+      const firstPage = ['paginating', 'renewing', 'redirect'].includes(step);
+      if (sends !== Number(step !== 'before') || tokens !== Number(step !== 'before') || fetches !== Number(firstPage) ||
+          !result.quiet || findJob(job.id)?.outlook.checked > job.outlook.checked) {
+        failures.push({ step, change, sends, tokens, fetches, quiet: result.quiet });
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('a reply watch never follows download redirects or treats them as complete mailbox reads', async () => {
+  const box = mailbox();
+  const { id } = await box.create();
+  const job = findJob(id);
+  const reads = [];
+  const fetch = async url => {
+    reads.push(new URL(url).host);
+    return Response.redirect('https://synthetic.invalid/download', 302);
+  };
+  const send = (args, options) => sendGraphRequest(args, { ...options, fetch });
+  const result = await checkOutlook(job, { ...box.deps, send });
+  assert.deepEqual(reads, ['graph.microsoft.com']);
+  assert.equal(findJob(id).outlook.checked, job.outlook.checked);
+  assert.ok(result.error || result.reply);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic\.invalid|test-token/);
+});
+
 test('a pause wins over a check in progress, keeps history and resumes at the deadline', async () => {
   const box = mailbox();
   const job = await box.create({ until: 9 });
@@ -229,6 +290,17 @@ test('a pause wins over a check in progress, keeps history and resumes at the de
   assert.match((await box.check(job.id, 9)).reply, /reply arrived/);
   assert.equal(findJob(job.id).outlook.gap, null);
   assert.equal(listRunStems(job.id).length, 2);
+});
+
+test('an Outlook reply or deadline watch preserves the older reply-only mode and also reports an empty deadline', async () => {
+  const { watchView } = await import('../src/graph/outlook-watch.js');
+  const box = mailbox();
+  const job = await box.create({ mode: 'both', until: 3 });
+  assert.equal(job.outlook.mode, 'reply');
+  assert.equal(watchView(findJob(job.id)).watch.mode, 'both');
+  assert.match((await box.check(job.id, 3)).reply, /No incoming reply/);
+  assert.equal(box.alerts.length, 1);
+  assert.equal(findJob(job.id).enabled, false);
 });
 
 test('the deadline alert requires a successful read and ignores replies received after the cutoff', async () => {
@@ -374,4 +446,15 @@ test('expired sign-in, unsafe web links and changed selection never supply actio
   assert.match(result.reply, /sign-in changed or expired/);
   assert.doesNotMatch(result.reply, /attacker/);
   assert.equal(findJob(job.id).enabled, false);
+});
+
+test('an Outlook brief link can highlight only a unique matching conversation from the signed-in mailbox', async () => {
+  const box = mailbox();
+  const link = box.messages[0].webLink;
+  const view = await box.picker.threads('', link);
+  assert.equal(view.suggested, view.rows[0].choice);
+  assert.equal((await box.picker.threads('', link + 'different')).suggested, undefined);
+  box.messages.push(mail('other', box.start, { webLink: link, conversationId: 'other' }));
+  assert.equal((await box.picker.threads('', link)).suggested, undefined);
+  assert.ok(box.reads.every(read => read.pathname.endsWith('/me/messages') && !read.searchParams.has('$filter')));
 });

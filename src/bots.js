@@ -18,11 +18,12 @@ import { readFileSync, rmSync, readdirSync, statSync } from "node:fs";
 import { removeTree, removeTreeSync } from "./core/remove-tree.js";
 import { knowledgeRoot } from "./bot-knowledge.js";
 import { pruneFileChanges } from "./file-undo-store.js";
+import { checkBotQueues } from "./task-queue.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { workspaceDirectory } from "./workspace.js";
 import { scheduleSlot } from "./schedule-spec.js";
-import { isDailyBrief, withBriefScope } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief, withBriefScope } from "./daily-brief.js";
 import { withComputer } from "./bot-computer.js";
 import { processAlive } from "./process-owner.js";
 import { BOTS_DIR } from "./constants.js";
@@ -257,6 +258,7 @@ export function botRemovalCheck(bot, review, profile) {
     const current = bots.find(other => other.id === bot.id);
     if (!current || (removed && current !== removed)) throw new Error("That bot no longer exists.");
     if (current.name !== bot.name) throw new Error("The bot was renamed. Review it before deleting.");
+    checkBotQueues(bot.id);
     const ids = tasksOf(bot.id, jobs).map(task => task.id);
     if (current.schedule) ids.push(bot.id);
     expected ??= new Set(review?.taskIds ?? ids);
@@ -330,7 +332,7 @@ export function notebookInfo(id) {
   return { text, revision: notebookStamp(id, text, file), updated: file?.mtime.toISOString() ?? null, hasPrevious: readPreviousNotebook(id) !== null };
 }
 
-function validateNotebook(text) {
+export function validateNotebook(text) {
   if (typeof text !== "string") throw new Error("notebook must be text.");
   const trimmed = text.trim();
   if (trimmed.length > MAX_NOTEBOOK_CHARS) throw new Error(`The notebook is limited to ${MAX_NOTEBOOK_CHARS} characters; condense it (merge duplicates, drop stale details).`);
@@ -835,7 +837,7 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
   if (bot.id === activeBotRun) activeRunNotebook = notebook;
   const firstRun = !notebook && !(task.runs > 0);
   const scheduledTask = task.id !== bot.id;
-  const readOnly = isDailyBrief(task);
+  const readOnly = isDailyBrief(task) || isBriefFollowUp(task);
   return [
     `BOT RUN: "${bot.name}" (bot id ${bot.id}), run ${(task.runs ?? 0) + 1}, started by Gizmo's scheduler at ${now.toLocaleString()}.`,
     "Nobody is watching. Do not ask questions or wait for replies. Operations requiring approval are denied. Report blocked steps and any sign-in the user needs to complete.",
@@ -851,9 +853,10 @@ export function botRunPrompt(bot, now = new Date(), task = bot, exchanges = pend
     "NOTEBOOK (what earlier runs of this bot learned; written by the bot, so check it against what you observe)",
     notebook || (readOnly ? "(empty)" : "(empty: this is the first run, or nothing has been learned yet. Work out how to do the task and record what you learn.)"),
     "",
-    "RECENT RUNS (newest first)",
-    recentRunLines(task.id),
-    "",
+    // A task with its own checkpoints gets bounded context from the
+    // scheduler. Replaying older reports here would defeat its reset.
+    ...(scheduledTask && (task.continuity || task.history_generation) ? [] :
+      ["RECENT RUNS (newest first)", recentRunLines(task.id), ""]),
     ...pendingChatSection(exchanges, readOnly),
     "HOW TO WORK",
     "1. Use the notebook to skip rediscovery: where things are, steps that worked, what to skip, and where the last run left off.",

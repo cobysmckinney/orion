@@ -1,23 +1,35 @@
-// Search is scoped by the chat on screen. No caller chooses a bot or a path.
+// The desktop user may widen a search. Only a result of that search can
+// open a different bot's saved item. No method takes a path.
 import { arg, chat, methodsFor, v } from './declare.js';
 
 const history = methodsFor('history', '');
 const session = () => arg('sessionId', v.string({ nonBlank: true, max: 160 }));
+const reference = () => arg('reference', v.string({ min: 32, max: 32 }), { optional: true });
+const date = name => arg(name, v.string({ max: 10 }), { default: '' });
 
 export default [
   history('searchHistory', 'history:search', {
     params: [chat(), arg('query', v.string({ max: 200 })),
-      arg('filter', v.oneOf('all', 'chats', 'pinned', 'reports', 'tasks', 'files')), arg('offset', v.integer({ min: 0 }), { default: 0 })],
+      arg('filter', v.oneOf('all', 'chats', 'pinned', 'reports', 'tasks', 'files', 'documents', 'attachments', 'memories', 'skills')),
+      arg('offset', v.integer({ min: 0 }), { default: 0 }),
+      arg('scope', v.string({ nonBlank: true, max: 8 }), { default: 'current' }), date('from'), date('through')],
     invalid: 'Invalid history search.', returns: '`{ items, next, incomplete }`',
-    notes: 'One batch of local matches for the current bot. An empty query shows recent work. Use next as the offset for older items.',
+    notes: 'Desktop only. Scope is current, all, main or a bot id. Dates are inclusive local YYYY-MM-DD days. An empty query shows recent work. Each item identifies its owner. Use next as the offset for older items.',
+  }),
+  history('cancelHistory', 'history:cancel', {
+    params: [chat()], returns: '`true`', notes: 'Stop outstanding reads for this visit and forget its result references.',
   }),
   history('historyDetail', 'history:detail', {
-    params: [chat(), session(), arg('page', v.integer({ min: 0 }), { default: 0 })],
+    params: [chat(), session(), arg('page', v.integer({ min: 0 }), { default: 0 }), reference()],
     invalid: 'Invalid conversation.', returns: '`{ report, pageCount, truncated, entries? }`',
-    notes: 'A page of an earlier conversation with this bot. Reading it leaves the live chat and draft alone.',
+    notes: 'Read a conversation without changing the chat or draft. Another bot’s conversation requires the reference from its current search result.',
+  }),
+  history('openHistoryChat', 'history:open-chat', {
+    params: [chat(), session(), reference()], invalid: 'Invalid conversation.', returns: 'ChatSummary',
+    notes: 'Open a saved specialist conversation in its owning bot. Uses the same scoped reference as the preview.',
   }),
   history('revealHistoryFile', 'history:reveal', {
-    params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' }))], invalid: 'Invalid file.', returns: '`true`',
+    params: [chat(), session(), arg('id', v.string({ pattern: 'HISTORY_FILE_ID' })), reference()], invalid: 'Invalid file.', returns: '`true`',
     notes: 'Show a saved document or attachment copy in its folder. Main rechecks the conversation owner and resolves the file by id.',
   }),
   history('historyStorage', 'sessions:storage', {

@@ -133,6 +133,16 @@ test("changing a title during final persistence saves the latest choice before e
   assert.equal(saved.kept, true);
 });
 
+test("a learning notice arriving during the final save stays with the reply", async t => {
+  const { agent, done, waiting } = await savingTurn(t);
+  const { id } = agent.sessionSnapshot().replyRecords.at(-1);
+  assert.ok(agent.changeReply(id, { learned: { status: "applied", kind: "memory", action: "created", name: "totals", version: 1 } }));
+  waiting.resolve();
+  await done;
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.replyRecords.at(-1).actions.at(-1)?.name, "totals");
+});
+
 for (const operation of ["/new", "quit"]) test(operation + " during a final save releases the latest state without late UI events", async t => {
   const { agent, ui, done, waiting } = await savingTurn(t);
   const oldId = agent.recoveryId;

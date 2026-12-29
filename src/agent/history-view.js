@@ -3,6 +3,7 @@
 // what they said, what Gizmo answered and any warnings that still apply.
 import { isHostResultMessage, isRealUserMessage, PROTOCOL_ERROR_PREFIX, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
+import { replySummary } from "../reply-records.js";
 import { postedLabel } from "./host-posts.js";
 import { taskSource, taskSources } from "../task-sources.js";
 
@@ -51,15 +52,25 @@ function userText(content, attachments) {
 // HISTORY is the user's own message and Gizmo a reply; TOOL HISTORY (results,
 // client notes, the compaction summary) is diagnostic detail. A message the
 // host placed appears under its label, without its note.
-export function historyEntries(conversation, { bridge = false } = {}) {
+export function historyEntries(conversation, { bridge = false, replies = [] } = {}) {
   const entries = [];
+  // Only the last visible answer belongs to a receipt. Intermediate prose,
+  // posted reports and the hidden operation results are not separate turns.
+  const byTime = new Map(replies.map(reply => [reply.updates.at(-1) ?? reply.sentAt, reply]));
   // Rebuild source links from the host's saved tool replies. Neither
   // persisted messages nor the text sent to the model need markup.
   const calls = new Map();
   const sources = [];
-  let answer;
+  let receipt, answer;
   function finishExchange() {
     if (answer && sources.length) answer.sources = taskSources(sources);
+    if (receipt) {
+      if (answer) answer.receipt = replySummary(receipt);
+      else if (receipt.actions.length || receipt.sources.length) {
+        entries.push({ role: "SYSTEM", text: receipt.outcome + " · No final answer was recorded.", receipt: replySummary(receipt) });
+      }
+      receipt = null;
+    }
     sources.length = 0;
     calls.clear();
     answer = null;
@@ -77,6 +88,8 @@ export function historyEntries(conversation, { bridge = false } = {}) {
     } else if (isSummary(message)) {
       entries.push({ role: "SYSTEM", text: SUMMARY_NOTE }, { role: "TOOL HISTORY", text: content });
     } else if (isRealUserMessage(message)) {
+      receipt = byTime.get(message.sent_at);
+      answer = null;
       const text = userText(content, message.attachments);
       if (text.trim()) entries.push({ role: "HISTORY", text });
     } else if (message.role === "assistant") {
@@ -150,12 +163,13 @@ export function resumeSummary({ savedModel, currentModel, savedWorkspace, foreig
 
 // A read-only preview shows the same conversation and interrupted operations.
 // Diagnostics and settings changes belong to the actual resume.
-export function showHistory(ui, conversation, { bridge, preview = false, ...settings }) {
-  const history = historyEntries(conversation, { bridge });
+export function showHistory(ui, conversation, { bridge, replies, preview = false, ...settings }) {
+  const history = historyEntries(conversation, { bridge, replies });
   const entries = preview ? history.filter(entry => entry.role !== "TOOL HISTORY") : history;
   if (ui.restoreMessages) ui.restoreMessages(entries);
   else for (const entry of entries) {
-    ui.message(entry.role, entry.text, entry.sources ? { sources: entry.sources } : undefined);
+    const { role, text, ...options } = entry;
+    ui.message(role, text, entry.sources || entry.receipt ? options : undefined);
   }
   const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
   if (notice) ui.message("SESSION", notice);

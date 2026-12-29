@@ -3,6 +3,7 @@ import { botExpression } from './bot-appearance.js';
 import { BRAND } from './brand.js';
 import { BotAvatar } from './BotAvatar.jsx';
 import { Icon } from './Icons.jsx';
+import { ReplyDetails } from './ReplyDetails.jsx';
 import { Author, MessageActions, TaskSources } from './Message.jsx';
 import { Button, CopyButton, useClock, usePreferences } from './ui.jsx';
 import { Markdown } from './Markdown.jsx';
@@ -165,13 +166,13 @@ const FILE_KINDS = { created: 'Created', changed: 'Changed', moved: 'Moved here'
 function ReplyFiles({ files, onReveal }) {
   if (!files?.files?.length) return null;
   return <section className="reply-files" aria-label="Files from this reply">
-    <h3 className="reply-files-head hstack"><Icon name="folder" size={14} /> Files</h3>
+    <h2 className="reply-files-head hstack"><Icon name="folder" size={14} /> Files</h2>
     <ul>
       {files.files.map(file => <li key={file.id} className="reply-file hstack">
         <span className="reply-file-name truncate" title={file.folder ? `${file.name} in ${file.folder}` : file.name}>{file.name}</span>
         <span className="reply-file-kind caption">{FILE_KINDS[file.kind] ?? ''}</span>
         {file.folder && <span className="reply-file-folder truncate caption">{file.folder}</span>}
-        {onReveal && <Button variant="text" small onClick={() => onReveal(file.id)} aria-label={`Show ${file.name} in its folder`}>Show in folder</Button>}
+        {onReveal && <Button variant="text" small onClick={() => onReveal(file.id)} aria-label={`Show in folder · ${file.name}`}>Show in folder</Button>}
       </li>)}
     </ul>
     {files.more > 0 && <p className="reply-files-more caption">and {files.more} more</p>}
@@ -230,8 +231,9 @@ export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, 
     <Artifacts entries={all} onOpen={onOpenArtifact} />
     {!active && all.length > 0 && <>
       <ReplyFiles files={turn.files} onReveal={onRevealFile} />
-      {onHistory && <Button small variant="text" className="turn-history" icon="undo" onClick={onHistory}>Action history</Button>}
-      <MessageActions text={replyMarkdown(entries)} request={['Finished', 'Verified'].includes(turn.outcome) && turn.request} />
+      {turn.receipt && <ReplyDetails receipt={turn.receipt} />}
+      {onHistory && !turn.receipt?.actions && <Button small variant="text" className="turn-history" icon="undo" onClick={onHistory}>Action history</Button>}
+      <MessageActions text={replyMarkdown(entries)} receipt={turn.receipt} request={['Finished', 'Verified'].includes(turn.outcome) && turn.request} />
     </>}
   </article>;
 });

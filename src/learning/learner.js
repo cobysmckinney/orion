@@ -41,12 +41,12 @@ function recordUsage(info) {
   const outcome = skillOutcome(info);
   if (outcome === null) return;
   for (const name of new Set(info.usedSkills ?? [])) {
-    try { recordSkillUse(name, outcome); } catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
+    try { recordSkillUse(name, outcome, { replyId: info.replyId }); } catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
   }
 }
 
 function activeMemories() {
-  try { return listMemories().filter((memory) => memory.status === "active"); }
+  try { return listMemories().filter((memory) => memory.status === "active" && memory.auto_recall !== "off"); }
   catch (error) { recordDiagnostic("learning_memories_failed", { error }); return []; }
 }
 
@@ -75,6 +75,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const digest = buildDigest(info, { skills: event.skills ?? [], usedSkillContents, memories: activeMemories(), reviewedMemories });
       const reply = await event.callModel(reflectionPrompt(digest, { focus: focusLines(info, reason) }), controller.signal, { maxTokens: REFLECTION_MAX_TOKENS });
       controller.signal.throwIfAborted();
+      if (event.canLearn?.() === false) return { status: "skipped", reasons: ["user_review"] };
       const proposal = parseReflection(reply?.text);
       // Like curation, a review may lose permission while it runs, never gain it.
       const latest = readConfig().mode;
@@ -114,7 +115,7 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
       const result = await runCurator({ skills: event.skills ?? [], mode: config.mode, signal: controller.signal,
         readMode: () => {
           const latest = readConfig();
-          return latest.curateWeekly ? latest.mode : "off";
+          return latest.curateWeekly && event.canLearn?.() !== false ? latest.mode : "off";
         },
         callModel: (prompt, signal) => event.callModel(prompt, signal, { maxTokens: REFLECTION_MAX_TOKENS * 2 }) });
       recordDiagnostic("learning_curator", { mode: config.mode, count: result.merged.length, items: result.archived.length });
@@ -132,11 +133,16 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
   function onRequestFinished(event) {
     if (state.closed || event.kind !== "turn") return { started: false, reason: "not_a_task" };
     const info = { ...event.info, kind: event.kind, outcome: event.outcome, headless: Boolean(event.headless) };
-    recordUsage(info);
+    if (!info.reviewCorrection || workCalls(info.toolLog).length) recordUsage(info);
     if ((info.toolLog ?? []).some((call) => call.name === "memory_save" && !call.failed)) { state.turnsSinceMemory = 0; state.nudged = false; }
     else state.turnsSinceMemory++;
     const config = readConfig();
     if (config.mode === "off") return { started: false, reason: "off" };
+    if (info.feedback) {
+      try { recordSkillUse(info.feedback.name, false, { correct: info.feedback.replyId }); }
+      catch (error) { recordDiagnostic("learning_stats_failed", { error }); }
+    }
+    if (info.reviewCorrection) return { started: false, reason: "user_review" };
     const { qualifies, reason } = qualifyTurn(info, config);
     if (!qualifies) {
       if (reason !== "trivial" && reason !== "not_a_task") recordDiagnostic("learning_skipped", { kind: reason });
@@ -144,11 +150,15 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     }
     if (state.running) { recordDiagnostic("learning_skipped", { kind: "busy" }); return { started: false, reason: "busy" }; }
     if (!takeReflectionSlot(config.dailyLimit)) { recordDiagnostic("learning_skipped", { kind: "daily_limit" }); return { started: false, reason: "daily_limit" }; }
+    const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
         await reflect(event, info, reason, config.mode);
-        if (!state.closed) await maybeCurate(event, readConfig());
-      } finally { state.running = null; }
+        if (!state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
+      } finally {
+        state.running = null;
+        unwatch?.();
+      }
     })();
     state.running = track(run);
     return { started: true, reason };

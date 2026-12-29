@@ -21,6 +21,11 @@ test('SIGKILL after durable pre-dispatch checkpoint preserves unknown effect and
     assert.equal(saved.recovery, true);
     assert.equal(saved.owner.pid, first.child.pid);
     assert.equal(saved.taskEvidence.actions.length, 1);
+    const interrupted = saved.replyRecords.at(-1);
+    assert.equal(interrupted.taskId, saved.taskEvidence.taskId);
+    assert.equal(interrupted.outcome, 'Interrupted');
+    assert.deepEqual(interrupted.actions.map(item => item.state), ['unknown']);
+    assert.ok(!Object.hasOwn(interrupted.actions[0], 'args'));
     assert.equal(saved.taskEvidence.actions[0].state, 'outcome_unknown');
     assert.equal(saved.taskEvidence.actions[0].id, `${saved.taskEvidence.taskId}:1`);
     first.child.kill('SIGKILL');

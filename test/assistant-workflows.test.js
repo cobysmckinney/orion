@@ -98,7 +98,7 @@ test('daily briefs keep source links, check times, updated meeting times and gap
   assert.doesNotMatch(draft, /14:30|Agenda/);
 });
 
-test('brief follow-ups fit the item and keep Outlook watches away from unrelated sources', () => {
+test('brief follow-ups offer watches for Outlook and Gmail, keeping unrelated sources out', () => {
   const actions = (item, section = 'Decide today') => briefActions({ item, section });
   assert.deepEqual(actions('Update the forecast'), { reply: false, watch: false });
   assert.deepEqual(actions('No reply needed on this email.'), { reply: false, watch: false });
@@ -106,7 +106,7 @@ test('brief follow-ups fit the item and keep Outlook watches away from unrelated
   assert.deepEqual(actions('Read [the notes](https://example.org/thread)'), { reply: false, watch: false });
   assert.deepEqual(actions('Reply to the quote.'), { reply: true, watch: true });
   assert.deepEqual(actions('Overdue [quote](https://outlook.office.com/mail/inbox/id/1)'), { reply: true, watch: true });
-  assert.deepEqual(actions('Check [the reply](https://mail.google.com/mail/u/0/#inbox/1)'), { reply: true, watch: false });
+  assert.deepEqual(actions('Check [the reply](https://mail.google.com/mail/u/0/#inbox/1)'), { reply: true, watch: true });
 });
 
 test('brief creation distinguishes unreadable, signed-out, temporary and under-permissioned accounts', () => {

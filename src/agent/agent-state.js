@@ -3,6 +3,7 @@
 // functions those modules share. Modules read and write state through it
 // rather than through closures, so each can live in its own file.
 import { randomUUID } from "node:crypto";
+import { recordPlan } from "./plan-controls.js";
 import { makeSessionId } from "../sessions.js";
 import { DEFAULT_MAX_TOOL_ROUNDS } from "../constants.js";
 import { TOOL_DEFINITIONS } from "../tool-definitions.js";
@@ -20,6 +21,11 @@ import { BUILT_IN_SUBAGENTS } from "../subagents/profiles.js";
 function initialState() {
   return {
     conversation: [],
+    replyRecords: [],
+    knowledgeHolds: [],
+    // The single background review, if any. Its lifetime can span /new.
+    learningReview: null,
+    sourceLocations: new Map(),
     generation: 0,
     // The request in flight ({ controller, generation, id, ... }) or null.
     operation: null,
@@ -150,7 +156,7 @@ function createAgentHandlers(ctx, ui) {
   return createAgentToolHandlers({
     getNotes: () => ctx.taskNotes,
     setNotes(next) { ctx.taskNotes = next; },
-    setPlan(next) { ctx.plan = next; if (ctx.taskWorkspace?.taskId === ctx.activeTaskEvidence?.taskId) ctx.taskWorkspace.plan = next; ui.setPlan?.(ctx.plan); },
+    setPlan(next) { recordPlan(ctx, next); },
     findSkill: (name) => ctx.userSkills.find((skill) => skill.name.toLowerCase() === String(name ?? "").toLowerCase()),
     activateSkill: (name) => {
       ctx.activeSkills.add(name);

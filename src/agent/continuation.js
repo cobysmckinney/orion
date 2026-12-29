@@ -16,6 +16,7 @@
 // session, so a chat reopened after its window closed continues the same way.
 
 import { endsWithPost } from "./host-posts.js";
+import { forgetTaskPermissions } from "../approval-scopes.js";
 
 export const CONTINUABLE_OUTCOMES = new Set(["Stopped", "Needs attention", "Paused", "Partial", "Blocked", "Unknown"]);
 const MAX_OBJECTIVE_CHARS = 200;
@@ -53,11 +54,13 @@ export function installContinuation(ctx) {
   function noteTaskOutcome(outcome) {
     const taskId = ctx.activeTaskEvidence?.taskId;
     ctx.openTask = taskId && CONTINUABLE_OUTCOMES.has(outcome) ? { taskId, outcome } : null;
+    if (!ctx.openTask) forgetTaskPermissions(ctx.activeTaskEvidence);
     publishContinuation();
   }
 
   // /task new: the next message starts a new task.
   function closeOpenTask() {
+    forgetTaskPermissions(ctx.activeTaskEvidence);
     const had = matchingTask() !== null;
     ctx.openTask = null;
     publishContinuation();

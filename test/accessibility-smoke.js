@@ -140,7 +140,7 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
   // tested so reaching it never depends on Tab wrapping past the composer.
   await js(`document.activeElement?.blur(); window.scrollTo(0, 0);
     document.getElementById(${JSON.stringify(from)})?.focus();
-    window.a11yTabStops = new WeakSet(); true`);
+    window.a11yTabStops = new WeakSet(); window.a11yDateField = null; true`);
   const stops = [];
   const missing = new Set(required);
   for (let stop = 0; stop < MAX_TAB_STOPS; stop++) {
@@ -148,7 +148,11 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
     const at = await js(`(() => {
       const node = document.activeElement;
       // Scrolling can put different rows at the same coordinates.
-      if (!node || node === document.body || window.a11yTabStops.has(node)) return null;
+      if (!node || node === document.body) return null;
+      // Chromium tabs through the day, month and year inside a date input.
+      // They share one host element. A return after leaving it is a loop.
+      if (window.a11yTabStops.has(node) && window.a11yDateField !== node) return null;
+      window.a11yDateField = node.matches('input[type=date]') ? node : null;
       window.a11yTabStops.add(node);
       const name = node.id ? '#' + node.id : node.tagName.toLowerCase() + (node.className && typeof node.className === 'string' ? '.' + node.className.trim().split(/\\s+/).join('.') : '');
       const box = node.getBoundingClientRect();
@@ -167,7 +171,7 @@ async function keyboard(screen, required = [], from = 'panel-browser') {
     if (!at.shown) failures.push(`${screen}: keyboard focus on something not shown: ${at.name}`);
     else if (!at.marked) notes.push(`${screen}: focus not marked by an outline or ring: ${at.name}`);
   }
-  await js("delete window.a11yTabStops");
+  await js("delete window.a11yTabStops; delete window.a11yDateField");
   if (missing.size || process.env.A11Y_TRACE) console.log(screen, 'Tab stops', stops.join(' → '));
   for (const selector of missing) failures.push(`${screen}: Tab did not reach ${selector}`);
   if (stops.length === 0) notes.push(`${screen}: Tab reaches nothing`);
@@ -491,7 +495,7 @@ async function checkNewChat() {
     for (const [button, popup, target, selection] of [
       ['#attach', '.attach-menu', '#attach-files'],
       ['.model-trigger', '.model-menu', 'input[type=search]', '.model-option[aria-selected=true]'],
-      ['#chat-menu-toggle', '.header-menu', '#activity-toggle'],
+      ['#chat-menu-toggle', '.header-menu', '#new-conversation'],
     ]) {
       if (button === '.model-trigger') {
         await js("document.getElementById('bot-panel-toggle').focus()");
@@ -702,8 +706,8 @@ async function checkBotHistory() {
     const slow = a11yDemo.history = Promise.withResolvers();
     slow.restore = () => Object.assign(orion, { searchHistory, historyDetail });
     orion.searchHistory = async (chat, query) => !query ? slow.promise : { next: null, items: [
-      { type: 'chat', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
-      { type: 'file', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
+      { type: 'chat', owner: 'main', bot: 'Gizmo', title: 'Travel quotes', sessionId: 'archive', pinned: true, at: 1700000000000, snippet: 'Discussed the refundable options.' },
+      { type: 'file', owner: 'main', bot: 'Gizmo', title: 'Supplier quote', name: 'A'.repeat(220) + '.pdf', sessionId: 'archive', artifactId: 'a1' },
     ] };
     orion.historyDetail = async () => ({ report: 'Earlier conversation', pageCount: 1 });
   })()`);
@@ -716,7 +720,7 @@ async function checkBotHistory() {
     await nextPaint();
     await press('Enter', 13);
     await until("document.activeElement.matches('.history-hit') && document.querySelector('.history-body')?.textContent.includes('Earlier conversation')", 'the newest results remain and Enter shows the saved conversation');
-    await check('bot history', { from: 'place-back', required: ['#history-search', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
+    await check('bot history', { from: 'place-back', required: ['#history-search', '#history-scope', '#history-from', '#history-through', '[data-filter=pinned]', '.history-hit', '.history-body button'] });
     await shortcut('k');
     await press('Escape', 27);
     await until("document.activeElement.id === 'history-search' && !document.activeElement.value", 'Escape clears the query first');

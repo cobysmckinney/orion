@@ -22,6 +22,7 @@ import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
 import { listSessions, groupSessionsByConversation } from '../sessions.js';
 import { installAutomationHandlers } from './automation-handlers.js';
+import { installReplyHandlers } from './replies.js';
 import { installHistoryHandlers } from './history.js';
 import { createPreferences } from './preferences.js';
 import { createLaunchTimings } from './launch-timings.js';
@@ -67,6 +68,7 @@ import { createBrowserManager } from './browser-view.js';
 import { hardenRendererProcesses } from './page-hardening.js';
 import { setBrowserHost, browserHost } from '../browser/host.js';
 import { createArtifactManager } from './artifact-view.js';
+import { createArtifactStager } from './artifact-actions.js';
 import { requireArtifactFile, saveArtifactCopy } from './artifact-files.js';
 import { setArtifactHost } from '../artifacts/host.js';
 import { ARTIFACT_KINDS, artifactKindOf, opensInOwnApp } from '../artifacts/kinds.js';
@@ -559,6 +561,10 @@ function installChatHandlers() {
   handle('chats:activate', chatId => chats.activate(chatId));
   handle('chats:snapshot', chatId => chats.snapshot(chatId));
   handle('chats:open-session', async (id, here = false) => { checkSessionId(id); return chats.openSession(id, { here }); });
+  handle('chats:new-conversation', chatId => chats.freshConversation(chatId));
+  handle('chats:task-queue', chatId => chats.taskQueues.view(chatId));
+  handle('chats:enqueue', (...args) => chats.taskQueues.enqueue(...args));
+  handle('chats:edit-queue', (...args) => chats.taskQueues.edit(...args));
   handle('chats:submit', (...args) => chats.submitDraft(...args));
   handle('chats:cancel', chatId => chats.cancel(chatId));
   handle('chats:answer', (chatId, id, value) => chats.answer(chatId, id, value));
@@ -605,10 +611,14 @@ function installChatHandlers() {
     return chats.answerCredential(chatId, id, value === null ? null : { username: value.username, password: value.password });
   });
   handle('chats:task-state', chatId => {
-    const { agent } = chats.get(chatId);
+    const { agent, liveTurn } = chats.get(chatId);
     const { taskEvidence, taskUpdate } = agent.sessionSnapshot();
-    return { taskId: agent.busy ? taskEvidence?.taskId ?? null : null,
+    return { turn: agent.busy ? liveTurn ?? null : null, taskId: agent.busy ? taskEvidence?.taskId ?? null : null,
       status: taskEvidence && taskUpdate?.taskId === taskEvidence.taskId ? taskUpdate.status : 'none' };
+  });
+  handle('chats:control-plan', (chatId, ...args) => {
+    if (chats.activeChatId !== chatId || chats.draining) throw new Error('Open the active task to change its plan.');
+    return chats.get(chatId).agent.controlPlan(...args);
   });
   handle('chats:task-update', async (chatId, taskId, text) => {
     const { agent } = chats.get(chatId);
@@ -665,6 +675,7 @@ function installAttachmentHandlers() {
 // Saved sessions. Saving, resuming and deleting run as commands in a chat,
 // which must be idle; a session already open in another chat is focused there.
 function installSessionHandlers() {
+  installReplyHandlers({ handle, chats, reveal: path => shell.showItemInFolder(path) });
   installHistoryHandlers({ handle, chats, sessionList, reveal: path => shell.showItemInFolder(path) });
   handle('chats:resume', (chatId, id, here = false) => chats.resumeInto(chatId, id, { here }));
 }
@@ -840,9 +851,11 @@ function panelBounds(input, panel) {
 // path stays here. Printing HTML to PDF for create_artifact runs here too.
 function installArtifactHandlers() {
   const record = (chatId, id) => {
-    const found = typeof id === 'string' && ARTIFACT_ID.test(id) ? chats.get(chatId).agent?.featureAction('artifactRecord', id) : null;
+    const chat = chats.get(chatId);
+    const found = typeof id === 'string' && ARTIFACT_ID.test(id) ? chat.agent?.featureAction('artifactRecord', id) : null;
     // A record names a file of its own kind, and nothing else is ever opened.
-    return found && artifactKindOf(found.path) === found.kind ? found : null;
+    return found && artifactKindOf(found.path) === found.kind
+      ? { ...found, conversationId: chat.agent.conversationId, botId: chat.botId ?? null } : null;
   };
   const required = async (chatId, id) => {
     const found = record(chatId, id);
@@ -856,6 +869,8 @@ function installArtifactHandlers() {
   onQuit(() => { setArtifactHost(null); artifacts.dispose(); });
   handle('artifacts:show', (chatId, id) => { chats.get(chatId); return artifacts.user.show(chatId, id); });
   handle('artifacts:reload', () => artifacts.user.reload());
+  handle('artifacts:stage', createArtifactStager({ chats, displayed: artifacts.displayed, lookup: record,
+    choose: () => dialog.showOpenDialog(window, { title: 'Compare with another file', properties: ['openFile'] }) }));
   handle('artifacts:clear', () => artifacts.user.clear());
   handle('artifacts:bounds', value => artifacts.user.setBounds(panelBounds(value, 'artifact')));
   // A copy where the user chooses: the save dialog is shown here.
@@ -988,6 +1003,7 @@ function installDataHandlers(scheduler) {
   handle('memories', data.forBot(data.memoriesView));
   handle('memory-related', data.forBot(data.relatedMemories));
   handle('memory-save', data.forBot(data.saveMemoryFromDesktop));
+  handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
   installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
@@ -1011,6 +1027,7 @@ function installDataHandlers(scheduler) {
   handle('permissions', () => data.permissionsView());
   handle('permission-add', rule => data.addPermissionFromDesktop(rule));
   handle('permission-remove', (index, id) => data.removePermissionFromDesktop(index, id));
+  handle('permission-revoke', (scope, bot, id) => data.removeScopedPermission(scope, bot, id));
   handle('permission-move', (index, direction, id) => data.movePermissionFromDesktop(index, direction, id));
   handle('diagnostics', () => data.diagnosticsView());
   // An error the window caught: names and bundle positions only, checked

@@ -1,0 +1,18 @@
+/* Let the native document keep part of the panel, even at high zoom. */
+.file-actions {
+  flex: none;
+  padding: 2px 12px 8px;
+  background: var(--panel);
+  max-height: 42%;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.file-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.file-actions-row .small-button { padding-inline: 8px; height: auto; min-height: 30px; white-space: normal; }
+.file-actions-row [aria-disabled="true"] { color: var(--muted); cursor: wait; }
+.file-actions-row [aria-expanded="true"] { background: var(--raised); }
+.file-actions-row [aria-expanded="true"] svg { transform: rotate(180deg); }
+.file-actions .caption { margin-top: 4px; color: var(--muted); }
+.file-actions .form-error { margin-top: 4px; overflow-wrap: anywhere; }
+.file-section { display: grid; gap: 5px; padding: 8px 2px 4px; font-size: var(--t-small); }
+.file-section textarea { display: block; margin-top: 4px; max-height: 140px; }

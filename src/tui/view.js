@@ -136,17 +136,19 @@ function Button({ label, active, color, disabled }) {
 }
 
 function ApprovalCard({ card }) {
-  const labels = { yes: "Yes", no: "No", always: "Always" };
+  const labels = { yes: "Once", no: "No", task: "Task", bot: "This bot", always: "All bots" };
+  const keys = { yes: "y approve", no: "n decline", task: "t task", bot: "b this bot",
+    always: card.choices.includes("bot") ? "a all bots" : "a always" };
   const color = card.tone === "warn" ? "yellow" : ACCENT;
   return h(Box, { flexDirection: "column", borderStyle: "round", borderColor: color, paddingX: 1, marginTop: 1 },
     h(Text, { color, bold: true }, card.heading),
     h(Text, null, card.body),
     h(Text, { dimColor: true }, card.privileges),
     card.note ? h(Text, { dimColor: true }, card.note) : null,
-    h(Box, { marginTop: 1, gap: 1 },
+    h(Box, { marginTop: 1, gap: 1, flexWrap: "wrap" },
       ...card.choices.map((choice, index) => h(Button, { key: choice, label: labels[choice], active: index === card.choice,
         color: choice === "no" ? undefined : color, disabled: !card.armed && choice !== "no" }))),
-    h(Text, { dimColor: true }, `y approve · n decline${card.choices.includes("always") ? " · a always" : ""} · ←→ Enter · Esc declines`));
+    h(Text, { dimColor: true }, `${card.choices.map(choice => keys[choice]).join(" · ")} · ←→ Enter · Esc declines`));
 }
 
 function QuestionCard({ card }) {

@@ -15,11 +15,44 @@ test('host outcome distinguishes verified effects, partial submissions, blockers
   assert.equal(taskOutcome({ actions: [action('outcome_unknown')], unresolved: () => [action('outcome_unknown')] }), 'Unknown');
 });
 import assert from 'node:assert/strict';
-import { createTaskEvidence, validTaskEvidence, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
+import { createTaskEvidence, validTaskEvidence, savedKnowledgeHolds, taskReceiptReport, openActions, uncheckedActions } from '../src/task-evidence.js';
 import { canonicalPath, resolveAbsPath } from '../src/paths.js';
 const fileTarget = value => typeof value === 'string' && value.length ? canonicalPath(resolveAbsPath(value)) : null;
 
 const revisionA = 'a'.repeat(64), revisionB = 'b'.repeat(64);
+test('the latest refusal can protect a learning retry across a restart without saving any arguments', () => {
+  const first = createTaskEvidence('refusals');
+  first.recordRefusal([revisionA], null, 'save_skill');
+  const saved = first.snapshot();
+  assert.equal(saved.learningRefusal, true);
+  assert.ok(!JSON.stringify(saved).includes('save_skill'));
+  const loaded = createTaskEvidence('refusals', validTaskEvidence(saved));
+  assert.equal(loaded.learningRefusal, true);
+  loaded.recordRefusal([revisionB], revisionB, 'edit_file');
+  assert.equal(loaded.learningRefusal, false);
+  assert.deepEqual([...loaded.refusedProposal()], [revisionB]);
+  assert.equal(loaded.snapshot().learningRefusal, undefined);
+  assert.equal(loaded.knowledgeHeld, true);
+  assert.equal(createTaskEvidence('refusals', validTaskEvidence(loaded.snapshot())).knowledgeHeld, true);
+  assert.equal(createTaskEvidence('another-task', loaded.snapshot()).knowledgeHeld, false);
+  assert.deepEqual([...loaded.denials], [revisionA, revisionB]);
+  assert.equal(createTaskEvidence('refusals', { ...saved, learningRefusal: undefined }).learningRefusal, false);
+});
+
+test('conversation refusals stay bounded and damaged or older data cannot silently restore writes', () => {
+  const old = [{ actions: [{ tool: 'memory_save', state: 'denied' }] }];
+  assert.deepEqual(savedKnowledgeHolds(undefined, old), ['review']);
+  assert.deepEqual(savedKnowledgeHolds([], old), []);
+  assert.deepEqual(savedKnowledgeHolds(undefined, [], { learningRefusal: true }), ['review']);
+  const pending = savedKnowledgeHolds(undefined, [{ id: 'reply', correction: 'offered', actions: [] }]);
+  assert.equal(pending.length, 1);
+  assert.match(pending[0], /^[a-f0-9]{64}$/);
+  assert.deepEqual(savedKnowledgeHolds([revisionA, revisionA]), [revisionA]);
+  assert.deepEqual(savedKnowledgeHolds(['actual content']), ['review']);
+  assert.deepEqual(savedKnowledgeHolds(new Array(257).fill(revisionA)), ['review']);
+  assert.deepEqual(savedKnowledgeHolds(undefined, [{ actions: [{ tool: 'edit_file', state: 'denied' }] }]), []);
+});
+
 test('file read of a different target or wrong revision cannot verify a write', () => {
   const ledger = createTaskEvidence('task-1');
   const action = ledger.record('edit_file', { path: '/tmp/A' }, { path: '/tmp/A', revision: revisionA, action: 'modified' }, 'mutating');

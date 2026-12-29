@@ -2,6 +2,8 @@
 // /models or /tools test): the operation record, its whole-request
 // deadline, telemetry and usage, error reporting, and the final checkpoint.
 import { readTunables } from "../config.js";
+import { PlanPaused } from "./plan-controls.js";
+import { finishReplyRecord } from "./reply-record.js";
 import { taskOutcome } from "../task-evidence.js";
 import { reportIncident } from "../incidents.js";
 import { recordDiagnostic } from "../diagnostics.js";
@@ -90,6 +92,10 @@ const endedByDeadline = (signal) => signal.reason?.name === "TimeoutError";
 function taskTurnOutcome(current, evidence) {
   const outcome = current.needsVerification ? current.evidenceOutcome : taskOutcome(evidence);
   if (current.skillSaveBlocked && outcome !== "Unknown") return "Blocked";
+  // Internal knowledge maintenance need not create a task effect. An
+  // explicitly declined save still needs continuity and cannot be marked
+  // done or release dependent work as if the user had approved it.
+  if (current.knowledgeDeclined && isSuccess(outcome)) return outcome === "Verified" ? "Partial" : "Blocked";
   const cutShort = Boolean(current.cutShort) && current.doneSignal !== true;
   return current.helpersPartial || cutShort ? partialOutcome(outcome) : outcome;
 }
@@ -181,6 +187,7 @@ export function installRequests(ctx) {
     const { controller } = current;
     ui.beginRun?.();
     let outcome = "Finished";
+    let receipt;
     let failure;
     telemetry.requestStarted(current.id, ctx.toolMode, request.kind);
     usage.startTurn();
@@ -199,7 +206,14 @@ export function installRequests(ctx) {
     } catch (err) {
       // Out of quota everywhere with a known reset: the task pauses and
       // continues by itself then, instead of needing attention.
-      const pausedUntil = !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
+      if (err instanceof PlanPaused && current.planPause != null && !controller.signal.aborted && isCurrent(current)) {
+        // A deliberate pause releases the live request. Only a user can
+        // start the next turn. Recovery keeps the same task and evidence.
+        outcome = "Paused";
+        ui.message("SYSTEM", err.message);
+        return;
+      }
+      const pausedUntil = current.planPause == null && !controller.signal.aborted && isCurrent(current) ? ctx.pauseForQuota(err, request) ?? null : null;
       outcome = controller.signal.aborted && !endedByDeadline(controller.signal) ? "Stopped" : pausedUntil ? "Paused" : "Needs attention";
       failure = err;
       if (isCurrent(current)) await reportFailure(current, err, request, pausedUntil);
@@ -212,6 +226,8 @@ export function installRequests(ctx) {
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
+        try { receipt = finishReplyRecord(ctx, current, outcome); }
+        catch { ui.activity("Some reply details could not be saved.", "warning"); }
         if (request.checkpointAfter || returned) await checkpointAfter(current);
       }
       // A quit or /new during the final save owns the new UI state.
@@ -225,6 +241,7 @@ export function installRequests(ctx) {
         ui.endRun?.(outcome, {
           ...(current.doneSignal === true && isSuccess(outcome) && { done: true }),
           ...(hasActions && { hasActions: true }),
+          ...(receipt && typeof ui.replyChanged === "function" && { receipt }),
         });
         ui.focusInput();
       }
