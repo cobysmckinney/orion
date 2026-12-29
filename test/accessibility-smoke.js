@@ -1467,7 +1467,8 @@ async function checkBotProfiles() {
     await selectBotTab(section);
     const required = { Profile: ['.bot-appearance .preview-button', '.bot-appearance .avatar-shapes button',
       '.bot-appearance .avatar-colors button', '.bot-editor input', '.bot-starters button', '.bot-editor textarea'],
-      Tasks: ['#new-task'], Computer: ['#bot-own-folder', '#bot-own-browser'] };
+      Tasks: ['#new-task'], Notebook: ['.bot-notebook .page-header [aria-expanded]', '.bot-notebook .page-header .primary-button'],
+      Computer: ['#bot-own-folder', '#bot-own-browser'] };
     await check('bot ' + section, { from: 'place-back', required: required[section] });
     if (section === 'Profile') {
       await js("document.querySelector('.delete-profile').focus()");
@@ -1482,6 +1483,34 @@ async function checkBotProfiles() {
       await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.delete-profile')", 'Escape keeps the bot and returns focus');
     }
     if (section === 'Tasks') await checkTaskEditor(id, name);
+    if (section === 'Notebook') {
+      await js("document.querySelector('.bot-notebook .page-header .primary-button').focus()");
+      await press(' ', 32);
+      await until("document.activeElement.matches('.bot-notebook-editor')", 'the notebook editor receives focus');
+      await check('notebook editor', { from: 'place-back',
+        required: ['.bot-notebook .page-header .segmented button:last-child', '.bot-notebook-editor',
+          '.bot-notebook .editor-actions .text-button', '.bot-notebook .editor-actions .primary-button'] });
+      await js("document.querySelector('.bot-notebook .page-header .segmented button:last-child').focus()");
+      await press(' ', 32);
+      await until("document.querySelector('.notebook-content .notebook-notes')?.offsetWidth > 0", 'the draft preview opens');
+      await check('notebook preview', { keys: false });
+      // Leave focus on a different control if the user moved while saving.
+      await js("a11yDemo.holdRequests('profile')");
+      try {
+        const save = '.bot-notebook .editor-actions .primary-button';
+        await js(`document.querySelector('${save}').focus()`);
+        await press(' ', 32);
+        await until("a11yDemo.calls.length === 1 && !!document.querySelector('.bot-notebook[aria-busy=true]')", 'saving the notebook');
+        const preview = '.bot-notebook .page-header .segmented button:last-child';
+        await js(`document.querySelector('${preview}').focus(); a11yDemo.calls[0](null)`);
+        await until("!!document.querySelector('.notebook-notice [role=alert]')", 'a failed save reports the error');
+        await nextPaint();
+        assert.ok(await js(`document.activeElement.matches('${preview}')`), 'the save error leaves focus where the user moved it');
+      } finally { await js("a11yDemo.calls.restore()"); }
+      await js("document.querySelector('.bot-notebook .editor-actions .text-button').focus()");
+      await press(' ', 32);
+      await until("document.activeElement.matches('.bot-notebook .page-header .primary-button')", 'Cancel returns focus to Edit notebook');
+    }
   }
   await checkBotLibraries(id, name);
   await click('#place-back');

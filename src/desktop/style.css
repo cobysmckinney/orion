@@ -929,11 +929,25 @@ dialog .toast { max-height: 20dvh; }
 .bot-section h3 { margin: 0 0 6px; font-size: var(--t-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .bot-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .bot-section-head .row-sub { margin: 0; }
-.notebook-review { margin: 12px 0; font-size: var(--t-small); }
-.notebook-review .report { border-color: var(--attention); max-height: 12rem; overflow: auto; margin: 8px 0; overflow-wrap: anywhere; }
-.bot-notebook-history { margin-top: 12px; }
-.bot-notebook-history h4 { margin: 0; font-size: var(--t-ui); }
-.bot-notebook-editor { width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: var(--t-ui); }
+/* The notebook and its preview use the same Markdown as the chat. */
+.notebook-notes :is(p, ul, ol) { max-width: 76ch; }
+.notebook-notes li + li { margin-top: 6px; }
+.notebook-notes > :is(p, ul, ol, pre, .table-wrap) + :is(h2, h3) { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.notebook-notes > :first-child { margin-top: 0; }
+.notebook-content > .notebook-notes { margin-bottom: 16px; }
+.notebook-footer { gap: 4px 16px; margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
+.bot-notebook .editor-actions .subtext { margin-right: auto; }
+.notebook-hints { flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
+#notebook-count { font-variant-numeric: tabular-nums; }
+.notebook-notice { margin-bottom: 16px; scroll-margin-top: 12px; overflow-wrap: anywhere; }
+.notebook-review { padding: 14px; border-radius: var(--radius); background: var(--attention-tint); }
+.notebook-review > p { margin-bottom: 10px; }
+.notebook-review [role=status] { color: var(--attention); font-weight: 600; font-size: var(--t-ui); }
+.notebook-review .notebook-notes { max-height: 12rem; overflow: auto; margin-bottom: 12px; }
+.bot-notebook-history .row-title { flex-wrap: wrap; }
+.bot-notebook-history .row-sub { white-space: normal; overflow-wrap: anywhere; }
+.bot-notebook-history .row-body > * { margin: 0 0 10px; }
+.bot-notebook-history .skill-diff { font-size: var(--t-ui); line-height: 1.6; }
 .bot-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .bot-run-head { gap: 10px; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px; background: none; font: inherit; text-align: left; cursor: pointer; }
 .bot-run-head:hover:not(:disabled) { background: var(--hover); }
@@ -999,7 +1013,7 @@ dialog .toast { max-height: 20dvh; }
 .when-fields .field:first-child { flex-basis: 185px; }
 .when-fields .field:has(.model-row,input[type=datetime-local]) { flex-basis: 248px; }
 .when-fields .model-row input { min-width: 70px; }
-.bot-editor .editor-actions, .avatar-editor .editor-actions {
+.bot-editor .editor-actions, .avatar-editor .editor-actions, .bot-notebook .editor-actions {
   align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 24px;
 }
 .delete-profile { margin-right: auto; }
@@ -1128,7 +1142,8 @@ dialog .toast { max-height: 20dvh; }
 }
 @container (max-width: 420px) {
   .bots-page .page-toolbar .segmented button { padding-inline: 7px; }
-  .bots-page .page-actions .primary-button { padding-inline: 10px; }
+  .bots-page .page-actions .primary-button, .bot-notebook .page-actions .outline-button { padding-inline: 10px; }
+  .bot-notebook .editor-actions .subtext { flex-basis: 100%; }
   .bot-form .avatar-picker { grid-template-columns: 1fr; }
   .avatar-colors { gap: 6px; }
   .row-controls { gap: 4px; }
