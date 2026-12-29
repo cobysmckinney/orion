@@ -14,7 +14,7 @@ const { CONFIG_PATH, CONFIG_DIR, DEFAULT_MAX_CONTEXT_CHARS, MIN_CONTEXT_CHARS } 
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { final } = await import("./helpers/model-replies.js");
-const { workingSetBoundary, fitRequestHistory, compactHistory, measureRequest, IMAGE_ALLOWANCE_CHARS } = await import("../src/context.js");
+const { workingSetBoundary, fitRequestHistory, compactHistory, measureRequest, requestSizer, IMAGE_ALLOWANCE_CHARS } = await import("../src/context.js");
 const { modelContextWindow, contextWindowsFromListing, windowBudgetChars, resolveContextBudget, createWindowDetector, cloudProviderWindow, UNKNOWN_WINDOW_TOKENS } =
   await import("../src/context-window.js");
 mkdirSync(CONFIG_DIR, { recursive: true });
@@ -85,6 +85,60 @@ test("the detector caches listings, uses the smallest window of balanced routes 
   controller.abort(new DOMException("stop", "AbortError"));
   clock += 60 * 60_000;
   await assert.rejects(createWindowDetector({ list: async () => { throw new Error("aborted"); } }).refresh(routes, controller.signal), /stop/);
+});
+
+test("concurrent discovery shares an account's request but each waiter can cancel independently", async () => {
+  const flights = [];
+  const detector = createWindowDetector({ list: (_url, _key, signal) => {
+    const gate = Promise.withResolvers();
+    flights.push({ ...gate, signal });
+    return gate.promise;
+  } });
+  const endpoint = { apiUrl: "https://fixture.invalid", model: "a", apiKey: "one" };
+  const other = { ...endpoint, model: "b" };
+  const controllers = Array.from({ length: 4 }, () => new AbortController());
+  const waits = controllers.map((c, i) => detector.refresh([i ? endpoint : other], c.signal));
+  assert.equal(flights.length, 1);
+  controllers[0].abort();
+  await assert.rejects(waits[0], { name: "AbortError" });
+  assert.equal(flights[0].signal.aborted, false);
+  flights[0].resolve([{ id: "a", context_length: 100_000 }, { id: "b", context_length: 20_000 }]);
+  assert.deepEqual(await Promise.all(waits.slice(1)), [true, true, true]);
+  assert.equal(detector.known([other]).tokens, 20_000);
+  const account = { ...endpoint, apiKey: "two" };
+  const dialect = { ...endpoint, dialect: "google" };
+  assert.equal(detector.known([account]), null);
+  assert.equal(detector.known([dialect]), null);
+  const controller = new AbortController();
+  const stopped = detector.refresh([account, dialect], controller.signal);
+  assert.equal(flights.length, 3);
+  controller.abort();
+  await assert.rejects(stopped, { name: "AbortError" });
+  assert.ok(flights.slice(1).every(flight => flight.signal.aborted));
+  const retried = detector.refresh([account]);
+  assert.equal(flights.length, 4);
+  flights[3].resolve([{ id: "a", context_length: 50_000 }]);
+  await retried;
+  flights[1].resolve([{ id: "a", context_length: 90_000 }]);
+  flights[2].resolve([]);
+  await Promise.resolve();
+  assert.equal(detector.known([account]).tokens, 50_000);
+  assert.equal(detector.known([endpoint]).tokens, 100_000);
+  detector.remember(dialect, [{ id: "a", context_length: 13_000 }]);
+  await detector.refresh([dialect]);
+  assert.equal(detector.known([dialect]).tokens, 13_000);
+  assert.equal(flights.length, 4);
+});
+
+test("cached fit sizes include exact escaped strings, nested schemas and image allowances", () => {
+  const content = 'Quotes " and \\ and \n and \ud800 and 🌕'.repeat(500);
+  const tools = [{ type: "function", function: { name: "quote", description: content } }];
+  const size = requestSizer(tools);
+  const rows = [{ role: "user", content }, { role: "assistant", content, tool_calls: [{ function: { arguments: content } }] },
+    { role: "user", content: [{ type: "image_url", image_url: { url: content } }, { type: "text", text: content }] }];
+  for (const messages of [[], rows, rows.slice(1), rows.concat(rows), [{ role: "user", content: content + "x" }]]) {
+    assert.equal(size(messages), measureRequest(messages, tools).chars);
+  }
 });
 
 test("the working-set boundary keeps the latest rounds whole and moves only every few rounds", () => {
@@ -491,7 +545,23 @@ test("a subagent's long run folds its oldest rounds the same way", async () => {
   assert.equal(fitted.items[0], turn[0]);
 });
 
-test("shortening the active turn measures once per shortened result, not once per message, and leaves room (#524)", async () => {
+test("shortening finds the first fit even if the next retained path would grow the prompt", async () => {
+  const { shrinkToolResults, SHRINK_TARGET } = await import("../src/context.js");
+  const items = [{ role: "user", content: "task" }];
+  for (let i = 1; i <= 5; i++) {
+    items.push({ role: "assistant", content: "call " + i },
+      { role: "tool", tool_call_id: String(i), content: i === 4
+        ? JSON.stringify({ full_output_path: "x".repeat(1500) }) : "x".repeat(3000) });
+  }
+  const desired = shrinkToolResults(items, 0, rows => rows[6] !== items[6]);
+  const budget = (measureRequest(desired.items).chars + 1) / SHRINK_TARGET;
+  const actual = shrinkToolResults(items, 0, (rows, share = 1) => measureRequest(rows).chars <= budget * share);
+  assert.equal(actual.shortened, 3);
+  assert.equal(actual.items[8], items[8]);
+  assert.equal(actual.items.at(-1), items.at(-1));
+});
+
+test("shortening the active turn uses bounded probes and leaves room (#524)", async () => {
   const { shrinkToolResults, SHRINK_TARGET } = await import("../src/context.js");
   // 60 rounds: an assistant call, a large result and a small note each.
   const items = [{ role: "user", content: "task" }];

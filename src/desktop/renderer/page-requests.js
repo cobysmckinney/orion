@@ -103,9 +103,9 @@ export function usePageRequests({ page, report, openPage, closeSidebarIfNarrow, 
   }, [settings, preferences, textSize, pendingSettings]);
 
   // The bot may have just opened, before the active id reaches the window.
-  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false } = {}) => {
+  const compose = useCallback((text, { chatId = storeRef.current.selectedChatId, append = false, invite = false } = {}) => {
     if (!chatId) return;
-    setComposeRequest({ chatId, text, append });
+    setComposeRequest({ chatId, text, append, invite });
     openPage('chat');
   }, []);
   const consumeCompose = useCallback(request => setComposeRequest(current => current === request ? null : current), []);

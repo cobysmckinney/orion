@@ -1,16 +1,19 @@
 // One schedule store and runner for Gizmo and each bot's independent tasks.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { botRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
+import { botRoster } from "../src/desktop/renderer/bots-view.js";
+import { taskForBot, threadRuns } from "../src/desktop/renderer/task-thread.js";
+import { applyChatEvent, createChat } from "../src/desktop/renderer/chat-store.js";
+import { taskSource, taskSources } from "../src/task-sources.js";
 import fs, { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createBotReports } from "../src/desktop/chats/bot-reports.js";
 import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { home, workspace } = fixtureHome("bot-tasks", { workspace: true, env: {
   API_URL: "https://fixture.invalid/v1", API_KEY: "fixture", MODEL: "fixture", TOOL_MODE: "native",
 } });
 const { CONFIG_DIR, SCHEDULE_PATH, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
+const { createBotReports } = await import("../src/desktop/chats/bot-reports.js");
 const { scheduledEntries, storedProfiles } = await import("../src/bot-tasks.js");
 const schedule = await import("../src/schedule.js");
 const bots = await import("../src/bots.js");
@@ -22,11 +25,25 @@ const { finishReply } = await import("../src/api.js");
 const { listSessions } = await import("../src/sessions.js");
 const desktop = await import("../src/desktop/data.js");
 const profiles = await import("../src/desktop/bots-data.js");
+const { withBotKnowledge } = await import("../src/bot-knowledge.js");
+const { createDesktopUI } = await import("../src/desktop/ui.js");
+const { createReplayBuffer } = await import("../src/desktop/chats/replay-buffer.js");
+const { historyEntries, showHistory } = await import("../src/agent/history-view.js");
+const { toolResultMessage } = await import("../src/protocol.js");
+const { reviewDetail } = await import("../src/desktop/run-review.js");
+const { markResultsSeen } = await import("../src/desktop/run-summaries.js");
+const { REPORT_PAGE_CHARS } = await import("../src/run-report-text.js");
 
 beforeEach(() => removeTree(CONFIG_DIR));
 const make = (name, extra) => bots.createBot({ name, mission: "Prefer sources with dates.", ...extra });
 const fields = (name, botId) => ({ name, botId, schedule: "every 2h", prompt: "Summarize the daily news.", approvalMode: "ask" });
 const task = (bot, name = "Digest") => schedule.addJob(fields(name, bot.id));
+const readResult = feature.handlers.read_scheduled_result;
+function savedRun(job, minute, reply = String(minute)) {
+  const started = new Date(Date.UTC(2026, 2, 12, 9, minute)).toISOString();
+  writeRunRecord(job, { started, finished: started, outcome: "Finished", reply });
+  return started;
+}
 
 test("the host checks every invite against the current names and supplies only those profiles", () => {
   const inbox = make("Inbox"), research = make("Research");
@@ -162,7 +179,7 @@ test("a specialist's schedule tools use the host's binding, never an owner suppl
   assert.equal(bots.tasksOf(a.id).length, 0);
 });
 
-test("a scheduled task uses its bot's instructions and notebook, saves under its own id and reports to the bot", async () => {
+test("a scheduled task uses its bot's instructions and notebook and leaves the result with the task", async () => {
   const bot = make("Scout", { approvalMode: "auto" }), other = make("Writer");
   const job = task(bot, "Papers");
   task(bot, "Other task");
@@ -194,7 +211,11 @@ test("a scheduled task uses its bot's instructions and notebook, saves under its
   assert.equal(listSessions().find(item => item.id === result.sessionId).scheduled, job.id);
   assert.equal(profiles.withoutBotSessions(listSessions()).length, 0);
   assert.equal(profiles.botsView().bots.find(item => item.id === bot.id).unreadReports, 1);
-  assert.equal(desktop.scheduleView().jobs.find(item => item.id === job.id).newResults, 0);
+  const saved = desktop.scheduleView().jobs.find(item => item.id === job.id);
+  assert.equal(saved.newResults, 1);
+  assert.deepEqual(saved.runStarts, [report.started]);
+  assert.deepEqual(profiles.botChatDirectory.reports(bot.id), { runs: [], earlier: 0 });
+  assert.equal((await withBotKnowledge(bot.id, () => readResult({ id: job.id }))).report, "Two articles found.");
   assert.equal(bots.unreportedRunCount(other.id), 0);
   await bots.markRunsReportedAsync(bot.id, report.started);
   assert.equal(bots.unreportedRunCount(bot.id), 0);
@@ -202,6 +223,255 @@ test("a scheduled task uses its bot's instructions and notebook, saves under its
   assert.equal(profiles.withoutBotSessions(listSessions())[0].id, result.sessionId);
   assert.equal(listRunStems(job.id).length, 0);
   assert.deepEqual(schedule.readJobs(), [other]);
+});
+
+test("a mission and two tasks keep separate histories and read positions across refresh and removal of the timing", async () => {
+  const bot = make("Scout", { schedule: "0 9 * * 1" });
+  const one = task(bot, "Papers"), two = task(bot, "Travel");
+  const main = schedule.addJob(fields("Papers"));
+  const first = savedRun(one, 1);
+  const second = savedRun(two, 2);
+  const mission = savedRun(bot, 3);
+  const latest = savedRun(one, 4);
+  const separate = savedRun(main, 5);
+  const data = await profiles.botsViewAsync();
+  const view = await desktop.scheduleViewAsync();
+  assert.ok(!data.error, data.error);
+  assert.ok(!view.error, view.error);
+  assert.deepEqual(data.bots[0].runStarts, profiles.botsView().bots[0].runStarts);
+  assert.deepEqual(view.jobs.map(job => job.runStarts), desktop.scheduleView().jobs.map(job => job.runStarts));
+  const { bots: [profile], mainBot } = botRoster(data, view.jobs);
+  assert.deepEqual(profile.runStarts, [mission]);
+  assert.deepEqual(threadRuns(profile).map(run => run.report), ["3"]);
+  assert.deepEqual(threadRuns(taskForBot(profile, one.id)).map(run => run.started), [latest, first]);
+  assert.deepEqual(threadRuns(taskForBot(profile, two.id)).map(run => run.started), [second]);
+  assert.deepEqual(threadRuns(taskForBot(mainBot, main.id)).map(run => run.started), [separate]);
+  assert.equal(taskForBot(mainBot, one.id), undefined);
+  assert.equal(taskForBot(profile, main.id), undefined);
+  assert.equal(profile.unreadReports, 3);
+  assert.equal(mainBot.unreadReports, 1);
+  assert.deepEqual(profiles.botChatDirectory.reports(bot.id), { runs: [], earlier: 0 });
+  const newer = savedRun(one, 6);
+  await desktop.jobActionFromDesktop(one.id, "seen", latest);
+  const fresh = () => desktop.scheduleView().jobs.find(job => job.id === one.id).newResults;
+  assert.equal(fresh(), 1, "a run that arrived while opening the older one is still new");
+  await desktop.jobActionFromDesktop(one.id, "seen", first);
+  await desktop.jobActionFromDesktop(one.id, "seen", "2099-01-01T00:00:00.000Z");
+  assert.equal(fresh(), 1, "neither an older marker nor an invented time can change the position");
+  const updated = await desktop.jobActionFromDesktop(one.id, "seen", newer);
+  assert.equal(fresh(), 0);
+  assert.equal(botRoster(data, updated.jobs).bots[0].unreadReports, 2, "a timetable refresh updates the roster");
+  await profiles.botActionFromDesktop(bot.id, "seen", mission);
+  assert.equal(profiles.botsView().bots[0].unreadReports, 1);
+  assert.equal(desktop.scheduleView().jobs.find(job => job.id === two.id).newResults, 1);
+  bots.updateBot(bot.id, { schedule: null });
+  assert.deepEqual(profiles.botChatDirectory.reports(bot.id).runs, []);
+  assert.deepEqual(profiles.botsView().bots[0].runStarts, [mission]);
+  assert.equal((await withBotKnowledge(bot.id, () => readResult({ id: bot.id }))).report, "3");
+});
+
+test("task read positions preserve old timestamps, serialize concurrent visits and recover damage", async () => {
+  const job = schedule.addJob(fields("Inbox summary"));
+  const old = savedRun(job, 1), next = savedRun(job, 2), latest = savedRun(job, 3);
+  const dir = join(SCHEDULE_RUNS_DIR, job.id);
+  const marker = join(dir, ".seen");
+  fs.writeFileSync(marker, old + "\n");
+  assert.equal(desktop.newResultCount(job.id), 2);
+  await Promise.all([markResultsSeen(job.id, latest), markResultsSeen(job.id, next)]);
+  assert.equal(readFileSync(marker, "utf8"), latest + "\n");
+  assert.equal(desktop.newResultCount(job.id), 0);
+  fs.writeFileSync(marker, "damaged");
+  assert.equal(desktop.newResultCount(job.id), 1);
+  await markResultsSeen(job.id, next);
+  assert.equal(readFileSync(marker, "utf8"), next + "\n");
+  assert.ok(fs.readdirSync(dir).some(name => name.startsWith(".seen.unreadable-")));
+});
+
+test("only an on-demand mission reports in chat, including when a named task ran more recently", () => {
+  const bot = make("Scout");
+  const one = task(bot);
+  savedRun(bot, 1, "Manual");
+  savedRun(one, 2, "Scheduled");
+  const messages = [];
+  const chat = { botId: bot.id, agent: { ready: true, postMessage: post => (messages.push(post.text), true) },
+    ui: {}, reportedRuns: new Set(), unrecordedRuns: [] };
+  const reports = createBotReports({ bots: profiles.botChatDirectory, isWorking: () => false, isQuitting: () => false,
+    activeChatId: () => chat.id, persistList: () => false, emitStatus: () => {}, now: Date.now });
+  assert.equal(reports.deliverRunReports(chat), 1);
+  assert.match(messages[0], /Manual/);
+  assert.doesNotMatch(messages[0], /Scheduled/);
+  savedRun(one, 3);
+  assert.equal(reports.deliverRunReports(chat), 0);
+  assert.equal(messages.length, 1);
+});
+
+test("a report read is owner-scoped, paged, and pinned across newer runs, renames and task promotion", async () => {
+  const bot = make("Scout");
+  const one = task(bot);
+  const main = schedule.addJob(fields("Watch"));
+  const long = "x".repeat(REPORT_PAGE_CHARS - 1) + "🕰 end";
+  const first = savedRun(main, 1, long);
+  const other = savedRun(one, 2, "Specialist only");
+  const result = await readResult({ id: main.id });
+  assert.equal(result.owner, "main");
+  assert.equal(result.pages, 2);
+  savedRun(main, 3, "Today");
+  schedule.updateJob(main.id, { name: "Prices" });
+  assert.equal((await readResult({ id: main.id })).report, "Today");
+  assert.equal((await readResult({ id: main.id, previous: 1 })).started, first);
+  const next = await readResult({ id: main.id, started: first, page: 1 });
+  assert.equal(result.report + next.report, long);
+  assert.equal(next.task, "Prices");
+  for (const args of [{ previous: -1 }, { previous: 50 }, { previous: 1.2 }, { page: -1 }, { page: 1 }, { started: other },
+    { started: "../file" }, { started: first, previous: 1 }]) assert.ok((await readResult({ id: main.id, ...args })).error);
+  assert.ok((await readResult({ id: one.id, owner: bot.id })).error);
+  assert.ok((await withBotKnowledge(bot.id, () => readResult({ id: main.id, owner: "main" }))).error);
+  const owned = await withBotKnowledge(bot.id, () => readResult({ id: one.id }));
+  assert.equal(owned.report, "Specialist only");
+  assert.equal(owned.owner, bot.id);
+  const key = "main/" + main.id + "/" + first.replace(/[:.]/g, "-");
+  assert.equal((await reviewDetail(key, 1)).report, next.report);
+  const whileReading = readResult({ id: main.id });
+  bots.botFromScheduledTask(main.id);
+  assert.ok((await whileReading).error);
+  assert.ok((await readResult({ id: main.id, started: first })).error);
+  await assert.rejects(reviewDetail(key), /no longer available/);
+});
+
+test("a long error list leaves room for the source while the panel keeps every error", async () => {
+  const job = schedule.addJob(fields("Daily summary"));
+  const started = "2026-03-10T12:00:00.000Z";
+  const errors = Array.from({ length: 20 }, (_, i) => `Issue ${i} ${"x".repeat(990)}`);
+  writeRunRecord(job, { started, finished: started, outcome: "Failed", reply: "Incomplete.", errors });
+  const result = await readResult({ id: job.id });
+  assert.equal(result.errorCount, errors.length);
+  assert.deepEqual(result.errors, errors.slice(0, 3));
+  assert.equal(taskSource("read_scheduled_result", result)?.started, started);
+  const detail = await reviewDetail("main/" + job.id + "/" + listRunStems(job.id)[0]);
+  assert.deepEqual(detail.errors, errors);
+});
+
+test("a real bot answer gets one source from the host read, live and on reload, with no report post", async t => {
+  const bot = make("Scout");
+  const job = task(bot, "Morning price check");
+  const started = savedRun(job, 1, "Atlas has it for $279.");
+  const source = { owner: bot.id, taskId: job.id, task: job.name, started };
+  const events = [];
+  const agent = createAgent(createDesktopUI(event => events.push(event)), { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async messages => messages.some(message => message.role === "tool")
+      ? finishReply({ role: "assistant", content: "Yes, $279." }, "stop")
+      : finishReply({ role: "assistant", content: null, tool_calls: [{ id: "read", type: "function",
+        function: { name: "read_scheduled_result", arguments: JSON.stringify({ id: job.id }) } }] }, "tool_calls") });
+  await agent.start();
+  t.after(() => agent.quit());
+  agent.featureAction("bindBotChat", bot.id);
+  await agent.submit("Was the price under $300?");
+  const read = events.find(event => event.type === "step-finish");
+  assert.deepEqual(read?.source, source);
+  let chat = applyChatEvent(createChat("chat"), { type: "run-start", seq: 1 });
+  const id = chat.currentTurn;
+  chat = applyChatEvent(chat, read);
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 2, role: "SYSTEM", text: "A note" } });
+  chat = applyChatEvent(chat, { type: "message", entry: { id: 3, role: "ORION", text: "Yes, $279." } });
+  chat = applyChatEvent(chat, { type: "finished" });
+  assert.deepEqual(chat.turns[id].sources, [source]);
+  const restored = historyEntries(agent.sessionSnapshot().messages);
+  assert.deepEqual(restored.filter(entry => entry.sources), [{ role: "ORION", text: "Yes, $279.", sources: [source] }]);
+  assert.ok(!restored.some(entry => entry.role === "RUN REPORT"));
+  assert.equal(bots.pendingChat(bot.id).length, 1);
+  assert.equal(desktop.scheduleView().jobs[0].newResults, 1, "a model read does not stand in for a user visit");
+  await agent.submit("/save");
+  const manual = listSessions().find(session => !session.recovery);
+  savedRun(job, 2, "A different price.");
+  events.length = 0;
+  await agent.submit(`/resume ${manual.id}`);
+  const batches = events.filter(event => event.type === "history");
+  const answer = batches.flatMap(event => event.entries).find(entry => entry.text === "Yes, $279.");
+  assert.deepEqual(answer?.sources, [source]);
+  const reopened = batches.reduce((chat, event) => applyChatEvent(chat, event), createChat("restored"));
+  assert.deepEqual(reopened.entries.find(entry => entry.text === "Yes, $279.")?.sources, [source]);
+});
+
+test("report sources count toward history batch and replay limits without changing the live rows", () => {
+  const sources = [{ owner: "main", taskId: "ab12cd34", task: "Prices", started: "2026-03-10T12:00:00.000Z" }];
+  const events = [];
+  const ui = createDesktopUI(event => events.push(event));
+  ui.restoreMessages([{ role: "HISTORY", text: "x".repeat(255_960) }, { role: "ORION", text: "Yes.", sources }]);
+  const batches = events.filter(event => event.type === "history");
+  assert.equal(batches.length, 2);
+  const answer = batches[1].entries[0];
+  assert.deepEqual(answer.sources, sources);
+
+  const followUp = { id: 3, role: "HISTORY", text: "Thanks." };
+  const batch = { type: "history", entries: [answer, followUp] };
+  const replay = createReplayBuffer({ events: 10, chars: 160 });
+  replay.push(batch);
+  assert.deepEqual(replay.view().events[0].entries, [followUp]);
+  assert.equal(batch.entries.length, 2);
+  replay.push({ type: "message", entry: { id: 4, role: "ORION", text: "Sure." } });
+  assert.equal(replay.view().events.length, 2, "evicted sources no longer count");
+});
+
+test("Gizmo keeps its own scheduled result across a mid-task correction and reload", async t => {
+  const job = schedule.addJob(fields("Inbox summary"));
+  const started = savedRun(job, 1, "Finance asked for the March invoice.");
+  const events = [];
+  const read = Promise.withResolvers(), release = Promise.withResolvers();
+  const agent = createAgent(createDesktopUI(event => events.push(event)), { processHooks: false, loadCustomTools: async () => [],
+    executeLlmCall: async messages => {
+      const result = messages.find(message => message.tool_call_id === "inbox");
+      if (result && !JSON.stringify(messages).includes("Just the document name.")) {
+        read.resolve(true);
+        await release.promise;
+        return finishReply({ role: "assistant", content: "Outdated answer" }, "stop");
+      }
+      if (result) return finishReply({ role: "assistant", content: result.content.includes("March invoice") ? "The March invoice." : "Unavailable." }, "stop");
+      return finishReply({ role: "assistant", content: null, tool_calls: [{ id: "inbox", type: "function",
+        function: { name: "read_scheduled_result", arguments: JSON.stringify({ id: job.id }) } }] }, "tool_calls");
+    } });
+  await agent.start();
+  t.after(() => agent.quit());
+  const run = agent.submit("What did Finance ask for in my inbox summary?");
+  try {
+    assert.equal(await Promise.race([read.promise, run.then(() => false)]), true, "Expected a scheduled read");
+    await agent.submit(`/update ${agent.sessionSnapshot().taskEvidence.taskId} Just the document name.`);
+  } finally { release.resolve(); }
+  await run;
+  const source = { owner: "main", taskId: job.id, task: job.name, started };
+  assert.deepEqual(events.find(event => event.type === "step-finish")?.source, source);
+  assert.deepEqual(historyEntries(agent.conversation).at(-1), { role: "ORION", text: "The March invoice.", sources: [source] });
+  await agent.submit("/save");
+  const manual = listSessions().find(session => !session.recovery);
+  events.length = 0;
+  await agent.submit(`/resume ${manual.id}`);
+  const rows = events.filter(event => event.type === "history").flatMap(event => event.entries);
+  assert.deepEqual(rows.find(row => row.text === "The March invoice.")?.sources, [source]);
+});
+
+test("sources survive bridge replay, exclude model prose and other tools, and stay in their own answer", () => {
+  const started = "2026-03-12T09:00:00.000Z";
+  const source = { owner: "main", taskId: "ab12cd34", task: "Prices", started };
+  const read = toolResultMessage({ name: "read_scheduled_result", args: { id: source.taskId } }, { ...source, report: "Found it." }, "bridge");
+  const reply = content => ({ role: "assistant", content });
+  const ask = { role: "user", content: "Where?" };
+  const shown = historyEntries([ask, read, read, reply("Here."), ask, reply(JSON.stringify(source)),
+    toolResultMessage({ name: "read_file", args: {} }, source, "bridge"), reply("No source.")], { bridge: true });
+  assert.deepEqual(shown.filter(entry => entry.sources), [{ role: "ORION", text: "Here.", sources: [source] }]);
+  const preview = [];
+  showHistory({ message: (role, text, options) => preview.push({ role, text, ...options }) },
+    [ask, read, reply("Here.")], { bridge: true, preview: true });
+  assert.deepEqual(preview, [{ role: "HISTORY", text: "Where?" }, { role: "ORION", text: "Here.", sources: [source] }]);
+  // A correction applied during a run still belongs to the original answer.
+  // An ordinary request following a cancelled read must not inherit its link.
+  const update = { role: "user", content: "Just the price.", follow_up: true };
+  const revised = historyEntries([ask, read, update, reply("$279.")], { bridge: true });
+  assert.deepEqual(revised.at(-1), { role: "ORION", text: "$279.", sources: [source] });
+  assert.deepEqual(historyEntries([ask, read, ask, reply("New request.")]).at(-1), { role: "ORION", text: "New request." });
+  assert.equal(taskSource("read_file", source), null);
+  for (const patch of [{ error: "missing" }, { owner: null }, { started: "2026-02-30T09:00:00.000Z" }, { taskId: "../file" }]) {
+    assert.equal(taskSource("read_scheduled_result", { ...source, ...patch }), null);
+  }
+  assert.deepEqual(taskSources([source, source]), [source]);
 });
 
 for (const blocked of ["folder", "record", "legacy"]) {
@@ -266,5 +536,5 @@ test("the bot merges reports across jobs in time order and each task retains its
   assert.deepEqual(bots.unreportedRuns(bot.id).runs.map(run => run.report), ["3", "4"]);
   assert.equal(bots.unreportedRunCount(other.ownerBotId), 1);
   const roster = botRoster(profiles.botsView(), desktop.scheduleView().jobs);
-  assert.equal(welcomeSchedule(roster, "2026-03-12T09:00:00.000Z").recentRuns.find(run => run.name === "Travel").jobId, bot.id);
+  assert.equal(roster.entries.find(entry => entry.item.name === "Travel").owner.id, bot.id);
 });

@@ -85,6 +85,15 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   assert.equal(requests.at(-1).tools.includes("ask_bot"), false);
 });
 
+test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {
+  make("Inbox");
+  const { agent, requests } = await setup(t, () => answer("Choose Inbox with @ in a normal message."));
+  await agent.submit("/skills run ask_bot Check the deadline with @Inbox");
+  assert.deepEqual(requests.map(request => request.bot), [null]);
+  assert.match(requests[0].text, /# Ask another bot/);
+  assert.equal(requests[0].tools.includes("ask_bot"), false);
+});
+
 test("the lead can ask for one follow-up and cannot expand the board or loop", async t => {
   const inbox = make("Inbox");
   make("Secret");
@@ -95,9 +104,10 @@ test("the lead can ask for one follow-up and cannot expand the board or loop", a
     answer("Friday."),
     answer("The deadline moved to Friday."),
   ][index - 1] ?? answer("Unexpected"));
-  const text = "Check with @Inbox";
+  const text = "Use ask_bot with @Inbox to check the deadline.";
   await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
   assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, null, "Inbox", null]);
+  assert.match(requests[1].text, /# Ask another bot/);
   assert.ok(requests[1].tools.includes("ask_bot"));
   const refused = JSON.parse(requests[2].messages.find(message => message.role === "tool").content);
   assert.equal(refused.not_executed, true);

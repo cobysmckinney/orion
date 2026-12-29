@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, renameSync, utimesSync } from 'node:fs';
+import { getEventListeners, once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { TOOL_REGISTRY } from '../src/tools.js';
@@ -10,6 +12,88 @@ import { runPdfWorker, withPdfSlot } from '../src/pdf-extraction.js';
 
 const root = temporaryFolder('orion-pdf-');
 const source = (name, bytes) => { const path = join(root, name); writeFileSync(path, bytes); return path; };
+
+test('a batch reuses bounded readers without mixing documents, then releases both while idle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const post = t.mock.method(Worker.prototype, 'postMessage');
+  const files = Array.from({ length: 8 }, (_, i) => source(`batch-${i}.pdf`, pdfFixture({ pages: [`Invoice ${i}`] })));
+  const results = await Promise.all(files.map(path => TOOL_REGISTRY.extract_document({ path })));
+  results.forEach((result, i) => assert.deepEqual(result.items, [{ page: 1, text: `Invoice ${i}` }]));
+  const calls = post.mock.calls.filter(call => call.arguments[0]?.job);
+  const workers = new Set(calls.map(call => call.this));
+  assert.equal(calls.length, files.length);
+  assert.ok(workers.size <= 2);
+  for (const worker of workers) assert.equal(worker.listenerCount('message'), 0);
+  const exits = [...workers].map(worker => once(worker, 'exit'));
+  t.mock.timers.tick(60_000);
+  await Promise.all(exits);
+});
+
+test('cancelling a reused PDF worker retires it and the next document starts clean', async t => {
+  const post = t.mock.method(Worker.prototype, 'postMessage');
+  const read = (text, signal) => runPdfWorker(pdfFixture({ pages: [text] }), signal, 10_000);
+  const lastJob = () => post.mock.calls.findLast(call => call.arguments[0]?.job);
+  await read('Warm up');
+  const controller = new AbortController();
+  const pending = read('Cancelled', controller.signal);
+  const current = lastJob();
+  assert.ok(current.arguments[0].job > 1);
+  const exiting = once(current.this, 'exit');
+  controller.abort();
+  await assert.rejects(pending, /cancelled/i);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(current.this.listenerCount('message'), 0);
+  assert.deepEqual((await read('Fresh')).items, [{ page: 1, text: 'Fresh' }]);
+  assert.notEqual(lastJob().this, current.this);
+  await exiting;
+});
+
+test('simultaneous searches of the same PDF share a parse but keep their own paths, queries and handles', async t => {
+  const bytes = pdfFixture({ pages: ['Signed contract', 'Invoice due'] });
+  const first = source('original.pdf', bytes), second = source('copy.pdf', bytes);
+  const post = t.mock.method(Worker.prototype, 'postMessage');
+  const signal = new AbortController().signal;
+  const [signed, due] = await Promise.all([
+    TOOL_REGISTRY.extract_document({ path: first, query: 'signed' }, { signal }),
+    TOOL_REGISTRY.extract_document({ path: second, query: 'due' }, { signal }),
+  ]);
+  assert.equal(post.mock.calls.filter(call => call.arguments[0]?.job).length, 1);
+  assert.deepEqual([signed.path, due.path], [first, second]);
+  assert.notEqual(signed.handle, due.handle);
+  assert.deepEqual([signed.matches[0].location.page, due.matches[0].location.page], [1, 2]);
+  writeFileSync(first, pdfFixture({ pages: ['Replaced'] }));
+  assert.match((await TOOL_REGISTRY.read_document_excerpt({ handle: signed.handle })).error, /Source changed/);
+  assert.equal((await TOOL_REGISTRY.read_document_excerpt({ handle: due.handle, start: 2 })).items[0].text, 'Invoice due');
+});
+
+test('PDF excerpts rehash every chunk even when size and timestamp match', async () => {
+  const pdf = pdfFixture({ pages: ['Heading', 'Last page'] });
+  const bytes = Buffer.concat([pdf.subarray(0, -6), Buffer.alloc(2_100_000, 32), pdf.subarray(-6)]);
+  const path = source('large.pdf', bytes);
+  const stamp = new Date('2026-01-01T00:00:00Z');
+  utimesSync(path, stamp, stamp);
+  const first = await TOOL_REGISTRY.extract_document({ path, max_items: 1 });
+  assert.equal(first.source_sha256, createHash('sha256').update(bytes).digest('hex'));
+  const read = () => TOOL_REGISTRY.read_document_excerpt({ handle: first.handle, start: first.next_start });
+  assert.deepEqual((await read()).items, [{ page: 2, text: 'Last page' }]);
+  bytes[bytes.length - 7] = 10;
+  writeFileSync(path, bytes);
+  utimesSync(path, stamp, stamp);
+  assert.match((await read()).error, /Source changed/);
+});
+
+test('replacing the file while an excerpt is reading invalidates the open copy', async () => {
+  const path = source('replace.pdf', pdfFixture({ pages: ['Old'] }));
+  const other = source('replacement.pdf', pdfFixture({ pages: ['New'] }));
+  for (const file of [path, other]) utimesSync(file, 1000, 1000);
+  const first = await TOOL_REGISTRY.extract_document({ path });
+  const pending = TOOL_REGISTRY.read_document_excerpt({ handle: first.handle });
+  renameSync(path, join(root, 'opened.pdf'));
+  renameSync(other, path);
+  const result = await pending;
+  assert.match(result.error, /Source changed/);
+  assert.equal(result.items, undefined);
+});
 
 test('PDF text pages retain physical page, SHA-256 and bounded excerpt without invented cells', async () => {
   const bytes = pdfFixture({ pages: ['Page one', 'Page two', 'Page three'] });
@@ -41,6 +125,10 @@ test('PDF image-only and mixed pages explicitly report unavailable OCR with page
   assert.equal(image.complete, false);
   assert.equal(image.items.length, 0);
   assert(image.warnings.some(w => /page 1.*image-only.*OCR unavailable/i.test(w)));
+  const gaps = await TOOL_REGISTRY.extract_document({ path: source('gaps.pdf', pdfFixture({ pages: [null, null, 'Keep', '', 'Last', null, null] })) });
+  assert.deepEqual(gaps.items.map(item => item.page), [3, 5]);
+  assert.equal(gaps.warnings.length, 1);
+  assert.match(gaps.warnings[0], /Pages 1-2, 4, 6-7 .*OCR unavailable/);
 });
 
 test('PDF malformed, encrypted and huge inputs fail closed without disclosing contents', async () => {
@@ -94,6 +182,44 @@ test('PDF text limits account for later lines, leading and trailing whitespace a
   assert.equal(result.items[2].text, 'Ready\nHere');
   assert.equal(result.items[3].text, 'a'.repeat(7_999));
   assert.deepEqual(result.warnings.map(w => w.match(/^Page (\d+) text truncated/)?.[1]), ['1', '4']);
+});
+
+test('a page with more fragments than the worker heap can hold preserves earlier pages and warns at the item limit', async () => {
+  // Alternate baselines to force separate items, all inside the page.
+  const commands = 'BT /F1 12 Tf 40 100 Td ' + '(A) Tj 0 -24 Td (B) Tj 0 24 Td '.repeat(200_000) + 'ET';
+  const bytes = pdfFixture({ pages: ['Keep this', { commands }, 'Omitted'] });
+  const result = await TOOL_REGISTRY.extract_document({ path: source('fragments.pdf', bytes) });
+  assert.equal(result.error, undefined);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.items, [{ page: 1, text: 'Keep this' }]);
+  assert.match(result.warnings[0], /text item limit reached; pages 2-3 omitted/i);
+});
+
+test('a PDF over the serialized output limit returns whole pages and identifies the omitted range', async () => {
+  const text = '"'.repeat(7_500);
+  const bytes = pdfFixture({ pages: Array(100).fill('X'), unicode: { X: text } });
+  const result = await runPdfWorker(bytes, undefined, 10_000);
+  assert.equal(result.complete, false);
+  assert.ok(result.items.length > 60 && result.items.length < 100);
+  result.items.forEach((item, i) => assert.deepEqual(item, { page: i + 1, text }));
+  assert.match(result.warnings[0], new RegExp(`output limit reached; pages ${result.items.length + 1}-100 omitted`));
+  assert.ok(JSON.stringify(result).length <= 1_000_000);
+  const near = pdfFixture({ pages: Array(100).fill('X'), unicode: { X: '"'.repeat(4_950) } });
+  const full = await runPdfWorker(near, undefined, 10_000);
+  assert.ok(JSON.stringify(full).length > 990_000);
+  assert.equal(full.complete, true);
+  assert.equal(full.items.length, 100);
+});
+
+test('page truncation warnings stop at the last page kept under the worker output limit', async () => {
+  const bytes = pdfFixture({ pages: Array(100).fill('X'), unicode: { X: '"'.repeat(8_100) } });
+  const result = await runPdfWorker(bytes, undefined, 10_000);
+  const last = result.items.at(-1).page;
+  assert.ok(last < 100);
+  assert.equal(result.complete, false);
+  assert.ok(result.warnings.some(w => w.startsWith('Pages 1-' + last + ' each had text truncated')));
+  assert.ok(result.warnings.some(w => w.includes('pages ' + (last + 1) + '-100 omitted')));
+  assert.ok(JSON.stringify(result).length <= 1_000_000);
 });
 
 test('PDF asynchronous parse observes in-flight cancellation', async () => {

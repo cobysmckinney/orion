@@ -63,8 +63,10 @@ export const COMMANDS = [
     "Fetch models from the configured endpoint and pick one by number." },
   { name: "/skills", description: "Browse your workflows", helpUsage: "/skills [list|show <name>|run <name> <task>|undo <name>|curate|path]", help:
     "Browse built-in and personal workflows, read one, or start a task with it.\n" +
-    "Includes ticket triage, research, inbox triage, data entry, weekly review\n" +
-    "and troubleshooting. /skills path shows this bot's skills folder.\n" +
+    "Every bot can help you invite or create bots, teach them, schedule work,\n" +
+    "manage skills and memory, recall earlier work and check app access.\n" +
+    "Choose extra workflows for each bot in Apps & skills. /skills path shows\n" +
+    "this bot's skills folder.\n" +
     "Gizmo also learns skills from finished multi-step tasks (LEARNING=auto|suggest|off\n" +
     `in ${DATA_DIR_LABEL}/config). /skills undo <name> restores a skill's previous version;\n` +
     "/skills curate merges near-duplicate learned skills and archives unused ones.",

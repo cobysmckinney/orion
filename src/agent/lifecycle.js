@@ -2,7 +2,7 @@
 // a request, start a new conversation, and quit.
 import { settlesWithin } from "../core/wait.js";
 import { runtimeKind } from "../model-runtimes/common.js";
-import { makeSessionId, pruneRecoverySessions } from "../sessions.js";
+import { makeSessionId } from "../sessions.js";
 import { discardStagedAttachments } from "../attachments.js";
 import { CONFIG_PATH, TOOLS_DIR } from "../constants.js";
 import { botKnowledge } from "../bot-knowledge.js";
@@ -16,6 +16,7 @@ export function installLifecycle(ctx) {
 
   function quit() {
     if (quitPromise) return quitPromise;
+    ctx.resetBackgroundCompaction();
     ctx.cancelPendingResume();
     ctx.cancelSideQuestion();
     ctx.releaseCheckpoint();
@@ -44,6 +45,7 @@ export function installLifecycle(ctx) {
     ctx.conversationId = makeSessionId();
     ctx.resumeNotice = "";
     ctx.generation++;
+    ctx.resetBackgroundCompaction();
     discardStagedAttachments(ctx.stagedAttachments);
     const old = ctx.operation;
     ctx.operation = null;
@@ -76,6 +78,7 @@ export function installLifecycle(ctx) {
   }
 
   function cancel(quitWhenIdle = false, source = "/stop") {
+    ctx.cancelBackgroundCompaction();
     if (ctx.operation) {
       if (ctx.operation.controller.signal.aborted) return;
       ctx.operation.cancelSource = source;
@@ -109,7 +112,7 @@ export function installLifecycle(ctx) {
   function reportStartup(limitProblem) {
     ui.activity(`Workspace\n${process.cwd()}`, "detail");
     ui.activity(`Configuration\n${CONFIG_PATH}`, "detail");
-    try { pruneRecoverySessions(); } catch (err) { ui.activity(`Recovery cleanup failed: ${err.message}`, "warning"); }
+    ctx.scheduleRecoveryCleanup();
     ui.activity("Sessions: /save, /sessions, /resume. Gizmo saves progress automatically.", "detail");
     ui.activity(`Skills\n${botKnowledge().skills} (${ctx.userSkills.length} active)`, "detail");
     ui.activity(`Tools\n${TOOLS_DIR} (${ctx.userTools.filter(t => !t.error).length} active)`, "detail");

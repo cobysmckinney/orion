@@ -2,6 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readBuiltInSkills, namedSkills, isContinuation, skillIndex } from "../src/built-in-skills.js";
 
+test("every bot gets the Gizmo workflows with a concrete example and verification step", () => {
+  const skills = readBuiltInSkills();
+  assert.deepEqual(skills.map(skill => skill.name), [
+    "ask_bot", "create_bot", "teach_bot", "schedule_work", "manage_skills", "recall_work", "manage_memory", "connect_apps",
+  ]);
+  for (const skill of skills) {
+    assert.ok(skill.builtIn && !skill.optional && skill.example.trim(), skill.name);
+    assert.match(skill.content, /^## Procedure\n\n1\. [\s\S]+^## Verification\n\n\S/m, skill.name);
+  }
+});
+
 // A Windows checkout, and a release built from one, has CRLF skill files.
 // The skill budget counts characters, so a carriage return per line pushed a
 // built-in skill out of the prompt on Windows only.
@@ -25,15 +36,28 @@ const REQUESTS = [
   ["Enter the rows from this CSV into the CRM form", []],
   ["Draft replies to unread email", []],
   ["Plan a slow-paced trip to Denver", []],
-  ["Use the ticket-triage skill to review this queue", ["ticket-triage"]],
-  ["Use the data entry workflow for these rows", ["data-entry"]],
-  ["Run my weekly review", ["weekly-review"]],
+  ["Use the ticket-triage skill to review this queue", []],
+  ["Use the data entry workflow for these rows", []],
+  ["Run my weekly review", []],
+  ["Ask the Editor bot for a second opinion", []],
+  ["Create a bot to proofread my drafts", []],
+  ["Use ask_bot with @Editor", ["ask_bot"]],
+  ["Use the create bot workflow for this one", ["create_bot"]],
+  ["USE TEACH-BOT then schedule_work", ["teach_bot", "schedule_work"]],
+  ["Open create_bots.md", []],
   ["Open troubleshootingguide.pdf", []],
 ];
 
 test("a workflow is selected by the host only when the request names it", () => {
   const skills = readBuiltInSkills();
   for (const [request, expected] of REQUESTS) assert.deepEqual(namedSkills(skills, request), expected, request);
+});
+
+test("an exact name selects one of two workflows with the same spoken name", () => {
+  const skills = [...readBuiltInSkills(), { name: "create-bot" }];
+  assert.deepEqual(namedSkills(skills, "Use create_bot"), ["create_bot"]);
+  assert.deepEqual(namedSkills(skills, "Use CREATE-BOT and recall_work"), ["recall_work", "create-bot"]);
+  assert.deepEqual(namedSkills(skills, "Use create bot"), []);
 });
 
 test("names and requests are matched as text, never as patterns", () => {

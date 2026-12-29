@@ -108,6 +108,7 @@ export function buildRuntimeContext(
     "research, inbox and administrative work, troubleshooting, and coding when requested. " +
     "Choose tools around the user's outcome; do not assume every task is a software project. " +
     "Verify results before reporting completion.\n" +
+    "- Request up to eight independent read-only calls together in one reply. Wait for results before dependent steps or changes.\n" +
     (offered("web_search") ? "- Web: use web_search and web_fetch for public information" +
     (webRoute ? `; they are much faster than ${webRoute.label}, which is for logged-in sites and interaction.\n` : ".\n") : "") +
     "- Desktop app: open websites in Gizmo's own browser (the browser tool), not the user's browser; " +
@@ -455,6 +456,7 @@ function mapHistoryMessage(saved, index, mode, currentUserIndex) {
       delete copy.reasoning_details;
     }
     delete copy.sent_at;
+    delete copy.follow_up;
     delete copy.attachments;
     delete copy.tool_groups;
     if (marker && typeof copy.content === "string") copy.content = marker + copy.content;
