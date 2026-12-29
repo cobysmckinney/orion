@@ -357,7 +357,7 @@ export function installCommands(ctx) {
     return ctx.dependencies.requestExit ? ctx.dependencies.requestExit() : ctx.quit();
   }
 
-  // name -> handler(argument, { raw, offered, command, quiet }). beforeReady
+  // name -> handler(argument, { raw, offered, command, quiet, keepToolMode, resume }). beforeReady
   // handlers also run while Gizmo is still starting.
   const HANDLERS = {
     "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Gizmo help", HELP_TEXT)),
@@ -369,7 +369,7 @@ export function installCommands(ctx) {
     "/scope-drop": scopeDropCommand,
     "/save": (argument, { command }) => ctx.sessionCommand(command, argument),
     "/sessions": (argument, { command, quiet }) => ctx.sessionCommand(command, argument, { quiet }),
-    "/resume": (argument, { command, resume }) => ctx.sessionCommand(command, argument, { resume }),
+    "/resume": (argument, { command, keepToolMode, resume }) => ctx.sessionCommand(command, argument, { keepToolMode, resume }),
     "/settings": () => ctx.settingsCommand(),
     "/config": (argument) => ctx.configCommand(argument),
     "/model": modelCommand,
@@ -435,7 +435,7 @@ export function installCommands(ctx) {
     const leavesTask = isCommand && (command === "/stop" || command === "/btw");
     if (!leavesTask && options.housekeeping !== true && ctx.cancelPendingResume()) ui.activity("Automatic continuation cancelled.");
     // quiet: asked by a host button outside this conversation (see sessionCommand).
-    const request = { raw, offered, command, quiet: options.housekeeping === true, resume: options.resume };
+    const request = { raw, offered, command, quiet: options.housekeeping === true, keepToolMode: options.keepToolMode === true, resume: options.resume };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
     if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });

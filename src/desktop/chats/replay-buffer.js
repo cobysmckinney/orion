@@ -69,9 +69,31 @@ function createCarriedState(live) {
 // bounded tail per step, so a chatty command cannot push the conversation
 // out of the replay budget. It is dropped when the step finishes.
 export function createReplayBuffer(limits = REPLAY_LIMITS) {
-  let events = [], chars = 0, count = 0, truncated = false;
+  let events = [], chars = 0, count = 0, toolHistory = 0, truncated = false;
   const live = new Map();
   const carried = createCarriedState(live);
+  const overBudget = () => count > 1 && (count > limits.events || chars > limits.chars);
+  // Saved tool results and model notes go to Activity. Evict those first,
+  // in one pass over the restored rows, keeping the live IPC batches intact.
+  const isDetail = entry => entry.role === "TOOL HISTORY";
+  function keepRow(entry) {
+    if (!isDetail(entry) || !overBudget()) return true;
+    chars -= entry.text.length + 64;
+    count--;
+    toolHistory--;
+    return false;
+  }
+  function dropDetails() {
+    const kept = [];
+    for (const event of events) {
+      if (!toolHistory || !overBudget()) kept.push(event);
+      else if (event.type === "history") {
+        const entries = event.entries.filter(keepRow);
+        if (entries.length) kept.push({ ...event, entries });
+      } else if (event.type !== "message" || keepRow(event.entry)) kept.push(event);
+    }
+    events = kept;
+  }
   const dropOldest = () => {
     const event = events[0];
     truncated = true;
@@ -79,7 +101,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       // Charge every restored row against both limits. Trim only as many
       // as necessary, without changing the event already sent to the view.
       let cut = 0;
-      while (cut < event.entries.length && count > 1 && (count > limits.events || chars > limits.chars)) {
+      while (cut < event.entries.length && overBudget()) {
         chars -= event.entries[cut++].text.length + 64;
         count--;
       }
@@ -109,6 +131,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
         // right after must not lose it for a view that hydrates later.
         events = events.filter((earlier) => earlier.type === "initialize").slice(-1);
         count = events.length;
+        toolHistory = 0;
         carried.reset();
         chars = events.reduce((sum, earlier) => sum + eventSize(earlier), 0);
         truncated = false;
@@ -120,10 +143,17 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
         events[events.length - 1] = { ...last, text: last.text + event.text, seq: event.seq };
       } else {
         events.push(event);
-        count += event.type === "history" ? event.entries.length : 1;
+        if (event.type === "history") {
+          count += event.entries.length;
+          for (const entry of event.entries) if (isDetail(entry)) toolHistory++;
+        } else {
+          count++;
+          if (event.type === "message" && isDetail(event.entry)) toolHistory++;
+        }
       }
       chars += eventSize(event);
-      while (count > 1 && (count > limits.events || chars > limits.chars)) dropOldest();
+      if (toolHistory && overBudget()) dropDetails();
+      while (overBudget()) dropOldest();
     },
     view() {
       const tails = [...live.values()].filter(Boolean);

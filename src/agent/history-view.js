@@ -1,11 +1,16 @@
 // What a resumed conversation shows. The saved history holds everything the
 // model needs (host results, client notes, bridge requests); the reader gets
-// what they said, what Gizmo answered, and one short line about the resume.
-import { HOST_RESULT_PREFIX, isRealUserMessage, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
+// what they said, what Gizmo answered and any warnings that still apply.
+import { isHostResultMessage, isRealUserMessage, PROTOCOL_ERROR_PREFIX, RECOVERY_BOUNDARY, SUMMARY_PREFIX, startsWithMarker } from "../context.js";
 import { createResponseView } from "../ui-helpers.js";
 import { postedLabel } from "./host-posts.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
+
+// Older sessions may have a separate summary before the saved messages.
+export function restoredMessages(saved) {
+  return saved.summary ? [{ role: "user", content: `${SUMMARY_PREFIX}\n${saved.summary}` }, ...saved.messages] : saved.messages;
+}
 
 // The part of a saved reply the user saw: in bridge mode, its prose without
 // the host requests it ended with.
@@ -26,6 +31,21 @@ const isSummary = (message) => message.role === "user" && typeof message.content
 // The message a host post placed after `note` (src/agent/host-posts.js), or null.
 const postedAfter = (note, next) => (postedLabel(note) && next?.role === "assistant" && !next.tool_calls ? next : null);
 
+// A later provider switch can change the session's mode. A saved bridge
+// result or protocol correction still identifies the reply it followed.
+const bridgeResponse = message => isHostResultMessage(message) || (message?.role === "user" &&
+  typeof message.content === "string" && startsWithMarker(message.content.trimStart(), PROTOCOL_ERROR_PREFIX));
+
+export const attachmentName = file => typeof file.name === "string" ? file.name.replace(/\s+/g, " ").trim().split(/[\\/]/).at(-1).slice(0, 200) : "";
+
+// The stored message includes paths and inline file contents for the model.
+// Show the prompt and the filenames just as the composer did on send.
+function userText(content, attachments) {
+  if (!attachments?.length) return content;
+  const prompt = content.split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
+  return prompt + "\n\n" + attachments.map(file => "📎 " + attachmentName(file)).join("\n");
+}
+
 // The entries to show for a restored history, oldest first: { role, text }.
 // HISTORY is the user's own message and Gizmo a reply; TOOL HISTORY (results,
 // client notes, the compaction summary) is diagnostic detail. A message the
@@ -42,9 +62,10 @@ export function historyEntries(conversation, { bridge = false } = {}) {
     } else if (isSummary(message)) {
       entries.push({ role: "SYSTEM", text: SUMMARY_NOTE }, { role: "TOOL HISTORY", text: content });
     } else if (isRealUserMessage(message)) {
-      if (content.trim()) entries.push({ role: "HISTORY", text: content });
+      const text = userText(content, message.attachments);
+      if (text.trim()) entries.push({ role: "HISTORY", text });
     } else if (message.role === "assistant") {
-      const text = replyProse(content, bridge);
+      const text = replyProse(content, bridge || bridgeResponse(conversation[index + 1]));
       if (text) entries.push({ role: "ORION", text });
     } else if (content.trim()) {
       entries.push({ role: "TOOL HISTORY", text: content });
@@ -60,7 +81,7 @@ const parsed = (text) => { try { const value = JSON.parse(text); return value &&
 // by its call) or a bridge host result (which names its operation).
 function savedResult(message, callNames) {
   if (message.role === "tool") return { name: callNames.get(message.tool_call_id), result: parsed(message.content) };
-  if (message.role !== "user" || typeof message.content !== "string" || !startsWithMarker(message.content.trimStart(), HOST_RESULT_PREFIX)) return null;
+  if (!isHostResultMessage(message)) return null;
   const name = /^Requested operation: (.+)$/m.exec(message.content)?.[1];
   return { name, result: parsed(/^Result: (.*)$/m.exec(message.content)?.[1] ?? "") };
 }
@@ -85,11 +106,11 @@ export function interruptedOperations(conversation) {
 
 const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
 
-// The one notice a resume leaves in the conversation. Lines after the first
-// appear only when they tell the user something they need to know.
+// An ordinary resume is silent. Keep warnings about interrupted operations
+// and changes that could affect the next request.
 // interrupted: interruptedOperations of the conversation.
 export function resumeSummary({ savedModel, currentModel, savedWorkspace, foreignWorkspace, toolMode, previousToolMode, interrupted = [] }) {
-  const lines = ["Conversation resumed. Nothing from it was run again."];
+  const lines = [];
   if (interrupted.length) {
     const several = interrupted.length > 1;
     lines.push(`Outcome unknown: ${listed(interrupted)} ${several ? "were" : "was"} still running when Gizmo closed. Check before trying again; Gizmo does not repeat ${several ? "them" : "it"}.`);
@@ -98,4 +119,16 @@ export function resumeSummary({ savedModel, currentModel, savedWorkspace, foreig
   if (foreignWorkspace) lines.push(`It was saved in ${savedWorkspace || "an unknown folder"}, so its file paths and results may not apply here.`);
   if (toolMode !== previousToolMode) lines.push(`Tool mode for this conversation: ${toolMode}.`);
   return lines.join("\n");
+}
+
+// A read-only preview shows the same conversation and interrupted operations.
+// Diagnostics and settings changes belong to the actual resume.
+export function showHistory(ui, conversation, { bridge, preview = false, ...settings }) {
+  const history = historyEntries(conversation, { bridge });
+  const entries = preview ? history.filter(entry => entry.role !== "TOOL HISTORY") : history;
+  if (ui.restoreMessages) ui.restoreMessages(entries);
+  else for (const entry of entries) ui.message(entry.role, entry.text);
+  const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
+  if (notice) ui.message("SESSION", notice);
+  return entries.length;
 }

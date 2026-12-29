@@ -14,7 +14,11 @@ Three identical failing tool operations, or three identical operations with the 
 
 Automatic recovery keeps one atomic checkpoint per running conversation, updated at each finished turn and tool step. Before tools run, a separate snapshot marks every unresolved operation as unconfirmed, with paired native results; each finished result replaces its placeholder. After a crash a tool's effects may be uncertain: not undone, and not proven unexecuted. `/new` and quitting release the checkpoint; they do not erase saved history. `/stop` keeps completed work.
 
-`/sessions` lists recovery records with the saved conversations; `/resume <id>` brings one back. It never continues a task by itself or replays saved operations: it shows the history and warns you and the model to check the current state before retrying anything uncertain. A different or unknown saved workspace needs `--here` to accept the current one; Gizmo never changes its own working directory, but a conversation that worked in a folder chosen in the desktop app continues there (or in the workspace when the folder is gone). The current endpoint, key and model stay as they are; the saved tool mode is restored for that conversation only.
+`/sessions` lists recovery records with the saved conversations. Use `/resume <id>` to see the history without restarting a task or repeating a saved operation. If a command was running when Gizmo closed, check what happened before retrying it. A different or unknown saved workspace needs `--here` to accept the current one. Gizmo keeps its working directory. A conversation that used a folder chosen in the desktop app continues there, or in the workspace if the folder is gone.
+
+The current endpoint, key and model stay as they are. A manual resume restores the saved tool mode for that conversation. When the desktop app reopens a chat with its own provider, Gizmo uses that provider’s current tool mode for new requests and reads earlier replies in the mode they were written in.
+
+When the desktop app reopens in a different workspace or the saved workspace is unknown, you can still read your messages. Choose **Continue here** to use the current workspace before sending another message.
 
 A resume keeps the logical conversation id but gets a new checkpoint file, so simultaneous resumes cannot overwrite each other. A checkpoint owned by another running (or unknown) Gizmo cannot be resumed or deleted. Ownership checks are conservative: PID reuse, permission failures or unknown owners keep old records.
 

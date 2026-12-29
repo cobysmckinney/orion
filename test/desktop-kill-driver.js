@@ -5,6 +5,7 @@
 //   --phase=work   start a long task and say when its command runs
 //   --phase=check  the relaunch after the kill (see the stage)
 //   --phase=clean  the launch after a clean quit
+//   --phase=moved  the same chat opened from a different working folder
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -20,7 +21,7 @@ const say = (type, fields = {}) => console.log(`KILL-SMOKE ${JSON.stringify({ ty
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function drive() {
-  if (!fixture || !['work', 'check', 'clean'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
+  if (!fixture || !['work', 'check', 'clean', 'moved'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
   os.homedir = () => fixture;
   syncBuiltinESMExports();
   useDesktopFixture(app, fixture);
@@ -85,13 +86,30 @@ async function drive() {
     const dumps = () => { try { return readdirSync(join(dataDir, 'crashes'), { recursive: true }).filter(name => String(name).endsWith('.dmp')); } catch { return []; } };
     await waitFor(() => dumps().length > 0, 1200);
     if (!crasher.isDestroyed()) crasher.destroy();
+    // Leave a completed conversation open for both kinds of relaunch.
+    const id = await js('window.orion.chats.create().then(chat => chat.id)');
+    await js(`window.orion.chats.submit('${id}', 'Remember the blue folder')`);
+    await until(`window.orion.chats.list().then(view => view.chats.some(chat => chat.id === '${id}' && chat.sessionId && chat.status === 'idle'))`);
     say('passed', { dumps: dumps().length });
     app.quit();
     return;
   }
 
-  // clean: the run before quit cleanly.
-  await sleep(2000);
+  // The run before quit cleanly. Read the actual chat, including its reply.
+  const restored = "document.querySelector('#messages .message-user')?.textContent.includes('Remember the blue folder') && document.querySelector('#messages .message-reply')?.textContent.includes('Done.')";
+  await until(restored);
+  assert.equal(await js("document.querySelectorAll('#messages .session-note').length"), 0);
+  if (phase === 'moved') {
+    await until("document.getElementById('input').disabled && document.querySelector('.continuing-chip button')?.textContent === 'Continue here'");
+    await js("document.getElementById('attach').click()");
+    await until("document.getElementById('attach-files')?.disabled && document.querySelector('#attach-files small')?.textContent.includes('Continue here')");
+    await js("document.getElementById('attach').click()");
+    await js("document.querySelector('.continuing-chip button').click()");
+    await until("!document.getElementById('input').disabled && !document.querySelector('.continuing-chip')");
+    await until("document.activeElement === document.getElementById('input')");
+    assert.ok(await js(restored));
+    assert.equal(await js("document.querySelectorAll('#messages .message-user').length"), 1);
+  } else assert.equal(await js("document.getElementById('input').disabled"), false);
   assert.equal(await js("!!document.getElementById('unclean-exit')"), false);
   assert.equal(await js('window.orion.uncleanExit.notice()'), null);
   assert.equal(packs().length, 1, 'no new pack');

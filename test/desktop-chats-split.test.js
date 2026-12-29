@@ -47,6 +47,25 @@ test("history batches charge each row against the replay limits without mutating
   }
 });
 
+test("replay evicts tool details across history batches and single events before conversation rows", () => {
+  const row = (id, role) => ({ id, role, text: "abcdef" });
+  const history = { type: "history", seq: 1, entries: [row(1, "HISTORY"), row(2, "TOOL HISTORY"), row(3, "ORION")] };
+  const detail = { type: "message", seq: 2, entry: row(4, "TOOL HISTORY") };
+  const reply = { type: "history", seq: 3, entries: [row(5, "ORION")] };
+  for (const limits of [{ events: 3, chars: 5000 }, { events: 30, chars: 210 }]) {
+    const replay = createReplayBuffer(limits);
+    replay.push(history);
+    replay.push(detail);
+    const text = { ...history, entries: [history.entries[0], history.entries[2]] };
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, detail] });
+    replay.push(reply);
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, reply] });
+    replay.push({ type: "history", seq: 4, entries: [{ id: 6, role: "TOOL HISTORY", text: "x".repeat(6000) }] });
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, reply] });
+    assert.equal(history.entries.length, 3);
+  }
+});
+
 test("the replay buffer and list store are their own modules, still exported by chats.js", () => {
   assert.equal(chats.createReplayBuffer, createReplayBuffer);
   assert.equal(chats.createChatListStore, createChatListStore);

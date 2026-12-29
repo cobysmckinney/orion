@@ -17,7 +17,7 @@ import { probeToolCalls, probeRequestOptions, probeDefinitions } from "../tool-p
 import { toolGroupOf, toolGroupStatusLines } from "../toolsets.js";
 import { readTunables } from "../config.js";
 import { configCommandText } from "./config-command.js";
-import { fitRequestHistory, SUMMARY_PREFIX } from "../context.js";
+import { fitRequestHistory } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { buildRequestMessages } from "../protocol.js";
 import { collectDebugPack, saveDebugPack, listDebugPacks } from "../debug.js";
@@ -30,7 +30,7 @@ import { botKnowledge, skillFolderLabel } from "../bot-knowledge.js";
 import { schedulerStatus, removeScheduledJob } from "../scheduler.js";
 import { machinePolicy, SCHEDULE_BLOCKED } from "../machine-policy.js";
 import { discardStagedAttachments, stageAttachmentsFromPaths } from "../attachments.js";
-import { historyEntries, interruptedOperations, resumeSummary } from "./history-view.js";
+import { restoredMessages, showHistory } from "./history-view.js";
 import { DATA_DIR_LABEL } from "../data-dir.js";
 
 export function installCommandHandlers(ctx) {
@@ -38,7 +38,7 @@ export function installCommandHandlers(ctx) {
 
   // quiet: a host button outside this conversation asked (deleting from the
   // desktop's History page), so success is noted in Activity, not here.
-  async function sessionCommand(command, argument, { quiet = false, resume } = {}) {
+  async function sessionCommand(command, argument, { quiet = false, keepToolMode = false, resume } = {}) {
     if (ctx.operation) return display("Sessions", "A request is active. Use /stop and wait for completion before saving, resuming or managing sessions.");
     try {
       if (command === "/save") {
@@ -58,6 +58,7 @@ export function installCommandHandlers(ctx) {
           // Check every record first so a conversation is never half deleted.
           for (const id of ids) assertRecoveryAvailable(loadSession(id), recoveryOwner);
           for (const id of ids) deleteSession(id, recoveryOwner);
+          dependencies.onSessionsDeleted?.(ids);
           const deleted = `Deleted ${ids.join(", ")}. Future turns may create new recovery checkpoints.`;
           return quiet ? ui.activity(deleted) : display("Sessions", deleted);
         }
@@ -77,8 +78,7 @@ export function installCommandHandlers(ctx) {
         throw new Error(`Saved workspace: ${saved.workspace || "unknown"}\nCurrent workspace: ${process.cwd()}\nNothing changed. To explicitly continue in this workspace: /resume ${saved.id} --here`);
       }
       assertRecoveryAvailable(saved, recoveryOwner);
-      const restored = saved.summary
-        ? [{ role: "user", content: `${SUMMARY_PREFIX}\n${saved.summary}` }, ...saved.messages] : saved.messages;
+      const restored = restoredMessages(saved);
       const nextRecoveryId = `recovery-${makeSessionId()}`;
       (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored), nextRecoveryId, recoveryOwner);
       ctx.releaseCheckpoint();
@@ -99,8 +99,10 @@ export function installCommandHandlers(ctx) {
       // The totals belong to the conversation that was just replaced.
       usage.reset();
       ctx.publishUsage();
-      const previousToolMode = ctx.toolMode;
-      ctx.toolMode = saved.toolMode;
+      // On desktop restart the chat's chosen provider sets the mode for
+      // future requests. Read old replies in the mode they were written in.
+      const previousToolMode = keepToolMode ? saved.toolMode : ctx.toolMode;
+      if (!keepToolMode) ctx.toolMode = saved.toolMode;
       // The conversation is, so far, what that session holds. A scheduled
       // run's session does not count: those are pruned per job.
       ctx.noteConversationSaved(saved.scheduled ? null : saved.id, { checkpointed: true });
@@ -112,14 +114,10 @@ export function installCommandHandlers(ctx) {
       // ui.reset() cleared the plan and the unfinished task that restoreTaskState published.
       ui.setPlan?.(ctx.plan);
       ctx.publishContinuation();
-      // The reader sees the conversation and one short line; the caution
-      // about saved requests (ctx.resumeNotice) is for the model.
-      const entries = historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" });
-      if (ui.restoreMessages) ui.restoreMessages(entries);
-      else for (const entry of entries) ui.message(entry.role, entry.text);
-      recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages: entries.length });
-      ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
-        foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
+      // The caution about saved requests (ctx.resumeNotice) is for the model.
+      const messages = showHistory(ui, ctx.conversation, { bridge: saved.toolMode === "bridge", savedModel: saved.model, currentModel: ctx.currentModel(),
+        savedWorkspace: saved.workspace, foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode });
+      recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages });
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);
       if (directoryWarning) ui.message("SYSTEM", directoryWarning);
       // What features show beside the conversation (its artifacts) comes back.

@@ -245,7 +245,7 @@ function ChatMenu({ profile, bot, summary, busy, usage, showUsage, activityOpen,
       {!bot && !summary?.settled && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => onSettle(true))}
         title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
       {!bot && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
-        disabled={busy || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
+        disabled={busy || summary?.workspaceMismatch || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
         <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>Protects these messages from automatic cleanup</small></span></MenuItem>}
       {!bot && <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>}
@@ -359,8 +359,9 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
   // A chat another Gizmo process is finishing: Stop works, input waits.
   const backgroundWork = summary?.background === true;
+  const workspaceMismatch = summary?.workspaceMismatch === true;
   const busy = chat.busy || backgroundWork;
-  const waiting = Boolean(chat.prompt) || backgroundWork;
+  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
   const title = bot?.name || chatTitle(summary);
   const activeTurn = chat.currentTurn && chat.turns[chat.currentTurn] && !chat.turns[chat.currentTurn].finishedAt;
   // Stable per chat (ChatView is keyed by chat id), so the memoized conversation keeps its props.
@@ -432,7 +433,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   // Answering a prompt removes its card, which often had the keyboard, and
   // enables the message box again: the box gets focus back by the same rule,
   // so a follow-up can be typed without reaching for the mouse.
-  useChange(Boolean(chat.prompt), shown => { if (!shown && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
+  useChange(waiting, locked => { if (!locked && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
 
   const onScroll = event => {
     const node = event.currentTarget;
@@ -467,7 +468,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
 
   return <main className="chat" aria-label={profile.qualifiedName ?? profile.name}>
     <ErrorBoundary area="chat-header">
-    <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
+    <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)} usage={chat.sessionUsage} conversation={conversationText}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
       onKeep={value => actions.keep(chat.id, value)} onSettle={value => actions.settle(chat.id, value)} onRename={value => actions.rename(chat.id, value)}
@@ -486,7 +487,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           <span className="spinner" aria-hidden="true" />
           <span>The bot is finishing work started before this window opened. The result will appear here. Select Stop to cancel.</span>
         </div>}
-        {settled && !busy && <div className="done-banner hstack subtext" role="status">
+        {settled && !busy && !workspaceMismatch && <div className="done-banner hstack subtext" role="status">
           <span>This conversation is saved. Send a message to continue.</span>
         </div>}
         {setupRequired && <div className="setup-banner spread" role="alert">
@@ -518,9 +519,15 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
+      {workspaceMismatch && <div className="continuing-chip hstack" role="status">
+        <span>Gizmo opened in a different folder. File paths may have changed.</span>
+        <button type="button" className="link-button" disabled={summary.status === 'working'}
+          onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
+      </div>}
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
       <div className="composer-dock">
-        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
+          covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
           failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}
