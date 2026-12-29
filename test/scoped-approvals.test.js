@@ -332,6 +332,46 @@ for (const route of ['continue', 'update']) {
   });
 }
 
+const editNote = (path, old_str, new_str) => callsWith('edit_file', { path, old_str, new_str });
+
+test('a new instruction can revise several lines in previously refused files, each with a separate decision', async () => {
+  const a = 'estimate-a.txt', b = 'estimate-b.txt';
+  for (const path of [a, b]) writeFileSync(path, 'title\ndate\nfooter\n');
+  setRules([{ tool: 'edit_file', decision: 'ask' }]);
+  const run = await runner({ replies: [
+    editNote(a, 'title', 'TITLE'), editNote(b, 'title', 'TITLE'), final(),
+    editNote(a, 'date', 'DATE'), editNote(a, 'footer', 'FOOTER'), editNote(b, 'footer', 'END'),
+    editNote(a, 'title', 'TITLE'), editNote(b, 'title', 'TITLE'), final(),
+  ], answer: proposal => proposal.args.old_str !== 'title' });
+  await run.agent.submit('Edit both titles.');
+  setRules([{ tool: 'edit_file', decision: 'allow' }]);
+  await run.agent.submit('/continue ' + idOf(run.agent) + ' Change the date and footer in estimate-a.txt and the footer in estimate-b.txt instead.');
+  assert.deepEqual(run.prompts.map(({ request }) => request.args.old_str), ['title', 'title', 'date', 'footer', 'footer']);
+  assert.ok(run.prompts.slice(2).every(({ options }) => !options.allowTask && !options.allowBot && !options.allowAlways));
+  assert.equal(readFileSync(a, 'utf8'), 'title\nDATE\nFOOTER\n');
+  assert.equal(readFileSync(b, 'utf8'), 'title\ndate\nEND\n');
+});
+
+test('a different change after a refusal does not require particular words or punctuation', async () => {
+  setRules([{ tool: 'edit_file', decision: 'ask' }]);
+  for (const [i, wording] of [
+    'Add a footer line to that file', 'Remove the date line', 'Change the date. Keep the title',
+    "Change the date but don't touch the title", 'Fix the date so there is no blank line.',
+    'Now change the date', 'Also update the date', 'Can you change the date?',
+    'No, use the word final rather than draft.', 'Change the date in a.txt instead.',
+  ].entries()) {
+    const path = 'revision-' + i + '.txt';
+    writeFileSync(path, 'title\ndate\n');
+    const revised = i === 0 ? 'date\nfooter' : i === 1 ? '' : 'final';
+    const run = await runner({ replies: [editNote(path, 'title', 'DRAFT'), final(),
+      editNote(path, 'date', revised), final()], answer: proposal => proposal.args.old_str === 'date' });
+    await run.agent.submit('Edit this file.');
+    await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + wording);
+    assert.equal(run.prompts.length, 2, wording);
+    assert.equal(readFileSync(path, 'utf8'), 'title\n' + revised + '\n', wording);
+  }
+});
+
 test('a request to reconsider can reopen an identical proposal, but cannot authorize execution', async () => {
   for (const [index, message] of ['Yes, please do it now.', 'ok go ahead'].entries()) {
     const path = 'declined-' + index;

@@ -23,7 +23,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
-import { BOOKKEEPING_TOOLS, denialKey, editDenialKey, MAX_DENIALS } from "../task-evidence.js";
+import { BOOKKEEPING_TOOLS, refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
@@ -303,38 +303,42 @@ export function installToolDispatch(ctx) {
     const evidence = ctx.activeTaskEvidence;
     const denials = evidence?.denials;
     const definition = toolset.definitions.find((candidate) => candidate.function?.name === tool.name);
-    let keys, editTarget;
+    let keys, editTarget, selection;
     function denialKeys() {
       if (keys) return keys;
       const args = ownToolArgs(tool.name, tool.args);
       const name = definition?.shellCommand === "local" ? "run_shell" : tool.name;
       let targets;
       try { targets = definition?.approvalTargets?.(args); } catch { /* Normal validation handles malformed input. */ }
-      keys = (targets?.length ? targets : [args]).map(target => denialKey(name, target));
-      const edit = name === "edit_file" && editDenialKey(args);
-      if (edit) {
-        editTarget = denialKey(name, args);
-        keys = [edit, editTarget];
-      }
+      ({ keys, editTarget, selection } = refusalKeys(name, args, targets));
+      // "Keep the title, change the date" protects the rejected
+      // selection even against a different proposed replacement.
+      if (selection && current.reconsider?.preserveSelection) keys.push(selection);
       return keys;
     }
     // A retry is always a fresh, one-time decision, even if another
     // file was just granted access to the entire workspace. The durable
     // denial still protects later proposals, other frames and restarts.
     const review = current.reconsider;
-    const retry = review?.size && denialKeys().some(key => review.has(key));
+    const retry = review?.keys.size && denialKeys().some(key => review.keys.has(key));
     let confirmedRetry = false;
     const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
       denialKeys().some(key => set.has(key) && !exception?.has(key)));
     const deniedBefore = () => refusedBy(ctx.ui.previousDenials) ||
-      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review : null);
+      refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
     const recordDecision = answer => {
-      if (!denials || proposalRefusal()) return;
+      if (!denials || (!retry && answer !== false) || proposalRefusal()) return;
       if (retry) {
         confirmedRetry = answer === true;
-        current.reconsider = null;
+        // Each distinct edit still requires its own fresh approval. A
+        // second refusal protects that file for the rest of this turn.
+        if (!review.differentEdits) current.reconsider = null;
+        else if (!confirmedRetry) review.keys.delete(editTarget);
       }
-      if (answer === false) evidence.recordRefusal(denialKeys(), editTarget);
+      if (answer === false) {
+        const refused = denialKeys();
+        evidence.recordRefusal(selection ? [...refused, selection] : refused, editTarget);
+      }
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {

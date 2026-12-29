@@ -45,24 +45,22 @@ export function openActionsNotice(outcome, open) {
 // before its history gets there (frame.storage).
 const SESSION_LIMITS = Object.freeze({ maxBytes: MAX_SESSION_BYTES, maxMessages: MAX_SESSION_MESSAGES });
 
-// User wording can make one new confirmation appropriate. It cannot
-// erase a refusal, authorize an action or let an existing grant do so.
-// Never persist the opportunity to ask, or give it to a later update.
+// A user revision only enables fresh prompts. It never erases a refusal
+// or lets an existing grant answer those prompts. The revision applies
+// to this turn only. A bare continuation cannot reopen anything.
 function reconsideration(evidence, text) {
-  if (!evidence.denials.size || isPlanRequest(text) || /\?\s*$/.test(text)) return null;
-  if (newDirection(text)) return evidence.refusedProposal();
+  if (!evidence.denials.size || isPlanRequest(text)) return null;
+  if (newDirection(text)) return { keys: evidence.refusedProposal() };
   if (!evidence.heldEditTargets.size || isContinuation(text)) return null;
-  // A different edit may be requested while the original one is still
-  // refused. An instruction to keep the original or answer in chat isn't
-  // an edit request. In a negative message require an explicit alternative.
-  const negated = /\b(?:no|not|never|don['’]?t|skip|cancel|without|avoid|leave|keep)\b/i.test(text);
-  const alternative = /\b(?:instead|rather than|in place of)\b/i.test(text);
-  if (negated && !alternative) return null;
-  if (/\b(?:in (?:the )?chat|answer here|leave .{0,100} alone|unchanged|untouched|as is)\b/i.test(text)) return null;
-  const clauses = text.split(/[,;:!.\n]|\b(?:instead|but|then)\b/i).map(part => part.trim().replace(/^please\s+/i, ''));
-  if (!clauses.some(part => /^(?:edit|change|fix|replace|update|correct|revise|insert|rename)\s/i.test(part) ||
-      alternative && /^(?:use|add|remove|write)\s/i.test(part))) return null;
-  return evidence.refusedProposal({ differentEdit: true });
+  // A refusal alone or a request to answer only in chat isn't a revision.
+  // Don't require a particular editing verb. A single follow-up can
+  // request several distinct changes, including to earlier refused files.
+  const clauses = text.split(/[,;:!?\n]|\.(?=\s|$)|\b(?:but|then)\b/i)
+    .map(part => part.trim().replace(/^please\s+/i, '')).filter(Boolean);
+  const preserve = part => /^(?:do not|don['’]?t|never|leave|keep|avoid|skip|cancel|stop|no changes?)\b/i.test(part);
+  if (!clauses.some(part => !preserve(part) && !/^(?:no|nope|thanks?|ok(?:ay)?)$/i.test(part) &&
+      !/\b(?:(?:in|to) (?:the )?chat|(?:answer|reply|respond)(?: only)? here|chat only)\b/i.test(part))) return null;
+  return { keys: new Set(evidence.heldEditTargets), differentEdits: true, preserveSelection: clauses.some(preserve) };
 }
 
 function newDirection(text) {

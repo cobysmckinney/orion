@@ -38,14 +38,16 @@ export function denialKey(name, args = {}) {
 // A denial holds this whole file against reworded retries until the user
 // revises the task. Even then the exact refused edit stays refused. Ignore
 // descriptions, preconditions and spelling variations of the same path.
-export function editDenialKey(args) {
-  if (typeof args?.new_str !== 'string' || typeof args.path !== 'string') return null;
+export function refusalKeys(name, args, targets) {
+  if (name !== 'edit_file' || typeof args?.new_str !== 'string' || typeof args.path !== 'string') {
+    return { keys: (targets?.length ? targets : [args]).map(target => denialKey(name, target)) };
+  }
   const lines = text => text.replace(/\r\n/g, '\n');
-  return operationHash('edit_file', {
-    path: fileTarget(args.path) ?? args.path,
-    old: typeof args.old_str === 'string' ? lines(args.old_str) : '',
-    next: lines(args.new_str), all: args.replace_all === true,
-  });
+  const path = fileTarget(args.path) ?? args.path;
+  const old = typeof args.old_str === 'string' ? lines(args.old_str) : '';
+  const editTarget = operationHash(name, { path });
+  const change = operationHash(name, { path, old, next: lines(args.new_str), all: args.replace_all === true });
+  return { keys: [change, editTarget], editTarget, selection: old ? operationHash(name, { path, old }) : null };
 }
 export const MAX_DENIALS = 256;
 const approvalStatuses = new Set(['skipped', 'denied', 'blocked']);
@@ -518,9 +520,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
       if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
     },
-    refusedProposal({ differentEdit = false } = {}) {
-      return new Set(lastRefusal.filter(key => !differentEdit || heldEditTargets.has(key)));
-    },
+    refusedProposal() { return new Set(lastRefusal); },
     objective: taskObjective,
     actions,
     observations,
