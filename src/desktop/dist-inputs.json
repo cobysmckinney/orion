@@ -71,7 +71,7 @@
     "src/desktop/renderer/SectionPage.jsx": "2719321e4015a3a851c3f3906982bea62ed3a9f116ee65b5632de1c1c7f3aa91",
     "src/desktop/renderer/SettingsPanel.jsx": "0eeff9db1ff6db70bccad6ccee216b9d4d62e7c1c861f7eda92e607cdac10a64",
     "src/desktop/renderer/SidePanel.jsx": "67346620f3e6326d3bb30a24ee9d372afa8a2c683da3750251d09b89fe34fd6c",
-    "src/desktop/renderer/Sidebar.jsx": "72b0b0dae038830df8e6bba2d87498199a63380cc8244212118ccc6c2740f7d9",
+    "src/desktop/renderer/Sidebar.jsx": "dc6722c38c336efcdd2c1b544edc0d0f526b5595d9b6715678ed05341e219205",
     "src/desktop/renderer/SidebarGroups.jsx": "6e4b662dad0adcc20d16968c7f81e8871f4b41c1f318b3f8adbc7a879aa40d0e",
     "src/desktop/renderer/SkillsPage.jsx": "66f9ad8885d1f51efd96f83d9865f592cfe37cc0057cbadb5b32b2fda2c96ab4",
     "src/desktop/renderer/Splash.jsx": "e8379eaa8558a2edfab2d3c22ad06fb7e13ac5b2e5413b00bdb95e02c86d1e27",
@@ -94,7 +94,7 @@
     "src/desktop/renderer/bot-editor.js": "b3fa0a2969e721e6d6774e9a0181c8ce3077f5f4511d772ca2e13fbe90b4462c",
     "src/desktop/renderer/bot-groups.css": "362b14980f0330bcfe1c7451a21e342016fd91a3cc6de42e54726a7f9ee6603b",
     "src/desktop/renderer/bot-panel.css": "bd1e8b19c6cf12b46c5305ec466876a6e7d7a59ab59e3374d90308c1ed4ff73e",
-    "src/desktop/renderer/bot-pins.js": "0ea1c2427ff4ff1176594de944e9e8862fedffd0c634079401da9fe543724825",
+    "src/desktop/renderer/bot-pins.js": "508a49e7969fcacf3ec2112bb51c1cff0eebfeb7f9124d2e17849ef0d6520a37",
     "src/desktop/renderer/bot-preferences.js": "b3e952f14fea01b0dff0c26d9f9bdc3a07149b78568f10ff44d1491c52a9d42b",
     "src/desktop/renderer/bot-shape.js": "b42183d7082c53d630d2e908d38ac8f6e926e588c2b383ab4b3b1bececc733ec",
     "src/desktop/renderer/bots-view.js": "27c74d2afd708bb5fb06daf83e8f486bf659d2000d7dc09f5592ffb994ee8e78",
@@ -186,7 +186,7 @@
   },
   "outputs": {
     "assets/index.css": "088c819986158a3f6e8703df436db6839984fd0140138c90949c93b038544b72",
-    "assets/index.js": "e2123ea1a3ec802af73338b226da145198643ca8b6fe98c13f1226816f87892f",
+    "assets/index.js": "ee6ff30d33a62891408be71303da07f58442e02e7411d102a1a4eab4f943bd3a",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

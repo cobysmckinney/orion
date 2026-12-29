@@ -260,6 +260,24 @@ async function checkBotMenuKeys() {
     await click('#sidebar .toast [aria-label=Dismiss]');
     await until("!document.querySelector('.toast')", 'dismiss the error from the sidebar');
   } finally { await js('a11yDemo.calls.restore()'); }
+  // Pinning another bot while the directory is incomplete must not
+  // erase this one. Wait for both preferences and the restored list.
+  await botAction(last, 'Pin bot');
+  await until(`orion.preferences().then(view => view.pinnedBots.includes('${last}'))`, 'the specialist pin is saved');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.filter(bot => bot.id !== '${last}') }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('${botRow(last)}')`, 'a saved pin is temporarily absent');
+  await botAction('main', 'Pin bot');
+  await until("orion.preferences().then(view => view.pinnedBots.includes('main'))", 'Gizmo is pinned');
+  assert.deepEqual(await js('orion.preferences().then(view => view.pinnedBots)'), [last, 'main']);
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until(`document.querySelector('#bots-list [data-tile]')?.dataset.botId === '${last}'`, 'the first pin returns in order');
+  await botAction('main', 'Unpin bot');
+  await botAction(last, 'Unpin bot');
+  await until("orion.preferences().then(view => !view.pinnedBots.length)", 'both test pins are removed');
   await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 

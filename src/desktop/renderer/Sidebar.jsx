@@ -8,7 +8,7 @@ import { LogoMark } from './Logo.jsx';
 import { BRAND } from './brand.js';
 import { relativeTime } from './chat-store.js';
 import { orion, findBots, sidebarRoster, botPresence, botRowLabel, mainConversation, botChatOf, otherBotWork } from './bots-view.js';
-import { MAX_PINNED_BOTS } from './bot-pins.js';
+import { MAX_PINNED_BOTS, toggleBotPin } from './bot-pins.js';
 import { SearchField, whenLabel, useMinute, useChange, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { PLACES, FOOT_PLACES } from './nav-view.js';
 import { withShortcut } from '../shortcuts.js';
@@ -176,9 +176,9 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   const togglePin = React.useCallback(async id => {
     const move = { id, pinned: pins.includes(id) };
     moving.current = move;
-    const next = move.pinned ? pins.filter(pin => pin !== id) : [...pins, id];
+    const next = toggleBotPin(pinnedBots, pins, id);
     if (await onPreferences({ pinnedBots: next }) && moving.current === move) moving.current = null;
-  }, [pins, onPreferences]);
+  }, [pinnedBots, pins, onPreferences]);
   useLayoutEffect(() => {
     const move = moving.current;
     if (!move || move.pinned === pins.includes(move.id)) return;

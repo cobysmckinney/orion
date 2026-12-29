@@ -8,6 +8,7 @@ import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/rendere
 import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook } from "../src/desktop/renderer/bot-editor.js";
 import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, filterEntries, sidebarRoster, upcomingDays } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
+import { toggleBotPin } from "../src/desktop/renderer/bot-pins.js";
 import { panelLayout, sidebarForPanel } from "../src/desktop/renderer/panel-view.js";
 import { COMPACT_SIDEBAR_WIDTH, SIDE_BY_SIDE_MIN_WIDTH } from "../src/desktop/renderer/browser-panel-view.js";
 
@@ -141,6 +142,16 @@ test("pins follow bot ids through renames and refreshes, with one stop per bot i
     assert.equal(botForShortcut(list, id, "next-chat", null, pins), order[(index + 1) % order.length]);
     assert.equal(botForShortcut(list, id, "previous-chat", null, pins), order.at(index - 1));
   }
+});
+
+test("editing a pin preserves missing bots unless a new pin needs one spot", () => {
+  const saved = Object.freeze([scout.id, bots[1].id, MAIN_BOT]);
+  const visible = sidebarRoster(orion, [], saved).pins;
+  assert.deepEqual(toggleBotPin(saved, visible, MAIN_BOT), [scout.id, bots[1].id]);
+  assert.deepEqual(toggleBotPin([scout.id], [], MAIN_BOT), [scout.id, MAIN_BOT]);
+  assert.deepEqual(toggleBotPin(saved, visible, "1234abcd"), [scout.id, MAIN_BOT, "1234abcd"]);
+  assert.deepEqual(toggleBotPin(saved, [bots[1].id, MAIN_BOT], "1234abcd"), [bots[1].id, MAIN_BOT, "1234abcd"]);
+  assert.deepEqual(toggleBotPin(saved, saved, "1234abcd"), saved);
 });
 
 test("a compact roster gives up only its own width for Browser or Files", () => {
