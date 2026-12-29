@@ -207,6 +207,20 @@ test("a saved group name that needs an exact handle cannot turn into a broadcast
   }
 });
 
+test("an ambiguous name stays private with punctuation or only its first words typed", () => {
+  const peers = invitationPeers(roster, resolved([{ ...admin, name: "All Sales & Ops" }, { ...ops, name: "All Hands" }]));
+  for (const draft of ["@All Sales & Ops's notes", "@All Sales & Ops’s notes", "@All Sales & Ops—check",
+    "@All Sales & Ops- check", "@All Sales &Ops", "@All Sales and Ops", "@All Sales", "@All Hands’ update"]) {
+    assert.match(invitationProblem(botMentions(draft, peers)), /group.*comma/, draft);
+  }
+  for (const draft of ["@All salespeople", "@All, Sales & Ops", "@All\nSales & Ops", "@All @Sales", "@All handstand"]) {
+    const parsed = botMentions(draft, peers);
+    assert.equal(invitationProblem(parsed), "", draft);
+    assert.deepEqual(ids(parsed.recipients), ids(roster.slice(1)), draft);
+  }
+  assert.deepEqual(ids(botMentions("@All Hands check in.", peers).recipients), ops.botIds);
+});
+
 test("typing a group's full name respects word boundaries, shared prefixes and the original selection", () => {
   const longer = { ...ops, name: "Admin Team West" };
   const peers = invitationPeers(roster, resolved([admin, longer]));

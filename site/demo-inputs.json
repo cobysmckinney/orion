@@ -21,7 +21,7 @@
     "src/apps/hosting-directory.js": "446fc85df5efaee872c07f9ada57d8878f3c7385131c41d510255842f10fcec8",
     "src/apps/operations-directory.js": "d8b4aec35c2c81e33b37c71a404bb2d61cd10fccb983b43277eef2769f08a2a4",
     "src/bot-groups.js": "a7907e88181b487874d5339263e0b8d1e5ba691c1308ad12b4d610ee055b1a6a",
-    "src/bot-mentions.js": "f746d0c11b3e3e71720e31f8c26597dd388cdea7082b072611fdf705142e072f",
+    "src/bot-mentions.js": "01f5d15d4053036736b1641ecb335887bd2d8897180699f86f3d0fdfeb9ca700",
     "src/bot-tasks.js": "4c3aaf9b423ffd8c0f5d30a55780dcb22ef5ca20748ab96f617fee89f80a8438",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
     "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
@@ -203,8 +203,8 @@
   },
   "outputs": {
     "assets/index--Q4N3-va.css": "27390a24b447f7b7dc8a5e8f8c993e5aa8398ba744e701e2b5ef2e15a49793e4",
-    "assets/index-DRGHeI4C.js": "2d275742b0504d809d2a2e02fd0056b925dd43aba44214e2311dcd40dea3ce29",
+    "assets/index-DXrDvFiG.js": "3e5af558dd37536794a773cfdffc02b20775ee12890c1bfb1bd21611bcdfd75c",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "70b231f05a72e21be8093ef2b4eaf5f76de056ff31ba436123e396db0bdd1ea6"
+    "index.html": "482c7e9525189fb8a54dd6bd8668cc1429d415ccc82a1dbd328c91b2624de482"
   }
 }

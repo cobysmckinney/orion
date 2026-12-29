@@ -275,6 +275,7 @@ test("the host refuses an ambiguous broadcast even with the full list of recipie
   assert.deepEqual(invitedBots("@All, Stars check in.", null, ids).members.map(bot => bot.id), ids);
   await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All Sales & Ops", botIds: [ids[1]] }] });
   assert.throws(() => invitedBots("@All Sales & Ops only.", null, ids), /list changed/);
+  assert.throws(() => invitedBots("@All Sales & Ops’s notes", null, ids), /list changed/);
   assert.deepEqual(invitedBots("@All-Sales-Ops only.", null, [ids[1]]).members.map(bot => bot.id), [ids[1]]);
 });
 
