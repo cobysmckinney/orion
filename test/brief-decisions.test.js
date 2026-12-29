@@ -131,6 +131,28 @@ test("the desktop contract and main guard the operation, item keys, batch size a
   assert.deepEqual(call("brief-status", null, [id]), { [id]: choice });
 });
 
+test("a 6.4 edit preserves a follow-up's read-only scope without restoring a queued run", async () => {
+  const { queueJobRun, setJobEnabled } = await import("../src/schedule.js");
+  const owner = addJob({ kind: "bot", name: "Scout", prompt: "Read reports.", workspace });
+  const task = { name: "Follow up", prompt: "Summarize the shipping report.", schedule: "at 2099-03-14 09:00",
+    botId: owner.id, scope: FOLLOW_UP_SCOPE };
+  const job = (await createJobFromDesktop(task, workspace)).jobs[0];
+  queueJobRun(job.id);
+  const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.doesNotMatch(JSON.stringify(jobs), /shipping report/);
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  const restored = findJob(job.id);
+  assert.equal(restored.scope, FOLLOW_UP_SCOPE);
+  assert.equal(restored.enabled, false);
+  assert.equal(restored.next_run_at, null);
+  assert.equal(restored.run_now_at, undefined);
+  assert.equal(restored.pause_after_run, undefined);
+  assert.equal(restored.ownerBotId, owner.id);
+  assert.equal(jobRunMode(restored), "ask");
+  assert.equal(setJobEnabled(job.id, true).recovered_paused, undefined);
+  assert.equal(findJob(job.id).scope, FOLLOW_UP_SCOPE);
+});
+
 test("a follow-up is an editable local draft until saved. Its read-only scope survives edits and allow rules", async () => {
   const before = readJobs();
   const draft = briefFollowUp(original, Date.parse("2027-03-13T16:30"));

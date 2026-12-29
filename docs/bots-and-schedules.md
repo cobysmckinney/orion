@@ -119,6 +119,8 @@ Gizmo reads headers and compares message identifiers locally, without calling a 
 
 Checks need scheduling on and the computer awake. **Pause** keeps the history. On resume Gizmo can still recognize a reply received during the pause. **Cancel watch** stops checks and removes the watch. If a deadline was missed, Gizmo reports the delay and the last successful check. A failed or incomplete read creates a review item. Choose **Needs review → Open watch** to check the mailbox before resuming. A different sign-in requires a new watch, even when reconnecting the same Gmail address. Gizmo reports a gap if it cannot read the complete thread within the limit of 500 messages or five Outlook pages.
 
+Version 6.4 can’t run reply watches or read-only briefing follow-ups. If you edit the schedule there, check **Scheduled tasks** when you switch back. Gizmo restores a matching local copy paused, with any previous **Run now** request cleared. Review the thread, account or instructions before resuming. If the local copy or the original owner can’t be matched, recreate the missing watch or follow-up. A switch back to 6.4 also interrupts monitoring until you return.
+
 ### When tasks run
 
 The terminal and desktop app both run the scheduler. Turn off **Run scheduled tasks** in **Settings → Behavior** or set `SCHEDULER_ENABLED=0` to pause all schedules. **Run now** is unavailable while scheduling is off. You can still message your bots. After travel, calendar schedules follow your current time zone and skip any slot that has already run.

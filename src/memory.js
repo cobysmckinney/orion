@@ -262,17 +262,17 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
     throw new Error('Older memory observation cannot overwrite a newer record.');
   if (existing?.provenance === 'user-explicit' && provenance !== 'user-explicit')
     throw new Error('Inferred memory cannot overwrite an explicit record.');
+  // Repeating the same replaces field edits the successor, not its
+  // predecessor. It must still be the active record at commit time.
+  const alreadyReplacedByThis = existing?.replaces === replaces && replaced?.replaced_by === name;
   // A review names the active fact it saw, or null for a new fact. An
   // update under a new name must still claim a free destination.
   if (reviewedRevision !== undefined) {
-    const original = replaced ?? existing;
-    if ((replaced && existing) || (original && original.status !== "active")) throw staleMemory();
+    const original = existing ?? replaced;
+    if ((replaced && existing && !alreadyReplacedByThis) || (original && original.status !== "active")) throw staleMemory();
     if ((original ? memoryRevision(original) : null) !== reviewedRevision) throw staleMemory();
   }
   if (replaces && existing && existing.replaces !== replaces) throw new Error('Replacement needs a new name.');
-  // Saving a successor again with the same `replaces` is an update: its
-  // predecessor is already marked replaced, by this very memory.
-  const alreadyReplacedByThis = existing?.replaces === replaces && replaced?.replaced_by === name;
   if (replaces !== undefined && (!NAME_PATTERN.test(replaces) || replaces === name || !replaced || (replaced.status !== 'active' && !alreadyReplacedByThis) ||
       (project ?? existing?.project) !== replaced.project || (application ?? existing?.application) !== replaced.application))
     throw new Error('Replacement must name an active memory in the same scope.');
@@ -291,7 +291,7 @@ function memoryToSave({ name, description, type = "fact", content, provenance, p
   const change = text => {
     checkBeforeSave?.();
     checkRevision(text, revision);
-    if (reviewedRevision && !replaced) checkSuccessor(existing);
+    if (reviewedRevision && existing) checkSuccessor(existing);
     ensureMemoryDir();
     return formatMemory(memory, text);
   };
@@ -609,10 +609,7 @@ const memoryReviews = new WeakMap();
 function memoryApprovalDetail(args) {
   const existing = readMemory(args.name);
   const original = existing ?? (args.replaces ? readMemory(args.replaces) : null);
-  const revision = original ? memoryRevision(original) : null;
-  // Saving an existing successor again edits it, without retiring a new record.
-  const check = existing && args.replaces && existing.replaces === args.replaces
-    ? { expectedRevision: revision } : { reviewedRevision: revision };
+  const check = { reviewedRevision: original ? memoryRevision(original) : null };
   memoryToSave(args, check);
   const owner = botKnowledge().id;
   memoryReviews.set(args, { owner, check });

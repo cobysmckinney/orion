@@ -30,7 +30,7 @@ const steps = [
 
 async function setup(t, api, options = {}) {
   const plans = [], outcomes = [], sent = [];
-  const ui = recordingUi({ setPlan: (plan, control) => plans.push({ plan, control }),
+  const ui = recordingUi({ reviewCorrections: true, setPlan: (plan, control) => plans.push({ plan, control }),
     followUp: change => ui.events.push(["follow-up", change]), confirmTool: async () => true,
     endRun: outcome => outcomes.push(outcome) });
   const agent = createAgent(ui, { processHooks: false, ...options,
@@ -41,6 +41,42 @@ async function setup(t, api, options = {}) {
 }
 const plan = () => callsWith("update_plan", { items: steps });
 const rejected = (run, pattern) => assert.rejects(async () => run(), pattern);
+
+test("privacy instructions and the applied update share the same recovery checkpoint, including plan controls", async t => {
+  const { listMemories, deleteMemory } = await import("../src/memory.js");
+  const failures = [];
+  for (const route of ["update", "instruct", "combined", "pause"]) {
+    for (const instruction of ["Just this time, use the shipping date.", "Do not remember this. Use the shipping date.",
+      "Actually, always use the shipping date for these reports."]) {
+      const memory = { name: "shipping-date", description: "Orders", content: "Use the shipping date." };
+      let check;
+      const { agent, revision } = await setup(t, async n => {
+        if (n === 1) return plan();
+        if (n === 2) {
+          if (route !== "instruct") await agent.submit("/update " + instruction);
+          if (route === "instruct") await agent.controlPlan(revision(), 1, "instruct", instruction);
+          if (route === "combined") await agent.controlPlan(revision(), 1, "skip");
+          if (route === "pause") await agent.controlPlan(revision(), 1, "pause");
+          return final("Old answer.");
+        }
+        if (n === 3) {
+          check = loadSession(agent.recoveryId);
+          return callsWith("memory_save", memory);
+        }
+        return final("Checked.");
+      });
+      await agent.submit("Review the report.");
+      if (route === "pause") await agent.submit("/continue");
+      assert.equal(check.taskUpdate.status, "applied");
+      assert.ok(check.taskUpdate.text.includes(instruction));
+      const wrote = listMemories().some(item => item.name === memory.name);
+      if (wrote || !check.knowledgeHolds.length) failures.push({ route, instruction, wrote, held: check.knowledgeHolds.length });
+      if (wrote) deleteMemory(memory.name);
+      await agent.quit();
+    }
+  }
+  assert.deepEqual(failures, []);
+});
 
 test("a plan change interrupts the old reply, combines instructions with an unread update and never promotes plan text to user authority", async t => {
   const gate = Promise.withResolvers(), waiting = Promise.withResolvers();

@@ -176,6 +176,7 @@ function jobView(job, { names, recent, lastSession, newResults }) {
       historyRevision: typeof job.continuity?.revision === 'string' ? job.continuity.revision.slice(0, 64) : null }),
     ...(job.ownerBotId ? { botId: job.ownerBotId } : {}),
     ...jobTimingView(job),
+    ...(job.recovered_paused === true && !job.enabled && { recoveredPaused: true }),
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
     newResults, createdAt: job.created_at ?? null,
@@ -208,6 +209,7 @@ function readJobViews(prepared) {
 function scheduleFileView() {
   try {
     const notice = scheduleFileNotice();
+    if (notice?.interrupted) return notice;
     return notice ? { kept: notice.kept, at: notice.at, folder: DATA_DIR_LABEL } : null;
   } catch { return null; }
 }

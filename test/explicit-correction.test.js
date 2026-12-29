@@ -78,6 +78,8 @@ test("direct requests to save preferences still use the ordinary memory tool", (
   assert.equal(correctionSignal("Remember that I prefer morning meetings and never before 9:00.", { prior: true }), null);
   assert.equal(correctionSignal("Please remember I always want an executive summary."), null);
   assert.equal(correctionSignal("Actually, for this run exclude cancelled orders.", { prior: true }).direction, "");
+  assert.ok(correctionSignal("/reports/orders.csv — just this time, use the shipping date.", { update: true }).private);
+  assert.equal(correctionSignal("Why don’t I remember the file name?", { prior: true }), null);
 });
 
 test("a simple retry or closer does not block a separate memory or offer a correction", async () => {
@@ -206,9 +208,218 @@ test("a retry during a mixed request reviews only the original memory after a re
   }
 });
 
+test("asking about recall, order dates or notebook prices does not pause learning", async () => {
+  const { agent, send } = await fixture();
+  try {
+    for (const message of ["Which orders arrived today only?", "I don't remember the folder name.",
+      "Forget that, show me the totals instead.", "Compare notebook prices without shipping."]) {
+      await send(message);
+      assert.deepEqual(agent.sessionSnapshot().knowledgeHolds, [], message);
+    }
+  } finally { await agent.quit(); }
+});
+
 for (const tools of ["native", "bridge"]) {
   const propose = (name, args) => tools === "native" ? callsWith(name, args)
     : final("gizmo: " + name + "(" + JSON.stringify(args) + ")");
+
+  test(tools + " requires a fresh decision for a direct edit of a skill learned from a source", async () => {
+    for (const allow of [false, true]) {
+      const name = "source-orders-" + tools + "-" + (allow ? "yes" : "no");
+      skill(name, "private-local-instructions");
+      const { editSkill } = await import("../src/learning/skill-edit.js");
+      const before = readSkillFile(name);
+      const content = before.body.replace("Check all totals.", "Check all totals, including refunds.");
+      assert.throws(() => editSkill({ name, text: content, version: 1, requireNoSource: true }), /changed since/);
+      const prompts = [];
+      const { agent, send } = await fixture({ tools,
+        api: scripted(propose("update_skill", { name }), propose("update_skill", { name, content, version: 1 }), final("Done.")),
+        confirmTool: async (request, options) => {
+          prompts.push(formatToolApproval(request));
+          assert.equal(options.allowAlways, false);
+          return allow;
+        } });
+      try {
+        await send("Update the " + name + " skill to include refunds.");
+        assert.equal(prompts.length, 1);
+        assert.match(prompts[0], /learned from a source/);
+        assert.doesNotMatch(prompts[0], /private-local-instructions/);
+        const after = readSkillFile(name);
+        assert.equal(after.body, allow ? content : before.body);
+        assert.equal(after.meta.version, allow ? 2 : 1);
+        assert.equal(after.meta.source, before.meta.source);
+      } finally { await agent.quit(); }
+    }
+  });
+
+  test(tools + " respects a withdrawal at the end of a knowledge request, including on the following turn", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const bot = createBot({ name: "Weekly " + tools, mission: "Count orders." });
+    writeNotebook(bot.id, "- Use order dates.");
+    const notebook = { id: bot.id, notebook: "- Use shipping dates." };
+    const memory = { name: "withdrawn-" + tools, description: "Orders", type: "preference", content: "Use shipping dates." };
+    const failures = [];
+    for (const ending of ["Actually, don't do that.", "Actually, don’t change anything.", "Never mind that change."]) {
+      for (const write of ["memory_save", "bot_notebook"]) {
+        const initial = write === "memory_save" ? "Please remember that I prefer shipping dates." :
+          "Please add a note to your notebook to use shipping dates.";
+        const attempt = propose(write, write === "memory_save" ? memory : notebook);
+        const again = write === "memory_save" ? propose("bot_notebook", notebook) : propose("memory_save", memory);
+        const prompts = [];
+        const { agent, send } = await fixture({ tools,
+          api: scripted(attempt, final("OK."), again, final("Summary.")),
+          confirmTool: async request => { prompts.push(request.name); return true; },
+        });
+        try {
+          const reply = await send(initial + " " + ending);
+          await send("What did you check?");
+          if (reply.correction || prompts.length || readNotebook(bot.id) !== "- Use order dates." ||
+              listMemories().some(row => row.name === memory.name)) failures.push(initial + " " + ending);
+        } finally {
+          await agent.quit();
+          if (listMemories().some(row => row.name === memory.name)) deleteMemory(memory.name);
+          if (readNotebook(bot.id) !== "- Use order dates.") writeNotebook(bot.id, "- Use order dates.");
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  test(tools + " lets the user read and explicitly revise a skill while another correction is pending", async () => {
+    const name = "totals-" + tools;
+    skill(name);
+    const before = readSkillFile(name);
+    const content = before.body.replace("Check all totals.", "Check all totals, including refunds.");
+    const read = () => propose("update_skill", { name });
+    const edit = () => propose("update_skill", { name, content, version: 1 });
+    const prompts = [];
+    const { agent, send, last, call } = await fixture({ tools,
+      api: scripted(final("Ready."), final("Corrected."), read(), final("Here it is."),
+        read(), edit(), final("Updated."), edit(), final("Nothing else saved.")),
+      confirmTool: async (request, options) => {
+        prompts.push([request.name, options.allowAlways, formatToolApproval(request)]);
+        return true;
+      } });
+    try {
+      await send("Review this report.");
+      const pending = await send(direction);
+      assert.equal(pending.correction, "offered");
+      const shown = await send("Show me the " + name + " skill.");
+      assert.deepEqual(prompts, []);
+      assert.ok(shown.sources.some(source => source.kind === "skill" && source.label === name && source.access === "read"));
+      assert.equal(shown.actions.some(action => action.tool === "update_skill"), false);
+      const saved = await send("Please update the " + name + " skill to include refunds.");
+      assert.equal(prompts.length, 1);
+      assert.deepEqual(prompts[0].slice(0, 2), ["update_skill", false]);
+      assert.match(prompts[0][2], /including refunds/);
+      assert.equal(readSkillFile(name).body, content);
+      const index = saved.actions.findIndex(row => row.tool === "update_skill");
+      assert.ok(index >= 0);
+      assert.equal(saved.actions[index].library, "skill");
+      assert.equal(saved.actions[index].label, "Update skill · " + name);
+      assert.equal(saved.actions[index].state, "completed");
+      assert.ok(await call("undo-learning", index, 2));
+      assert.ok(last().actions[index].undoneAt);
+      assert.equal(readSkillFile(name).body, before.body);
+      await send("Which orders arrived?");
+      assert.equal(prompts.length, 1);
+      assert.equal(readSkillFile(name).body, before.body);
+      assert.equal(agent.sessionSnapshot().replyRecords.find(row => row.id === pending.id).correction, "offered");
+    } finally { await agent.quit(); }
+  });
+
+  test(tools + " gives a new, explicit request for a memory a fresh one-time review", async () => {
+    const attempts = [
+      "Save that to memory: I use A4 paper.",
+      "Add this to your memory: I use A4 paper.",
+      "Note for the future: I use A4 paper.",
+    ];
+    const failures = [];
+    for (const [i, text] of attempts.entries()) {
+      const draft = { name: "paper-size-" + tools + i, content: "I use A4 paper.", type: "preference", description: "Paper" };
+      const prompts = [];
+      const { agent, send } = await fixture({ tools,
+        api: scripted(final("Totals."), propose("memory_save", draft), final("Saved.")),
+        confirmTool: async (request, options) => { prompts.push([request.name, options.allowAlways]); return true; } });
+      try {
+        await send("For now, just show me the totals.");
+        const answer = await send(text);
+        if (prompts.length !== 1 || prompts[0][0] !== "memory_save" || prompts[0][1] !== false ||
+            answer.correction || !listMemories().some(row => row.name === draft.name)) failures.push(text);
+      } finally {
+        await agent.quit();
+        if (listMemories().some(row => row.name === draft.name)) deleteMemory(draft.name);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  test(tools + " preserves an intervening edit across same-turn and later retries until a fresh review", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const { saveMemory } = await import("../src/memory.js");
+    const bot = createBot({ name: "Report units", mission: "Check units." });
+    const errors = [];
+    for (const tool of ["memory_save", "bot_notebook"]) {
+      const fact = { name: "report-units", description: "Units", type: "preference", content: "Use metres." };
+      const memory = tool === "memory_save";
+      const args = memory ? fact : { id: bot.id, notebook: fact.content };
+      const update = content => memory ? saveMemory({ ...fact, content }) : writeNotebook(bot.id, content);
+      const value = () => memory ? listMemories().find(m => m.name === fact.name)?.content : readNotebook(bot.id);
+      const ask = memory ? "Leave the file alone. Don't save the report. Also remember that I use metres."
+        : "Actually, update your notebook to use metres.";
+      const again = () => propose(tool, args);
+      const prompts = [];
+      update("Use inches.");
+      const f = await fixture({ tools, api: scripted(final("Read."), again(), again(), final("Review needed."),
+        again(), final("Done."), again(), final("Updated.")), confirmTool: async req => {
+        assert.ok(req.reviewRequired);
+        prompts.push(req.name);
+        if (prompts.length === 1) update("Use centimetres.");
+        return true;
+      } });
+      try {
+        await f.send("Review the order report.");
+        await f.send(ask);
+        if (value() !== "Use centimetres." || prompts.length !== 1) errors.push(tool + " same turn");
+        const saved = saveSession(f.agent.sessionSnapshot());
+        await f.send("/new");
+        await f.send("/resume " + saved.id);
+        await f.send("Continue.");
+        if (value() !== "Use centimetres." || prompts.length !== 1) errors.push(tool + " after reopening");
+        await f.send(ask);
+        if (value() !== fact.content || prompts.length !== 2) errors.push(tool + " after a new decision");
+      } finally {
+        await f.agent.quit();
+        if (memory) deleteMemory(fact.name);
+      }
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test(tools + " cannot edit a reviewed successor which was itself replaced during approval", async () => {
+    const { saveMemory, readMemory } = await import("../src/memory.js");
+    const original = { name: "order-first", content: "First.", description: "Order", type: "preference", provenance: "user-explicit" };
+    const successor = { ...original, name: "order-second", content: "Second.", replaces: original.name };
+    const newer = { ...original, name: "order-current", content: "Current.", replaces: successor.name };
+    saveMemory(original);
+    saveMemory(successor);
+    let reviews = 0;
+    const { send, agent } = await fixture({ tools, api: scripted(final("Read."),
+      propose("memory_save", { ...successor, content: "Proposed update." }), final("Checked.")),
+      confirmTool: async () => { reviews++; saveMemory(newer); return true; } });
+    try {
+      await send("Review the orders.");
+      const receipt = await send("Don't save the report. Also remember to use this order.");
+      assert.equal(reviews, 1);
+      assert.equal(readMemory(successor.name).status, "replaced");
+      assert.equal(readMemory(successor.name).content, successor.content);
+      assert.equal(readMemory(newer.name).content, newer.content);
+      assert.ok(receipt.actions.some(action => action.tool === "memory_save" && action.state === "failed"));
+    } finally {
+      await agent.quit();
+      for (const { name } of [newer, successor, original]) if (readMemory(name)) deleteMemory(name);
+    }
+  });
 
   test(tools + " keeps a declined notebook save pending, even if there is no other task evidence", async () => {
     const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
@@ -482,6 +693,45 @@ test("a newer memory or notebook cannot be replaced by accepting an older previe
       deleteMemory(original.name);
     }
   }
+});
+
+test("a restriction anywhere in a long message or a list stops automatic learning on later turns", async () => {
+  const phrases = [
+    "For this request only.", "For this order only.", "This is a one-time instruction.",
+    "Do not write this down.", "Please don't record my preference.", "Keep this out of memory.",
+    "Never memorize this.", "This isn't a preference.", "This is only for this invoice.",
+    "Just for today.", "Use that only once.", "For this chat only.",
+    "Do not add this to memory.", "Leave your memory unchanged.", "Never put this in memory.",
+    "Don't update your memory.", "Do not change the report, your saved memories, or the spreadsheet.",
+    "Do not save the report or remember my preference for the shipping date.",
+    "Do not edit the report, update your notebook, or change the spreadsheet.",
+    "Your notebook must stay exactly as it is.", "The notebook must not be changed.",
+    "Remember that I use the shipping date. Actually, don’t.", "Remember this. Cancel the change.",
+    "Remember that I use shipping dates. Actually, just this time.",
+    "Save this to memory. Don't do it after all.", "Remember this. Cancel the save.",
+    "Add this to your notebook. I changed my mind. Leave it alone.",
+    "Review these orders. ".repeat(100) + "Do not remember this.",
+    "x".repeat(49_910) + " Do not keep this in your memory.",
+  ];
+  const memory = { name: "shipping-choice", description: "Orders", content: "Use the shipping date." };
+  const failures = [];
+  for (const phrase of phrases) {
+    let prompted = false;
+    const save = () => callsWith("memory_save", memory);
+    const { send, agent } = await fixture({ api: scripted(save(), final("Review."), save(), final("Done.")),
+      confirmTool: async () => { prompted = true; return false; } });
+    try {
+      await send("Use the shipping date. " + phrase);
+      const held = agent.sessionSnapshot().knowledgeHolds.length;
+      await send("What else is new?");
+      const stored = listMemories().some(item => item.name === memory.name);
+      if (prompted || !held || stored) failures.push([phrase.slice(-75), prompted, held, stored]);
+    } finally {
+      await agent.quit();
+      if (listMemories().some(item => item.name === memory.name)) deleteMemory(memory.name);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
 
 test("a list of protected items includes the notebook across punctuation and conjunctions", async () => {

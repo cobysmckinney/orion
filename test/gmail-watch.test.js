@@ -2,7 +2,7 @@
 // vault and mailbox. No real sign-in, network, model or notifications.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fixtureHome, removeTree } from './helpers/fixture-home.js';
 
 fixtureHome('gmail-watch', { workspace: true });
@@ -131,6 +131,79 @@ test('the initial snapshot must contain the chosen message, and a choice works o
   assert.equal(readJobs().length, 1);
   assert.equal(readJobs()[0].gmail.baseline.length, 2);
   await assert.rejects(save(), /choose a conversation/);
+});
+
+// A 6.4 edit rewrites just { jobs }, retaining per-job fields. A
+// matching private backup can recover a paused watch, never a grant to
+// check the mailbox or an excuse to restore explicitly removed work.
+test('after an older schedule edit only the matching watch returns, paused under its original owner', async () => {
+  const box = await mailbox();
+  const bot = createBot({ name: 'Mailer', mission: 'Check reports.' });
+  const job = await box.create({ botId: bot.id });
+  const before = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
+  assert.doesNotMatch(JSON.stringify(before.jobs), /private-thread|@gmail|New invoice|original|baseline|keyRef/);
+  const jobs = before.jobs.map(profile => ({ ...profile, name: 'Renamed' }));
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  const restored = findJob(job.id);
+  assert.equal(findJob(bot.id).name, 'Renamed');
+  assert.equal(restored.ownerBotId, bot.id);
+  assert.equal(restored.enabled, false);
+  assert.equal(restored.next_run_at, null);
+  assert.notEqual(restored.watch_revision, job.watch_revision);
+  assert.equal(scheduleView().jobs[0].recoveredPaused, true);
+  assert.equal(findJob(job.id).watch_revision, restored.watch_revision);
+  assert.equal(JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8')).gmailWatches[0].enabled, false);
+  setJobEnabled(job.id, true);
+  assert.equal(findJob(job.id).enabled, true);
+  assert.equal(scheduleView().jobs[0].recoveredPaused, undefined);
+  assert.equal(readJobs().filter(item => item.id === job.id).length, 1);
+  removeScheduledJob(job.id);
+  assert.equal(findJob(job.id), null);
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  assert.equal(findJob(job.id), null, 'a stale reference cannot revive a cancelled watch');
+});
+
+test('an older edit without a common profile warns about a gap and cannot restart monitoring', async () => {
+  const box = await mailbox();
+  const job = await box.create();
+  const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
+  assert.deepEqual(jobs, []);
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+  assert.equal(findJob(job.id), null);
+  const notice = scheduleView().scheduler.fileNotice;
+  const { scheduleFileNoticeText } = await import('../src/desktop/renderer/schedule-view.js');
+  assert.match(scheduleFileNoticeText(notice), /recreate/);
+  assert.equal(scheduleView().scheduler.fileNotice.kept, notice.kept);
+  assert.equal(readJobs().length, 0);
+});
+
+test('a different owner, missing reference or obsolete backup cannot supply a reply watch', async () => {
+  for (const kind of ['other', 'missing', 'obsolete', 'deleted', 'moved', 'running', 'duplicate']) {
+    removeTree(CONFIG_DIR);
+    const box = await mailbox();
+    const bot = createBot({ name: 'Mailer', mission: 'Check reports.' });
+    const job = await box.create({ botId: bot.id });
+    const first = readFileSync(SCHEDULE_PATH, 'utf8');
+    setJobEnabled(job.id, false);
+    const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
+    if (kind === 'missing') delete jobs[0].schedule_ref;
+    if (kind === 'moved') jobs[0].workspace += '-elsewhere';
+    if (kind === 'duplicate') jobs.push({ ...jobs[0] });
+    if (kind === 'running') {
+      const snapshot = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
+      snapshot.gmailWatches[0].last_status = 'running';
+      writeFileSync(SCHEDULE_PATH + '.bak', JSON.stringify(snapshot));
+    }
+    if (kind === 'other') jobs[0].id = 'fafafafa';
+    if (kind === 'deleted') jobs.splice(0);
+    if (kind === 'obsolete') writeFileSync(SCHEDULE_PATH + '.bak', first);
+    writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs }));
+    assert.equal(findJob(job.id), null, kind);
+    assert.equal(findJob(job.id), null, kind + ' after another read');
+    const { scheduler } = scheduleView();
+    assert.equal(scheduler.fileNotice?.interrupted, true, kind);
+    assert.doesNotMatch(JSON.stringify(scheduler.fileNotice), /private-thread|@gmail|New invoice|original|baseline|keyRef/);
+  }
 });
 
 test('the stored watch is isolated from older schedulers and checks only Gmail headers after restart', async () => {

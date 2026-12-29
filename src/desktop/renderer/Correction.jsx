@@ -4,7 +4,7 @@ import { EditorDialog, EditorForm, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 
 import { api } from './chat-actions.js';
-export const learningPaused = 'Automatic learning is paused in this conversation. You can still ask me to save a preference.';
+export const learningPaused = 'Automatic learning is paused in this conversation. You can still ask me to save a preference or update a skill.';
 
 function EditCorrection({ proposal, kind, save, close }) {
   const isSkill = kind === 'skill';

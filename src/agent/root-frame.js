@@ -9,6 +9,7 @@
 // the last-round wrap-up, a final reply that marks the work done and the
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
+import { isReadOnlyTool } from "../tool-definitions.js";
 import { noteDirection } from "../learning/corrections.js";
 import { startReply, observeRequest } from "./reply-record.js";
 import { CONFIG_PATH, MAX_SESSION_BYTES, MAX_SESSION_MESSAGES } from "../constants.js";
@@ -16,18 +17,23 @@ import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
-import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
 import { DELEGATE_TOOL_NAME } from "./tool-dispatch.js";
-import { publishPlan, isPlanRequest, PlanPaused } from "./plan-controls.js";
+import { publishPlan, PlanPaused } from "./plan-controls.js";
 import { reconsideration } from "./refusal-review.js";
 import { dispatchReviewAction } from "./review-action.js";
 import { frameState, repetitionState } from "./turn-loop.js";
 import { startBotBoard } from "./bot-board.js";
 import { endsTurnWithDone, withoutDoneCalls } from "./mark-done.js";
+
+// Some knowledge tools use the same name to inspect an entry and to
+// replace it. Only the latter needs a fresh decision after a refusal.
+const knowledgeChange = (turn, tool) => isKnowledgeWrite(tool.name) &&
+  !isReadOnlyTool(tool.name, turn.toolset.definitions, tool.args);
 
 // The final reply's note on what is still open, naming each action by tool
 // and target (never its arguments).
@@ -87,11 +93,20 @@ export function installRootFrame(ctx) {
         if (tool.name === DELEGATE_TOOL_NAME && result?.status !== "complete") current.helpersPartial = true;
         // A model retry of an explicitly declined internal save is still
         // unfinished work. The user can finish without it or start fresh.
-        if (isKnowledgeWrite(tool.name) && result?.approval_status === "denied") current.knowledgeDeclined = true;
-        if (turn.reviewedSaves?.has(tool) && !failed && !result?.not_executed && !result?.outcome_unknown) {
+        if (knowledgeChange(turn, tool) && result?.approval_status === "denied") current.knowledgeDeclined = true;
+        if (turn.reviewedSaves?.has(tool)) {
           const key = denialKey(tool.name, tool.args);
-          releaseKnowledge(ctx, key);
-          current.knowledgeDeclined = false;
+          releaseKnowledge(ctx, reviewKey(turn.replyRecord.id));
+          if (failed || result?.not_executed || result?.outcome_unknown) {
+            // A stale preview never authorizes a retry. Preserve the
+            // intervening edit even across a new task or a restart.
+            holdKnowledge(ctx, reviewKey(key));
+            turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "" };
+          } else {
+            releaseKnowledge(ctx, key);
+            releaseKnowledge(ctx, reviewKey(key));
+            current.knowledgeDeclined = false;
+          }
         }
         // save_skill checks its own writes and stays out of task evidence.
         // A failed or denied authoring save still leaves the request blocked
@@ -217,14 +232,20 @@ export function installRootFrame(ctx) {
     // Run before another frame can take the prompt. The permission was
     // for one draft, not for a renamed memory or a rewritten notebook.
     onApprovalDecision(turn, tool, approved) {
-      if (!isKnowledgeWrite(tool.name)) return;
+      if (!knowledgeChange(turn, tool)) return;
       const key = denialKey(tool.name, tool.args);
       if (approved) {
         // Releasing the hold also requires a successful write. A cancelled
         // or superseded prompt must leave it in the next checkpoint.
-        if (ctx.knowledgeHolds.includes(key)) (turn.reviewedSaves ??= new WeakSet()).add(tool);
+        // New skill drafts have their own name check and always ask
+        // outside /learn. A rejected name must not block the authorized
+        // one. Track those saves only when resolving an earlier refusal.
+        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key)) {
+          (turn.reviewedSaves ??= new WeakSet()).add(tool);
+        }
         return;
       }
+      releaseKnowledge(ctx, reviewKey(turn.replyRecord.id));
       holdKnowledge(ctx, key);
       turn.current.knowledgeDeclined = true;
       if (!ctx.learningSource()) {
@@ -234,14 +255,14 @@ export function installRootFrame(ctx) {
     // Keep a provisional correction out of durable knowledge until the
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
-      if (!isKnowledgeWrite(tool.name)) return null;
+      if (!knowledgeChange(turn, tool)) return null;
       const direction = turn.reviewedDirection;
       if (!direction && !ctx.knowledgeHolds.length) return null;
       // An explicit authoring command can request a new skill. It cannot
       // authorize a memory or notebook save, or retry a rejected draft.
       if (tool.name === "save_skill" && !direction && !turn.taskEvidence.knowledgeHeld &&
           (ctx.learningSource() || (ctx.skillAuthoringName && ctx.skillAuthoringName === tool.args?.name))) return null;
-      if (tool.name === direction?.requestedTool) return null;
+      if (tool.name === direction?.requestedTool && (!direction.skill || direction.skill === tool.args?.name)) return null;
       const retry = direction?.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
@@ -251,14 +272,14 @@ export function installRootFrame(ctx) {
         return { error: "The user declined saving this knowledge. Do not retry without new direction.",
           denied: true, not_executed: true, approval_status: "denied" };
       }
-      return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
+      return { error: "This knowledge change wasn’t requested. Leave it unsaved. The user can ask for a specific save or skill update.", not_executed: true, blocked_by_update: true };
     },
     confirmProposal(turn, tool) {
       // A separate request to save knowledge alongside a correction may
       // need a fresh review of the exact proposal, even under an allow rule.
       const direction = turn.reviewedDirection;
-      return Boolean(direction?.confirm && tool.name === direction.requestedTool) ||
-        (ctx.knowledgeHolds.length > 0 && isKnowledgeWrite(tool.name));
+      return knowledgeChange(turn, tool) && (ctx.knowledgeHolds.length > 0 ||
+        Boolean(direction?.confirm && tool.name === direction.requestedTool));
     },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,
@@ -325,17 +346,23 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
     turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString() });
+    // Commit any protection with the user's words, before the next
+    // provider request. Keep a new hold even if storage becomes unavailable.
+    const priorDirection = turn.reviewedDirection;
+    const priorReview = current.reconsider;
+    current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
+    noteDirection(ctx, turn, update.text, true);
     if (!ctx.checkpoint()) {
+      turn.reviewedDirection = priorDirection;
+      current.reconsider = priorReview;
       turn.history.pop();
       ctx.latestTaskUpdate = prior;
       current.pendingUpdate = update;
       throw new Error('Task update application was not saved. No revised proposal was requested; restore recovery storage before continuing.');
     }
     update.status = 'applied';
-    current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
     current.lastUpdate = update;
     turn.replyRecord?.updates.push(turn.history.at(-1).sent_at);
-    if (!isPlanRequest(update.text)) noteDirection(ctx, turn, update.text, true);
     // A saved user revision supersedes the previous answer, its read-only
     // check and any repetition stop from the old instructions. Keep the
     // evidence, approvals and remaining budget.

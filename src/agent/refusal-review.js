@@ -3,6 +3,7 @@
 // Only the host's user instructions can reopen a question.
 import { basename, normalize } from "node:path";
 import { resolveAbsPath } from "../paths.js";
+import { withdrawn } from "../message-input.js";
 import { isPlanRequest } from "./plan-controls.js";
 
 const editVerbs = new Set([
@@ -39,16 +40,6 @@ function fieldInFile(subject) {
   if (!selection || /\b(?:anything|everything|nothing)\b/.test(selection[1])) return false;
   // "All headings" names a field. "All of" or "any part of" does not.
   return [...words([selection[1]])].some(word => !/^(?:all|any|every|part|making|changing|editing|touching|modifying)$/.test(word));
-}
-// A bare retraction cancels earlier directions, even if it calls the
-// request “that change”. A named exception still protects just its target.
-function withdrawn(part) {
-  const words = part.replace(/^(?:actually|wait|on second thought) /, "").replace(/ please$/, "");
-  const object = /^(?:it|this|that|(?:that|this|the|my)(?: last| previous| proposed)? (?:edits?|changes?|updates?|request|instruction|modifications?))$/;
-  const cancel = /^(never ?mind|cancel|scratch|forget|disregard|stop)(?: (.+))?$/.exec(words);
-  if (cancel) return !cancel[2] || object.test(cancel[2]);
-  const negative = /^(?:don't|do not)(?: (?:do|change|edit|modify|update|make|apply|touch)(?: (.+))?)?$/.exec(words);
-  return Boolean(negative && (!negative[1] || object.test(negative[1]) || /^(?:anything|any(?:thing else| changes?| edits?| updates?)|either file)$/.test(negative[1])));
 }
 const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
@@ -95,6 +86,9 @@ function words(parts) {
 // quoted name is part of the name, never a boundary between two requests.
 // Resolve explicit paths lexically in the workspace. No filesystem access.
 const fold = value => process.platform === "win32" ? value.toLowerCase() : value;
+// macOS can preserve a different spelling on disk. Broaden protection
+// for aliases, never a positive request on a case-sensitive volume.
+const protectedName = name => process.platform === "darwin" ? name.normalize("NFC").toLowerCase() : fold(name);
 const fullName = name => fold(normalize(resolveAbsPath(name)));
 // Quoted and unquoted components of a path form a single reference.
 // For example, the basename in current/"Project Notes.txt" must never
@@ -113,7 +107,7 @@ function fileName(name, quoted, before, after, knownFiles) {
   // A bare name like README can be an actual destination. Use the
   // host's existing records, and avoid treating "the date" as a file.
   const destination = /\b(?:in|of|from|on|for|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|touching|modify|ignore|besides|but|preserve)\s+$/i.test(before);
-  if (knownFiles.has(fold(name))) {
+  if (knownFiles.has(protectedName(name))) {
     // A known extensionless name can be lowercase. In "do not change
     // readme" or "readme should stay untouched" it is the protected file.
     const protectedFile = /\b(?:do not|don['’]?t|never|avoid|without)\s+\w+\s+$/i.test(before) ||
@@ -127,7 +121,7 @@ function fileName(name, quoted, before, after, knownFiles) {
 function fileReferences(text, actions) {
   const knownFiles = new Set();
   for (const action of actions ?? []) {
-    if (action.name === "edit_file" && action.target) knownFiles.add(basename(action.target));
+    if (action.name === "edit_file" && action.target) knownFiles.add(protectedName(basename(action.target)));
   }
   const names = [];
   const value = text.replaceAll("\0", " ").replace(nameTokens, (token, index, input) => {
@@ -149,10 +143,10 @@ function references({ parts, specific, protectedPart }, names) {
   const files = new Set();
   const subject = parts.join(" ");
   const text = subject.replace(/\0(\d+)\0/g, (_, i) => {
-    files.add(names[i]);
+    files.add(protectedPart ? protectedName(names[i]) : names[i]);
     return " ";
   });
-  const applies = file => !files.size || matchesFile(files, file);
+  const applies = file => !files.size || matchesFile(files, protectedPart ? protectedName(file) : file);
   const terms = words([text]);
   const entire = protectedPart && files.size > 0 && !fieldInFile(subject);
   return { applies, terms, entire, specific: specific || terms.has("date") };

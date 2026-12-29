@@ -564,6 +564,16 @@ for (const route of ['continue', 'update']) {
     }
   });
 
+  test('a differently cased name in /' + route + ' still protects the same file on a case-insensitive volume', async () => {
+    writeFileSync('invoice-list', 'original');
+    const alias = existsSync('INVOICE-LIST');
+    const paths = ['invoice-list', 'report.txt'];
+    const message = 'Change the date without touching ' + (alias ? 'INVOICE-LIST' : 'invoice-list') + '.';
+    const prompts = await afterRefusal(route, message, paths, paths.map(file => editNote(file, 'date', 'Today')));
+    assert.deepEqual(prompts, ['date']);
+    assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today']);
+  });
+
   test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {
     const { listMemories } = await import('../src/memory.js');
     setRules([{ tool: 'edit_file', decision: 'ask' }]);

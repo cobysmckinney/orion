@@ -16,11 +16,13 @@ If you explicitly ask Gizmo to save a preference, the usual memory controls appl
 
 A declined save can leave a task blocked. To move on, choose **Start a new task instead** above the message box. This keeps the refusal in the earlier task’s history. Until you explicitly approve that same proposal, Gizmo pauses automatic learning in this conversation. This includes memory, notebook and skill changes, even after you close a task or reopen the chat. Approving a different preference won’t undo your decision. A new conversation has its own decisions.
 
-Gizmo also pauses automatic learning in this chat when you give a one-time instruction, leave a correction pending, choose **Just this time** or undo a learned change. This protection also covers a correction that Gizmo couldn’t offer because the task stopped, the wording included private details or learning was turned off. You can still ask to save a specific preference or review a new suggestion. Saving a pending correction releases only that suggestion.
+Gizmo also pauses automatic learning in this chat when you give a one-time instruction, leave a correction pending, choose **Just this time** or undo a learned change. This protection also covers a correction that Gizmo couldn’t offer because the task stopped, the wording included private details or learning was turned off. Saving a pending correction releases only that suggestion.
+
+While automatic learning is paused, you can still read skills and ask for a specific change. Try “Save that to memory. I use A4 paper.” or “Update the weekly orders skill to include refunds.” Check the proposed memory or the changed lines of the skill before you agree. **Action history** under the reply lets you undo a saved skill revision while it’s still current. A **New conversation** uses your usual learning setting.
 
 Saying “Try again” or “Just finish” by itself gives Gizmo no new preference to learn. If you flag an incorrect result, Gizmo stops offering that answer as a workflow. It adjusts a skill’s reliability only when it can identify the responsible skill.
 
-The offer skips temporary directions, repeats and potentially sensitive details. It also respects the learning setting. Skills learned from a source stay protected. Update their original instructions and teach them again.
+The offer skips temporary directions, repeats and potentially sensitive details. It also respects the learning setting. Gizmo leaves skills learned from a source out of correction offers. To refresh one, update the original instructions and teach them again. If you directly request a change to the saved copy, Gizmo always asks you to review that edit. The source stays untouched.
 
 ## Use /learn
 

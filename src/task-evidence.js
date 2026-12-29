@@ -66,6 +66,7 @@ export const isKnowledgeWrite = name => knowledgeWrites.has(name);
 // session. Temporary directions and unresolved offers use the reply ID.
 export const correctionKey = id => operationHash('correction', { id });
 export const temporaryKey = id => operationHash('one-off', { id });
+export const reviewKey = id => operationHash('unconfirmed', { id });
 export function savedKnowledgeHolds(value, replies = [], evidence = null) {
   if (value === undefined) {
     // Older chats kept only action outcomes and cannot identify a rejected

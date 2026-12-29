@@ -1,14 +1,15 @@
 // A correction is a user's own message or applied update, never something
 // a model, tool, attachment, report or memory suggested. The saved reply
 // keeps pointers into that conversation, not another copy of the wording.
+import { followUpDirections, withdrawn } from "../message-input.js";
 import { looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
-import { correctionKey, temporaryKey, holdKnowledge, releaseKnowledge } from "../task-evidence.js";
+import { correctionKey, temporaryKey, reviewKey, holdKnowledge, releaseKnowledge } from "../task-evidence.js";
 
-const temporary = /\b(?:(?:(?:just|only)(?: for)? this (?:one|once|time|task|run|report|week|month|conversation)|for this (?:one|time|run|task|report|conversation) only)|this (?:time|once|run|week) only|just once|one[- ]off|for now|today only|only today|temporar(?:y|ily))\b/i;
+const temporary = /\b(?:(?:just|only) (?:for )?this (?:one|once|time|task|run|report|week|month|conversation|request|order|chat)|(?:just|only) for this \w+|(?:for )?this \w+ only|(?:just|only) (?:once|for today)|one[- ]off|one[- ]time (?:instruction|request|choice|change|exception|use)|for now|today only|only today|temporar(?:y|ily))\b/i;
 const lasting = /\b(?:always|never|from now on|going forward|in (?:the )?future|by default|each time|every time|whenever|as a rule|next time|i (?:prefer|usually|always)|my preference|should always)\b/i;
 const specific = /\b(?:use|include|exclude|skip|omit|avoid|count|show|remove|filter|keep|group|display|sort|check|verify|round|format|treat|prefer|address|call me|instead|should|don['’]?t|do not|must)\b/i;
 const incorrect = /\b(?:that['’]?s (?:wrong|incorrect|not (?:right|accurate))|that (?:is|was) (?:wrong|incorrect)|you (?:missed|forgot|got .{1,40} wrong|miscalculated|made a mistake)|(?:result|report|answer|total|number|calculation|output|count)s? (?:is|was|are|were) (?:wrong|incorrect|inaccurate|off)|(?:wrong|incorrect) (?:result|total|answer|number|calculation|count|output)s?|(?:it|that) (?:didn['’]?t|did not) work)\b/i;
@@ -41,12 +42,16 @@ function withoutFileRestrictions(text) {
   return text.replace(/\b(?:do not|don['’]?t)\s+save\s+(?:(?:the|my|that|this|your)\s+)?(?:report|file|document|draft|workbook|spreadsheet|presentation)\b/gi, ' ');
 }
 
-const noLearning = /\b(?:(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?(?:save|remember|store|learn|(?:keep|retain) (?:this|that|it|my preference))|forget (?:that|this))\b/i;
+const noLearning = /\b(?:(?:do not|don['’]?t|never|without|avoid|no need to)\s+(?:ever\s+)?(?:save|remember|store|learn|memori[sz]e|make a note|write (?:this|that|it) down|(?:keep|retain|record) (?:this|that|it|these|those|my preference))|forget (?:that|this) (?:preference|memory|fact|detail)|(?:isn['’]?t|is not|not) (?:a |my )?(?:lasting |permanent )?preference|out of (?:your )?(?:memory|the notebook))\b/i;
+const withoutRecallQuestions = text => text.replace(
+  /\b(?:(?:i|we) (?:do not|don['’]?t)|(?:why|how come) (?:do not|don['’]?t) (?:i|we)) remember\b/gi, "recall");
 
 // Use the same scope for the current proposal and later turns. A user
 // shouldn't have to repeat "for this run" after a follow-up question.
 function temporaryDirection(text, update) {
-  return temporary.test(text) || noLearning.test(text) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
+  const words = withoutRecallQuestions(text);
+  const question = /^(?:what|which|where|how|when|who|why)\b[^.!?\n]+\?$/i.test(words.trim());
+  return (!question && temporary.test(words)) || noLearning.test(words) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
     !lasting.test(text) && /\bfor this (?:report|one)\b/i.test(text) && (update || looksLikeCorrection(text));
 }
 
@@ -56,7 +61,49 @@ function temporaryDirection(text, update) {
 function requestsMemory(text) {
   const memoryClauses = withoutFileRestrictions(text);
   if (noLearning.test(memoryClauses) || /\b(?:do not|don['’]?t|never|without|avoid)\s+(?:ever\s+)?keep\b/i.test(memoryClauses)) return false;
-  return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:a|my|this|that)\s+)?(?:preference|memory|in memory)\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i.test(text);
+  return /(?:^|[.!;,]\s*|\b(?:and|also|then|but)\s+)(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:remember\b(?!\s+(?:when|whether|what|where|if|how)\b)|(?:save|store|keep|add|put)\s+(?:(?:this|that|my|it)(?:\s+as)?\s+)?(?:(?:to|in|into)\s+)?(?:(?:a|my|this|that|your)\s+)?(?:preference|memory)\b|(?:make a )?note (?:this )?for (?:the )?future\b|from now on[,\s]+(?:always\s+)?(?:address me as|call me|refer to me as)\b)/i.test(text);
+}
+
+// Recognizing an explicit request only makes a proposal eligible for
+// review. Quoting a skill or using it to edit a report is not a request
+// to change the skill itself.
+function requestsSkillEdit(text) {
+  if (!/\bskill\b/i.test(text) || /\b(?:do not|don['’]?t|never|without|avoid|leave|unchanged)\b[^.!?\n]{0,100}\bskill\b/i.test(text)) return false;
+  return text.split(/[.!?;,\n]|\b(?:and|also|then|but)\b/i).some(part => {
+    const clause = part.trim().replace(/^(?:(?:could|can|would) you |i (?:need|want) you to )?(?:please )?/i, "");
+    if (/\b(?:using|following|according to|based on)\b/i.test(clause)) return false;
+    return /^(?:edit|change|revise|fix|amend|update|correct|modify|rewrite|improve|adjust|extend)\b.{0,120}\bskill\b/i.test(clause) ||
+      /^(?:add|remove|replace|include|insert|delete|put|append)\b.{0,100}\b(?:in|to|from|into)\b.{0,80}\bskill\b/i.test(clause);
+  });
+}
+
+// A negative can govern a list of verbs or objects. An independent
+// positive clause ("but remember..." or "just add a note...") remains
+// eligible for its own preview. Never treat a question about recall as
+// consent or as a refusal to save.
+function protectedKnowledge(text) {
+  const negative = /\b(?:do not|don['’]?t|never|without|avoid|stop|leave|preserve|no (?:changes?|edits?|updates?)|hands off)\b/i;
+  const target = /\b(?:memory|memories|notebook|remember|learn|saved preferences?)\b/i;
+  const preserve = /\b(?:unchanged|untouched|unmodified|intact|off[- ]limits|alone|as (?:it is|they are|is)|not be (?:edited|modified|updated|changed))\b/i;
+  const value = withoutRecallQuestions(text);
+  for (const clause of value.split(/[.!?;\n]|,\s*please\s+|\b(?:also|then|but|instead|however|just (?=add|update|save|note|remember))\b/i)) {
+    if (!target.test(clause)) continue;
+    if (preserve.test(clause)) return true;
+    const start = clause.search(negative);
+    if (start >= 0 && target.test(clause.slice(start))) return true;
+  }
+  return false;
+}
+
+function saveWithdrawn(text, requested) {
+  // A later withdrawal wins. A restriction before a new instruction
+  // ("don't change this, add a note to your notebook") is separate.
+  for (const part of text.split(/[,;!?\n…–—]|\s-\s|\.(?=\s|$)|\b(?:and|but|then)\b/i)) {
+    if (requested && (withdrawn(part.replace(/\s+after all\s*$/i, "")) ||
+        /^(?:(?:actually|please|wait)\s+)?(?:i(?:['’]ve| have)? changed my mind|leave (?:it|this|that) alone|cancel (?:that|this|the) save|(?:just|only) (?:for )?this (?:once|time|request|run|task)|this \w+ only)$/i.test(part.trim()))) return true;
+    requested ||= /\b(?:remember|memory|notebook|save|store|note|skill|preference|learn)\b/i.test(part);
+  }
+  return false;
 }
 
 // Only a direct request in the user's own clause can send a correction
@@ -77,17 +124,25 @@ function notebookInstruction(text) {
   }
   // Without a direct request, an instruction protecting several things
   // can only restrict saves. It must not fall back to automatic learning.
-  return requested ?? (negative.test(text) ? false : null);
+  return requested ?? (negative.test(text.slice(0, text.toLowerCase().lastIndexOf("notebook"))) ? false : null);
 }
 
 // Return null for ordinary conversation. A temporary or unsafe correction
 // still suppresses automatic learning even though it has no offered text.
-export function correctionSignal(value, { update = false, prior = false } = {}) {
-  if (typeof value !== "string" || !value.trim() || value.startsWith("/")) return null;
-  const text = value.trim().slice(0, 2000);
+export function correctionSignal(value, { update = false, prior = false, pendingSave = false } = {}) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  // Scan the whole bounded message. Only the proposed text has a short
+  // length limit. A late restriction still applies to the whole request.
+  const text = value.trim();
   const wrong = prior && explicitMistake(text);
-  const durable = lasting.test(text);
+  if (protectedKnowledge(text) || saveWithdrawn(text, pendingSave)) {
+    return { wrong, direction: "", private: true };
+  }
   const once = temporaryDirection(text, update);
+  // A path can start a follow-up. Never skip its privacy instructions
+  // or suggest saving a command as a lasting preference.
+  if (text.startsWith("/")) return once ? { wrong: false, direction: "", private: true } : null;
+  const durable = lasting.test(text);
   // An explicit request to save a preference follows the existing
   // memory tool's safety checks. It needs no second learning offer.
   const notebook = notebookInstruction(text);
@@ -96,6 +151,8 @@ export function correctionSignal(value, { update = false, prior = false } = {}) 
     return wrong || confirm ? { wrong, direction: "", requestedTool: "memory_save", confirm } : null;
   }
   if (notebook === false) return { wrong, direction: "" };
+  if (requestsSkillEdit(text)) return wrong || once || looksLikeCorrection(text)
+    ? { wrong, direction: "", requestedTool: "update_skill", confirm: true } : null;
   const cue = looksLikeCorrection(text) || /^correction\b/i.test(text);
   if (!(wrong || once || cue || durable && (prior || update || specific.test(text) || /^i prefer\b/i.test(text)))) return null;
   if (notebook) return { wrong, direction: "", requestedTool: "bot_notebook", confirm: true };
@@ -113,7 +170,8 @@ export function replyMessage(messages, at) {
 }
 
 export function correctionText(reply, messages) {
-  return correctionSignal(replyMessage(messages, reply.correctedAt ?? reply.sentAt),
+  const text = replyMessage(messages, reply.correctedAt ?? reply.sentAt);
+  return correctionSignal(reply.correctedAt ? followUpDirections(text) : text,
     { prior: true, update: !!reply.correctedAt })?.direction || "";
 }
 
@@ -125,8 +183,11 @@ export function relevantSkills(target) {
   return [...new Set(target.sources.filter(source => source.kind === "skill" && source.access === "loaded" && !source.helper).map(source => source.label))];
 }
 
-export function noteDirection(ctx, turn, text, update = false) {
+export function noteDirection(ctx, turn, message, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
+  const text = update ? followUpDirections(message) : message;
+  const plan = text !== message;
+  if (!text) return;
   // A user may decline the same knowledge under any name. Do not try
   // to enumerate all the ways they can ask us to finish without saving.
   // A later approval of something else never settles a held draft.
@@ -143,14 +204,24 @@ export function noteDirection(ctx, turn, text, update = false) {
     }
     return;
   }
-  const signal = correctionSignal(text, { update, prior: !turn.independent && ctx.replyRecords.length > 0 });
+  const pendingSave = update && !!(turn.reviewedDirection?.requestedTool || requestsMemory(turn.userText) ||
+    notebookInstruction(turn.userText) || requestsSkillEdit(turn.userText));
+  const signal = correctionSignal(text, { update, pendingSave, prior: !turn.independent && ctx.replyRecords.length > 0 });
+  const skill = () => {
+    const words = " " + normalized(text) + " ";
+    const named = ctx.userSkills.filter(item => !item.builtIn && words.includes(" " + normalized(item.name) + " "));
+    return named.length === 1 ? named[0].name : null;
+  };
   if (!signal) {
     // A later explicit request can still propose separate knowledge.
     // Show the exact draft once, regardless of a previous allow rule.
-    if (held || update && turn.reviewedDirection) {
-      const requestedTool = requestsMemory(text) ? "memory_save" : notebookInstruction(text) ? "bot_notebook" : null;
+    if (held || plan || update && turn.reviewedDirection) {
+      const requestedTool = requestsMemory(text) ? "memory_save" : notebookInstruction(text) ? "bot_notebook" :
+        requestsSkillEdit(text) ? "update_skill" : null;
       if (requestedTool) {
-        turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", requestedTool, confirm: true };
+        if (!held) holdKnowledge(ctx, reviewKey(turn.replyRecord.id));
+        turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", requestedTool, confirm: true,
+          ...(requestedTool === "update_skill" && { skill: skill() }) };
       }
     }
     return;
@@ -166,8 +237,10 @@ export function noteDirection(ctx, turn, text, update = false) {
   // The user may cancel, disable learning, or lose the window before the
   // offer appears. An explicit decision releases only this reply's draft.
   if (signal.direction) holdKnowledge(ctx, correctionKey(turn.replyRecord.id));
-  const review = held && signal.requestedTool;
+  const review = (held || plan) && signal.requestedTool;
+  if ((signal.confirm || review) && !ctx.knowledgeHolds.length) holdKnowledge(ctx, reviewKey(turn.replyRecord.id));
   turn.reviewedDirection = { ...signal, ...(review && { confirm: true }),
+    ...(signal.requestedTool === "update_skill" && { skill: skill() }),
     ...((update || turn.independent) && { at: turn.history.at(-1).sent_at }) };
 }
 

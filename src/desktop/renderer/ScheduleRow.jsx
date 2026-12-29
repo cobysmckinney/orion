@@ -33,7 +33,8 @@ export function ScheduleRow({ entry, focused, onAction, onEdit, onOpenSession })
       {describeSchedule(item.schedule)}
       {job?.notificationMode && ` · Alerts · ${NOTIFICATION_MODES[job.notificationMode]}`}
       {health && healthSummaryText(job) && ` · Last: ${healthSummaryText(job)}`}
-    </div>{failure && <div className="row-error">{failure}</div>}</>}>
+    </div>{job?.recoveredPaused && <div className="row-error" role="status">Paused after an older version changed your schedule. Review before resuming.</div>}
+    {failure && <div className="row-error">{failure}</div>}</>}>
     {job?.watch ? <WatchDetails watch={job.watch} checks={job.runs} /> : <p className="row-text">{bot ? bot.mission : health ? healthOptionsText(job) : job.prompt}</p>}
     {changes.length > 0 && <ul className="row-text">{changes.map((line, index) => <li key={index}>{line}</li>)}</ul>}
     {job?.notificationMode && <ScheduleHistory job={job} />}

@@ -32,13 +32,65 @@ const MAX_JOBS = 100;
 // until the user fixes JSON by hand. Without a good copy the damaged file is
 // still kept and the list starts empty. Top-level fields this release does
 // not know are kept; the file stays { jobs: [...] }, as 6.4 reads it.
+// The old scheduler preserves per-job fields but writes only { jobs }.
+// Keep a random reference there, never a thread, a prompt or a runnable
+// entry. A new save, including a cancellation, invalidates the reference.
+const scheduleRefs = Symbol("schedule refs");
+const validRef = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+const supplemental = job => isReplyWatch(job) || isBriefFollowUp(job);
+
+function profileWithoutRef(job, refs) {
+  if (!job || typeof job !== "object" || !("schedule_ref" in job)) return job;
+  const { schedule_ref: ref, ...profile } = job;
+  if (validRef(ref) && isBotId(job.id)) refs.set(job.id, ref);
+  return profile;
+}
+
+function reconcileSchedule(current, previous) {
+  // The older writer never produced any of the new sibling lists.
+  if (Object.keys(current).length !== 1 || !current.jobs.every(identifiedJob) || current.jobs.some(supplemental)) return;
+  const refs = current[scheduleRefs];
+  // An unreadable backup does not make an ordinary, intact schedule
+  // unavailable. When a reference needs that copy, preserve it for retry.
+  let before;
+  try { before = previous(); }
+  catch (error) { if (refs.size) throw error; return; }
+  const lost = before?.jobs.filter(supplemental) ?? [];
+  if (!refs.size && !lost.length) return;
+  const matches = new Set();
+  for (const job of current.jobs) {
+    if (!refs.has(job.id) || before?.[scheduleRefs].get(job.id) !== refs.get(job.id) ||
+        current.jobs.some(other => other !== job && other.id === job.id)) continue;
+    const prior = before.jobs.find(item => item?.id === job.id);
+    if (prior && prior.kind === job.kind && prior.created_at === job.created_at && prior.workspace === job.workspace) matches.add(job.id);
+  }
+  // No verified owner, no import. Never continue an in-flight operation,
+  // reinstate a queued run or restore prior authority to check an account.
+  const jobs = [...current.jobs];
+  let missing = !lost.length;
+  for (const task of lost) {
+    if (!matches.size || (task.ownerBotId && !matches.has(task.ownerBotId)) ||
+        jobs.some(item => item.id === task.id) || task.child_pid || task.last_status === "running") {
+      missing = true;
+      continue;
+    }
+    const { run_now_at, waiting_for_network, pause_after_run, ...entry } = task;
+    const done = isReplyWatch(task) ? task[task.kind].closed : task.disabled_reason === "completed";
+    jobs.push({ ...entry, enabled: false, next_run_at: null,
+      ...(!done && { disabled_reason: "paused", recovered_paused: true }),
+      ...(isReplyWatch(task) && { watch_revision: randomUUID() }) });
+  }
+  return { jobs, ...(missing && { schedule_interrupted: randomUUID() }) };
+}
+
 function parseScheduleFile(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.jobs)) throw new Error("Not a scheduled tasks file.");
   const { jobs: profiles, ...rest } = data;
   // Bind legacy starters before an edit can replace their old prompt. The
   // next ordinary store update persists the scope without a migration write.
-  const jobs = scheduledEntries(profiles).map(withBriefScope);
+  const refs = new Map();
+  const jobs = scheduledEntries(profiles.map(job => profileWithoutRef(job, refs))).map(withBriefScope);
   // Earlier readers ignore the sibling lists. They must never interpret
   // a watch as an agent task or run a follow-up without its read-only guard.
   const ids = new Set(jobs.map(job => job?.id));
@@ -71,7 +123,7 @@ function parseScheduleFile(text) {
       jobs.push(owner ? { ...watch, workspace: owner.workspace } : watch);
     }
   }
-  return { ...rest, jobs: jobs.map(localJobTime) };
+  return { ...rest, jobs: jobs.map(localJobTime), [scheduleRefs]: refs };
 }
 
 function formatSchedule(data) {
@@ -82,6 +134,10 @@ function formatSchedule(data) {
   for (const kind of WATCH_KINDS) {
     const watches = data.jobs.filter(job => job.kind === kind);
     if (watches.length) stored[kind + "Watches"] = watches;
+  }
+  if (ordinary.length !== data.jobs.length) {
+    const ref = randomUUID();
+    stored.jobs = stored.jobs.map(job => ({ ...job, schedule_ref: ref }));
   }
   return formatJson(stored);
 }
@@ -133,7 +189,7 @@ const scheduleStores = new Map();
 function scheduleStore(path) {
   let store = scheduleStores.get(path);
   if (!store) {
-    store = defineStore({ name: "schedule", path, parse: parseScheduleFile, format: formatSchedule, empty: () => ({ jobs: [] }) });
+    store = defineStore({ name: "schedule", path, parse: parseScheduleFile, format: formatSchedule, reconcile: reconcileSchedule, empty: () => ({ jobs: [] }) });
     scheduleStores.set(path, store);
   }
   return store;
@@ -223,8 +279,11 @@ const foundJob = (found, id) => () => {
 // newest damaged copy that was set aside, { kept, at }, or null when there
 // is none. The jobs then run from the last good copy (or start empty).
 export function scheduleFileNotice(path = SCHEDULE_PATH) {
-  const newest = scheduleStore(path).keptCopies().at(-1);
-  return newest ? { kept: newest.name, at: newest.at } : null;
+  const store = scheduleStore(path);
+  const newest = store.keptCopies().at(-1);
+  if (newest) return { kept: newest.name, at: newest.at };
+  const ref = store.read().schedule_interrupted;
+  return validRef(ref) ? { kept: ref, interrupted: true } : null;
 }
 
 const sameJobs = (before, after) => before.length === after.length && before.every((job, index) => job === after[index]);
@@ -543,7 +602,7 @@ function enabledPlan(id, enabled, now) {
   const found = { job: null };
   const change = (jobs) => jobs.map((job) => {
     if (job.id !== id) return job;
-    const { pause_after_run: _queuedRun, disabled_reason: _reason, ...rest } = job;
+    const { pause_after_run: _queuedRun, disabled_reason: _reason, recovered_paused: _recovered, ...rest } = job;
     // A second Resume must not postpone a due slot or cancel Run now.
     // If this was a single run of a paused task, leave it on afterwards.
     if (enabled && job.enabled && job.next_run_at) {
@@ -593,6 +652,7 @@ function queueRunPlan(id, now) {
     if (isReplyWatch(job)) throw new Error("Reply watches check automatically until their deadline.");
     const slot = new Date(now).toISOString();
     found.job = { ...job, enabled: true, next_run_at: slot, run_now_at: slot, ...(job.enabled ? {} : { pause_after_run: true }) };
+    delete found.job.recovered_paused;
     if (!job.enabled && !isBotJob(job)) found.job.disabled_reason = oneOffRan(job, now) ? "completed" : "paused";
     return found.job;
   });

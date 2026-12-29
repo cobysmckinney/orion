@@ -86,6 +86,7 @@ const FILE_NOTICE_KEY = 'orion.scheduleFileNotice';
 // aside (main's scheduler.fileNotice: { kept, at, folder }), or '' for none.
 // The tasks go on from the last good copy, so nothing needs doing at once.
 export function scheduleFileNoticeText(notice) {
+  if (notice?.interrupted) return 'Some reply watches or briefing follow-ups could not be matched to this schedule. Check your tasks and recreate any that are missing.';
   const kept = text(notice?.kept);
   if (!kept) return '';
   const at = Date.parse(notice.at ?? '');

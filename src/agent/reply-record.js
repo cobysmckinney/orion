@@ -20,7 +20,7 @@ const documents = new Set(["read_file", "extract_document", "read_document_excer
 const namedActions = {
   edit_file: "Edit file", write_file: "Write file", move_path: "Move file", copy_path: "Copy file", delete_path: "Delete file",
   write_document: "Create document", create_artifact: "Create document", save_artifact: "Save document",
-  memory_save: "Save memory", memory_delete: "Delete memory", save_skill: "Save skill", edit_skill: "Edit skill",
+  memory_save: "Save memory", memory_delete: "Delete memory", save_skill: "Save skill", update_skill: "Update skill",
   schedule_task: "Schedule task", update_scheduled_task: "Update scheduled task", cancel_scheduled_task: "Cancel scheduled task",
   delegate_task: "Delegate to a helper", graph_request: "Microsoft 365 change", notify: "Send notification", run_shell: "Run command",
 };
@@ -124,6 +124,8 @@ function sourceFromCall(record, tool, result, failed, fields, readOnly) {
     }
   } else if (name === "session_search" || name === "session_read") {
     addSource(record, "history", "Conversation history", failed ? "unavailable" : name === "session_search" ? "searched" : "read", details);
+  } else if (name === "update_skill" && readOnly) {
+    addSource(record, "skill", args.name, access, details);
   } else if (name === "use_skill") {
     addSource(record, "skill", args.name, failed ? "unavailable" : "loaded", details);
   } else if (name === "app_read" || (name === "graph_request" && readOnly)) {
@@ -151,7 +153,7 @@ function actionLabel({ name, args = {} }, result) {
   const label = result.action === "file_created" ? "Create file" : namedActions[name] ?? name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
   // A connector or custom tool can call any returned value “path” or
   // “destination”. Only show a leaf from a known local file result.
-  const file = ["memory_save", "memory_delete", "save_skill"].includes(name) ? result.name :
+  const file = ["memory_save", "memory_delete", "save_skill", "update_skill"].includes(name) ? result.name :
     ["edit_file", "write_file", "move_path", "copy_path", "delete_path", "make_directory", "write_document",
       "create_artifact", "save_artifact", "web_fetch"].includes(name) ? result.destination ?? result.saved_path ?? result.path : null;
   const target = typeof file === "string" ? displayName(basename(file), 90) : "";
@@ -178,7 +180,9 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
   if (!result.not_executed && !result.denied) sourceFromCall(record, tool, result, failed, fields, readOnly);
   const id = ctx.actionIds.get(tool);
   if (!readOnly || failed || ["delegate_task", "browser", "save_skill"].includes(tool.name) || result.saved_path) {
-    const recorded = ["memory_created", "memory_updated", "memory_deleted", "skill_saved"].includes(result.action);
+    const wroteSkill = tool.name === "save_skill" && result.action === "skill_saved" ||
+      tool.name === "update_skill" && result.action === "skill_updated";
+    const recorded = wroteSkill || ["memory_created", "memory_updated", "memory_deleted"].includes(result.action);
     let state = actionState(result, failed, readOnly || recorded || tool.name === "delegate_task");
     const format = documentFormat(tool.name, result.format ?? result.type);
     // Only the built-in writers' own read-back checks can attest to a
@@ -197,13 +201,14 @@ export function observeCall(ctx, turn, tool, result, failed, readOnly) {
     append(record, record.actions, { ...fields, tool: tool.name, label: actionLabel(tool, result), state,
       ...(format && { format }), ...(checked && { verifiedAt: fields.at }),
       ...(id && !/^(blocked|running):/.test(id) && { id }), ...(undo && id && { undo }),
-      ...record.undos.get(tool), ...(tool.name === "save_skill" && result.action === "skill_saved" && skillUndo(result)) });
+      ...record.undos.get(tool), ...(wroteSkill && skillUndo(result, tool.name === "update_skill" ? tool.args.content : undefined)) });
   }
 }
 
-function skillUndo({ name, version }) {
+function skillUndo({ name, version }, expectedText) {
   try {
     const file = readSkillFile(name);
+    if (expectedText !== undefined && file?.body.trim() !== expectedText.replace(/\r\n?/g, "\n").trim()) return {};
     if (version && file?.meta?.version === version) return { library: "skill", name, version, revision: skillRevision(file) };
   } catch { /* An unavailable version has no undo. */ }
   return {};

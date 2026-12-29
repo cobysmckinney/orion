@@ -3,6 +3,7 @@
 // positions in one live plan and never copy a title into a user message.
 import { randomUUID } from "node:crypto";
 import { stepActivity } from "../plan-details.js";
+import { PLAN_PREFIX, PLAN_SUFFIX } from "../message-input.js";
 
 export class PlanPaused extends Error {
   constructor(index) {
@@ -10,7 +11,7 @@ export class PlanPaused extends Error {
   }
 }
 
-export const PLAN_PREFIX = "For the current plan, ";
+export { PLAN_PREFIX };
 export const isPlanRequest = text => text?.startsWith(PLAN_PREFIX) || text?.includes("\n\n" + PLAN_PREFIX);
 
 export function publishPlan(ctx, current) {
@@ -72,7 +73,7 @@ export function planRequest(ctx, revision, index, action, text) {
   else if (action === "pause") message = "pause before step " + number + ". When I resume, check progress before continuing.";
   else if (action === "instruct") message = "use this instruction for step " + number + ":\n" + text.trim();
   else throw new Error("Unknown plan change.");
-  return PLAN_PREFIX + message + "\nKeep required checks and approvals. Update the plan and explain any blockers.";
+  return PLAN_PREFIX + message + PLAN_SUFFIX;
 }
 
 export function acceptPlanRequest(ctx, index, action) {
