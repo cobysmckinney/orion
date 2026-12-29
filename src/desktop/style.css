@@ -2071,3 +2071,10 @@ dialog.workspace-prompt { position: relative; display: block; margin: 0; width: 
 @media (forced-colors: active) {
   .memory-notice, .memory-inline-editor { border: 1px solid CanvasText; }
 }
+
+/* Settings, Behavior. A pair can have both current and suggested roles. */
+#settings-teamwork .rows { padding-block: 0; }
+#settings-teamwork .row-body { padding-inline: 12px; font-size: var(--t-ui); overflow-wrap: anywhere; }
+#settings-teamwork .row-body > strong { display: block; color: var(--muted); margin-bottom: 5px; }
+#settings-teamwork .row-body > :not(:first-child):is(strong, .caption) { margin-top: 12px; }
+#settings-teamwork .team-role { line-height: 1.6; }

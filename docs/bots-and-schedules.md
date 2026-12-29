@@ -42,6 +42,24 @@ Only this message and the board posts are shared automatically. Files, browser h
 
 **Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
 
+## How bots learn to work together
+
+After a shared task, Gizmo waits for 90 seconds of quiet in the desktop app. One pair can then chat about how to divide the next job. For example, @Inbox might offer to flag urgent requests and @Research might offer to check the facts. When you invite them together again, each sees those roles as suggestions. Your new request takes priority.
+
+In **Settings → Behavior → Teamwork**, expand a pair to see its roles and how many tasks it has finished in full since saving them. The bots use recent outcomes to decide whether to keep the split or try a different one.
+
+With **Learn from my work** set to **Suggest**, choose **Use these roles** or **Dismiss**. Until you approve a change, the previous roles stay in effect. **Undo role change** restores the previous roles. **Forget pair** clears that history and its roles. The pair can learn again on future tasks. Deleting a bot removes its pairs.
+
+- **After shared tasks** is the default. Only bots that worked together on your message can start a conversation.
+- **All bots** also lets a pair introduce themselves after a solo task. Gizmo gives less familiar pairs a turn.
+- **Off** pauses conversations, new counts and saved role hints. Turning off **Learn from my work** does the same. You can still invite bots with **@**.
+
+Each exchange uses your configured model and reserves two requests from the shared [daily learning limit](configuration.md#learning_daily_limit). Gizmo allows up to two attempts per UTC day, at most one for the same pair. Starting another task interrupts a conversation. Closing the app cancels pending conversations.
+
+The bots use their handles, previous roles and counts of how often they worked together, needed follow-ups or left work incomplete. They take one turn each, with no tools or access to your messages, board posts, files, missions or notebooks. Gizmo saves counts and a choice of roles on this computer. It keeps no transcript of these exchanges.
+
+If a bot’s name looks like a secret or an instruction, Teamwork shows a substitute name and pauses that bot’s conversations and role hints. You can still forget its pairs. Give the bot a new name to resume.
+
 ## Customize a face
 
 Select the avatar beside the bot’s name above its messages. This works for Gizmo and specialists.

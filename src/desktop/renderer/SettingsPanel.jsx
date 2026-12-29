@@ -14,6 +14,7 @@ import { CustomToolsSettings } from './CustomToolsSettings.jsx';
 import { ScopedPermissions } from './ScopedPermissions.jsx';
 import { DataTransferSettings } from './DataTransferSettings.jsx';
 import { LEARNING_MODE_LABELS } from './learning-view.js';
+import { TeamworkSettings } from './TeamworkSettings.jsx';
 import { SETTINGS_TABS, settingsTab, tabAfterKey, findSettings } from './settings-tabs.js';
 import { byteLabel } from './text-format.js';
 import { IS_MAC } from './app-shortcuts.js';
@@ -135,6 +136,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
       }
     </SettingsGroup>
     <LearningSettings values={values} commit={commit} />
+    <TeamworkSettings api={api} learningMode={values.learningMode} />
   </>;
 }
 

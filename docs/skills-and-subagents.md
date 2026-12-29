@@ -90,7 +90,7 @@ Learned skills carry their origin, version and usage counts in front matter. Ear
 
 The `/skills curate` command checks all eligible learned skills for 60 days of inactivity and moves unused ones to `.archive`. It also compares up to 40 skills for near-duplicates, rotating through larger libraries on successive passes. If a proposed merge is too long for one pass, the bot queues it for review under **Skills**. In suggestion mode you review proposed merges and archives before they take effect.
 
-`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
+`LEARNING` and the `LEARNING_*` keys in [Configuration](configuration.md#learning) set how much the bots learn. They share a daily review limit. A [background conversation between bots](bots-and-schedules.md#how-bots-learn-to-work-together) reserves two of those reviews. The `session_search` tool refreshes a local keyword index in `~/.orion/index` and searches the current bot’s sessions. Deleting or pruning a session removes it from the index.
 
 Recall masks recognized credentials in titles and excerpts before sending them to the model. Your local conversation keeps its original title. The search covers up to 2,000 records for the bot, giving the latest save of each conversation priority over older copies. If the index is still updating, repeating a search checks more records. A separate notice says when older saves fall outside the limit.
 

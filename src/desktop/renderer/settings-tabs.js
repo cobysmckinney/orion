@@ -63,6 +63,7 @@ const destinations = [
   ['system', 'transfer', 'Import and export', 'export import data backup restore transfer migrate include api keys'],
   ['subagents', 'custom-tools', 'Custom tools', 'personal extensions'],
   ['behavior', 'learning', 'Learning', 'learn memory skills auto suggest work mistakes stop'],
+  ['behavior', 'teamwork', 'Teamwork', 'bots pairs relationships background conversations chat collaborate shared tasks roles handoffs'],
 ];
 
 // Treat common phrases and configuration keys alike. Use the original

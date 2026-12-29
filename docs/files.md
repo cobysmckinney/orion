@@ -30,6 +30,7 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `memory/` | Gizmo’s memories, one Markdown file each. |
 | `skills/` | Gizmo’s personal and learned skills. The `.history` folder keeps earlier versions and `.archive` holds retired skills. |
 | `learning/` | Gizmo’s suggestions, undo records and skill usage counts, plus the daily review count for all bots. |
+| `learning/teamwork.json` | [Teamwork](bots-and-schedules.md#how-bots-learn-to-work-together) settings, the daily attempt count and one record per pair of bot IDs with their shared task counts and roles. No conversation text. |
 | `tools/` | Custom JavaScript tools; see [Tools](tools.md#custom-tools). |
 | `subagents/` | Personal subagents and `settings.json`; see [Skills and subagents](skills-and-subagents.md#subagents). |
 | `schedule.json`, `schedule-runs/`, `scheduler.lock` | Scheduled tasks, bots, recurring task history, run reports, review decisions and the runner lock. Treat exports containing these as private. |

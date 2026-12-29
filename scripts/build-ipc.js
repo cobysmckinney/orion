@@ -119,7 +119,7 @@ const PATTERN_NAMES = {
   ARTIFACT_ID: 'an artifact id', BOOKMARK_ID: 'a bookmark id', DOWNLOAD_ID: 'a download id',
   HISTORY_FILE_ID: 'a saved document or attachment id',
   CERTIFICATE_REQUEST_ID: 'a certificate request id', HELP_TOPIC_ID: 'a Help topic id',
-  PERMISSION_RULE_ID: 'a rule id',
+  PERMISSION_RULE_ID: 'a rule id', REPLY_ID: 'a UUID',
 };
 const code = (text) => `\`${text}\``;
 const either = (items) => (items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);

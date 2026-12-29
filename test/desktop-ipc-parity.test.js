@@ -138,6 +138,9 @@ test("main checks every call with the same table before its handler runs", () =>
   assert.throws(check("browser:navigate", "t1", 5), /Invalid address\./);
   assert.throws(check("artifacts:show", "chat-x", "x1"), /Invalid artifact\./);
   assert.throws(check("learning-suggestion", null, "s1", "reject", "edited"), /Invalid suggestion\./);
+  assert.throws(check("teamwork-scope", "always"), /Invalid teamwork setting/);
+  assert.throws(check("teamwork-decide", "../other", "approve"), /Invalid teamwork decision/);
+  assert.throws(check("teamwork-decide", "01234567-abcd-0000-aaaa-000000000000", "edit"), /Invalid teamwork decision/);
   for (const channel of ["memories", "skills", "learning", "memory-save", "memory-recall", "memory-delete", "memory-undo", "learning-edit", "learning-source"]) {
     assert.throws(check(channel), /Invalid bot\./);
     assert.throws(check(channel, "../other"), /Invalid bot\./);

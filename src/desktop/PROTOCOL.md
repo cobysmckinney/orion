@@ -833,6 +833,8 @@ batched per chat). Events without `chatId` are global.
   current setup transfer to finish.
 - `dictation-stop` is sent when the user closes the window to the tray.
   The composer releases the microphone and discards unfinished dictation.
+- `teamwork-changed` lets the open Teamwork settings refresh pair counts
+  and proposed roles. The event carries no messages or bot details.
 - `schedule-changed`, `setup-required`, `activity` `{ text, level, at }` (scheduler,
   debug packs; the fields are those of the per-chat `activity` event).
 - `update-status` `{ view }`: the `UpdateView` changed (a check started or
@@ -990,6 +992,9 @@ share its skills, memories, version history, suggestions and usage counts.
 | `pstackPreview(botId, name)` | review | Checks the Markdown and returns the source, text, any problem and a one-use review id. Never executes plugin code. |
 | `pstackInstall(botId, id)` | skill name and version | Creates only the reviewed skill for its original bot. Refuses an existing name. |
 | `view(botId)` | `{ mode, dailyLimit, suggestions, memorySuggestions, archived, skillWarnings }` | `mode`: `auto`, `suggest` or `off` (`LEARNING` in `~/.orion/config`). `suggestions` are for the Skills page; suggested memories are in `memorySuggestions` (`{ id, kind: 'memory', createdAt, reason, name, title, preview }`), reviewed on the Memory page with `decide`. `skillWarnings`: `[{ file, reason }]`, one per file in this bot's skills folder that did not load (too long, a malformed metadata block, unreadable): the file's name and the reason, never its text. The same lines go to Activity once per change; the Skills page does not show them yet. |
+| `teamwork()` | `{ scope, pairs }` | Shared task counts and agreed or suggested roles for each pair of current bots. No transcripts. The pair id changes on every edit. |
+| `setTeamScope(scope)` | teamwork view | After shared tasks, allow introductions after solo tasks too, or pause background conversations and role hints. |
+| `decideTeamwork(id, decision)` | teamwork view | Approve or dismiss a suggestion, undo the last role change, or forget the pair. A stale id is refused. |
 | `history(botId, name)` | `[{ version, current, updated, text, diff }]` | Newest first; `diff` is plain text against the version it replaced. |
 | `undo(botId, name, version?)` | `{ action, name, version }` | Restores the version that change replaced (after an earlier undo that is not always the number below), or removes a newly learned skill (its text stays in `.history`). Rejects when the skill changed since `version`. |
 | `restore(botId, name, version)` | `{ action, name, version }` | An earlier version's text becomes a new version. Version numbers are never reused and no history file is written over. |
@@ -1022,13 +1027,13 @@ in main.
 <!-- BEGIN GENERATED ipc index: npm run build:ipc writes it from src/desktop/ipc/; edit the table there, not this part -->
 | Method | Channel | Arguments checked in the preload and in main | Refused as |
 | --- | --- | --- | --- |
-| `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
-| `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
-| `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |
-| `chats.correction(chatId, replyId)` | `chats:correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid correction. |
-| `chats.decideCorrection(chatId, replyId, choice, edit)` | `chats:decide-correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `choice`: `'dismiss'`, `'memory'` or `'skill'`; `edit`: an object | Invalid correction. |
-| `chats.undoLearning(chatId, replyId, index, version)` | `chats:undo-learning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79; `version`: a safe integer, at least 1 | Invalid saved change. |
-| `chats.revealSource(chatId, replyId, index)` | `chats:reveal-source` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79 | Invalid source. |
+| `chats.reply(chatId, replyId)` | `chats:reply` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.workflow(chatId, replyId)` | `chats:workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid reply. |
+| `chats.prepareWorkflow(chatId, replyId, destination, fields)` | `chats:prepare-workflow` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `destination`: `'preview'`, `'skill'`, `'schedule'` or `'specialist'`; `fields`: an object | Invalid workflow. |
+| `chats.correction(chatId, replyId)` | `chats:correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters | Invalid correction. |
+| `chats.decideCorrection(chatId, replyId, choice, edit)` | `chats:decide-correction` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `choice`: `'dismiss'`, `'memory'` or `'skill'`; `edit`: an object | Invalid correction. |
+| `chats.undoLearning(chatId, replyId, index, version)` | `chats:undo-learning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79; `version`: a safe integer, at least 1 | Invalid saved change. |
+| `chats.revealSource(chatId, replyId, index)` | `chats:reveal-source` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `replyId`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) of 36 to 36 characters; `index`: a safe integer, from 0 to 79 | Invalid source. |
 | `chats.changes(chatId)` | `chats:changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.undoChange(chatId, scope, id)` | `chats:undo-change` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank; `id`: text of at most 64 characters, not blank | Invalid change. |
 | `chats.clearChanges(chatId, scope)` | `chats:clear-changes` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `scope`: text of at most 160 characters, not blank | Invalid conversation. |
@@ -1044,8 +1049,8 @@ in main.
 | `chats.openSession(sessionId, here = false)` | `chats:open-session` | none | |
 | `chats.newConversation(chatId)` | `chats:new-conversation` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.taskQueue(chatId)` | `chats:task-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
-| `chats.enqueue(chatId, conversationId, id, text, attachmentIds = [])` | `chats:enqueue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `text`: text of at most 50000 characters; `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this request and its attachments. |
-| `chats.editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | `chats:edit-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `action`: `'pause'`, `'resume'`, `'remove'`, `'up'`, `'down'`, `'edit'`, `'files'` or `'use-folder'`; `id`: `null` or undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) (default `null`); `text`: text of at most 50000 characters (default `''`); `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this queue change. |
+| `chats.enqueue(chatId, conversationId, id, text, attachmentIds = [])` | `chats:enqueue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `conversationId`: text of at most 160 characters, not blank; `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `text`: text of at most 50000 characters; `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this request and its attachments. |
+| `chats.editQueue(chatId, revision, action, id = null, text = '', attachmentIds = [])` | `chats:edit-queue` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `action`: `'pause'`, `'resume'`, `'remove'`, `'up'`, `'down'`, `'edit'`, `'files'` or `'use-folder'`; `id`: `null` or a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`) (default `null`); `text`: text of at most 50000 characters (default `''`); `attachmentIds`: up to 10 distinct staged attachment IDs (default `[]`) | Check this queue change. |
 | `chats.submit(chatId, text, attachmentIds = [], invitees?)` | `chats:submit` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `invitees`: up to 4 distinct bot ids (including `main` for Gizmo) (optional) | |
 | `chats.cancel(chatId)` | `chats:cancel` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.setReasoning(chatId, visible)` | `chats:set-reasoning` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `visible`: a boolean | Invalid reasoning setting. |
@@ -1057,7 +1062,7 @@ in main.
 | `chats.answer(chatId, requestId, value)` | `chats:answer` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.answerCredential(chatId, requestId, value)` | `chats:answer-credential` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `value`: `{ username, password }` (text) or `null` | Invalid credential answer. |
 | `chats.taskState(chatId)` | `chats:task-state` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
-| `chats.controlPlan(chatId, revision, index, action, text = '')` | `chats:control-plan` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: undefined (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `index`: a safe integer, from 0 to 29; `action`: `'instruct'`, `'skip'`, `'pause'`, `'up'` or `'down'`; `text`: text of at most 2000 characters (default `''`) | Invalid plan change. |
+| `chats.controlPlan(chatId, revision, index, action, text = '')` | `chats:control-plan` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `revision`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `index`: a safe integer, from 0 to 29; `action`: `'instruct'`, `'skip'`, `'pause'`, `'up'` or `'down'`; `text`: text of at most 2000 characters (default `''`) | Invalid plan change. |
 | `chats.updateTask(chatId, taskId, text)` | `chats:task-update` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`) | |
 | `chats.sideQuestion(chatId, text)` | `chats:side-question` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `text`: text of at most 4000 characters, not blank | Type a question of at most 4,000 characters after /btw. |
 | `chats.dismissSide(chatId, id)` | `chats:side-dismiss` | `chatId`: a chat id (`/^chat-[0-9a-f]{12}$/`); `id`: a safe integer | Invalid side question. |
@@ -1157,6 +1162,9 @@ in main.
 | `learning.pstackPreview(botId, name)` | `pstack-preview` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text of 1 to 57 characters | Invalid pstack skill. |
 | `learning.pstackInstall(botId, id)` | `pstack-install` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `id`: text of 36 to 36 characters | Invalid pstack review. |
 | `learning.view(botId)` | `learning` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`) | |
+| `learning.teamwork()` | `teamwork` | none | |
+| `learning.setTeamScope(scope)` | `teamwork-scope` | `scope`: `'shared'`, `'all'` or `'off'` | Invalid teamwork setting. |
+| `learning.decideTeamwork(id, decision)` | `teamwork-decide` | `id`: a UUID (`/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/`); `decision`: `'approve'`, `'dismiss'`, `'undo'` or `'forget'` | Invalid teamwork decision. |
 | `learning.history(botId, name)` | `learning-history` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text | Invalid skill. |
 | `learning.undo(botId, name, version?)` | `learning-undo` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: `null` or a safe integer (default `null`) | Invalid skill. |
 | `learning.restore(botId, name, version)` | `learning-restore` | `botId`: `null` or a bot id (`/^[a-f0-9]{8}$/`); `name`: text; `version`: a safe integer | Invalid version. |

@@ -6,6 +6,7 @@ import { releasedReplyWriter } from "../sessions.js";
 import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
+import { isCompleted } from "../outcomes.js";
 import { cappedTuning } from "./output-cap.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
@@ -76,6 +77,20 @@ export function installLearningHook(ctx) {
       callModel, notify, activity: (text, level) => { if (!ctx.closed) ui.activity(text, level); } };
   }
 
+  // This side request gets its own two short prompts. Do not retain the
+  // turn, transcript, task digest or board posts in the idle timer.
+  function offerTeamChat(board, replyId) {
+    const { chatId, conversationId } = ctx;
+    const route = backgroundRoute(ctx);
+    ctx.dependencies.teamChats.offer({
+      chatId, board, policy: ctx.dependencies.machinePolicy,
+      current: () => !ctx.closed && !ctx.operation && ctx.conversationId === conversationId &&
+        !ctx.knowledgeHolds.length && ctx.replyRecords.some(reply => reply.id === replyId && !reply.feedback) &&
+        backgroundRoute(ctx).identity === route.identity,
+      withModel: (signal, run) => withBackgroundModel(ctx, route, signal, () => run(callModel)),
+    });
+  }
+
   function requestFinished(request, current, outcome) {
     // Scheduled reflection can update memories and skills. A read-only
     // task saves only its run records, independently of this hook.
@@ -122,6 +137,12 @@ export function installLearningHook(ctx) {
       // A manual curator pass and all foreground requests bypass this slot.
       callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
         () => callModel(prompt, signal, options)) });
+    const { turn } = current;
+    if (ctx.dependencies.teamChats && ctx.chatId && request.userMessage && !event.headless && !turn.independent &&
+        !current.lastUpdate && !info.reviewCorrection && !info.feedback && isCompleted(outcome) &&
+        (!turn.boardNote || turn.teamTask)) {
+      offerTeamChat(turn.teamTask && { ...turn.teamTask, partial: outcome === "Partial" }, info.replyId);
+    }
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };
