@@ -10,7 +10,19 @@ const editVerbs = new Set([
   "format", "include", "insert", "make", "modify", "move", "prepend", "put", "remove", "rename", "replace",
   "revise", "rewrite", "reword", "set", "shorten", "swap", "switch", "update", "use", "write",
 ]);
-const preserve = /^(?:(?:do not|don't|never|avoid)\s+(?:touch|chang|edit|modif|replac|remov|delet|alter|rewrit)|(?:keep|preserve|retain)\s+|leave\s+.*\b(?:alone|intact|unchanged|as is|in place)\b)/;
+// Separate "keep the title in this file" from "keep this file intact".
+const preserve = /^(?:(?:do not|don't|never)\s+\S+|(?:make )?no (?:changes?|edits?|modifications?)|keep|preserve|retain|leave|protect|skip|avoid|omit|exclude)\s+/;
+const unchanged = /^\0\d+\0(?: \0\d+\0)* (?:must |should |will |shall )?(?:remain|stay|be|is|are) (?:unchanged|unmodified|untouched|intact|as is|off limits)\b/;
+
+// A protected file can have a narrower subject ("keep the title in X").
+// If the person names the file itself, protecting it doesn't depend on
+// the file containing a word like "alone" or "untouched".
+function fieldInFile(subject) {
+  const prefix = subject.split("\0", 1)[0].trim();
+  const selection = /^(.+) (?:of|in|on|for|inside|within)(?: (?:the|my|our|file|document))*$/.exec(prefix);
+  return selection && !/\b(?:anything|everything|nothing|all|any)\b/.test(selection[1]) && words([selection[1]]).size > 0;
+}
+const withdrawn = /(?:^|[.!?,;]\s*|\bbut\s+)(?:actually[, ]+)?(?:never ?mind|cancel (?:it|that)|scratch that|forget (?:it|that)|stop)[. !]*$/;
 const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
 const modal = /^(?:can|will|could|would) you (?:please )?/;
@@ -57,7 +69,12 @@ function words(parts) {
 // Resolve explicit paths lexically in the workspace. No filesystem access.
 const fold = value => process.platform === "win32" ? value.toLowerCase() : value;
 const fullName = name => fold(normalize(resolveAbsPath(name)));
-const nameTokens = /"[^"\r\n]+"|'[^'\r\n]+'|“[^“”\r\n]+”|‘[^‘’\r\n]+’|«[^«»\r\n]+»|\x60[^\x60\r\n]+\x60|[^\s,;!?()"“”«»\x60]+/gu;
+// Quoted and unquoted components of a path form a single reference.
+// For example, the basename in current/"Project Notes.txt" must never
+// match the same name under a different directory.
+const quotedPart = /"[^"\r\n]+"|'[^'\r\n]+'|“[^“”\r\n]+”|‘[^‘’\r\n]+’|«[^«»\r\n]+»|\x60[^\x60\r\n]+\x60/gu;
+const plainPart = /[\\/]|[^\s,;!?()"“”‘’«»\x60\\/]+/u;
+const nameTokens = new RegExp("(?:" + quotedPart.source + "|" + plainPart.source + ")+", "gu");
 
 // Keep dates, abbreviations and contact details in the instruction. A
 // directory component is sufficient to identify a file, even when its
@@ -68,7 +85,7 @@ function fileName(name, quoted, before, knownFiles) {
   if (/[\\/]/.test(name)) return true;
   // A bare name like README can be an actual destination. Use the
   // host's existing records, and avoid treating "the date" as a file.
-  const destination = /\b(?:in|of|from|on|except|excluding|edit|editing|file|named|called)\s+$/i.test(before);
+  const destination = /\b(?:in|of|from|on|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|besides|but|preserve)\s+$/i.test(before);
   if ((quoted || destination) && knownFiles.has(fold(name))) return true;
   if (!quoted && (/^(?:\p{L}\.)+\p{L}$/u.test(name) || /\.(?:com|org|net|edu|gov|io|co\.uk)$/i.test(name))) return false;
   return /\.[\p{L}\p{N}][\p{L}\p{N}_-]{0,12}$/u.test(name);
@@ -81,12 +98,12 @@ function fileReferences(text, actions) {
   }
   const names = [];
   const value = text.replaceAll("\0", " ").replace(nameTokens, (token, index, input) => {
-    const quoted = /^["'“‘«\x60]/.test(token);
-    const name = quoted ? token.slice(1, -1) : token.replace(/[.:]$/, "");
-    if (!fileName(name, quoted, input.slice(Math.max(0, index - 32), index), knownFiles)) return token;
+    const raw = token.replace(/[.:]$/, "");
+    const name = raw.replace(quotedPart, part => part.slice(1, -1));
+    if (!fileName(name, name !== raw, input.slice(Math.max(0, index - 32), index), knownFiles)) return token;
     const key = basename(name) === name ? fold(name) : fullName(name);
     const id = names.push(key) - 1;
-    return "\0" + id + "\0" + (quoted ? "" : token.slice(name.length));
+    return "\0" + id + "\0" + token.slice(raw.length);
   });
   return { names, value };
 }
@@ -94,15 +111,17 @@ function fileReferences(text, actions) {
 // Keep destinations separate from text matching. A shared extension or
 // a word from the file name never justifies a new prompt about a line.
 const matchesFile = (files, file) => files.has(file) || files.has(basename(file));
-function references({ parts, specific }, names) {
+function references({ parts, specific, protectedPart }, names) {
   const files = new Set();
-  const text = parts.join(" ").replace(/\0(\d+)\0/g, (_, i) => {
+  const subject = parts.join(" ");
+  const text = subject.replace(/\0(\d+)\0/g, (_, i) => {
     files.add(names[i]);
     return " ";
   });
   const applies = file => !files.size || matchesFile(files, file);
   const terms = words([text]);
-  return { applies, terms, specific: specific || terms.has("date") };
+  const entire = protectedPart && files.size > 0 && !fieldInFile(subject);
+  return { applies, terms, entire, specific: specific || terms.has("date") };
 }
 
 function mentions(text, terms) {
@@ -112,15 +131,26 @@ function mentions(text, terms) {
   return false;
 }
 
-function editRequest(value, names) {
-  const requested = [], kept = [];
-  // A file named in an exception must never become the destination
-  // simply because it is the only path in that sentence.
+// Split exceptions before classifying positive instructions. Neither
+// "all files except X" nor "in Y instead of X" proposes an edit to X.
+// The tokens are indexes into the original, case-preserving file list.
+function separateExceptions(value, names) {
   const excluded = new Set();
-  value = value.replace(/\b(?:except(?: for)?|excluding|apart from|other than|not (?:in|on|for)) (?:the file )?(\0\d+\0(?:(?:, | and )\0\d+\0)*)/g, (_, paths) => {
+  // Capture a list before splitting at a comma or "and". The scope
+  // applies to the whole list, including a final "and" after a comma.
+  const group = /\0\d+\0(?:\s*(?:,(?:\s*(?:and|or)\b)?|(?:and|or)\b)\s*\0\d+\0)*/g;
+  const grouped = value.replace(group, list => list.match(/\0\d+\0/g).join(" "));
+  const exception = /\b(?:(?:except|excluding|with the exception of|aside from|apart from|other than|instead of|rather than|besides|without|minus|save for|not including)\b[^,;!?.\n\0]{0,72}|(?:but|not) (?:in |on |for |the |file )*)(\0\d+\0(?: \0\d+\0)*)/g;
+  const instruction = grouped.replace(exception, (_, paths) => {
     for (const match of paths.matchAll(/\0(\d+)\0/g)) excluded.add(names[match[1]]);
     return " ";
   });
+  return { instruction, excluded };
+}
+
+function editRequest(text, names) {
+  const requested = [], kept = [];
+  const { instruction: value, excluded } = separateExceptions(text, names);
   for (const clause of value.split(/[,;!?\n]|:(?=\s)|\.(?=\s|$)|\b(?:but|then)\b/)) {
     if (chatOnly.test(clause)) continue;
     // "Keep the date and change the title" has two instructions.
@@ -132,11 +162,11 @@ function editRequest(value, names) {
       if (request) {
         current = { parts: [], specific: request.indirect || /\b(?:only|just)\b/.test(phrase) };
         requested.push(current);
-      } else if (preserve.test(part)) {
-        current = { parts: [] };
+      } else if (preserve.test(part) || unchanged.test(part)) {
+        current = { parts: [], protectedPart: true };
         kept.push(current);
       } else if (!current && !/^(?:go ahead|continue|try again)?$/.test(part)) break;
-      current?.parts.push(request?.subject ?? part);
+      current?.parts.push(request?.subject ?? part.replace(preserve, ""));
       if (negative.test(part)) break;
     }
   }
@@ -150,7 +180,7 @@ function editRequest(value, names) {
     const file = fullName(args.path);
     if (matchesFile(excluded, file)) return false;
     const old = typeof args.old_str === "string" ? args.old_str : "";
-    if (protectedParts.some(scope => scope.applies(file) && mentions(old, scope.terms))) return false;
+    if (protectedParts.some(scope => scope.applies(file) && (scope.entire || mentions(old, scope.terms)))) return false;
     return changes.some(scope => scope.applies(file) && (
       !refusedSelection && !scope.specific || mentions(old, scope.terms) || mentions(args.new_str, scope.terms)));
   };
@@ -169,7 +199,12 @@ function repeatLast(value, names) {
   // declined edit. Never discard the words between “try” and “again”.
   const retry = /^(?:try (.+) again|(?:retry|reconsider|ask (?:me )?again about|go ahead with|i now (?:want|allow)|i approve|i authorize|you (?:may|can) now) (.+))$/.exec(request);
   if (!retry) return null;
-  const what = (retry[1] ?? retry[2]).replace(/^(?:the|that|this|same) /, "");
+  const what = (retry[1] ?? retry[2]).replace(/^(?:the|that|this|same) /, "")
+    .replace(/^(?:(?:previously|last|just) )?(?:denied|refused|declined|rejected) /, "")
+    .replace(/ (?:now that|since|because) (?:approval|permission|access) (?:is|was|has been) (?:available|granted|restored)$/, "");
+  // A row retry still needs the feature's normal source, identity,
+  // destination and outcome checks, and a new one-time approval.
+  if (/^(?:(?:batch|csv) )?row$/.test(what)) return tool => typeof tool.args?.batch_link === "string";
   if (/^(?:it|this|that|(?:same )?(?:action|operation|request))$/.test(what)) return sameProposal;
   if (/^(?:(?:create|creating) (?:the )?)?(?:folder|directory)(?:\. create it)?$/.test(what)) return tool => tool.name === "make_directory";
   const edit = /^(?:edit(?:ing)?|chang(?:e|ing))(?: (?:the )?file)?(?: \0(\d+)\0)?$/.exec(what);
@@ -189,6 +224,7 @@ export function reconsideration(evidence, text) {
   if (!evidence.denials.size || isPlanRequest(text)) return null;
   const { value: masked, names } = fileReferences(text, evidence.actions);
   const value = masked.trim().toLowerCase().replaceAll("’", "'").replace(/[ \t]+/g, " ");
+  if (withdrawn.test(value)) return null;
   if (evidence.heldEditTargets.size) {
     const revision = editRequest(value, names);
     if (revision) return { keys: new Set(evidence.heldEditTargets), revision };

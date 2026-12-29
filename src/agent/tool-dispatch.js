@@ -339,7 +339,7 @@ export function installToolDispatch(ctx) {
       }
       if (answer === false) {
         const refused = denialKeys();
-        evidence.recordRefusal(selection ? [...refused, selection] : refused, editTarget);
+        evidence.recordRefusal(selection ? [...refused, selection] : refused, editTarget, tool.name);
       }
     };
     if (deniedBefore()) return userDenial();

@@ -442,6 +442,7 @@ for (const route of ['continue', 'update']) {
     for (const [message, expected] of [
       ['Try editing first.txt again.', []], ['Try reading second.txt again.', []],
       ['Try saving the skill again.', []], ['Retry the summary.', []],
+      ['Retry the previously declined batch row.', []],
       ['Try opening “second.txt” again.', []], ['Try editing second.txt again.', ['title']],
       ['Try it again, please.', ['title']], ['Please ask again about the edit.', ['title']],
     ]) {
@@ -457,6 +458,15 @@ for (const route of ['continue', 'update']) {
     for (const message of [
       'Change the date, but not in budget.txt.', 'Change the date in every file except budget.txt.',
       'Change the date in notes.txt, excluding budget.txt.',
+      'Keep budget.txt unchanged. Change the date.', 'Change the date but leave budget.txt alone.',
+      "Change the date, don't touch budget.txt.", 'Change the date. Do not edit budget.txt.',
+      'Change the date in every file but budget.txt.', 'Change the date in notes.txt instead of budget.txt.',
+      'Change the date everywhere except the budget.txt.', 'Change the date in all files besides budget.txt.',
+      'Change the date without touching budget.txt.', 'Change the date in all files other than “budget.txt”.',
+      'Change the date. Skip budget.txt.', 'Leave budget.txt as it is and change the date.',
+      'Make no changes to budget.txt. Change the date.', 'Avoid editing budget.txt. Change the date.',
+      'Change the date without making changes to budget.txt.', 'Change the date. budget.txt must stay unchanged.',
+      'Change the date with the exception of budget.txt.', 'Change the date, not including budget.txt.',
     ]) {
       const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
         editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
@@ -465,6 +475,46 @@ for (const route of ['continue', 'update']) {
       assert.match(readFileSync('budget.txt', 'utf8'), /\ndate\n/);
       assert.match(readFileSync('notes.txt', 'utf8'), /\nMonday\n/);
     }
+    for (const instruction of [
+      'Change the date except for budget.txt, and summary.txt.',
+      "Don't edit budget.txt and summary.txt. Change the date.",
+    ]) {
+      const paths = ['budget.txt', 'summary.txt', 'notes.txt'];
+      const opened = await afterRefusal(route, instruction, paths, paths.map(file => editNote(file, 'date', 'Today')));
+      assert.deepEqual(opened, ['date']);
+      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'date', 'Today']);
+    }
+    const requested = await afterRefusal(route, 'Keep the title in notes.txt. Change the date in notes.txt.', ['notes.txt'], [
+      editNote('notes.txt', 'title', 'NEW'), editNote('notes.txt', 'date', 'Today'),
+    ]);
+    assert.deepEqual(requested, ['date'], 'protecting one field is different from protecting a whole file');
+    const cancelled = await afterRefusal(route, 'Change the date. Never mind.', ['notes.txt'], [
+      editNote('notes.txt', 'date', 'Friday'),
+    ]);
+    assert.deepEqual(cancelled, []);
+  });
+
+  test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {
+    const { listMemories } = await import('../src/memory.js');
+    setRules([{ tool: 'edit_file', decision: 'ask' }]);
+    writeFileSync(path, 'title');
+    const memory = { name: 'units-' + route, description: 'Units', content: 'I prefer metric units.',
+      type: 'preference', provenance: 'user-explicit' };
+    const api = scripted(editNote(path, 'title', 'DRAFT'), final(), callsWith('memory_save', memory), final());
+    const message = route === 'continue' ? 'Go ahead.' : 'Try again, please.';
+    let round = 0;
+    const run = await runner({
+      executeLlmCall: async () => {
+        if (round++ === 1 && route === 'update') await run.agent.submit('/update ' + message);
+        return api();
+      },
+      answer: proposal => proposal.name === 'memory_save',
+    });
+    t.after(() => run.agent.quit());
+    await run.agent.submit('Edit the title and remember that I prefer metric units.');
+    if (route === 'continue') await run.agent.submit('/continue ' + idOf(run.agent) + ' ' + message);
+    assert.equal(listMemories().find(row => row.name === memory.name)?.content, memory.content);
+    assert.equal(readFileSync(path, 'utf8'), 'title');
   });
 
   test('mixed instructions in /' + route + ' preserve the named selection and allow specific revisions', async () => {
@@ -544,12 +594,27 @@ for (const route of ['continue', 'update']) {
       ['previous/README', 'current/README', '"current/README"'],
       ['previous/README', 'current/README', 'current/README'],
       ['previous/notes.2026', 'current/notes.2026', '"current/notes.2026"'],
+      ['previous/notes.txt', 'current/notes.txt', 'current/"notes.txt"'],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/"Project Notes.txt"'],
+      ['previous/Project Notes', 'current/Project Notes', 'current/"Project Notes"'],
+      ['previous/notes.2026', 'current/notes.2026', 'current/"notes.2026"'],
+      ['previous/notes.txt', 'current folder/notes.txt', '"current folder"/notes.txt'],
+      ['previous/Project Notes.txt', 'current folder/Project Notes.txt', '"current folder"/"Project Notes.txt"'],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/`Project Notes.txt`'],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/“Project Notes.txt”'],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', "current/'Project Notes.txt'"],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/‘Project Notes.txt’'],
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current/«Project Notes.txt»'],
       ['previous/notes.2026', 'notes.2026', './notes.2026'],
       ['other.txt', 'README', 'README'],
       ['other.txt', 'Project Notes', '"Project Notes"'],
       ['other.txt', 'notes.org', 'notes.org'],
     ];
     if (process.platform === 'linux') pairs.push(['notes.txt', 'Notes.txt', 'Notes.txt']);
+    if (process.platform === 'win32') pairs.push(
+      ['previous/Project Notes.txt', 'current/Project Notes.txt', 'current\\"Project Notes.txt"'],
+    );
+    mkdirSync('current folder', { recursive: true });
     mkdirSync('previous/current', { recursive: true });
     mkdirSync('current', { recursive: true });
     for (const [other, file, reference] of pairs) {

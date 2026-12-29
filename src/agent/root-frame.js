@@ -16,7 +16,7 @@ import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
-import { createTaskEvidence, denialKey, taskOutcome, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
@@ -206,7 +206,7 @@ export function installRootFrame(ctx) {
     // Keep a provisional correction out of durable knowledge until the
     // user chooses to save it. This covers nested calls in the same task.
     admitProposal(turn, tool) {
-      if (!turn.reviewedDirection || !["memory_save", "save_skill", "update_skill", "bot_notebook"].includes(tool.name)) return null;
+      if (!turn.reviewedDirection || !isKnowledgeWrite(tool.name)) return null;
       if (tool.name === "memory_save" && turn.reviewedDirection.explicitMemory) return null;
       const retry = turn.reviewedDirection.retry;
       // Permit only the same proposal to reach the normal, mandatory

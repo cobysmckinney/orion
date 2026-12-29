@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { removeTree, removeTreeSync } from "../src/core/remove-tree.js";
 import { isEntryPoint } from "../src/entry-point.js";
-import { deleteEnv, setEnv } from "../src/env-names.js";
+import { setEnv } from "../src/env-names.js";
 import { useFixtureHome } from "./fixture-environment.js";
 
 const PARENT = "--orion-fixture-parent=";
@@ -58,11 +58,10 @@ export function useDesktopFixture(app, root, { home = root, env = process.env } 
   const temp = folder("tmp");
   const desktop = folder("Desktop");
   useFixtureHome(home, env);
-  // The launcher sets a restart command even in a fixture. Without a
-  // .git marker an archive could then update itself, starting scheduled
-  // children on another release halfway through a check. The already
-  // running fixture and its test children use the pinned executable.
-  deleteEnv(env, "NODE");
+  // Neither a manual check nor a background check should contact a
+  // release server or change versions during the smoke test. Use a
+  // non-network scheme and keep the launcher for import previews.
+  setEnv(env, "UPDATE_URL", "gizmo-fixture://offline/");
   // Crash recovery uses the event log in this isolated profile.
   setEnv(env, "LOG", "1");
   setEnv(env, "BIN_DIR", folder("bin"));

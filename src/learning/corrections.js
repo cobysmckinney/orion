@@ -87,12 +87,14 @@ export function relevantSkills(target) {
 
 export function noteDirection(ctx, turn, text, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
-  // One host decision covers every supported retry wording. It can only
-  // reopen the original operation for confirmation. Don't let the model
-  // substitute another save, learn the retry itself or clear a correction.
+  // A retry is not a correction. Only a declined knowledge write needs
+  // protection against a different draft. A retry of a file edit must
+  // leave an independently requested memory alone. Never clear a real
+  // correction when later instructions reach the same turn.
+  if (turn.reviewedDirection?.retry) turn.reviewedDirection = null;
   const retry = turn.current?.reconsider;
   if (retry?.matches) {
-    if (!turn.reviewedDirection || turn.reviewedDirection.retry) {
+    if (ctx.activeTaskEvidence.learningRefusal && !turn.reviewedDirection) {
       turn.reviewedDirection = { wrong: false, direction: "", retry };
     }
     return;

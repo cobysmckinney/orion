@@ -50,6 +50,8 @@ export function refusalKeys(name, args, targets) {
   return { keys: [change, editTarget], editTarget, selection: old ? operationHash(name, { path, old }) : null };
 }
 export const MAX_DENIALS = 256;
+const knowledgeWrites = new Set(['memory_save', 'save_skill', 'update_skill', 'bot_notebook']);
+export const isKnowledgeWrite = name => knowledgeWrites.has(name);
 const approvalStatuses = new Set(['skipped', 'denied', 'blocked']);
 const inspectionHash = key => typeof key === 'string' && key ? createHash('sha256').update(key).digest('hex') : null;
 
@@ -363,6 +365,7 @@ export function validTaskEvidence(value) {
     ...(value.denials?.length && { denials: [...value.denials] }),
     ...(value.heldEditTargets?.length && { heldEditTargets: [...value.heldEditTargets] }),
     ...(value.lastRefusal && { lastRefusal: [...value.lastRefusal] }),
+    ...(value.lastRefusal?.length && value.learningRefusal === true && { learningRefusal: true }),
     ...(value.archived !== undefined ? { archived: archived.map(item => ({ id: item.id, name: item.name, target: item.target,
       verifiedAt: item.verifiedAt, predicate: item.predicate,
       ...(item.artifact ? { artifact: copyArtifact(item.artifact) } : {}),
@@ -414,6 +417,9 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
   // One prompt can cover multiple targets. "Ask me again" refers to that
   // decision, never to all the other refusals in a long-running task.
   let lastRefusal = own?.lastRefusal ?? (denials.size === 1 ? [...denials] : []);
+  // This bit restricts replacement drafts during a retry. It cannot
+  // grant access, and needs no operation, name or content in the session.
+  let learningRefusal = own?.learningRefusal === true;
   family ??= { children: [], live: new Set(), nextChild: own?.nextChild ?? 0, clock: 0 };
   const familyRecords = () => [family.root, ...family.children];
   // The time a result is recorded. Never the same twice within one task, so
@@ -515,9 +521,11 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
     taskId,
     denials,
     heldEditTargets,
-    recordRefusal(keys, editTarget) {
+    get learningRefusal() { return learningRefusal; },
+    recordRefusal(keys, editTarget, name) {
       for (const key of keys) if (denials.size < MAX_DENIALS) denials.add(key);
       lastRefusal = [...new Set(keys)].filter(key => denials.has(key));
+      learningRefusal = lastRefusal.length > 0 && isKnowledgeWrite(name);
       if (editTarget && denials.has(editTarget)) heldEditTargets.add(editTarget);
     },
     refusedProposal() { return new Set(lastRefusal); },
@@ -530,6 +538,7 @@ export function createTaskEvidence(taskId, saved = null, objective = undefined, 
       return { version: 1, taskId, actions, observations, archived, nextSerial: serial, verifiedCount,
         ...(denials.size && { denials: [...denials] }),
         ...(denials.size && { lastRefusal: [...lastRefusal] }),
+        ...(learningRefusal && { learningRefusal }),
         ...(heldEditTargets.size && { heldEditTargets: [...heldEditTargets] }),
         ...(taskObjective !== undefined ? { objective: taskObjective } : {}), excludedActionIds: [...excludedActionIds],
         ...(droppedUnresolved ? { droppedUnresolved } : {}),
