@@ -1,0 +1,1 @@
+Dropdowns across Gizmo now match Apps & skills. A checkmark shows your current choice, and long names wrap in the menu. You can still type a new bookmark folder, tool name or model ID instead of choosing a suggestion.

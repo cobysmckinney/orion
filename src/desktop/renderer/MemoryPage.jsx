@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, memo } from 'react';
 import { LoadError } from './LoadError.jsx';
 import { inputsFor, useSubmission } from './EditorForm.jsx';
-import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, SearchField, useLoader, useOfferedFilter, whenLabel } from './ui.jsx';
+import { Button, LibraryPanel, PageHeader, Field, Empty, ConfirmButton, CopyButton, ExpandableRow, SearchField, useLoader, useOfferedFilter, whenLabel, Select } from './ui.jsx';
 import {
   MEMORY_SOURCES, MEMORY_SORTS, MAX_MEMORY_DESCRIPTION, MAX_MEMORY_CONTENT,
   memorySlug, provenanceTag, scopeTags, memoryFacts, sourcesOf, scopesOf,
@@ -69,9 +69,9 @@ export function MemoryEditor({ memory, memories = [], inline = false, draft, onD
         <input {...input('description')} maxLength={MAX_MEMORY_DESCRIPTION} required autoFocus />
       </Field>
       <Field label="Kind">
-        <select {...input('type')}>
+        <Select {...input('type')}>
           {MEMORY_TYPES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select>
+        </Select>
       </Field>
       {!editing && <Field label="Short name"
         hint={previewSlug
@@ -185,17 +185,17 @@ export function MemoryFilters({ sources, source, onSource, scopes, scope, onScop
     : `${totalActive} active ${totalActive === 1 ? 'memory' : 'memories'}`;
   return <>
     <div className="memory-filters wrap-row">
-      {showSource && <select aria-label="Filter by source" value={source} onChange={event => onSource(event.target.value)}>
+      {showSource && <Select aria-label="Filter by source" value={source} onChange={event => onSource(event.target.value)}>
         <option value="">All sources</option>
         {sources.map(id => <option key={id} value={id}>{sourceLabel(id)}</option>)}
-      </select>}
-      {showScope && <select aria-label="Filter by scope" value={scope} onChange={event => onScope(event.target.value)}>
+      </Select>}
+      {showScope && <Select aria-label="Filter by scope" value={scope} onChange={event => onScope(event.target.value)}>
         <option value="">All scopes</option>
         {scopes.choices.map(id => <option key={id} value={id}>{scopes.labels[id]}</option>)}
-      </select>}
-      <select aria-label="Sort memories" value={sort} onChange={event => onSort(event.target.value)}>
+      </Select>}
+      <Select aria-label="Sort memories" value={sort} onChange={event => onSort(event.target.value)}>
         {MEMORY_SORTS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      </Select>
     </div>
     <div className="memory-status-bar spread caption">
       <span>{countText}</span>

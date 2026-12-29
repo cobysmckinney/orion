@@ -3,7 +3,7 @@
 // nothing and calls no model (schedule-preview-view.js); Run now stays in
 // the task's row.
 import React, { useEffect, useMemo, useState } from 'react';
-import { SettingsLink, useMinute } from './ui.jsx';
+import { SettingsLink, useMinute, Select } from './ui.jsx';
 import { briefingAccount, googleBriefingAccount } from './bot-editor.js';
 import { previewTimes, previewFacts, previewStateText } from './schedule-preview-view.js';
 
@@ -40,11 +40,11 @@ export function BriefSources({ source = 'microsoft', onChange, compact = false }
     ? briefingAccount(microsoft) : { name: 'Unsupported source', warning: 'Check your saved account' };
   return <dl className="schedule-preview-facts brief-sources">
     <div><dt>Required sources</dt><dd>
-      <select aria-label="Briefing account" value={source} disabled={!onChange} onChange={event => onChange(event.target.value)}>
+      <Select aria-label="Briefing account" value={source} disabled={!onChange} onChange={event => onChange(event.target.value)}>
         {source !== 'microsoft' && !google && <option value={source} disabled>Unsupported source</option>}
         <option value="microsoft">Microsoft 365 · Outlook and Calendar</option>
         <option value="google">Google Workspace · Gmail and Calendar</option>
-      </select>
+      </Select>
     </dd></div>
     <div className={warning ? 'is-warning' : undefined}>
       <dt>Account</dt>

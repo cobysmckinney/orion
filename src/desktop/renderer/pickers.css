@@ -1,0 +1,82 @@
+/* Forms keep their select semantics, including validation and option groups.
+   The desktop runtime draws the open list in the top layer. */
+select, .directory-trigger, .suggest-input input[role=combobox] {
+  min-width: 0; max-width: 100%; min-height: 36px; padding: 5px 11px; gap: 8px;
+  border: 1px solid var(--line); border-radius: 20px; background: var(--panel);
+  font-size: var(--t-ui); font-weight: 500;
+}
+select { cursor: pointer; }
+select:enabled:hover, .directory-trigger:enabled:hover, .directory-trigger[aria-expanded=true] {
+  background: var(--hover); border-color: var(--line-strong);
+}
+select:disabled { color: var(--faint); cursor: default; }
+select:focus-visible { outline-offset: 2px; }
+.directory-trigger > svg:last-child, select > button > svg, .model-trigger > svg:last-child { flex: none; color: var(--muted); }
+.directory-trigger[aria-expanded=true] > svg:last-child, .model-trigger[aria-expanded=true] > svg:last-child,
+.suggest-input input[aria-expanded=true] + svg { transform: rotate(180deg); }
+select > button { display: none; }
+
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select:open { background: var(--hover); border-color: var(--line-strong); }
+  select:open > button > svg { transform: rotate(180deg); }
+  select::picker-icon { display: none; }
+  select > button { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; text-align: left; }
+  selectedcontent { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  selectedcontent > svg { vertical-align: middle; margin-right: 7px; }
+  selectedcontent > .bot-avatar { display: inline-block; }
+  select :is(option, selectedcontent) > svg { color: var(--muted); flex: none; }
+  select::picker(select) {
+    margin-block: 6px; padding: 5px; scroll-padding: 5px; overscroll-behavior: contain;
+    width: max-content; min-width: min(max(164px, anchor-size(width)), 100vw - 20px);
+    max-width: min(max(360px, anchor-size(width)), 100vw - 32px);
+    max-height: min(576px, 100% - 18px); position-try-order: most-height;
+    border: 1px solid var(--line-strong); border-radius: 16px; background: var(--picker-surface);
+    color: var(--ink); box-shadow: var(--picker-shadow); font: 400 var(--t-ui)/1.45 var(--sans);
+  }
+  select optgroup { padding: 6px 0; color: var(--muted); font-size: var(--t-small); font-weight: 600; line-height: 2; }
+  select optgroup + optgroup { border-top: 1px solid var(--line); }
+  select option {
+    min-height: 34px; padding: 6px 10px; gap: 10px; border-radius: 10px; cursor: pointer;
+    color: var(--ink); font-size: var(--t-ui); line-height: 1.45; font-weight: 400; white-space: normal; overflow-wrap: anywhere;
+  }
+  select option:checked { background: var(--picker-selected); font-weight: 600; }
+  select option:enabled:is(:hover, :focus-visible) { background: var(--hover); }
+  select option:focus-visible { outline-offset: -1px; }
+  select option:disabled { cursor: default; color: var(--faint); }
+  select option::checkmark {
+    content: ''; order: 1; margin: 0 2px 3px auto; flex: none; width: 10px; height: 5px;
+    border: solid var(--accent-ink); border-width: 0 0 2px 2px; transform: rotate(-45deg);
+  }
+}
+
+/* Editable choices keep the caret in the field. The list is anchored to the
+   field, including inside a scrolling settings panel. */
+.suggest-input { display: block; position: relative; min-width: 0; anchor-scope: --suggest-input; }
+.suggest-input input[role=combobox] { anchor-name: --suggest-input; padding-right: 34px; cursor: text; }
+.browser-editor-field .suggest-input input { min-height: 30px; padding-block: 4px; }
+.suggest-input input[role=combobox]:hover { border-color: var(--line-strong); }
+.suggest-input > svg { position: absolute; right: 11px; top: calc(50% - 8px); pointer-events: none; color: var(--muted); }
+.suggest-list {
+  position: absolute; inset: calc(100% + 6px) auto auto 0; z-index: 12; width: 100%; max-height: 320px;
+  margin: 0; padding: 5px; overflow: auto; scroll-padding: 5px; overscroll-behavior: contain;
+  background: var(--picker-surface); color: var(--ink); border: 1px solid var(--line-strong);
+  border-radius: 16px; box-shadow: var(--picker-shadow); font: 400 var(--t-ui)/1.45 var(--sans);
+}
+@supports (position-area: top) {
+  .suggest-list {
+    position: fixed; inset: auto; position-anchor: --suggest-input; position-area: bottom span-right; justify-self: start;
+    width: anchor-size(width); max-height: min(320px, 100% - 18px); margin-block: 6px;
+    position-try-fallbacks: flip-block; position-try-order: most-height; position-visibility: anchor-visible;
+  }
+  /* The browser's native page sits below the bookmark editor. */
+  #browser-bookmark-folders { position-area: top span-right; position-try-fallbacks: none; }
+}
+.suggest-list [role=option] {
+  display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px;
+  border-radius: 10px; cursor: pointer; overflow-wrap: anywhere;
+}
+.suggest-list [aria-selected=true] { background: var(--picker-selected); font-weight: 600; }
+.suggest-list [role=option] svg { flex: none; margin-left: auto; color: var(--accent-ink); }
+.suggest-list [role=option]:hover, .suggest-list [data-active] { background: var(--hover); }
+.suggest-list [data-active] { outline: 2px solid var(--focus); outline-offset: -2px; }

@@ -284,6 +284,57 @@ async function checkBotMenuKeys() {
   await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 
+async function checkCategoryPicker() {
+  const trigger = "document.querySelector('.category-trigger')";
+  const selected = "document.activeElement.matches('.category-picker [role=menuitemradio][aria-checked=true]')";
+  await js(`${trigger}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${selected} && document.activeElement.textContent === 'All categories'`, 'the current category takes focus');
+  await check('directory categories', { keys: false });
+  await press('End', 35);
+  await until("document.activeElement.matches('.category-picker [aria-checked=false]:last-child')", 'End moves to the last category');
+  await press('Escape', 27);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'All categories'`, 'Escape keeps the filter and restores focus');
+  await press(' ', 32);
+  await until(selected, 'Space opens the category menu');
+  await press('w', 87);
+  await until("document.activeElement.textContent === 'Windows'", 'initials find a category');
+  await press(' ', 32);
+  await until(`document.activeElement === ${trigger} && ${trigger}.textContent === 'Windows'
+    && document.querySelector('[data-optional-skill=windows-client]') && !document.querySelector('[data-optional-skill=front-end-design]')`,
+    'choosing a category filters the directory and returns focus');
+  await press('ArrowUp', 38);
+  await until(`${selected} && document.activeElement.textContent === 'Windows'`, 'the menu reopens on the selected category');
+  await press('Home', 36);
+  await press(' ', 32);
+  await until(`${trigger}.textContent === 'All categories' && !!document.querySelector('.shared-apps button')`, 'All categories restores the directory');
+  const page = "document.querySelector('.apps-page')";
+  await js(`${page}.scrollTop = 10; ${trigger}.click()`);
+  await nextPaint();
+  await until(selected, 'a queued scroll from before the click leaves the menu open');
+  await js(`${page}.scrollTop = 0`);
+  await until(`document.activeElement === ${trigger} && ${trigger}.getAttribute('aria-expanded') === 'false'`, 'scrolling the directory dismisses the menu');
+}
+
+async function checkSkillBotPicker() {
+  const selected = '.skill-bot-picker [role=menuitemradio][aria-checked=true]';
+  const closed = "document.activeElement.matches('.skill-bot-trigger[aria-expanded=false]')";
+  await js("document.querySelector('.skill-bot-trigger').focus()");
+  await press(' ', 32);
+  await until(`document.activeElement.matches('${selected}')`, 'the current bot takes focus');
+  await check('skill bot picker', { keys: false });
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.skill-bot-picker [aria-checked=false]')", 'arrow keys move without changing the bot');
+  await press('Escape', 27);
+  await until(closed, 'Escape returns to the bot picker and keeps the directory open');
+  await press('ArrowDown', 40);
+  await until(`document.activeElement.matches('${selected}')`, 'an arrow key opens the picker');
+  await press('ArrowDown', 40);
+  const name = await js("document.activeElement.querySelector('.truncate').textContent");
+  await press(' ', 32);
+  await until(`${closed} && document.activeElement.textContent === ${JSON.stringify(name)}`, 'Space selects the bot and restores focus');
+}
+
 async function checkBotPanel() {
   const toggle = "document.getElementById('bot-panel-toggle')";
   const closed = `!document.querySelector('.bot-panel') && ${toggle}?.ariaExpanded === 'false'`;
@@ -751,10 +802,15 @@ async function checkDictation() {
   await click('#settings-tab-general');
   const devices = "document.querySelector('#settings-dictation select[aria-label=Microphone]')";
   await until(`!!${devices}`, 'dictation controls in General');
-  await js(`${mic}.devices = Promise.withResolvers();
-    ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'test', label: 'Desk microphone' }]);
-    navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
-  await until(`${devices}?.textContent.includes('Desk microphone')`, 'the microphone list refreshes');
+  // The default has the same value even when the system changes its name.
+  for (const name of ['Desk microphone', 'Headset']) {
+    await js(`${mic}.devices = Promise.withResolvers();
+      ${mic}.devices.resolve([{ kind: 'audioinput', deviceId: 'default', label: 'Default - ${name}' },
+        { kind: 'audioinput', deviceId: 'test', label: '${name}' }]);
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange')); true`);
+    await until(`${devices}?.options[1]?.textContent === '${name}'`, 'the microphone list refreshes');
+    assert.equal(await js(`${devices}.querySelector('selectedcontent').textContent`), `System default (${name})`);
+  }
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
@@ -1004,6 +1060,52 @@ async function checkRejectedMessages(select, original, other) {
   }
 }
 
+// Two dropdowns inside Escape-to-close containers. Browsing a list must not
+// change a value, close the parent or submit the bookmark editor.
+async function checkBookmarkPickers() {
+  const filter = "document.querySelector('.browser-bookmark-filter')";
+  await js(`${filter}.focus()`);
+  await press('ArrowDown', 40);
+  await until(`${filter}?.matches(':open') && document.activeElement === ${filter}.selectedOptions[0]`, 'open the bookmark filter on the current choice');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until(`document.activeElement === ${filter} && ${filter}.value === 'all'`, 'Escape leaves the library open and the filter unchanged');
+  await press('ArrowDown', 40);
+  await press('End', 35);
+  await press('Enter', 13);
+  await until(`${filter}?.querySelector('selectedcontent').textContent === 'Team 9'
+    && document.querySelectorAll('.browser-bookmark').length === 1`, 'the chosen folder filters the list and appears in the button');
+  await press('ArrowDown', 40);
+  await press('Home', 36);
+  await press('Enter', 13);
+  await until("document.querySelectorAll('.browser-bookmark').length === 10", 'restore all folders');
+
+  const field = "document.querySelector('#browser-bookmark-editor input[aria-label=Folder]')";
+  const list = "document.getElementById('browser-bookmark-folders')";
+  await click('[data-bookmark-id=b1] .browser-bookmark-edit');
+  await until(`!!${field}`, 'edit the first bookmark');
+  await js(`${field}.focus()`);
+  await press('ArrowUp', 38);
+  await until(`${list}?.querySelector('[aria-selected=true]')?.textContent === 'Team 0'
+    && document.getElementById(${field}.getAttribute('aria-activedescendant'))?.textContent === 'Team 9'`, 'browse folders without replacing the draft');
+  await check('bookmark folder suggestions', { keys: false });
+  await press('Escape', 27);
+  await until(`!${list} && document.activeElement === ${field} && ${field}.value === 'Team 0'`, 'dismiss only the suggestions');
+  await press('ArrowUp', 38);
+  await press('Enter', 13);
+  await until(`!${list} && ${field}?.value === 'Team 9'`, 'Enter picks a folder without saving the bookmark');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('7');
+  await until(`${list}?.textContent === 'Team 7'`, 'typing narrows the suggestions');
+  await js(`${field}.select()`);
+  await window.webContents.insertText('Tea');
+  await until(`${list}?.children.length === 10`, 'show the full list of matches');
+  await press('Tab');
+  await until(`!${list} && ${field}?.value === 'Tea' && document.activeElement.matches('#browser-bookmark-editor .wide input')`, 'Tab keeps a new folder name and moves to the note');
+  await press('Escape', 27);
+  await until("!document.getElementById('browser-bookmark-editor')", 'cancel the bookmark edit');
+}
+
 async function checkBrowserBookmarks() {
   const toggle = "document.getElementById('browser-toggle').click()";
   const address = "document.activeElement.id === 'browser-address'";
@@ -1015,6 +1117,7 @@ async function checkBrowserBookmarks() {
   await js("document.getElementById('browser-library-toggle').click()");
   await until(`${rows} === 10 && !document.getElementById('browser-address')`, 'the whole collection with a single search field');
   await check('browser bookmarks', { required: ['#browser-library-page', 'select.browser-bookmark-filter'] });
+  await checkBookmarkPickers();
   await js("document.querySelector('#browser-library input').focus()");
   await window.webContents.insertText('Supplier 9');
   await until(`${rows} === 1 && document.querySelector('.browser-bookmark').dataset.bookmarkId === 'b10'`, 'search past recent bookmarks');
@@ -1426,6 +1529,11 @@ async function checkBotProfiles() {
   await until("document.activeElement.matches('.custom-shape')", 'Tab skips the rest of the shape grid');
   await press(' ', 32);
   await until("document.activeElement.matches('.look-controls select')", 'custom shape starts on its base');
+  await press('ArrowDown', 40);
+  await until("document.activeElement.matches('.look-controls option:checked') && !!document.activeElement.querySelector('.bot-avatar')", 'preview the current base shape in the dropdown');
+  await press('End', 35);
+  await press('Escape', 27);
+  await until("document.activeElement.matches('.look-controls select:not(:open)')", 'Escape closes the shape list and keeps the dialog open');
   await press('Tab');
   await press('ArrowLeft', 37);
   await until("document.activeElement.matches('input[aria-label=Width]') && document.activeElement.value === '99'", 'fine adjustment by keyboard');
@@ -1554,6 +1662,11 @@ async function checkBotProfiles() {
     field.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await until("!!document.querySelector('.watch-fields .schedule-preview')", 'check time and maximum checks');
+  assert.ok(await js(`(() => {
+    const field = document.querySelector('.watch-fields select');
+    const title = field.querySelector('selectedcontent').textContent;
+    return title === field.selectedOptions[0].textContent && !title.includes(' · ');
+  })()`), 'the chosen Outlook thread shows only its subject');
   await check('Outlook reply watch', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]') && document.activeElement.matches('.task-shortcuts button')", 'Escape returns to the watch shortcut');
@@ -1956,15 +2069,17 @@ async function run() {
       if (id === 'nav-apps') {
         const choice = '[data-optional-skill=windows-client]';
         await until(`document.querySelector('${choice} input')?.disabled === false`, 'optional skills load');
+        await checkCategoryPicker();
         await click('.shared-apps button');
         await until("document.activeElement.matches('.directory-tabs button:nth-child(2)')", 'View all leaves focus on Apps');
         await until("!document.querySelector('.skill-options') && document.querySelectorAll('#settings-apps .app-row').length === 39", 'Apps shows the full app catalog');
         await click('.directory-tabs button:nth-child(3)');
         await until("!!document.querySelector('.skill-options') && !document.querySelector('.shared-apps')", 'Skills filters out accounts');
+        await checkSkillBotPicker();
         await click('.directory-tabs button:first-child');
         await click(choice + ' .app-row');
         await check('apps and optional skills', { from: 'place-back', required: [
-          '.skills-heading select', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
+          '.category-trigger', '.skill-bot-trigger', choice + ' .app-row', choice + ' input', choice + ' .related-apps button',
         ] });
         await press('Escape', 27);
         await until("!document.querySelector('.directory-dialog')", 'Escape closes the directory');

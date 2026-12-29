@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, memo } from 'react';
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
-import { Button, ConfirmButton, SearchField, useChange, useClock, useLoader } from './ui.jsx';
+import { Button, ConfirmButton, SearchField, useChange, useClock, useLoader, Select } from './ui.jsx';
 import { useStage } from './use-stage.js';
 import { tabLabel, addressOf, securityOf, downloadLabel, hostOf, certificateDetail, defaultCertificate, bookmarkDetail, filterBookmarks, canBookmark,
   loadFailure, findStatus, neighborTab, groupedTabs, MIN_TAB_WIDTH, TAB_STRIP_BUTTONS_WIDTH, TAB_GROUP_LABELS_WIDTH, statusOf, LOAD_STAGE_WIDTH, bookmarkFolders, bookmarkFilters, bookmarksIn,
   importSummary, downloadDetail, downloadPercent, didYouMean, failureKind, activityText, tabTooltip, waitedFor, siteLetter, canTakeOver, MAX_HAND_BACK_NOTE_CHARS,
   LIBRARY_SECTIONS, visitsOf, timelineOf, timelineText, byDay, dayLabel, clockTime, suggestionRows, SUGGESTION_GROUPS, addressAtRest, addressParts } from './browser-panel-view.js';
 import { useFields, useSubmission } from './EditorForm.jsx';
+import { SuggestionInput } from './SuggestionInput.jsx';
 import { mayTakeFocus, usePromptFocus } from './focus-policy.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { browserShortcut } from '../shortcuts.js';
@@ -348,7 +349,7 @@ function useBrowserForm(save, onClose, onError) {
 }
 
 function BookmarkEditor({ bookmark, folders, onClose, onError }) {
-  const { values: { title, folder, note }, input } = useFields({ title: bookmark.title, folder: bookmark.folder ?? '', note: bookmark.note ?? '' });
+  const { values: { title, folder, note }, input, change } = useFields({ title: bookmark.title, folder: bookmark.folder ?? '', note: bookmark.note ?? '' });
   const first = useRef(null);
   // Closing gives the keyboard back to what had it before (the composer, or
   // the star), as the tour does, unless the user has moved on elsewhere.
@@ -369,8 +370,8 @@ function BookmarkEditor({ bookmark, folders, onClose, onError }) {
     <label className="browser-editor-field vstack"><span>Name</span>
       <input ref={first} type="text" maxLength={200} {...input('title')} readOnly={saving} /></label>
     <label className="browser-editor-field vstack"><span>Folder</span>
-      <input type="text" maxLength={60} {...input('folder')} readOnly={saving} placeholder="No folder" list="browser-bookmark-folders" /></label>
-    <datalist id="browser-bookmark-folders">{folders.map(name => <option key={name} value={name} />)}</datalist>
+      <SuggestionInput id="browser-bookmark-folders" label="Folder" choices={folders} value={folder}
+        onChange={value => change('folder', value)} maxLength={60} readOnly={saving} placeholder="No folder" /></label>
     <label className="browser-editor-field vstack wide"><span>Note for your bots</span>
       <input type="text" maxLength={300} {...input('note')} readOnly={saving} placeholder="When to use this site, or what to know about it" /></label>
     <div className="browser-editor-actions">
@@ -390,10 +391,12 @@ function Bookmarks({ chatId, bookmarks, query, onOpened, onEdit, onError }) {
   const current = filters.some(([key]) => key === filter) ? filter : 'all';
   const shown = recent ? bookmarks.slice(0, 4) : filterBookmarks(bookmarksIn(bookmarks, current), query);
   return <>
-    {filters.length > 1 && <select className="browser-bookmark-filter" aria-label="Filter bookmarks by folder or source"
+    {filters.length > 1 && <Select className="browser-bookmark-filter" aria-label="Filter bookmarks by folder or source"
       value={current} onChange={event => setFilter(event.target.value)}>
-      {filters.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select>}
+      {filters.map(([key, label]) => <option key={key} value={key}>
+        <Icon name={key === 'all' ? 'bookmarks' : key === 'agent' ? 'bot' : 'folder'} size={16} />{label}
+      </option>)}
+    </Select>}
     <ul className="browser-bookmark-list">
       {shown.map(bookmark => <li key={bookmark.id} className="browser-bookmark hstack" data-bookmark-id={bookmark.id}>
         <button type="button" className="browser-bookmark-open vstack" title={bookmark.url} onClick={() => api.browser.openBookmark(bookmark.id, chatId).then(onOpened, onError)}>
