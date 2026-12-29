@@ -57,6 +57,84 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
   return { agent, requests, events };
 }
 
+for (const mode of ["native", "bridge"]) {
+  test("an unnamed role match is offered before tools, without exposing private instructions in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const lead = make("Planning");
+    createBot({ name: "Fern", mission: "Manage calendar appointments and room bookings." });
+    const specialist = createBot({ name: "Maple", mission: "Check supplier invoices and payment terms. Private route F71." });
+    writeNotebook(specialist.id, "The payment term is 46 days.");
+    const text = "What are the payment terms for the Northstar supplier invoice?";
+    const approvals = [];
+    const { agent, requests } = await setup(t, ({ bot, text: prompt }) => {
+      if (bot) return answer("46 days.");
+      if (prompt.includes("46 days.")) return answer("Payment is due in 46 days.");
+      const match = /Likely specialist[^:]*: (@[\w-]+)/.exec(prompt);
+      return answer(match ? match[1] + ", what are the payment terms?" : "I don't know.");
+    }, { approval: async tool => { approvals.push(tool.args.bot); return true; } });
+    agent.featureAction("bindBotChat", lead.id);
+    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, lead.id) });
+    assert.deepEqual(approvals, ["@Maple"]);
+    assert.deepEqual(requests.map(r => r.bot), [null, "Maple", null]);
+    assert.match(requests[0].text, /before (?:doing|using|starting)/i);
+    assert.match(requests[0].text, /past result.*saved report first.*read_scheduled_result.*bot_get/);
+    assert.doesNotMatch(requests[0].text, /Private route|F71|46 days|room bookings/);
+    assert.match(requests[1].text, /Private route F71.*46 days/);
+    assert.doesNotMatch(requests[1].text, /Planning own mission|room bookings/);
+    assert.doesNotMatch(requests[2].text, /Likely specialist|Private route|F71/);
+    assert.deepEqual(agent.conversation.map(m => m.content), [text, "Payment is due in 46 days."]);
+  });
+}
+
+test("a selected guest gets the same advice for complementary work, and a refusal ends the suggestion", async t => {
+  const writer = make("Writer");
+  const specialist = createBot({ name: "Cedar", mission: "Track package shipments and delivery schedules for our warehouse." });
+  writeNotebook(specialist.id, "Warehouse private note.");
+  make("Other");
+  const text = "@Writer, draft an update on the package shipment and delivery schedule.";
+  const prompts = [];
+  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? "@Cedar, when is delivery?" : "The delivery date is unconfirmed."), {
+    approval: async tool => { prompts.push(tool.args.bot); return false; },
+  });
+  await agent.submit(text, { board: invitedBots(text, null, [writer.id]) });
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null]);
+  assert.deepEqual(prompts, ["@Cedar"]);
+  assert.match(requests[0].text, /Likely specialist[^:]*: @Cedar/);
+  assert.doesNotMatch(requests[0].text, /our warehouse|Warehouse private note/);
+  assert.match(requests[1].text, /declined the invitation to @Cedar/);
+  assert.doesNotMatch(requests[1].text, /Likely specialist|Warehouse private note/);
+});
+
+test("the lead can still ask Gizmo by name without treating the general assistant as a specialist", async t => {
+  const lead = make("Inbox");
+  const text = "Review unread mail.";
+  const board = botChatDirectory.invitationOptions(text, lead.id);
+  const match = t.mock.method(board, "specialists");
+  const { agent, requests } = await setup(t, () => answer("No new mail."));
+  agent.featureAction("bindBotChat", lead.id);
+  await agent.submit(text, { board });
+  assert.equal(match.mock.callCount(), 0);
+  assert.match(requests[0].text, /Available to invite: @Gizmo/);
+  assert.doesNotMatch(requests[0].text, /ask the most relevant specialist/);
+});
+
+test("a task correction during local matching retires the suggestion before any bot can act", { timeout: 10000 }, async t => {
+  const guest = make("Calendar");
+  const text = "Check my calendar.";
+  const board = botChatDirectory.invitationOptions(text, null);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.mock.method(board, "specialists", async () => { started.resolve(); return finish.promise; });
+  const { agent, requests } = await setup(t, () => answer("Changed course."));
+  const work = agent.submit(text, { board });
+  await started.promise;
+  await agent.submit("/update Only tell me the day.");
+  finish.resolve([{ id: guest.id, topics: ["calendar"] }]);
+  await work;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].text, /Only tell me the day/);
+  assert.doesNotMatch(requests[0].text, /Likely specialist|Available to invite/);
+});
+
 test("a specialist invites two bots, one asks the other a question, and the lead gets their shared posts", async t => {
   const lead = make("Writing"), inbox = make("Inbox"), research = make("Research");
   for (const bot of [lead, inbox, research]) writeNotebook(bot.id, bot.name + " private note");
@@ -253,7 +331,10 @@ test("a standing denial keeps new guests off the list for both the lead and sele
   addApprovalRule({ tool: "ask_bot", decision: "deny" });
   const { agent, requests } = await setup(t, () => answer("Tuesday."));
   const text = "What day is it?";
-  await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+  const board = botChatDirectory.invitationOptions(text, null);
+  const match = t.mock.method(board, "specialists");
+  await agent.submit(text, { board });
+  assert.equal(match.mock.callCount(), 0);
   const addressed = text + " @Inbox";
   await agent.submit(addressed, { board: invitedBots(addressed, null, [inbox.id]) });
   assert.deepEqual(requests.map(r => r.bot), [null, "Inbox", null]);
@@ -474,7 +555,10 @@ for (const [restriction, options] of [
       ...options, approval: async () => { prompts++; return true; },
     });
     const text = "Check availability.";
-    await agent.submit(text, { board: botChatDirectory.invitationOptions(text, null) });
+    const board = botChatDirectory.invitationOptions(text, null);
+    const match = t.mock.method(board, "specialists");
+    await agent.submit(text, { board });
+    assert.equal(match.mock.callCount(), 0);
     assert.deepEqual(requests.map(r => r.bot), [null]);
     assert.doesNotMatch(requests[0].text, /Available to invite/);
     assert.equal(prompts, 0);

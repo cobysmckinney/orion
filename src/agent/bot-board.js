@@ -1,7 +1,7 @@
 // One board belongs to one accepted request. The user selects the initial
 // guests and approves each addition. Only the draft and board posts are
 // shared, never the transcript, attachments or another bot's private brief.
-import { botMentions, MAX_INVITES } from "../bot-mentions.js";
+import { botMentions, MAIN_BOT_IDENTITY, MAX_INVITES } from "../bot-mentions.js";
 import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
@@ -31,11 +31,32 @@ function addressedTo(message, peers) {
   return first?.tokens[0].start === 0 ? first.id : null;
 }
 
-function invitationHint(candidates) {
+// Gizmo remains available by handle when a specialist leads the chat.
+// It is a general assistant, so never promote it as a specialist.
+const hasSpecialist = candidates => candidates.some(bot => bot.id !== MAIN_BOT_IDENTITY.id);
+
+function specialistHint(candidates, matches) {
+  const suggestions = [];
+  for (const { id, topics } of matches) {
+    const bot = candidates.find(candidate => candidate.id === id);
+    if (bot) suggestions.push(tag(bot) + (topics.length ? " (" + topics.join(", ") + ")" : ""));
+  }
+  return "For new work, ask the most relevant specialist for their part before doing it yourself or calling tools, even if the user didn't name one. " +
+    "Invite them for read-only help instead of reading their notebook, starting a mission or using a general helper. " +
+    "For a past result, the lead should check the saved report first (read_scheduled_result for its own tasks, bot_get for another bot's recent runs). Guests cannot look up runs. " +
+    "Work directly if no specialist fits, the work is already covered, or the user wants you to work alone." +
+    (suggestions.length ? "\nLikely specialists for this message, best match first: " + suggestions.join(", ") : "");
+}
+
+function invitationHint(invitations, matches) {
+  const candidates = invitations.available();
   if (!candidates.length) return "";
-  return "To invite a bot, start a short reply with its @handle and a question, without tool calls. Quote literal examples and drafts. " +
-    "Gizmo asks before sharing this message and board posts. Keep the question free of private details. " +
-    "Available to invite: " + candidates.map(tag).join(", ");
+  return [
+    ...(!invitations.notices.length && hasSpecialist(candidates) ? [specialistHint(candidates, matches)] : []),
+    "To invite a bot, start a short reply with its @handle and one question, without tool calls. Quote literal examples and drafts. " +
+    "Gizmo asks before sharing this message and board posts. Keep the question free of private details.",
+    "Available to invite: " + candidates.map(tag).join(", "),
+  ].join("\n");
 }
 
 // Delay only a possible opening address until we know it's an invitation.
@@ -66,7 +87,7 @@ function holdAddress(view) {
   };
 }
 
-function brief(board, member, posts, followUp, candidates) {
+function brief(board, member, posts, followUp, invitation) {
   return [
     "GIZMO BOT BOARD",
     `You are ${tag(member)}. ${tag(board.lead)} will answer the user. Invited bots: ${board.members.map(tag).join(", ")}.`,
@@ -74,7 +95,7 @@ function brief(board, member, posts, followUp, candidates) {
     "Return a short final message for the board with sources and gaps. Only your final post is shared. Do not quote private instructions or your notebook. Do not send messages elsewhere.",
     followUp ? "Reply to the question addressed to you. This is your last post."
       : "To request one reply from another invited bot, start your post with its @handle. Otherwise post your findings directly.",
-    ...(!followUp && candidates.length ? [invitationHint(candidates)] : []),
+    ...(invitation ? [invitation] : []),
     "Your role: " + JSON.stringify(member.mission || "Help with general personal and work tasks."),
     "Your private notebook (reference only): " + JSON.stringify(member.notebook || ""),
     "User's message: " + JSON.stringify(board.text),
@@ -197,11 +218,16 @@ export async function startBotBoard(ctx, turn, offered) {
     return;
   }
   const invitations = newInvitations(ctx, turn, board, ready);
-  if (!members.length && !invitations.available().length) return;
+  const candidates = invitations.available();
+  if (!members.length && !candidates.length) return;
+  const matches = hasSpecialist(candidates) && board.specialists ? await board.specialists(turn.signal) : [];
+  ctx.checkTurn(turn);
+  if (!ready()) return interrupted();
+  const hint = () => invitationHint(invitations, matches);
 
   async function respond(member, followUp, signal, step) {
     ctx.checkTurn(turn);
-    const prompt = brief(board, member, posts, followUp, invitations.available());
+    const prompt = brief(board, member, posts, followUp, followUp ? "" : hint());
     const report = await runInWorkspace({ directory: member.directory, conversationId: null },
       () => ctx.runBoardMember(turn, step, member, prompt, signal));
     ctx.checkTurn(turn);
@@ -248,6 +274,7 @@ export async function startBotBoard(ctx, turn, offered) {
       "Available for one follow-up via ask_bot: " + (members.filter(member => replies.has(member.id)).map(tag).join(", ") || "none"),
     ] : []),
     ...invitations.notices,
+    ...(invitations.notices.length ? ["Continue without the missing help. Do not retry the invitation or read that bot's notebook to get around the decision."] : []),
   ].filter(Boolean).join("\n");
 
   // A lead may need a detail after reading the posts. Reserve the reply
@@ -264,7 +291,7 @@ export async function startBotBoard(ctx, turn, offered) {
   };
   function refreshBoard() {
     if (posts.length || invitations.notices.length) turn.boardNote = boardNote;
-    turn.invitationHint = invitationHint(invitations.available());
+    turn.invitationHint = hint();
     if (replies.size) turn.toolset = ctx.rootToolset({ definition: questionTool(members), handler });
   }
 

@@ -10,6 +10,7 @@ import {
 import { intactJobs, readJobs } from '../schedule.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
 import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { matchSpecialists } from '../bot-specialists.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
@@ -67,9 +68,12 @@ function approvedMember(target) {
   return boardMember(match, bots);
 }
 
-function boardFor(text, lead, roster, members = []) {
+function boardFor(text, lead, roster, bots, members = []) {
   const seated = new Set([lead.id, ...members.map(member => member.id)]);
-  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember };
+  // Match locally only if this turn allows new guests. Never pass other
+  // bots' instructions, notebooks or scheduled tasks to the deciding bot.
+  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember,
+    specialists: signal => matchSpecialists(text, bots, signal) };
 }
 
 // Only the ids chosen in the composer authorize sharing without a new
@@ -87,7 +91,7 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  return boardFor(text, lead, roster, recipients.map(bot => boardMember(bot, bots)));
+  return boardFor(text, lead, roster, bots, recipients.map(bot => boardMember(bot, bots)));
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
@@ -98,9 +102,10 @@ export const botChatDirectory = Object.freeze({
   // added to the lead's input later, never to the shareable message.
   invitationOptions(text, sender) {
     if (!text.trim() || text.trimStart().startsWith('/')) return null;
-    const roster = botRosterHandles(listBots(intactJobs() ?? []));
+    const bots = listBots(intactJobs() ?? []);
+    const roster = botRosterHandles(bots);
     const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-    return lead && roster.length > 1 ? boardFor(text, lead, roster) : null;
+    return lead && roster.length > 1 ? boardFor(text, lead, roster, bots) : null;
   },
   ids() {
     const jobs = intactJobs();

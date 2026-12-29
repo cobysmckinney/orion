@@ -11,7 +11,7 @@
     "site/demo/index.html": "e5e59cdfc16b3155c87ca9dbf1cefcfdca0b3f07374e258507ff02c8ed19b352",
     "site/demo/install.js": "b4ee16c7b1926b1946c1d0a47b2134d2364090ac5f3e515546df3ea90955823e",
     "site/demo/main.jsx": "002df50238db068683cd43c41fed5b4b5be6e4e2cb4fb32d3062628df6e2ca66",
-    "site/demo/recorded.json": "598dd0adbc433d07e4c2691ad3ba14d4b63407fcbcb92c0b7b8a13517c4b7193",
+    "site/demo/recorded.json": "39c190d7c93f35a41e3dff037b78170ce057c87225299563459c511ca9266de5",
     "site/demo/scenarios.js": "264afa1521e07fc2b9998d20061e185c3c0e1f09713f0a3bef401bdf93f166fd",
     "site/vite.config.js": "513145f8e26380d3af83f73b47e2770471caba1c73c25d3471d191d6b3fcbcb3",
     "src/approval-wording.js": "8414df31c795f4d0e435d566febcd131ae4a9714d0c4331b53394d284df69f93",
@@ -214,9 +214,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-C5ohUGtl.js": "1659292852ab7219cf0e5ef52c26d740c1091f63b2dceb2e1114b5d2a932439f",
+    "assets/index-CK0ve66M.js": "bb57dfb50b8aff341212a82f73670355a7b178feaf9efd43bdbcda4817e2e90a",
     "assets/index-oCn-l6WR.css": "d13f9052935037d1a33b787a9b8c9941f7d0c4aad4d48953efd2cfe6e11b5baa",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "14169c2bb70b85395ab46747d2ad71ad52785e79f8b2ee40362d2006211c9506"
+    "index.html": "83c9e93e656e0cb967ff120f82f5b5607074ae37c6be2b39e8fde4ac674828ba"
   }
 }
