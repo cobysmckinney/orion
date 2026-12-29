@@ -154,6 +154,9 @@ export function validateSessionMessages(messages) {
     if (message.role === "user" && typeof message.sent_at === "string" && !Number.isNaN(Date.parse(message.sent_at))) {
       clean.sent_at = message.sent_at;
     }
+    // An applied follow-up continues the same reply on replay. Older
+    // readers ignore this field and still show the user's message.
+    if (message.role === "user" && message.follow_up === true) clean.follow_up = true;
     // Tool groups this message's turn loaded (src/agent/root-frame.js); 6.4
     // drops the field, which only places their tools in a request.
     if (message.role === "user" && Array.isArray(message.tool_groups)) {

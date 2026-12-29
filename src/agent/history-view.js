@@ -68,7 +68,9 @@ export function historyEntries(conversation, { bridge = false } = {}) {
     const message = conversation[index];
     const content = typeof message.content === "string" ? message.content : "";
     const posted = postedAfter(message, conversation[index + 1]);
-    if (posted || isSummary(message) || isRealUserMessage(message)) finishExchange();
+    // A follow-up can replace an in-flight reply after its report was read.
+    // Keep that evidence for the revised answer, as the live turn does.
+    if (posted || isSummary(message) || (isRealUserMessage(message) && message.follow_up !== true)) finishExchange();
     if (posted) {
       entries.push({ role: postedLabel(message), text: posted.content || "" });
       index++;

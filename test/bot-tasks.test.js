@@ -444,6 +444,12 @@ test("sources survive bridge replay, exclude model prose and other tools, and st
   showHistory({ message: (role, text, options) => preview.push({ role, text, ...options }) },
     [ask, read, reply("Here.")], { bridge: true, preview: true });
   assert.deepEqual(preview, [{ role: "HISTORY", text: "Where?" }, { role: "ORION", text: "Here.", sources: [source] }]);
+  // A correction applied during a run still belongs to the original answer.
+  // An ordinary request following a cancelled read must not inherit its link.
+  const update = { role: "user", content: "Just the price.", follow_up: true };
+  const revised = historyEntries([ask, read, update, reply("$279.")], { bridge: true });
+  assert.deepEqual(revised.at(-1), { role: "ORION", text: "$279.", sources: [source] });
+  assert.deepEqual(historyEntries([ask, read, ask, reply("New request.")]).at(-1), { role: "ORION", text: "New request." });
   assert.equal(taskSource("read_file", source), null);
   for (const patch of [{ error: "missing" }, { owner: null }, { started: "2026-02-30T09:00:00.000Z" }, { taskId: "../file" }]) {
     assert.equal(taskSource("read_scheduled_result", { ...source, ...patch }), null);

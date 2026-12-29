@@ -208,6 +208,14 @@ test("the runtime's system prompt is the same across a tool-group load and a cha
   assert.doesNotMatch(after.instructions, /propose_plan/);
 });
 
+test("the local follow-up marker leaves native and bridge requests unchanged", () => {
+  const ask = { role: "user", content: "Check prices." };
+  const update = { role: "user", content: "Just the total." };
+  for (const profile of [nativeApi, claude]) {
+    assert.deepEqual(request([ask, { ...update, follow_up: true }], { profile }), request([ask, update], { profile }));
+  }
+});
+
 test("a group a call loaded, or the user's message brought in, is sent after that message", () => {
   const auto = [
     { role: "user", content: "Start a batch from export.csv." },

@@ -456,6 +456,7 @@ function mapHistoryMessage(saved, index, mode, currentUserIndex) {
       delete copy.reasoning_details;
     }
     delete copy.sent_at;
+    delete copy.follow_up;
     delete copy.attachments;
     delete copy.tool_groups;
     if (marker && typeof copy.content === "string") copy.content = marker + copy.content;
