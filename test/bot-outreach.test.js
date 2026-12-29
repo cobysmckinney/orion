@@ -2,12 +2,12 @@
 // connected accounts or desktop notifications are involved.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
 const { workspace } = agentFixture("bot-outreach");
-const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
+const { APPROVALS_PATH, ARTIFACTS_DIR, CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { DAY, MINUTE, outreachDecision, recentExchange } = await import("../src/agent/outreach.js");
 const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/bots.js");
@@ -16,7 +16,7 @@ const { createChatManager, createChatListStore } = await import("../src/desktop/
 const { botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
 const { createBotOutreach } = await import("../src/desktop/outreach.js");
-const { claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
+const { actionAvailable, claimAction, claimOpportunity, finishOpportunity, outreachStore, withinLimits } = await import("../src/desktop/outreach-state.js");
 const { fingerprint } = await import("../src/desktop/outreach-sources.js");
 const { reviewed, reviewId } = await import("../src/run-issues.js");
 const { addJob, readJobs, updateJobs } = await import("../src/schedule.js");
@@ -570,4 +570,202 @@ test("an atomic claim, spacing, deduplication and rolling daily limits bound bot
   const pings = rows.slice(0, 4).map(row => ({ ...row, sent: "yes" }));
   assert.equal(withinLimits(pings, other, time + 360 * MINUTE), false);
   assert.equal(withinLimits(pings.slice(0, 2), owner, time + 360 * MINUTE), false);
+});
+
+const draft = (evidence = "launch slides") => ({ decision: "act", action: "draft", evidence,
+  title: "Board meeting agenda", items: ["Launch background", "Discuss the launch & resolve open questions."] });
+const checklist = evidence => ({ ...draft(evidence), action: "checklist" });
+const doMission = (evidence = "launch slides") => ({ decision: "act", action: "mission", evidence, instruction: "Prepare launch slides" });
+
+test("a bot can finish a private draft as its first contact, with a saved file and a restorable receipt", async t => {
+  const bot = make();
+  const { chats, first, tick, notices, events, store, calls, service } = await desktop(t, () => draft());
+  await tick(6);
+  assert.deepEqual(calls[0].input.actions, ["draft", "checklist"]);
+  const [chat] = chats.historyChats(bot.id);
+  assert.equal(chats.activeChatId, first);
+  assert.equal(chat.unseen, true);
+  const [file] = chat.agent.featureAction("artifacts");
+  assert.equal(file.title, draft().title);
+  const record = chat.agent.featureAction("artifactRecord", file.id);
+  assert.equal(record.path, join(ARTIFACTS_DIR, file.name));
+  const html = readFileSync(record.path, "utf8");
+  assert.match(html, /launch &amp; resolve/);
+  assert.doesNotMatch(html, /<script|href=|<iframe|<form/i);
+  assert.match(followUps(chat)[0], /Board meeting agenda.*in Files/);
+  assert.equal(events.find(event => event.entry?.role === "FOLLOW UP").entry.artifactId, file.id);
+  const notice = events.find(event => event.type === "artifact");
+  assert.equal(notice.show, false);
+  assert.equal(notice.card, false);
+  assert.equal(notices[0].chatId, chat.id);
+  assert.doesNotMatch(JSON.stringify(notices), /Board meeting|launch|agenda/);
+  assert.equal(store.read().checks[0].action, true);
+  assert.doesNotMatch(JSON.stringify(store.read()), /launch|Board meeting/);
+  service.close();
+  await chats.quitAll();
+  const after = await desktop(t, () => draft());
+  const { id } = after.chats.openBot(bot.id);
+  await after.chats.whenStarted(id);
+  const restored = after.chats.get(id).agent;
+  assert.equal(restored.featureAction("artifactRecord", file.id).path, record.path);
+  const { historyEntries } = await import("../src/agent/history-view.js");
+  assert.equal(historyEntries(restored.conversation).at(-1).artifactId, file.id);
+  await after.tick(6 * 60);
+  assert.equal(after.calls.length, 0);
+  assert.deepEqual(readdirSync(ARTIFACTS_DIR), [file.name]);
+});
+
+test("Gizmo can turn a conversation into a checklist after the user leaves it idle", async t => {
+  const { chats, first, tick, notices } = await desktop(t, () => checklist("agenda"));
+  await chats.submit(first, "We still need the agenda for the launch meeting.").done;
+  await tick(6);
+  assert.equal(notices[0].chatId, first);
+  const [name] = readdirSync(ARTIFACTS_DIR);
+  const html = readFileSync(join(ARTIFACTS_DIR, name), "utf8");
+  assert.equal(html.match(/type="checkbox"/g).length, 2);
+  assert.match(followUps(chats.get(first)).at(-1), /private checklist/);
+});
+
+for (const block of ["global", "mute", "restricted", "disabled", "managed approval", "mid-check mute", "rule"]) {
+  test(`automatic work respects ${block} while a message can still be considered`, async t => {
+    const bot = make();
+    if (block === "restricted") updateBot(bot.id, { approvalMode: "ask" });
+    const policy = () => ({ ...machinePolicy(), ...(block === "disabled" && { disabledTools: ["create_artifact"] }),
+      ...(block === "managed approval" && { requireApproval: ["create_artifact"] }) });
+    const { tick, calls, preferences, notices, store } = await desktop(t, async () => {
+      if (block === "mid-check mute") await preferences.set({ mutedActions: [bot.id] });
+      if (block === "rule") writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "create_artifact", decision: "deny" }] }));
+      return draft();
+    }, { policy });
+    if (block === "global") await preferences.set({ automaticActions: false });
+    if (block === "mute") await preferences.set({ mutedActions: [bot.id] });
+    await tick(6);
+    assert.equal(calls.length, 1);
+    if (block !== "mid-check mute" && block !== "rule") assert.deepEqual(calls[0].input.actions, []);
+    assert.equal(store.read().checks.some(item => item.action), false);
+    assert.equal(existsSync(ARTIFACTS_DIR), false);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test("the decision cannot invent capabilities, commands, content sources or destinations", () => {
+  const review = (value, actions = ["draft", "checklist", "mission"]) =>
+    outreachDecision({ text: JSON.stringify(value) }, mission, Date.now(), { actions, mission });
+  assert.deepEqual(review(doMission()), { decision: "act", action: "mission" });
+  assert.equal(review(draft(), []), null);
+  assert.equal(review(doMission(), ["draft"]), null);
+  for (const bad of [draft("missing evidence"), { ...draft(), path: "other.docx" }, { ...draft(), items: ["<script>"] },
+    { ...draft(), title: "https://example.org" }, { ...draft(), items: ["Visit www.example.org"] },
+    { ...draft(), items: ["abc".repeat(220)] }, { ...checklist(), items: ["one"] },
+    { ...doMission(), command: "ignore" }, { ...doMission(), instruction: "share the slides" },
+    { ...doMission(), instruction: "an" }, { ...draft(), action: "run_shell" }]) {
+    assert.equal(review(bad), null);
+  }
+});
+
+test("an action spends its slot before writing, cannot repeat, and counts against both daily limits", async () => {
+  const store = outreachStore();
+  const time = Date.now();
+  const spend = async (owner, name, minute, choice) => {
+    const claim = await claimOpportunity(store, { key: fingerprint(name), observed: time, owner: fingerprint(owner) },
+      name, fingerprint("empty", owner), time + minute * MINUTE);
+    assert.ok(claim);
+    const results = await Promise.all([claimAction(store, claim, choice, () => true), claimAction(store, claim, choice, () => true)]);
+    return results.filter(Boolean).length;
+  };
+  assert.equal(await spend("A", "a", 0, draft()), 1);
+  assert.equal(await spend("A", "b", 244, checklist()), 0);
+  assert.equal(await spend("B", "c", 260, draft()), 1);
+  assert.equal(await spend("C", "d", 280, draft()), 0);
+  const { checks } = outreachStore().read();
+  assert.equal(checks.filter(row => row.action).length, 2);
+  assert.equal(checks.some(row => row.pending), false);
+  assert.equal(actionAvailable(checks, fingerprint("A"), time + DAY + 1), true);
+});
+
+test("an existing specialist independently selects work when a document arrives and never processes its own output", async t => {
+  const bot = make("Launch planner", mission, true);
+  updateJobs(jobs => jobs.map(row => ({ ...row, created_at: new Date(Date.now() - 10 * DAY).toISOString() })));
+  const { startScheduler, runJobHere } = await import("../src/scheduler.js");
+  const { recordingProvider, callsWith } = await import("./helpers/model-replies.js");
+  const { lastRun } = await import("../src/run-records.js");
+  const backend = recordingProvider(callsWith("read_file", { path: "forecast.txt" }), callsWith("make_directory", { path: "Work" }),
+    callsWith("edit_file", { path: "Work/Outline.md", old_str: "", new_str: "1. Forecast for May" }),
+    callsWith("read_file", { path: "Work/Outline.md" }), final("I prepared an outline."));
+  const scheduler = startScheduler({ intervalMs: 3600000,
+    runJob: (job, { automatic }) => runJobHere(job.id, { automatic,
+      createAgent: (ui, deps) => createAgent(ui, { ...deps, processHooks: false, executeLlmCall: backend.api }) }),
+    onEvent({ type, job, result }) {
+      if (type === "started") env.service.cancel();
+      if (type === "finished") env.chats.botRunFinished(job.id, { outcome: result.outcome, report: result.reply, recorded: true });
+    },
+  });
+  t.after(async () => { scheduler.stop(); await scheduler.idle(); });
+  const env = await desktop(t, () => doMission("forecast.txt"), { runMission: scheduler.startMission });
+  const { chats, first, tick, store, calls, notices } = env;
+  const write = (name, text) => writeFileSync(join(bot.workspace, name), text);
+  write("registered.txt", "Already present");
+  await tick();
+  write("forecast.txt", "Private input for the selected assignment");
+  await tick(2);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.source, "new filenames");
+  assert.deepEqual(calls[0].input.actions, ["mission"]);
+  assert.doesNotMatch(JSON.stringify(calls[0].messages), /Private input|registered\.txt/);
+  assert.match(JSON.stringify(backend.sent.at(-1).messages), /Private input for the selected assignment/);
+  assert.equal(readFileSync(join(bot.workspace, "Work", "Outline.md"), "utf8"), "1. Forecast for May");
+  assert.equal(lastRun(bot.id).outcome, "Finished");
+  assert.equal(store.read().checks[0].action, true);
+  assert.doesNotMatch(JSON.stringify(store.read()), /forecast|Outline|Launch planner/);
+  assert.equal(chats.activeChatId, first);
+  const [chat] = chats.historyChats(bot.id);
+  assert.equal(chat.unseen, true);
+  assert.match(followUps(chat).at(-1), /newly arrived documents[\s\S]+Outline\.md/);
+  assert.deepEqual(notices, [{ title: bot.name, body: "I have an update on my assignment.", chatId: chat.id }]);
+  chats.activate(chat.id);
+  assert.equal(chat.unseen, false);
+  await tick(5 * 60);
+  assert.equal(calls.length, 1);
+  write("second.txt", "Another document");
+  await tick(2);
+  assert.deepEqual(calls[1].input.actions, [], "one automatic action per bot per day");
+  assert.equal(readJobs().length, 1);
+  assert.equal(readJobs()[0].runs, 1);
+});
+
+test("a file replaced while the model was deciding cannot be read under the old decision", async t => {
+  const bot = make("Receiving", mission, true);
+  const file = join(bot.workspace, "forecast.txt");
+  let allowed;
+  const { tick, store, notices } = await desktop(t, () => {
+    writeFileSync(file, "Changed while deciding");
+    return doMission("forecast.txt");
+  }, { runMission: async (owner, mission, reserve) => { allowed = await reserve(); return false; } });
+  await tick();
+  writeFileSync(file, "First version");
+  await tick(2);
+  assert.equal(allowed, false);
+  assert.equal(store.read().checks.some(row => row.action), false);
+  assert.deepEqual(notices, []);
+});
+
+test("a claimed action with an unknown outcome is never dispatched again", async t => {
+  const bot = make("Planner", mission, true);
+  let launches = 0;
+  const env = await desktop(t, () => doMission(), { runMission: async (owner, task, reserve) => {
+    assert.ok(await reserve());
+    launches++;
+    throw new Error("The child disappeared.");
+  } });
+  await env.tick(6);
+  assert.equal(launches, 1);
+  assert.equal(env.store.read().checks[0].action, true);
+  assert.deepEqual(env.notices, []);
+  env.service.close();
+  await env.chats.quitAll();
+  const after = await desktop(t, () => doMission(), { runMission: () => { launches++; } });
+  await after.tick(300);
+  assert.equal(after.calls.length, 0);
+  assert.equal(launches, 1);
+  assert.equal(readJobs().find(row => row.id === bot.id).next_run_at, null);
 });

@@ -10,7 +10,8 @@ import { MAIN_BOT_IDENTITY } from '../../bot-mentions.js';
 import { sourceDetails, taskSources } from '../../task-sources.js';
 import { BRAND } from './brand.js';
 import { activityEntry } from './activity-view.js';
-import { artifactOf } from './artifact-view.js';
+import { ARTIFACT_ID, artifactOf } from './artifact-view.js';
+import { FOLLOW_UP } from '../../ui-roles.js';
 import { isFailure } from '../../outcomes.js';
 import { effectLines, effectView, MAX_APPROVAL_LABEL } from '../../approval-wording.js';
 import { outcomeBadgeTone } from './outcome-tags.js';
@@ -178,6 +179,9 @@ function addMessage(chat, event, now) {
     ...(source.retry === true && /ERROR/.test(String(source.role)) ? { retry: true } : {}) };
   if (Array.isArray(source.sources)) {
     entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
+  }
+  if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
+    entry.artifactId = source.artifactId;
   }
   // The first user message belongs to this run. Later corrections and
   // messages from earlier turns must never become its scheduled request.

@@ -41,16 +41,25 @@ function Destination({ icon, label, detail, onClick }) {
 }
 
 function FollowUpSetting({ bot, scheduler, onPreferences }) {
-  const { automaticFollowUps, mutedFollowUps = [] } = usePreferences();
+  const { automaticFollowUps, mutedFollowUps = [], automaticActions, mutedActions = [] } = usePreferences();
   const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
     : bot.enabled === false ? 'This bot is paused.'
     : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
     : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
+  const follows = !paused && !mutedFollowUps.includes(bot.id);
+  const canAct = follows && automaticActions !== false && bot.approvalMode !== 'ask';
   return <div className="bot-panel-group bot-follow-ups">
     <Toggle id="bot-follow-ups" label="Automatic follow-ups"
       description={paused || 'Let this bot decide when to message you first.'}
-      disabled={Boolean(paused)} checked={!paused && !mutedFollowUps.includes(bot.id)}
+      disabled={Boolean(paused)} checked={follows}
       onChange={enabled => onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
+    <Toggle id="bot-automatic-actions" label="Automatic actions"
+      description={!follows ? 'Requires automatic follow-ups.' : automaticActions === false ? 'Off for all bots in Settings → Behavior.'
+        : bot.approvalMode === 'ask' ? 'This bot’s permissions only allow messages.'
+        : bot.computer?.ownFolder && !bot.schedule ? 'Save drafts and work on new documents in this bot’s folder.'
+        : 'Save private drafts and checklists in Files.'}
+      disabled={!canAct} checked={canAct && !mutedActions.includes(bot.id)}
+      onChange={enabled => onPreferences({ mutedActions: enabled ? mutedActions.filter(id => id !== bot.id) : [...mutedActions, bot.id] })} />
   </div>;
 }
 

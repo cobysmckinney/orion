@@ -1,11 +1,58 @@
 // Run by desktop-smoke --events with a fresh home. Nobody messages
 // either bot. The model, native picker and OS toast are fixtures.
 import assert from 'node:assert/strict';
-import { dialog, Notification, nativeTheme } from 'electron';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { dialog, Notification, nativeTheme, shell } from 'electron';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJobs, findJob, addJob } from '../src/schedule.js';
 import { listRuns, writeRunRecord } from '../src/run-records.js';
+
+export async function checkAutomaticWork({ window, js, fill, click, until, shot, mission }) {
+  const planner = '#bots-list [data-bot-id="b2b2b2b2"]';
+  await fill('#input', 'Keep this draft.');
+  await until(`!!document.querySelector('${planner}.bot-unread')`, 1200);
+  assert.equal(await js('document.getElementById("input").value'), 'Keep this draft.');
+  assert.equal(await js('!!document.getElementById("artifact-panel")'), false);
+  await click(planner + ' .chat-open');
+  await until("document.querySelector('#chat-title')?.textContent === 'Launch planner'");
+  assert.equal(await js("!!document.querySelector('#messages .message-user')"), false);
+  const bot = findJob('b2b2b2b2');
+  assert.equal(bot.next_run_at, null);
+  if (mission) {
+    assert.equal(bot.runs, 1);
+    assert.equal(readFileSync(join(bot.workspace, 'Work', 'Outline.md'), 'utf8'), 'Launch timeline and open decisions');
+    await until("document.querySelector('#messages').textContent.includes('Outline.md')");
+    await until("document.querySelector('#messages').textContent.includes('Open bot folder')");
+    await shot('automatic-mission');
+    const open = shell.openPath;
+    let folder;
+    try {
+      shell.openPath = async path => { folder = path; return ''; };
+      await js("[...document.querySelectorAll('#messages button')].find(button => button.textContent.includes('Open bot folder')).click()");
+      for (let i = 0; i < 100 && !folder; i++) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(folder, bot.workspace);
+    } finally { shell.openPath = open; }
+  } else {
+    assert.equal(bot.runs, 0);
+    await until("!!document.querySelector('#messages .task-source[data-artifact-id=a1]')");
+    assert.match(await js("document.querySelector('#messages').textContent"), /Automatic action.*Board meeting checklist/);
+    await click('#messages .task-source[data-artifact-id=a1]');
+    await until("document.querySelector('#artifact-title')?.textContent === 'Board meeting checklist'");
+    let page;
+    for (let i = 0; i < 200; i++) {
+      page = window.contentView.children.map(child => child.webContents)
+        .find(item => item && !item.isDestroyed() && !item.isLoading() && item.getURL().startsWith('orion-artifact://'));
+      if (page) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(page, 'the private checklist opened in the offline view');
+    assert.equal(await page.executeJavaScript("document.querySelectorAll('input[type=checkbox]').length"), 2);
+    assert.equal(await page.executeJavaScript("document.querySelector('label').click(); document.querySelector('input').checked"), true);
+    assert.equal(await page.executeJavaScript("typeof window.orion"), 'undefined');
+    await shot('automatic-checklist');
+    await shot('automatic-checklist-page', page);
+  }
+}
 
 export async function checkEventTriggers({ window, fixture, js, fill, click, until, shot, shotAcross, withGmailMailbox, refreshSchedule }) {
   const owner = 'b0b0b0b0';
@@ -57,9 +104,15 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await shot('automatic-follow-up');
     await click('#bot-panel-toggle');
     await until(present('#bot-follow-ups:checked'));
+    await until(present('#bot-automatic-actions:checked'));
     await shotAcross('follow-up-control', null, fits);
+    await click('#bot-automatic-actions');
+    await until("window.orion.preferences().then(view => view.mutedActions.includes('b2b2b2b2') && !view.mutedFollowUps.includes('b2b2b2b2'))");
+    await click('#bot-automatic-actions');
+    await until("window.orion.preferences().then(view => !view.mutedActions.includes('b2b2b2b2'))");
     await click('#bot-follow-ups');
     await until("window.orion.preferences().then(view => view.mutedFollowUps.includes('b2b2b2b2'))");
+    await until(present('#bot-automatic-actions:disabled:not(:checked)'));
     await click('.bot-panel [aria-label="Close bot details"]');
     notifications.length = 0;
     await click(`#bots-list [data-bot-id="${owner}"] .chat-open`);

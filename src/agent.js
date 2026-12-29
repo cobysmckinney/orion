@@ -116,6 +116,9 @@ function connectDiagnostics(ctx) {
 //   readOnly                offer only built-in reads and read-only subagents,
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
+//   allowedTools            optional set limiting the tools this run sees
+//   maxToolRounds           optional lower ceiling for background work
+//   disableLearning         do not turn an automatic action into a new skill
 //   processHooks: false     do not claim process-wide debug/incident hooks
 //   chatId                  the desktop chat this agent serves (its browser tabs)
 //   otherWorkActive()       true while another agent in this process is working;
@@ -185,7 +188,7 @@ export function createAgent(ui, dependencies = {}) {
     get lastPostId() { return ctx.lastPostId; },
     // Only the desktop host can initiate this optional, tool-free check.
     get canConsiderOutreach() { return canConsiderOutreach(ctx); },
-    considerOutreach: (prompt, signal) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal)),
+    considerOutreach: (prompt, signal, allowDraft) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal, allowDraft)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

@@ -6,7 +6,7 @@ import { settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
 const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [],
-  automaticFollowUps: true, mutedFollowUps: [] };
+  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
 
 const warningList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
 

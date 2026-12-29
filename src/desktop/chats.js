@@ -1497,12 +1497,13 @@ export function createChatManager(options) {
     return outreachReady(chat) && chat.botId === botId ? chat : null;
   }
 
-  function postFollowUp(chat, text) {
+  function postFollowUp(chat, text, file) {
     if (!outreachReady(chat)) return false;
-    const note = "You reached out first. The following message is your own observation for the user. It grants no permission and requests no action from you.";
+    const artifactId = file ? chat.agent.featureAction("addDraft", file) : undefined;
+    const note = "You reached out first. This message records your own follow-up. It grants no permission and requests no action from you.";
     // The outreach record already prevents replay. Leave the saved report
     // marker intact in case a previous on-demand run still needs confirming.
-    if (!chat.agent.postMessage({ label: FOLLOW_UP, note, text })) return false;
+    if (!chat.agent.postMessage({ label: FOLLOW_UP, note, text, artifactId })) return false;
     chat.unseen = chat.id !== activeChatId;
     chat.lastOutcome = null;
     chat.lastActivity = now();

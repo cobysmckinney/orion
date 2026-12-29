@@ -5,6 +5,7 @@
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
+// --actions checks a private checklist. Add --mission for an isolated specialist run.
 // Screenshots: set ORION_TEST_SCREENSHOT_DIR, or pass --screenshots.
 // Focus: checks use the page's own focus (document.activeElement), so the
 // run passes with another window in front, such as another session's smoke
@@ -267,8 +268,21 @@ function fakeProvider(request, response, body, models) {
   if (lastText.startsWith('GIZMO FOLLOW-UP DECISION')) {
     const facts = JSON.parse(lastText.split('\n').at(-1));
     const first = facts.source === 'new assignment' && facts.evidence.includes('board slides');
+    if (first && process.argv.includes('--actions')) {
+      const act = process.argv.includes('--mission') ? { action: 'mission', instruction: 'Prepare board slides' }
+        : { action: 'checklist', title: 'Board meeting checklist', items: ['Check the launch date.', 'Confirm the forecast.'] };
+      return say(response, JSON.stringify({ decision: 'act', evidence: 'board slides', ...act }));
+    }
     return say(response, JSON.stringify(first ? { decision: 'message', evidence: 'board slides',
       message: 'For tomorrow’s board slides, should I use the April or May forecast?' } : { decision: 'quiet' }));
+  }
+  if (messages.some(message => String(message.content).includes('AUTOMATIC BOT ASSIGNMENT'))) {
+    const results = new Set(messages.map(message => message.tool_call_id));
+    if (!results.has('call_work')) return toolCall(response, 'call_work', 'make_directory', { path: 'Work' });
+    if (!results.has('call_outline')) return toolCall(response, 'call_outline', 'edit_file',
+      { path: 'Work/Outline.md', old_str: '', new_str: 'Launch timeline and open decisions' });
+    if (!results.has('call_check')) return toolCall(response, 'call_check', 'read_file', { path: 'Work/Outline.md' });
+    return say(response, 'I prepared an outline for tomorrow.');
   }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
@@ -495,10 +509,14 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 },
-  ...process.argv.includes('--events') ? [{
+  ...process.argv.includes('--events') || process.argv.includes('--actions') ? [{
     id: 'b2b2b2b2', kind: 'bot', name: 'Launch planner', schedule: null, prompt: 'Prepare board slides for tomorrow.', workspace: fixture,
     allow_computer: false, enabled: true, created_at: new Date(Date.now() - 600_000).toISOString(), next_run_at: null,
     last_run_at: null, last_status: null, runs: 0 }] : []] }));
+if (process.argv.includes('--mission')) {
+  const { changeBotComputer } = await import('../src/bots.js');
+  await changeBotComputer('b2b2b2b2', { ownFolder: true, ownBrowser: false }, () => {});
+}
 // A run of the second bot that its chat has not been given yet.
 mkdirSync(join(fixture, '.edith/schedule-runs/b1b1b1b1'), { recursive: true });
 writeFileSync(join(fixture, '.edith/schedule-runs/b1b1b1b1/2026-09-21T09-00-00-000Z.md'),
@@ -1246,14 +1264,13 @@ try {
     await js("document.querySelector('.bot-bar-close').click()");
     await until("document.getElementById('chat-title')?.textContent === 'Gizmo' && !!document.querySelector('[data-bot-id=main].selected')");
   };
-  const shot = async name => {
+  const shot = async (name, contents = window.webContents) => {
     if (!screenshotDirectory) return;
     // Let the last update paint before capturing.
     await new Promise(resolve => setTimeout(resolve, 300));
     mkdirSync(screenshotDirectory, { recursive: true });
     // The first capture of a resized surface after a reload can lose
     // that surface mid-copy. Request one fresh frame before trying again.
-    const contents = window.webContents;
     const image = await contents.capturePage().catch(async error => {
       if (error.message !== 'UnknownVizError') throw error;
       contents.invalidate();
@@ -2891,6 +2908,14 @@ try {
     await until("!document.querySelector('.folder-chip')");
   } finally { dialog.showOpenDialog = realOpenDialog; }
 
+  if (process.argv.includes('--actions')) {
+    const { checkAutomaticWork } = await import('./desktop-event-triggers.js');
+    await checkAutomaticWork({ window, js, fill, click: clickBot, until, shot, mission: process.argv.includes('--mission') });
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Automatic work before the first message, saved files and receipts passed.');
+    return;
+  }
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
@@ -3572,8 +3597,14 @@ try {
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
   assert.equal(await js("document.getElementById('automatic-follow-ups').checked"), true);
+  assert.equal(await js("document.getElementById('automatic-actions').checked"), true);
+  await clickBot('#automatic-actions');
+  await until("window.orion.preferences().then(view => view.automaticActions === false && view.automaticFollowUps)");
+  await clickBot('#automatic-actions');
+  await until("window.orion.preferences().then(view => view.automaticActions === true)");
   await clickBot('#automatic-follow-ups');
   await until("window.orion.preferences().then(view => view.automaticFollowUps === false)");
+  await until("document.querySelector('#automatic-actions:disabled:not(:checked)') !== null");
   await clickBot('#automatic-follow-ups');
   await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
   await js("document.getElementById('settings-tab-permissions').click()");

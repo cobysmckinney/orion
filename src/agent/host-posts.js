@@ -9,6 +9,7 @@
 // and sent to the model like any other message.
 import { CLIENT_NOTE_PREFIX, isMarkerLine } from "../context.js";
 import { oneLine } from "../plain-text.js";
+import { ARTIFACT_ID } from "../artifacts/store.js";
 
 // Keep the stored marker readable by an installed version on rollback.
 const POST_MARK = "MESSAGE PLACED BY ORION, SHOWN AS: ";
@@ -41,6 +42,13 @@ export function postedLabel(message) {
   return LABEL_PATTERN.test(label) ? label : null;
 }
 
+// The reference belongs to the host note, never to model prose. The
+// renderer must still resolve the id in this conversation's own Files.
+export function postedArtifact(message) {
+  const id = message.content.split("\n").at(-1)?.match(/ File in this chat: (a\d+)$/)?.[1];
+  return id && ARTIFACT_ID.test(id) ? id : undefined;
+}
+
 const isPost = (note, reply) => postedLabel(note) !== null && reply?.role === "assistant" && !reply.tool_calls?.length;
 
 export const endsWithPost = history => isPost(history?.at(-2), history?.at(-1));
@@ -63,12 +71,14 @@ export function installHostPosts(ctx) {
   // (post it once the chat is idle), and when the conversation with the post
   // in it could not be saved: the caller records a post as delivered, and one
   // that was only shown would be gone after a restart. Try again later.
-  function postMessage({ label, note, text, id } = {}) {
+  function postMessage({ label, note, text, id, artifactId } = {}) {
     if (id != null && !validPostId(id)) throw new Error("Invalid post id.");
     if (typeof label !== "string" || !LABEL_PATTERN.test(label)) throw new Error("Invalid post label.");
     if (typeof text !== "string" || !text.trim()) throw new Error("A post needs text.");
     if (!ctx.ready || ctx.closed || ctx.operation || ctx.conversation.at(-1)?.tool_calls?.length) return false;
-    const post = [{ role: "user", content: postNote(label, note) }, { role: "assistant", content: text }];
+    if (artifactId !== undefined && !ARTIFACT_ID.test(artifactId)) throw new Error("Invalid file id.");
+    const content = postNote(label, note) + (artifactId ? " File in this chat: " + artifactId : "");
+    const post = [{ role: "user", content }, { role: "assistant", content: text }];
     // The oldest unanswered posts make room for this one.
     const from = unansweredPostsStart(ctx.conversation);
     const keepFrom = Math.max(from, ctx.conversation.length - 2 * (MAX_UNANSWERED_POSTS - 1));
@@ -95,7 +105,7 @@ export function installHostPosts(ctx) {
     ctx.conversation.push(...post);
     ctx.publishContinuation();
     if (ui.viewMode === "splash") ui.enterConversation();
-    ui.message(label, text);
+    ui.message(label, text, artifactId ? { artifactId } : undefined);
     if (cancelledResume) ui.message("SYSTEM", "A new report arrived, so the paused task will not continue automatically. Use /continue to resume it.");
     return true;
   }

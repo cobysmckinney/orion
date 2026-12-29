@@ -6,12 +6,25 @@
 
 Automatic follow-ups are on by default. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
 
-While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to speak up, wait for a better time or stay quiet. A later check looks at the situation again before sending anything. A **Follow-up** appears in the bot’s chat. Reply there to continue. Your current chat and unsent draft stay where they are.
+While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to do some work, speak up, wait for a better time or stay quiet. A later check looks at the situation again. The bot posts in its own chat. Reply there to continue. Your current chat and unsent draft stay where they are.
 
-- A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. It skips shared folders, file contents, saved reports and mailboxes. A follow-up has no tools and cannot start work or grant permission.
-- These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four messages in 24 hours. Each bot can send at most two, at least four hours apart. A bot can choose to revisit something for up to 14 days. For a specific rule or action, [set up an event trigger](#set-up-an-event-trigger).
+- A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. The decision uses no tools. It skips shared folders, file contents, saved reports and mailboxes.
+- These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four follow-ups in 24 hours. Each bot can send at most two, at least four hours apart. Automatic work counts toward these limits. A bot can choose to revisit something for up to 14 days.
 - Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Use **Settings → Behavior → Let bots message me first** for all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
 - **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
+
+## When a bot takes action on its own
+
+Automatic actions are on by default. You don’t need to write a rule or message the bot first.
+
+- **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
+- **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
+
+A specialist can read the new documents identified for that assignment and check its own output. Files already covered by one of the bot’s file triggers are skipped. A run can create up to five files in **Work**. It can save text, Word, Excel and PowerPoint files or copy an incoming document. It cannot replace or delete existing files, run commands, use a browser or connected accounts, or send anything to someone else. Your approval rules still apply. Restricted bots can only send follow-ups.
+
+All bots together can start up to two automatic actions in 24 hours, at most one per bot. A specialist run can use additional model requests and send the relevant document text to your configured model. If Gizmo can’t confirm how an action ended, it won’t repeat that action automatically.
+
+For messages only, turn off **Activity → Automatic actions** for one bot or **Settings → Behavior → Let bots take action on their own** for all bots. Turning follow-ups off also pauses automatic actions. For a specific rule you want followed every time, you can still [set up an event trigger](#set-up-an-event-trigger).
 
 ## Create a specialist
 

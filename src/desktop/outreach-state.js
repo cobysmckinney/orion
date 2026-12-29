@@ -1,5 +1,5 @@
 // Limit background requests and interruptions across restarts. The local
-// record contains only hashes, times and counts. Once posted, a follow-up
+// record contains only hashes, times and flags. Once posted, a follow-up
 // is saved in its own conversation like any other message.
 import { join } from "node:path";
 import { CONFIG_DIR } from "../constants.js";
@@ -10,6 +10,7 @@ import { fingerprint } from "./outreach-sources.js";
 
 const MAX_REQUESTS = 16;
 const MAX_MESSAGES = 4;
+const MAX_ACTIONS = 2;
 const INTERRUPTED_RETRY = 5 * MINUTE;
 const parse = jsonObjectParser("Invalid follow-up history.");
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
@@ -21,6 +22,7 @@ function parseHistory(text) {
   if (!Array.isArray(record.checks) || record.checks.length > 256 || !record.checks.every(item => isRecord(item) &&
       [item.key, item.owner, item.chat, item.context].every(stamp) && time(item.at) && time(item.observed) &&
       optional(time, item.next) && optional(stamp, item.sent) &&
+      (item.action === undefined || (item.action === true && stamp(item.sent) && item.next === undefined)) &&
       (item.pending === undefined || (item.pending === true && time(item.next) && !item.sent))) ||
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
         isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
@@ -55,6 +57,11 @@ export function withinLimits(checks, owner, now) {
   return checks.filter(item => now - item.at < DAY).length < MAX_REQUESTS && canMessage(checks, owner, now);
 }
 
+export function actionAvailable(checks, owner, now) {
+  const actions = checks.filter(item => item.action && now - item.at < DAY);
+  return actions.length < MAX_ACTIONS && !actions.some(item => item.owner === owner);
+}
+
 export async function saveFolders(store, previous, folders) {
   if (JSON.stringify(previous) === JSON.stringify(folders)) return;
   await store.updateAsync(current => {
@@ -80,6 +87,27 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
     return { ...current, checks: [...checks.slice(-255), entry] };
   });
   return claim;
+}
+
+// A real effect must not be retried after a crash or uncertain outcome.
+// Spend its slot before dispatch and only after checking the source again.
+// Its receipt replaces a regular follow-up and shares the same limits.
+export async function claimAction(store, { entry }, decision, ready) {
+  const digest = fingerprint("action", decision.action === "mission" ? entry.key : decision);
+  let claimed = false;
+  const saved = await store.updateAsync(current => {
+    const item = current.checks.findLast(row => row.key === entry.key);
+    if (!item?.pending || item.at !== entry.at || !ready()) return;
+    delete item.pending;
+    delete item.next;
+    if (!actionAvailable(current.checks, entry.owner, entry.at) || !canMessage(current.checks, entry.owner, entry.at) ||
+        current.checks.some(row => row.owner === entry.owner && row.sent === digest)) return current;
+    item.sent = digest;
+    item.action = true;
+    claimed = true;
+    return current;
+  }, { waitMs: 0 });
+  return claimed && Boolean(saved);
 }
 
 // The chat saves the message synchronously. Check ownership and duplicates,

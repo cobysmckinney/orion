@@ -563,7 +563,7 @@ function installChatHandlers() {
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
   handle('preferences:set', changes => writePreferences(async () => {
-    if (changes?.automaticFollowUps !== undefined || changes?.mutedFollowUps !== undefined) outreach?.cancel();
+    if (['automaticFollowUps', 'mutedFollowUps', 'automaticActions', 'mutedActions'].some(key => changes?.[key] !== undefined)) outreach?.cancel();
     const view = await preferences.set(changes);
     if (changes?.autoDoneDays !== undefined) runAutoDone();
     if (changes?.theme !== undefined) showTheme(view.theme);
@@ -1399,10 +1399,12 @@ app.whenReady().then(async () => {
   chats = createChats();
   if (uncleanExit) uncleanNotice = reportUncleanExit(uncleanExit, { restored: hadOpenChats });
   // A run this app starts may use its browser (src/browser/run-channel.js).
-  const runJob = (job, options) => spawnJobProcess(job, { ...options, serve: browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
-  function scheduleEvent({ type, job, result, removed }) {
+  const runJob = (job, options) => spawnJobProcess(job, { ...options,
+    serve: options.automatic ? null : browserRunServer(browserHost, bots.computerFor(ownerOf(job))) });
+  function scheduleEvent({ type, job, result, removed, automatic }) {
     if (type === 'started') outreach?.cancel();
-    globalActivity(type === 'started' ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}`);
+    const label = automatic ? "Automatic work" : "Scheduled task";
+    globalActivity(type === 'started' ? `${label} started: ${job.name}` : `${label} ${job.name}: ${result.outcome}`);
     sendEvent({ type: 'schedule-changed' });
     // Scheduled output lives with its task. Never inject it into an idle
     // or busy chat, including when the scheduler failed to save the file.
@@ -1417,6 +1419,7 @@ app.whenReady().then(async () => {
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   outreach = startBotOutreach({
+    runMission: scheduler.startMission,
     chats, preferences, available: () => !closing && !inBackground && !scheduler.runInFlight,
     notify(notice) {
       // Keep the context in the conversation and quiet overnight.

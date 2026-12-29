@@ -13,7 +13,7 @@ import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
 const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [],
-  automaticFollowUps: true, mutedFollowUps: [] };
+  automaticFollowUps: true, mutedFollowUps: [], automaticActions: true, mutedActions: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -61,6 +61,23 @@ test("follow-ups work without setup, can be muted separately, and respect deleti
   assert.deepEqual(portablePreferences(JSON.stringify({ mutedFollowUps: ["main", "main", {}], automaticFollowUps: "bad" })), { mutedFollowUps: ["main"] });
   await preferences.forgetBot("abeccbad");
   assert.deepEqual(preferences.read().mutedFollowUps, ["main"]);
+});
+
+test("automatic work defaults on and can be muted without losing messages", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticActions, true);
+  await preferences.set({ mutedActions: ["main", "abeccbad"] });
+  await assert.rejects(preferences.set({ automaticActions: false, mutedActions: ["main", "main"] }));
+  await assert.rejects(preferences.set({ automaticActions: "yes" }));
+  assert.equal(preferences.read().automaticActions, true);
+  assert.equal(preferences.read().automaticFollowUps, true);
+  assert.deepEqual(createPreferences(data).read().mutedActions, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedActions: ["main", {}, "main"], automaticActions: "yes" })), { mutedActions: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedActions, ["main"]);
+  await preferences.set({ automaticActions: false });
+  assert.equal(createPreferences(data).read().automaticActions, false);
 });
 
 test("changes are checked whole, saved, and keep fields another release wrote", async () => {

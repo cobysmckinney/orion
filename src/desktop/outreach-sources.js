@@ -83,7 +83,11 @@ export async function inspectFiles(bot, jobs, previous, now, policy, { force = f
   if (!evidence) return { snapshot };
   snapshot.pending = fresh.map(row => row.stamp).sort();
   snapshot.observed = resuming ? prior.observed : now;
-  return { snapshot, reason: { source: "new filenames", owner: ownerKey(bot), evidence, observed: snapshot.observed,
+  // Only the host sees the original names. A decision can select the
+  // assignment, never supply its own paths or widen this batch.
+  const visible = new Set(evidence.split("\n"));
+  const documents = fresh.map(row => row.item.name).filter(name => visible.has(name));
+  return { snapshot, documents, reason: { source: "new filenames", owner: ownerKey(bot), evidence, observed: snapshot.observed,
     key: fileKey(ownerKey(bot), snapshot) } };
 }
 

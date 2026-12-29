@@ -22,6 +22,8 @@
 //   pinnedBots    bot ids in sidebar pin order
 //   automaticFollowUps  allow bots to decide when to message first
 //   mutedFollowUps      bots excluded from automatic follow-ups
+//   automaticActions   allow follow-ups to include private work
+//   mutedActions       bots allowed to follow up only with a message
 //   botGroups     sidebar group names and ordered bot ids
 //
 // The file is written whole on the first start that has none, so an install
@@ -46,7 +48,7 @@ export const THEMES = Object.freeze(["system", "light", "dark"]);
 // the data export as it is (src/data-transfer.js); test/data-transfer.test.js
 // fails when a name here looks like one.
 export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "botGroups", "pinnedBots",
-  "automaticFollowUps", "mutedFollowUps"]);
+  "automaticFollowUps", "mutedFollowUps", "automaticActions", "mutedActions"]);
 
 const parsePreferences = jsonObjectParser("Not a preferences file.");
 const preferencesStore = (path) => defineStore({ name: "desktop-preferences", path, parse: parsePreferences });
@@ -64,6 +66,8 @@ function portableCopy(value) {
   if (Object.hasOwn(value, "pinnedBots")) copy.pinnedBots = botPins(value.pinnedBots);
   if (Object.hasOwn(value, "mutedFollowUps")) copy.mutedFollowUps = mutedBots(value.mutedFollowUps);
   if (typeof copy.automaticFollowUps !== "boolean") delete copy.automaticFollowUps;
+  if (Object.hasOwn(value, "mutedActions")) copy.mutedActions = mutedBots(value.mutedActions);
+  if (typeof copy.automaticActions !== "boolean") delete copy.automaticActions;
   if (Object.hasOwn(value, "botGroups")) copy.botGroups = botGroups(value.botGroups);
   if (typeof copy.animateBots !== "boolean") delete copy.animateBots;
   return copy;
@@ -96,6 +100,7 @@ export function preferencesView(saved = {}, { fresh = true } = {}) {
   // explicit empty map or false always wins, including after an import.
   return { autoDoneDays: days, showUsage, modelDone, theme,
     automaticFollowUps: saved.automaticFollowUps !== false, mutedFollowUps: mutedBots(saved.mutedFollowUps),
+    automaticActions: saved.automaticActions !== false, mutedActions: mutedBots(saved.mutedActions),
     pinnedBots: botPins(saved.pinnedBots),
     botLooks: saved.botLooks == null ? null : botLooks(saved.botLooks),
     animateBots: typeof saved.animateBots === "boolean" ? saved.animateBots : null,
@@ -123,13 +128,13 @@ export function checkPreferenceChanges(changes) {
       checked.botLooks = botLooks(value, { strict: true });
     } else if (key === "pinnedBots") {
       checked.pinnedBots = botPins(value, { strict: true });
-    } else if (key === "automaticFollowUps") {
+    } else if (key === "automaticFollowUps" || key === "automaticActions") {
       if (typeof value !== "boolean") throw new Error("Invalid automatic follow-up setting.");
-      checked.automaticFollowUps = value;
-    } else if (key === "mutedFollowUps") {
+      checked[key] = value;
+    } else if (key === "mutedFollowUps" || key === "mutedActions") {
       const ids = mutedBots(value);
       if (!Array.isArray(value) || ids.length !== value.length) throw new Error("Choose different bots to mute.");
-      checked.mutedFollowUps = ids;
+      checked[key] = ids;
     } else if (key === "botGroups") {
       checked.botGroups = botGroups(value, { strict: true });
     } else if (key === "animateBots") {
@@ -175,12 +180,14 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
         const groups = moveToGroup(botGroups(current.botGroups), id, null);
         const pins = botPins(current.pinnedBots);
         const muted = mutedBots(current.mutedFollowUps);
+        const messagesOnly = mutedBots(current.mutedActions);
         const hasLook = Object.hasOwn(current.botLooks ?? {}, id);
-        if (!groups && !hasLook && !pins.includes(id) && !muted.includes(id)) return undefined;
+        if (!groups && !hasLook && !pins.includes(id) && !muted.includes(id) && !messagesOnly.includes(id)) return undefined;
         const next = { ...current };
         if (groups) next.botGroups = groups;
         if (pins.includes(id)) next.pinnedBots = pins.filter(pin => pin !== id);
         if (muted.includes(id)) next.mutedFollowUps = muted.filter(botId => botId !== id);
+        if (messagesOnly.includes(id)) next.mutedActions = messagesOnly.filter(botId => botId !== id);
         if (hasLook) {
           next.botLooks = { ...current.botLooks };
           delete next.botLooks[id];
