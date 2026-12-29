@@ -1,0 +1,1 @@
+When Gemini or a Google-compatible provider such as Envision rejects a malformed tool call before showing a reply, Gizmo can now ask for a correction automatically. It keeps completed work and runs nothing from the rejected reply.

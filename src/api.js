@@ -1,5 +1,8 @@
 import { checkEnvisionToken, isEnvisionAddress, apiDialect, executeEnvision, envisionTimeout } from "./envision.js";
-import { googleHeaders, googleModelPath, googleRequest, googleChunks, googleReplyResponses, googleModelEntries, googleToolHistoryAsText } from "./google-api.js";
+import {
+  googleHeaders, googleModelPath, googleRequest, googleChunks, googleReplyResponses,
+  googleModelEntries, googleToolHistoryAsText, googleToolCallCorrection,
+} from "./google-api.js";
 import { palantirDialect, ENVISION_MODELS, GOOGLE_API_URL } from "./provider-presets.js";
 import { isRecord } from "./is-record.js";
 import { localReply, localModels } from "./model-runtimes/index.js";
@@ -667,11 +670,18 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
     return clients.get(target);
   };
   let historyRetryTarget = null;
+  let correctionTarget = null;
+  // Both adjustments are local to the provider that needed them and this
+  // model round. A failover gets the original messages.
+  function googleMessages(target) {
+    const input = target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages;
+    return target === correctionTarget ? googleToolCallCorrection(input) : input;
+  }
   // Opens the streamed reply: chat completions, or Gemini's
   // streamGenerateContent through the same client (SSE, errors, no retries).
   const request = (target, signal) => google
     ? clientFor(target).post(googleModelPath(target.model, "streamGenerateContent"), {
-      body: buildGoogleRequest(target === historyRetryTarget ? googleToolHistoryAsText(messages) : messages, mode, options),
+      body: buildGoogleRequest(googleMessages(target), mode, options),
       query: { alt: "sse" }, stream: true,
       signal, headers: { Accept: "text/event-stream, application/json" },
     })
@@ -722,8 +732,8 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
   // whichever starts first.
   async function openHedged(target, tried) {
     const first = open(target);
-    // Never duplicate a blocking query or a route-specific history retry.
-    if (envision || target === historyRetryTarget) return first.promise;
+    // Never duplicate a blocking query or a route-specific correction.
+    if (envision || target === historyRetryTarget || target === correctionTarget) return first.promise;
     const alternate = balanced && balancer ? targets.find((other) => other !== target && !tried.has(other) && balancer.isAvailable(other)) : null;
     if (!alternate) return first.promise;
     let timer;
@@ -798,8 +808,13 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
       const retryHistory = google && mode === "native" && !limited && !historyRetryTarget && error.status === 422 &&
         palantirDialect(failed.apiUrl) === "google" && classifyRequestFailure(error).kind === "bad_request" &&
         messages.some(message => message.role === "tool");
+      // A malformed candidate is not a completed tool reply. Request one
+      // replacement within the usual budget, before any output was shown.
+      const retryCall = google && mode === "native" && !correctionTarget && error.failureKind === "malformed_function_call" &&
+        options.toolChoice !== "none" && (options.tools ?? TOOL_DEFINITIONS).length > 0;
+      const revised = retryHistory || retryCall;
       const transientStatus = envision ? error.status === 429 || (error.status >= 500 && error.status <= 599) : isRetryableStatus(error.status);
-      const retryable = !limited && (retryHistory || transientStatus || isRetryableNetworkError(error));
+      const retryable = !limited && (revised || transientStatus || isRetryableNetworkError(error));
       const choices = backup && !limited ? [failed] : targets.filter((other) => !exhausted.has(other));
       const untried = choices.filter((other) => !tried.has(other));
       const movable = untried.length > 0 && (backup ? limited : !envision && balanced && (limited || isProviderSpecificStatus(error.status)));
@@ -807,14 +822,16 @@ export async function executeLlmCall(messages, onText = () => {}, signal, option
         throw limited ? Object.assign(apiError(error, mode, failed, { usageLimit: true }), { usageLimit: true }) : apiError(error, mode, failed);
       }
       // Only a move to a new provider is free of the retry budget.
-      const next = retryHistory ? { target: failed, waitMs: 0 } : pickTarget(limited ? untried : choices, tried, balancer);
+      const next = revised ? { target: failed, waitMs: 0 } : pickTarget(limited ? untried : choices, tried, balancer);
       if (!limited) attempt++;
       if (retryHistory) historyRetryTarget = failed;
+      if (retryCall) correctionTarget = failed;
       const reason = retryHistory ? "HTTP 422. Retrying with prior tool calls and results as text"
+        : retryCall ? "The provider rejected a malformed tool call. Asking for a corrected reply."
         : retryReason(error, failed, next, balanced);
       // A retry on the same provider follows its Retry-After or our backoff.
       // The balancer's longer rest governs other requests.
-      const delay = !retryHistory && next.target === failed
+      const delay = !revised && next.target === failed
         ? retryDelay(attempt - 1, parseRetryAfter(error.headers?.get?.("retry-after")))
         : next.waitMs;
       if (limited && backup) onNotice(`${processing || providerLabel(failed)} reached its usage limit. Trying ${backup.name}.`);

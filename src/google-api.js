@@ -86,6 +86,19 @@ export function googleToolHistoryAsText(messages) {
   });
 }
 
+// A rejected candidate supplies no usable call or result. Give only the
+// replacement request a correction, in the same role as Gizmo's instructions.
+// On user-only routes keep it before the trailing native tool exchanges.
+export function googleToolCallCorrection(messages) {
+  const note = "Gizmo received an invalid function call. Nothing in that reply ran. " +
+    "Continue from the recorded results without repeating completed actions. " +
+    "Send at most one call using a declared function and a JSON object matching its schema. If no call is needed, answer directly.";
+  const instruction = messages.find(message => message.role === "system" || message.role === "developer");
+  if (instruction) return [...messages, { role: instruction.role, content: note }];
+  const at = messages.findLastIndex(message => message.role === "user") + 1;
+  return messages.toSpliced(at, 0, { role: "user", content: "\n\n" + note });
+}
+
 // A function call's arguments as the object Gemini takes.
 function callArguments(text) {
   try {
@@ -235,9 +248,6 @@ function finishReason(reason, calls) {
   if (reason === "STOP") return calls ? "tool_calls" : "stop";
   if (reason === "MAX_TOKENS") return "length";
   if (FILTERED.has(reason)) return "content_filter";
-  if (BAD_CALL.has(reason)) {
-    throw new Error(`The model sent a tool call the provider could not accept (${reason}). Try again, or select /tools bridge.`);
-  }
   throw new Error("The provider stopped the reply with an unrecognized finish reason.");
 }
 
@@ -272,6 +282,14 @@ function responseChunk(response, state) {
   const candidates = Array.isArray(response.candidates) ? response.candidates : [];
   const candidate = candidates.find((entry) => isRecord(entry) && (entry.index ?? 0) === 0);
   if (!candidate) return chunk;
+  // Even the parts themselves may be malformed. Never use them or echo
+  // finishMessage (which can contain arguments) from a rejected candidate.
+  const reason = candidate.finishReason;
+  if (BAD_CALL.has(reason)) {
+    const message = `The model sent a tool call the provider could not accept (${reason}). ` +
+      "No calls from that reply ran. Try again. If this repeats with native tools, switch to Text bridge (/tools bridge).";
+    throw Object.assign(new Error(message), { failureKind: reason.toLowerCase() });
+  }
   const delta = {};
   const parts = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
   for (const part of parts) {
@@ -296,7 +314,7 @@ function responseChunk(response, state) {
     }
     if (signature) delta.extra_content = { google: { thought_signature: signature } };
   }
-  chunk.choices.push({ index: 0, delta, finish_reason: finishReason(candidate.finishReason, state.calls) });
+  chunk.choices.push({ index: 0, delta, finish_reason: finishReason(reason, state.calls) });
   return chunk;
 }
 

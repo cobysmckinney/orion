@@ -436,6 +436,110 @@ function toolHistory() {
   ];
 }
 
+test("a malformed Gemini call gets one fresh reply without replaying the rejected candidate", async () => {
+  const history = [{ role: "system", content: "Use the declared tools." }, ...toolHistory()];
+  const saved = structuredClone(history);
+  const retries = [], shown = [];
+  const rejected = candidate([{ text: "discard-this-text" },
+    { functionCall: { name: "write_file", args: { path: "discard-me" } } }], "MALFORMED_FUNCTION_CALL");
+  rejected.candidates[0].finishMessage = foundry.apiKey;
+  const requests = serve((_, n) => n === 1 ? sse([
+    candidate([{ functionCall: { name: "write_file", args: { path: "also-discard" } }, thoughtSignature: "bad-signature" }]),
+    rejected,
+  ]) : textReply("Both files found."));
+  const reply = await executeLlmCall(history, text => shown.push(text), null,
+    { ...proxyOptions, retries: 3, onRetry: retry => retries.push(retry) });
+  assert.deepEqual(shown, ["Both files found."]);
+  assert.equal(reply.message.tool_calls, undefined);
+  assert.equal(requests.length, 2);
+  assert.equal(retries.length, 1);
+  assert.equal(retries[0].attempt, 1);
+  assert.equal(retries[0].delay, 0);
+  assert.match(retries[0].reason, /malformed tool call/i);
+  const [first, retry] = requests.map(r => r.body);
+  assert.deepEqual(retry.contents, first.contents, "completed calls, signatures and results stay paired");
+  assert.deepEqual(retry.tools, first.tools);
+  assert.deepEqual(retry.toolConfig, first.toolConfig);
+  assert.match(retry.systemInstruction.parts[0].text, /^Use the declared tools\.[\s\S]*completed[\s\S]*one[\s\S]*JSON/);
+  assert.doesNotMatch(JSON.stringify([retry, retries, reply]), /discard-this-text|discard-me|also-discard|bad-signature/);
+  assert.ok(!JSON.stringify([retry, retries, reply]).includes(foundry.apiKey));
+  assert.deepEqual(history, saved);
+});
+
+test("the correction respects user-only instructions and a forced tool, even for malformed JSON response parts", async () => {
+  const history = toolHistory();
+  const requests = serve((_, n) => n === 1
+    ? json(candidate([{ functionCall: { args: "unusable" } }], "MALFORMED_FUNCTION_CALL"))
+    : json(candidate([{ functionCall: { id: "fixed", name: "list_files", args: { path: "." } } }], "STOP")));
+  const reply = await executeLlmCall(history, undefined, null, { ...options, retries: 1,
+    toolChoice: { type: "function", function: { name: "list_files" } } });
+  assert.equal(reply.message.tool_calls[0].id, "fixed");
+  const [first, retry] = requests.map(r => r.body);
+  assert.equal(retry.systemInstruction, undefined);
+  assert.match(retry.contents[0].parts.at(-1).text, /completed/);
+  assert.deepEqual(retry.contents.slice(1), first.contents.slice(1));
+  assert.deepEqual(retry.toolConfig, first.toolConfig);
+});
+
+test("Google tool correction is bounded, native-only and never retries visible or unrelated failures", async () => {
+  for (const [settings, reason, count, visible = false] of [
+    [{}, "MALFORMED_FUNCTION_CALL", 2],
+    [{ retries: 0 }, "MALFORMED_FUNCTION_CALL", 1],
+    [{ mode: "bridge" }, "MALFORMED_FUNCTION_CALL", 1],
+    [{ toolChoice: "none" }, "MALFORMED_FUNCTION_CALL", 1],
+    [{ tools: [] }, "MALFORMED_FUNCTION_CALL", 1],
+    [{}, "MALFORMED_FUNCTION_CALL", 1, true],
+    [{}, "UNEXPECTED_TOOL_CALL", 1],
+    [{}, "TOO_MANY_TOOL_CALLS", 1],
+    [{}, "SAFETY", 1],
+    [{}, "MAX_TOKENS", 1],
+  ]) {
+    const requests = serve(() => sse([...(visible ? [candidate([{ text: "partial" }])] : []), candidate([], reason)]));
+    const seen = [];
+    await assert.rejects(ask({ retries: 3, ...settings }, null, text => seen.push(text)), error => {
+      if (reason === "MALFORMED_FUNCTION_CALL") {
+        assert.equal(error.failureKind, "malformed_function_call");
+        assert.match(error.message, /MALFORMED_FUNCTION_CALL.*No calls from that reply ran.*\/tools bridge/);
+      }
+      return true;
+    });
+    assert.equal(requests.length, count, reason);
+    assert.deepEqual(seen, visible ? ["partial"] : []);
+  }
+});
+
+test("cancelling a Google tool correction stops before sending another request", async () => {
+  const controller = new AbortController();
+  const stop = new DOMException("Stopped", "AbortError");
+  const requests = serve(() => sse([candidate([], "MALFORMED_FUNCTION_CALL")]));
+  await assert.rejects(ask({ retries: 2, onRetry: () => controller.abort(stop) }, controller.signal), error => error === stop);
+  assert.equal(requests.length, 1);
+});
+
+test("a Google correction shares the 422 and failover budget and stays on the rejecting provider", async () => {
+  const routes = [{ ...foundry, id: "proxy", name: "Foundry" }, { ...endpoint, model: neon, id: "public", name: "Public" }];
+  for (const retries of [1, 2, 3]) {
+    const requests = serve((_, n) => {
+      if (n === 1) return json({}, 422);
+      if (n === 2) return sse([candidate([], "MALFORMED_FUNCTION_CALL")]);
+      if (n === 3) return json({}, 403);
+      return textReply("OK");
+    });
+    const answer = executeLlmCall(toolHistory(), undefined, null, { ...proxyOptions, routes, balancer: createBalancer(), retries });
+    if (retries === 1) await assert.rejects(answer, { failureKind: "malformed_function_call" });
+    if (retries === 2) await assert.rejects(answer, { status: 403 });
+    if (retries === 3) assert.equal((await answer).provider, "Public");
+    assert.equal(requests.length, retries + 1);
+    if (retries >= 2) {
+      assert.equal(requests[2].url.href, requests[0].url.href);
+      const parts = requests[2].body.contents.at(-1).parts;
+      assert.match(parts[0].text, /Recorded tool result/);
+      assert.match(parts.at(-1).text, /completed/);
+    }
+    if (retries === 3) assert.deepEqual(requests[3].body, requests[0].body);
+  }
+});
+
 test("Foundry Google 422 retries only the model request with labeled history and native tools", async () => {
   const history = [...toolHistory(), user("Continue")];
   const saved = structuredClone(history);
@@ -557,6 +661,17 @@ test("text generation can succeed without tool access", async () => {
   assert.equal(requests.length, 2);
 });
 
+test("a malformed call during Check connection leaves native tools unconfirmed without a retry", async () => {
+  const requests = serve((_, n) => n === 1 ? textReply("OK") : sse([candidate([], "MALFORMED_FUNCTION_CALL")]));
+  const result = await checkProviderFields(foundry);
+  assert.equal(requests.length, 2);
+  assert.equal(result.generation, "pass");
+  assert.equal(result.nativeTools, "unknown");
+  assert.equal(result.toolMode, "bridge");
+  assert.match(result.message, /MALFORMED_FUNCTION_CALL.*Text bridge/);
+  assert.doesNotMatch(result.message, /continue/i);
+});
+
 test("a stream error after visible output does not retry or disclose an echoed token", async () => {
   const requests = serve(() => sse([candidate([{ text: "first" }]), { error: { code: 503, message: foundry.apiKey } }]));
   const seen = [];
@@ -636,13 +751,54 @@ test("the 422 workaround stays on the rejecting route and shares the failover bu
   }
 });
 
+function configureEnvisionTask(name) {
+  const saved = store.saveProvider({ ...foundry, name });
+  const config = store.providerConfigValues({ ...saved, model: neon });
+  saveConfig({ ...config, LEARNING: "off" });
+  for (const key of Object.keys(config)) delete process.env[key];
+}
+
+test("an Envision task continues a bot setup once, with approvals only for accepted calls", async t => {
+  const { createAgent } = await import("../src/agent.js");
+  const { createDesktopUI } = await import("../src/desktop/ui.js");
+  const { listBots } = await import("../src/bots.js");
+  configureEnvisionTask("Bot setup fixture");
+  const create = name => ({ name, mission: "Review drafts." });
+  const call = (id, name, args) => ({ functionCall: { id, name, args }, thoughtSignature: "sig-" + id });
+  const requests = serve((_, n) => {
+    if (n === 1) return sse([candidate([call("load", "load_tools", { groups: ["bots"] })], "STOP")]);
+    if (n === 2) return sse([candidate([call("first", "bot_create", create("Editor"))], "STOP")]);
+    if (n === 3) return sse([candidate([call("rejected", "bot_create", create("Unwanted"))]), candidate([], "MALFORMED_FUNCTION_CALL")]);
+    if (n === 4) return sse([candidate([call("second", "bot_create", create("Reviewer"))], "STOP")]);
+    if (n === 5) return sse([candidate([call("check", "bot_list", {})], "STOP")]);
+    return textReply("Both bots are ready.");
+  });
+  const events = [], approvals = [];
+  const ui = createDesktopUI(event => events.push(event));
+  ui.confirmTool = async tool => { approvals.push(tool.args.name); return true; };
+  const agent = createAgent(ui, { processHooks: false, reviewChanges: true });
+  t.after(() => agent.quit());
+  await agent.start();
+  agent.setDirectory(home);
+  await agent.submit("Create Editor and Reviewer to review drafts, then check both bots.");
+  assert.deepEqual(events.filter(e => e.entry?.role === "ERROR"), []);
+  assert.deepEqual(events.filter(e => e.type === "finished").map(e => e.outcome), ["Finished"]);
+  assert.equal(agent.conversation.at(-1).content, "Both bots are ready.");
+  assert.equal(requests.length, 6);
+  assert.deepEqual(approvals, ["Editor", "Reviewer"]);
+  assert.deepEqual(listBots().map(bot => bot.name).sort(), ["Editor", "Reviewer"]);
+  const results = agent.conversation.filter(message => message.role === "tool");
+  assert.deepEqual(results.map(result => result.tool_call_id), ["load", "first", "second", "check"]);
+  assert.equal(JSON.parse(results.at(-1).content).count, 2);
+  assert.deepEqual(requests[3].body.contents, requests[2].body.contents);
+  assert.deepEqual(requests[4].body.systemInstruction, requests[2].body.systemInstruction);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /Unwanted|invalid function call/);
+});
+
 test("an Envision task keeps context and images before successive native tool exchanges and a 422 retry", async () => {
   const { createAgent } = await import("../src/agent.js");
   const { createHeadlessUI } = await import("../src/headless-ui.js");
-  const saved = store.saveProvider({ ...foundry, name: "Task fixture" });
-  const config = store.providerConfigValues({ ...saved, model: neon });
-  saveConfig(config);
-  for (const key of Object.keys(config)) delete process.env[key];
+  configureEnvisionTask("Task fixture");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   writeFileSync(join(home, "dot.png"), Buffer.from(png, "base64"));
   const requests = serve(({ body }, n) => {
