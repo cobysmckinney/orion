@@ -2,6 +2,7 @@
 import { Worker } from 'node:worker_threads';
 import { updateSavedConversation, historyStorage, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
+import { createWorkerQueue } from '../worker-queue.js';
 import { requireArtifactFile } from './artifact-files.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
@@ -61,6 +62,8 @@ function historyOwner(chats, chatId) {
 // or a storage exception in an IPC error.
 function historyReader(chats) {
   const running = new Map();
+  const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
+    { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   return (chatId, request) => {
     const owner = historyOwner(chats, chatId);
     const { kind, sessionId } = request;
@@ -71,6 +74,19 @@ function historyReader(chats) {
     }
     running.get(kind)?.(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
+    if (kind === 'search') {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      running.set(kind, cancel);
+      return search({ ...request, owner }, controller.signal).then(value => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        if (historyOwner(chats, chatId) !== owner) throw new Error(unavailable);
+        return value;
+      }, () => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        throw new Error(unavailable);
+      }).finally(() => { if (running.get(kind) === cancel) running.delete(kind); });
+    }
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./history-worker.js', import.meta.url), { workerData: { ...request, owner } });
       const stop = workerStop(worker);
@@ -83,11 +99,9 @@ function historyReader(chats) {
           resolve(result.value);
         } catch (error) { reject(error); }
       }
-      const cancel = superseded => {
+      const cancel = () => {
         stop();
-        // Normal typing can supersede a slow search. The renderer already
-        // discarded it. Do not log this as a failed IPC request.
-        finish(superseded && kind === 'search' ? { value: { items: [], next: null, incomplete: true } } : null);
+        finish(null);
       };
       const timer = setTimeout(cancel, 10_000);
       running.set(kind, cancel);

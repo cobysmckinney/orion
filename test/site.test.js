@@ -1268,6 +1268,28 @@ test("a demo bot opens one chat of its own", async () => {
   await assert.rejects(api.bots.chat("ffffffff"), /no longer exists/);
 });
 
+test("clearing the demo chat resets its messages and leaves the other bot alone", async () => {
+  const { api, chat, store, backend } = await play("Keep this message in Gizmo");
+  const [bot] = (await api.bots.view()).bots;
+  const { id } = await api.bots.chat(bot.id);
+  await api.chats.submit(id, "A separate task");
+  await assert.rejects(api.chats.submit(id, "/new"), /working/);
+  for (let i = 0; i < 20_000 && backend.isWorking(); i++) await new Promise(resolve => setImmediate(resolve));
+  await api.chats.submit(id, "/new");
+  const view = await api.chats.list();
+  assert.equal(view.activeChatId, id);
+  const cleared = view.chats.find(item => item.id === id);
+  assert.equal(cleared.title, bot.name);
+  assert.equal(cleared.sessionId, null);
+  const snapshot = await api.chats.snapshot(id);
+  assert.ok(snapshot.events.some(event => event.type === "initialize"));
+  assert.ok(!snapshot.events.some(event => event.type === "message"));
+  assert.deepEqual(store().chats[chat.id].entries, chat.entries);
+  await api.chats.submit(chat.id, "/new");
+  assert.deepEqual(store().chats[chat.id].entries, []);
+  assert.equal(store().chats[chat.id].focusRequest, chat.focusRequest + 1);
+});
+
 test("a demo side question fills the side panel and leaves the conversation alone", async () => {
   const { store, api, chat } = await play("What's the weather in Lisbon?");
   const side = () => store().chats[chat.id].side;

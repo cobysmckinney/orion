@@ -608,7 +608,9 @@ test("resume requires explicit workspace choice, retains model and mode metadata
   const savedConfig = fs.readFileSync(CONFIG_PATH, "utf8");
   await agent.submit(`/resume ${saved.id}`);
   assert.deepEqual(agent.conversation, []); assert.equal(requests, 0);
-  assert(ui.events.some((e) => String(e[2]).includes("--here")));
+  const refusal = ui.events.find((e) => e[1] === "Sessions")?.[2];
+  assert.match(refusal, /another folder.*--here/);
+  assert.ok(!refusal.includes(saved.id) && !refusal.includes(workspace) && !refusal.includes("other-workspace"));
   await agent.submit(`/resume ${saved.id} --here`);
   assert.equal(requests, 0); assert.equal(process.cwd(), workspace);
   assert.equal(process.env.MODEL, "fixture-current"); assert.equal(process.env.TOOL_MODE, "bridge");
@@ -713,27 +715,89 @@ test("a timestamp change while answering a question does not block the next chan
   } finally { await agent.quit(); }
 });
 
-test("a removed checkpoint blocks changes and reports the conflict once per request", async () => {
+test("a removed checkpoint is replaced under a fresh id before a change runs and reused on later requests", async () => {
+  const api = scripted(final("Ready"), finishReply(callMessage("change"), "tool_calls"), final(), final("Still here"));
+  const snapshots = [];
+  const { agent, ui } = await agentWith(api, [tool(() => {
+    snapshots.push(sessions.loadSession(agent.reopenSessionId));
+    return { ok: true };
+  })]);
+  const { recoveryId: old, conversationId } = agent;
+  try {
+    await agent.submit("Start a conversation");
+    fs.unlinkSync(sessions.sessionPath(old));
+    await agent.submit("Change something");
+    const fresh = agent.recoveryId;
+    assert.notEqual(fresh, old);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].id, fresh);
+    assert.equal(snapshots[0].conversationId, conversationId);
+    assert.equal(JSON.parse(snapshots[0].messages.at(-1).content).outcome_unknown, true);
+    assert.equal(sessions.loadSession(fresh).messages.at(-1).content, "done");
+    await agent.submit("Can you still answer?");
+    assert.deepEqual(ui.events.filter(event => event[1] === "RECOVERY ERROR"), []);
+    assert.equal(agent.recoveryId, fresh);
+    assert.deepEqual(sessions.loadSession(fresh).messages, agent.conversation);
+    assert.deepEqual(fs.readdirSync(SESSION_DIR), [fresh + ".json"]);
+  } finally { await agent.quit(); }
+});
+
+test("a turn saves the live chat separately from an edited checkpoint, even when the edit kept its owner", async () => {
+  const { agent, ui } = await agentWith(scripted(final("Ready"), final("Continuing")));
+  const { recoveryId: old, conversationId } = agent;
+  const path = sessions.sessionPath(old);
+  let edited;
+  try {
+    await agent.submit("Keep this chat");
+    await agent.submit("/save");
+    const manual = agent.reopenSessionId;
+    edited = fs.readFileSync(path, "utf8").replace("Ready", "Someone else's edit");
+    fs.writeFileSync(path, edited);
+    await agent.submit("Continue here");
+    assert.deepEqual(ui.events.filter(event => event[1] === "RECOVERY ERROR"), []);
+    assert.notEqual(agent.recoveryId, old);
+    assert.equal(agent.reopenSessionId, agent.recoveryId);
+    const current = sessions.loadSession(agent.recoveryId);
+    assert.equal(current.conversationId, conversationId);
+    assert.equal(current.kept, true);
+    assert.deepEqual(current.messages, agent.conversation);
+    assert.equal(current.messages[1].content, "Ready");
+    assert.equal(sessions.loadSession(manual).messages.at(-1).content, "Ready");
+  } finally { await agent.quit(); }
+  assert.equal(fs.readFileSync(path, "utf8"), edited);
+  assert.equal(sessions.loadSession(agent.recoveryId).owner, null);
+});
+
+test("a failed save under a fresh name blocks dispatch and keeps the last good reopen target", async (t) => {
   const api = scripted(final("Ready"), finishReply(callMessage("change"), "tool_calls"), final());
   let executions = 0;
   const { agent, ui } = await agentWith(api, [tool(() => { executions++; })]);
-  const errors = () => ui.events.filter(event => event[1] === "RECOVERY ERROR");
+  const old = agent.recoveryId;
+  await agent.submit("Start a conversation");
+  await agent.submit("/save");
+  const manual = agent.reopenSessionId;
+  fs.unlinkSync(sessions.sessionPath(old));
+  const rename = fs.renameSync;
+  const denied = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to.startsWith(join(SESSION_DIR, "recovery-"))) throw Object.assign(new Error("fixture disk full"), { code: "ENOSPC" });
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
   try {
-    await agent.submit("Start a conversation");
-    fs.unlinkSync(sessions.sessionPath(agent.recoveryId));
     await agent.submit("Change something");
     assert.equal(executions, 0);
     assert.equal(JSON.parse(agent.conversation.find(message => message.role === "tool").content).not_executed, true);
-    assert.equal(errors().length, 1);
-    assert.match(errors()[0][2], /changed or was removed/);
-    assert.match(errors()[0][2], /\/save/);
-    await agent.submit("Can you still answer?");
-    assert.equal(errors().length, 2);
-    assert.equal(sessions.sessionExists(agent.recoveryId), false);
-    await agent.submit("/save");
-    const [copy] = sessions.listSessions();
-    assert.equal(copy.recovery, false);
-    assert.equal(sessions.loadSession(copy.id).messages.at(-2).content, "Can you still answer?");
+    assert.ok(ui.events.some(event => event[1] === "RECOVERY ERROR" && /fixture disk full/.test(event[2])));
+    assert.equal(agent.recoveryId, old);
+    assert.equal(agent.reopenSessionId, manual);
+    assert.deepEqual(fs.readdirSync(SESSION_DIR), [manual + ".json"]);
+  } finally { denied.mock.restore(); syncBuiltinESMExports(); }
+  try {
+    await agent.submit("Continue chatting");
+    assert.notEqual(agent.recoveryId, old);
+    assert.equal(agent.reopenSessionId, agent.recoveryId);
+    assert.deepEqual(sessions.loadSession(agent.recoveryId).messages, agent.conversation);
+    assert.equal(executions, 0, "the blocked change was not replayed");
   } finally { await agent.quit(); }
 });
 
@@ -846,7 +910,7 @@ test("missing workspace in legacy sessions requires explicit acknowledgment", as
   const { agent, ui } = await agentWith();
   await agent.submit("/resume legacy-workspace");
   assert.deepEqual(agent.conversation, []);
-  assert(ui.events.some((e) => String(e[2]).includes("Saved workspace: unknown")));
+  assert(ui.events.some((e) => /original folder is unknown.*--here/.test(e[2])));
   await agent.submit("/resume legacy-workspace --here");
   assert.equal(agent.conversation[0].content, "fixture task");
   agent.quit();
@@ -922,6 +986,48 @@ test("an asynchronous checkpoint that finishes after a later save, release or de
   sessions.deleteSession(other, "owner");
   assert.equal((await gone).superseded, true);
   assert.deepEqual(fs.readdirSync(SESSION_DIR), [`${id}.json`], "only the released record, and no temporary files");
+});
+
+test("overlapping checkpoints follow a fresh id in issue order, including across a synchronous save", async (t) => {
+  const old = recoveryId(), options = { allowNewId: true };
+  const { file } = sessions.saveRecovery(state(), old, "owner");
+  fs.unlinkSync(file);
+  // Hold the second snapshot until the first has chosen its new name.
+  const gate = Promise.withResolvers();
+  const open = fs.promises.open;
+  let calls = 0;
+  const delay = t.mock.method(fs.promises, "open", async (...args) => {
+    if (++calls === 2) await gate.promise;
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  const first = sessions.saveRecoveryAsync(state(), old, "owner", options);
+  const second = sessions.saveRecoveryAsync(state(paired()), old, "owner", options);
+  let fresh;
+  try { fresh = (await first).id; }
+  finally { gate.resolve(); delay.mock.restore(); syncBuiltinESMExports(); }
+  assert.notEqual(fresh, old);
+  assert.equal((await second).id, fresh);
+  assert.deepEqual(sessions.loadSession(fresh).messages, paired());
+  assert.equal(sessions.savedSessionInfo(fresh).file, sessions.sessionPath(fresh));
+  fs.unlinkSync(sessions.sessionPath(fresh));
+  const pending = sessions.saveRecoveryAsync(state(), fresh, "owner", options);
+  const latest = sessions.saveRecovery(state(paired()), fresh, "owner", options);
+  assert.equal((await pending).superseded, true);
+  assert.deepEqual(sessions.loadSession(latest.id).messages, paired());
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [latest.id + ".json"]);
+});
+
+test("a released chat cannot create a new checkpoint from an outstanding write after a replacement", async () => {
+  const id = recoveryId();
+  sessions.saveRecovery(state(), id, "owner");
+  const pending = sessions.saveRecoveryAsync(state(paired()), id, "owner", { allowNewId: true });
+  const replacement = sessions.serializeSession(state([{ role: "user", content: "manual save" }]));
+  rawSession(id, replacement);
+  sessions.releaseRecovery(id, "owner");
+  assert.equal((await pending).superseded, true);
+  assert.deepEqual(fs.readdirSync(SESSION_DIR), [id + ".json"]);
+  assert.deepEqual(sessions.loadSession(id).messages, replacement.messages);
 });
 
 test("timestamp-only changes to checkpoints from both writers preserve the same recovery id", async () => {

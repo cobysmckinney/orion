@@ -1510,7 +1510,7 @@ async function run() {
   // The chat, with a finished reply.
   await send("Remember that I prefer morning meetings and never before 9:00.");
   await until(`${idle} && !!document.querySelector('#messages .turn .answer')`, 'a finished reply');
-  await check('chat');
+  await check('chat', { required: ['#clear-chat', '#chat-menu-toggle'] });
   const summary = "document.querySelector('.turn .message-author button.work-summary')";
   await js(`${summary}.focus(); true`);
   await press(' ', 32);

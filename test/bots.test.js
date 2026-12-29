@@ -576,7 +576,8 @@ test("a posted message joins the conversation: saved, resumed under its label an
   const manual = sessions.listSessions().find((entry) => !entry.recovery);
   events.length = 0;
   await agent.submit(`/resume ${manual.id}`);
-  assert.deepEqual(events.filter((event) => event.type === "message").slice(0, 3).map((event) => event.entry.role), ["RUN REPORT", "HISTORY", "ORION"]);
+  assert.deepEqual(events.filter(event => event.type === "history").flatMap(event => event.entries.map(entry => entry.role)),
+    ["RUN REPORT", "HISTORY", "ORION"]);
   await agent.quit();
 });
 
