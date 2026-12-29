@@ -1,0 +1,1 @@
+The chat’s ⋯ menu now focuses on the current conversation. Copy messages appears when there’s something to copy, and Run instructions now appears for specialists with their own instructions. Use the sidebar for bot settings and Usage. Find Action history on the Activity tab in the bot’s details.

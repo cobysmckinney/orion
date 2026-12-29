@@ -22,9 +22,9 @@ export function installContextReport(ctx) {
   }
 
   // Called for each request of the conversation's own frame (not subagents).
-  function recordContextRequest(turn, build, measuredTools) {
+  function recordContextRequest(turn, build, measuredTools, project = items => items) {
     if (turn.depth !== 0) return;
-    stats().request = { build, measuredTools, budget: turn.tunables.contextBudget ?? null };
+    stats().request = { build, measuredTools, project, budget: turn.tunables.contextBudget ?? null };
   }
 
   function recordPromptTokens(turn, recorded) {
@@ -48,8 +48,9 @@ export function installContextReport(ctx) {
       const { build, measuredTools } = current.request;
       const size = (items) => measureRequest(build(items), measuredTools).chars;
       const fixed = size([]);
-      const withoutResults = size(ctx.conversation.filter((message) => !isToolResultMessage(message)));
-      const total = size(ctx.conversation);
+      const projected = current.request.project(ctx.conversation);
+      const withoutResults = size(projected.filter((message) => !isToolResultMessage(message)));
+      const total = size(projected);
       const parts = [
         { id: "instructions", label: "Instructions and tools", chars: fixed },
         { id: "conversation", label: "Conversation", chars: Math.max(0, withoutResults - fixed) },

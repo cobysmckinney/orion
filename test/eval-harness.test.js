@@ -53,6 +53,8 @@ test("a dry run of the quick tasks passes against the scripted model, offline", 
   assert.deepEqual(denied.approvals, { asked: 1, denied: 1, asked_after_denial: 0 });
   assert.equal(denied.tools.delete_path, 1);
   const edited = results.find((result) => result.task === "document-edit");
+  assert.equal(edited.rounds, 4, "read, edit and verification each need the preceding result");
+  assert.equal(edited.tools.read_file, 2);
   assert.equal(edited.tools.edit_file, 1);
   assert.equal(edited.approvals.asked, 1, "the eval host reviews even a routine write");
   // The personal skill was in the run's data folder and loaded by name.
@@ -283,6 +285,10 @@ test("every task but the desktop's passes its dry run: research on the fixture w
   assert.ok(byTask["long-chat-recall"].requests >= 5, "one request per message of the chat");
   assert.equal(byTask["research-citations"].tools.web_fetch, 3);
   assert.equal(byTask["research-citations"].tool_failures, 0, "the fixture pages were read, not refused");
+  assert.equal(byTask["inbox-sort"].tools.read_file, 8);
+  assert.equal(byTask["inbox-sort"].tools.list_files, 1);
+  assert.equal(byTask["inbox-sort"].tool_failures, 0);
+  assert.equal(byTask["inbox-sort"].rounds, 7, "one batch of seven reads, four writes, one batch of two checks and the answer");
 });
 
 test("an eval waits for worker shutdown before removing its fixture and catches a late crash", async () => {
@@ -378,7 +384,8 @@ test("the desktop eval worker gets the browser tool and submits the local form o
     { log: quiet, desktop: async () => runtime });
   const [result] = results;
   assert.equal(result.error_kind, undefined);
-  assert.equal(result.tools.browser, 3);
+  assert.equal(result.tools.browser, 2);
+  assert.equal(result.rounds, 3, "open with controls, fill and answer");
   assert.equal(result.checks.sent_once, true);
   assert.equal(result.pass, true, JSON.stringify(result.checks));
 });
@@ -431,6 +438,10 @@ test("task modules are checked: chat turns, settings, skills, a site and the des
   assert.equal(validateTask({ ...base, turns: ["a", "b"], settings: { CONTEXT_TOKENS: 24000 }, skills: ["a-skill"], site: true, needs: "desktop" }, "t").needs, "desktop");
   assert.throws(() => validateTask({ ...base, turns: "a" }, "t"), /turns/);
   assert.throws(() => validateTask({ ...base, variables: {} }, "t"), /variables/);
+  for (const tools of [[], "read_file", [{}], [null]]) {
+    assert.throws(() => validateTask({ ...base, dryRun: [{ tools }] }, "t"), /tools/);
+  }
+  assert.throws(() => validateTask({ ...base, dryRun: [{ tools: [{ name: "read_file" }], content: "x" }] }, "t"), /round/);
   assert.throws(() => validateTask({ ...base, forgetBeforePrompt: {} }, "t"), /forgetBeforePrompt/);
   const note = { text: "My town is synthetic-town", marker: "synthetic-town" };
   assert.throws(() => validateTask({ ...base, turns: [note.text], forgetBeforePrompt: note }, "t"), /forgetBeforePrompt/);

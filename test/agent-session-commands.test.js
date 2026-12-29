@@ -70,7 +70,7 @@ test("a workflow still loading when /new runs cannot take the new conversation's
   let wait = false;
   const { agent, sent } = await start({ loadCustomTools: () => wait ? loading.promise : [] });
   wait = true;
-  const pending = agent.submit("/skills run ticket-triage Classify the queue");
+  const pending = agent.submit("/skills run create_bot Design a review bot");
   await agent.submit("/new");
   const fresh = await stage(agent, "later.txt");
   loading.resolve([]);

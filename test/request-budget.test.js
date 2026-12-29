@@ -71,6 +71,14 @@ test("no request uses an old product name, except the data folder's path", { ski
   assert.deepEqual(found, []);
 });
 
+test("request guidance batches independent reads on both surfaces and suggests a single browser round", { skip: UPDATE }, () => {
+  const requests = readdirSync(dump).filter(name => name.endsWith(".txt")).map(name => readFileSync(join(dump, name), "utf8"));
+  const prompts = requests.filter(text => text.includes("WORKFLOW FOCUS"));
+  assert.ok(prompts.length >= 4);
+  for (const text of prompts) assert.match(text, /independent read-only calls together in one reply/);
+  assert.ok(requests.some(text => text.includes("Open a url with snapshot: true when you need controls")));
+});
+
 test("consecutive requests share at least their target prefix", () => {
   const under = Object.entries(fixture.prefix_targets).flatMap(([pattern, target]) =>
     matching(measured, pattern).filter(([, entry]) => entry.shared_prefix / entry.chars < target)

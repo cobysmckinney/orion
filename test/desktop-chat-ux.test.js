@@ -27,7 +27,7 @@ const { filesFromResult, createFileRecord } = await import("../src/desktop/turn-
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { createReplayBuffer } = await import("../src/desktop/chats.js");
 const { createChat, applyChatEvent, turnFilesView } = await import("../src/desktop/renderer/chat-store.js");
-const { replyMarkdown, conversationMarkdown } = await import("../src/desktop/renderer/copy-markdown.js");
+const { replyMarkdown, conversationMarkdown, hasConversationMessages } = await import("../src/desktop/renderer/copy-markdown.js");
 const { parseDoc, joinWrapped, helpTopics, helpTopic, findTopic, commandsTopic } = await import("../src/help-topics.js");
 const { shortcutsTopic, withShortcutsTopic, HELP_CARDS, helpHome, topicGroups } = await import("../src/desktop/renderer/help-view.js");
 const { FOLDERS } = await import("../src/desktop/data.js");
@@ -221,6 +221,11 @@ test("a reply copies as its answer's Markdown; a conversation as messages and an
   assert.equal(conversationMarkdown(groups, { author: "Scout" }),
     "### You\n\nCompare **A** and B\n\n### Scout\n\n## Result\n\n- **one**\n- two\n\n### Run report\n\nNightly ran.\n\n### Scout\n\nResumed reply");
   assert.equal(conversationMarkdown([]), "");
+  const work = [groups[2], { turnId: "t", entries: turn.slice(0, -1) }, { entry: { role: "YOU", text: "   " } }];
+  assert.equal(hasConversationMessages(work), false, "notices, unfinished steps and blank messages alone offer nothing to copy");
+  for (const message of [...groups, { entry: { role: "HISTORY", text: "Earlier request" } }]) {
+    assert.equal(hasConversationMessages([...work, message]), !!conversationMarkdown([message]));
+  }
 });
 
 test("the right-click menu offers spelling, link, clipboard and selection items, and nothing that navigates", () => {

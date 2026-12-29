@@ -30,6 +30,42 @@ async function until(condition, label = "condition") {
 
 // --- The modules moved out of chats.js -------------------------------------------
 
+test("history batches charge each row against the replay limits without mutating live events", () => {
+  const entries = Array.from({ length: 6 }, (_, id) => ({ id, text: "abcdef" }));
+  const first = { type: "history", seq: 1, entries };
+  for (const limits of [{ events: 3, chars: 5000 }, { events: 30, chars: 210 }]) {
+    const replay = createReplayBuffer(limits);
+    replay.push(first);
+    assert.deepEqual(replay.view(), { truncated: true, events: [{ ...first, entries: entries.slice(-3) }] });
+    replay.push({ type: "message", seq: 2, entry: { id: 6, text: "abcdef" } });
+    assert.deepEqual(replay.view().events[0].entries, entries.slice(-2));
+    assert.equal(entries.length, 6);
+    replay.push({ type: "reset", seq: 3 });
+    assert.deepEqual(replay.view(), { truncated: false, events: [{ type: "reset", seq: 3 }] });
+    replay.push({ type: "history", seq: 4, entries: [{ id: 7, text: "x".repeat(6000) }] });
+    assert.deepEqual(replay.view().events.map(event => event.seq), [4]);
+  }
+});
+
+test("replay evicts tool details across history batches and single events before conversation rows", () => {
+  const row = (id, role) => ({ id, role, text: "abcdef" });
+  const history = { type: "history", seq: 1, entries: [row(1, "HISTORY"), row(2, "TOOL HISTORY"), row(3, "ORION")] };
+  const detail = { type: "message", seq: 2, entry: row(4, "TOOL HISTORY") };
+  const reply = { type: "history", seq: 3, entries: [row(5, "ORION")] };
+  for (const limits of [{ events: 3, chars: 5000 }, { events: 30, chars: 210 }]) {
+    const replay = createReplayBuffer(limits);
+    replay.push(history);
+    replay.push(detail);
+    const text = { ...history, entries: [history.entries[0], history.entries[2]] };
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, detail] });
+    replay.push(reply);
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, reply] });
+    replay.push({ type: "history", seq: 4, entries: [{ id: 6, role: "TOOL HISTORY", text: "x".repeat(6000) }] });
+    assert.deepEqual(replay.view(), { truncated: false, events: [text, reply] });
+    assert.equal(history.entries.length, 3);
+  }
+});
+
 test("the replay buffer and list store are their own modules, still exported by chats.js", () => {
   assert.equal(chats.createReplayBuffer, createReplayBuffer);
   assert.equal(chats.createChatListStore, createChatListStore);
@@ -119,6 +155,9 @@ test("the background handoff finishes idle chats at once and tells the next wind
   assert.equal(handoffs.draining, true);
   assert.equal(handoffs.drainingChat(busy.id), true);
   assert.equal(handoffs.drainingChat(idle.id), false);
+  busy.agent.recoveryId = "recovery-fresh";
+  handoffs.reopenSessionChanged(busy);
+  assert.deepEqual(published.at(-1), [{ id: busy.id, sessionId: "recovery-fresh", done: false, reason: null }]);
   await until(() => idle.quits.length === 1, "the idle chat quits");
   busy.agent.busy = false;
   await until(() => done === 1, "draining ends");

@@ -125,6 +125,7 @@ const apps = [
     description: "Question results, patch deployments and saved reports",
     permissions: [
       { id: "gateway", name: "Gateway", description: "Sign-in status, patch deployment timing and restart settings, and saved report dates and status counts." },
+      { id: "cached_compliance", name: "Cached C2C counts", description: "If enabled with Windows CAC, compliance counts for up to 25 endpoints. No live scan or device details." },
       { id: "server", name: "Server (REST)", description: "Sign-in status and status counts from a question you already ran. Gizmo never submits a question." },
     ],
   },

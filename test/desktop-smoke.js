@@ -261,6 +261,14 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
+    const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
+    if (!priceTask) return say(response, 'The task was missing from the bot’s instructions.');
+    const result = messages.find(message => message.tool_call_id === 'call_price');
+    if (!result) return toolCall(response, 'call_price', 'read_scheduled_result', { id: priceTask });
+    return say(response, result.content.includes('Atlas has it for $279')
+      ? 'Yes. Atlas has it for **$279** with free shipping. That’s $30 less than yesterday.' : 'No saved price.');
+  }
   if (lastText.includes('Ask a review question')) {
     return messages.some(message => message.tool_call_id === 'call_review_question')
       ? say(response, 'Question closed.')
@@ -276,6 +284,12 @@ function fakeProvider(request, response, body, models) {
     ].join('\n'));
   }
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
+  if (lastText.includes('Check orders with @Admin-Team')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
+    return say(response, body.includes('Three orders arrived.') && body.includes('Each order costs $4.')
+      ? 'The orders total $12.' : 'Missing a group contribution.');
+  }
   if (body.includes('Review the price with @Price-watch-bot')) {
     const text = messages.map(message => message.content).join('\n');
     if (text.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) {
@@ -501,7 +515,12 @@ try {
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(expectedUncaught, 'seen');
   assert.equal(await js('1 + 1'), 2, 'the window still answers after an uncaught error');
-  const key = (init, target = 'window') => js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  const key = (init, target = 'window') => {
+    // App shortcuts use Command on macOS, except for Ctrl+Tab.
+    if (process.platform === 'darwin' && init.ctrlKey && init.key !== 'Tab') init = { ...init, ctrlKey: false, metaKey: true };
+    return js(`${target}.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ bubbles: true, cancelable: true, ...init })}))`);
+  };
+  const toggleSidebar = () => key({ key: 'b', ctrlKey: true });
   const fill = (selector, value) => js(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set;
@@ -632,6 +651,52 @@ try {
     await shot('bot-board');
   }
 
+  // Save an empty group, fill it by dropping two bots, and send an
+  // ordinary message through the real bridge and the shared board.
+  async function checkBotGroups(removing) {
+    await clickBot('#new-bot-group');
+    await until("document.activeElement.id === 'group-name'");
+    await fill('#group-name', 'Admin Team');
+    await clickBot('.group-editor [type=submit]');
+    await until("!!document.querySelector('.empty-group') && !document.querySelector('.group-dialog')");
+    const ids = ['b0b0b0b0', 'b1b1b1b1'];
+    for (const [index, id] of ids.entries()) {
+      await js(`(() => {
+        const row = document.querySelector('[data-bot-id="${id}"] .chat-open');
+        const group = document.querySelector('.sidebar-group');
+        const dataTransfer = new DataTransfer();
+        const drag = (node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+        drag(row, 'dragstart'); drag(group, 'dragover'); drag(group, 'drop'); drag(row, 'dragend');
+      })()`);
+      await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === ${index + 1})`);
+    }
+    assert.deepEqual(await js("window.orion.preferences().then(view => view.botGroups[0].botIds)"), ids);
+    const input = "document.getElementById('input')";
+    await js(input + '.focus()');
+    await fill('#input', 'Check orders with @adm');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'Admin Team'");
+    await key({ key: 'Tab' }, input);
+    await until(`${input}.value === 'Check orders with @Admin-Team ' && document.querySelectorAll('.group-recipients li').length === 2`);
+    await shot('group-invitation');
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await clickBot('.group-head .icon-button');
+    await clickBot(`.group-editor input[value="${removing}"]`);
+    await clickBot('.group-editor [type=submit]');
+    await until(`!document.querySelector('.group-dialog') && window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${removing}"))`);
+    return ids;
+  }
+
+  async function deleteBotGroup(ids) {
+    assert.deepEqual(await js("window.orion.preferences().then(view => view.botGroups[0].botIds)"), ids);
+    await clickBot('.group-head .icon-button');
+    await clickBot('.group-editor .delete-profile');
+    await clickBot('.group-editor [type=submit]');
+    await until("!document.querySelector('.group-dialog, .sidebar-group') && window.orion.preferences().then(view => !view.botGroups.length)");
+    for (const id of ids) assert.equal(await js(`document.querySelectorAll('[data-bot-id="${id}"]').length`), 1);
+  }
+
   const browserState = () => js('window.orion.browser.state()');
   const tabContents = url => webContents.getAllWebContents().find(contents => !contents.isDestroyed() && contents.getURL() === url);
 
@@ -752,16 +817,14 @@ try {
   }
 
   async function checkSchedulePanel(saved) {
-    const expanded = "document.getElementById('bot-panel-toggle').ariaExpanded === 'true'";
-    const open = await js(expanded);
-    if (!open) await clickBot('#bot-panel-toggle');
-    await until("document.querySelectorAll('.bot-panel .bot-schedule').length === 3");
+    await clickBot('#bot-panel-toggle[aria-expanded=false]');
+    await until("document.querySelectorAll('dialog.bot-panel:modal .bot-schedule').length === 3");
     const first = '.bot-panel .bot-schedule:first-child';
     await clickBot(first + ' [title="Pause schedule"]');
     await until(`${saved}.then(bot => !bot.enabled)`);
     await clickBot(first + ' [title="Resume schedule"] input:enabled');
     await until(`${saved}.then(bot => bot.enabled)`);
-    if (!open) await clickBot('.bot-panel [aria-label="Close bot details"]');
+    await clickBot('.bot-panel [aria-label="Close bot details"]');
   }
 
   async function checkBotProfile(id) {
@@ -1108,6 +1171,17 @@ try {
     await js("document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
   };
   const selectedChat = () => js("document.querySelector('[data-chat-id].selected')?.dataset.chatId ?? null");
+  async function clearChat() {
+    const before = await js("window.orion.chats.list()");
+    await until("!!document.querySelector('#clear-chat:enabled + .chat-menu-root #chat-menu-toggle')");
+    await js("document.getElementById('clear-chat').focus(); document.getElementById('clear-chat').click()");
+    await until("!!document.querySelector('.landing #messages:empty') && document.activeElement?.id === 'input'");
+    assert.equal(await js("document.getElementById('clear-chat').disabled"), true);
+    const after = await js("window.orion.chats.list()");
+    assert.equal(after.activeChatId, before.activeChatId);
+    assert.equal(after.chats.length, before.chats.length);
+    assert.equal(after.chats.find(chat => chat.id === after.activeChatId).sessionId, null);
+  }
   const statusOf = id => js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(id)})?.status)`);
   // Waits for something in this (the main) process.
   async function waitFor(check, tries = 400) {
@@ -2164,6 +2238,18 @@ try {
     assert.match(await js("document.querySelector('.queued-follow-up .queued-label').textContent"), /reads this with your next message$/);
     assert.equal(await js(idle), true, 'the note starts no turn');
     await shot('browser-hand-back-note-queued');
+    // A queued note has not reached History. Cancel keeps it for the next message.
+    const originalMessageBox = dialog.showMessageBox;
+    let clearWarning;
+    try {
+      dialog.showMessageBox = async (_window, options) => { clearWarning = options; return { response: 0 }; };
+      await until("!!document.querySelector('#clear-chat:enabled')");
+      await js("document.getElementById('clear-chat').click()");
+      await waitFor(() => clearWarning);
+      assert.match(clearWarning.detail, /browser note/);
+      assert.equal(clearWarning.buttons[clearWarning.defaultId], 'Cancel');
+      assert.equal(await js("document.querySelector('.queued-note')?.textContent"), 'Use the blue folder');
+    } finally { dialog.showMessageBox = originalMessageBox; }
     for (let index = 2; index <= 5; index++) {
       assert.equal(await js(`window.orion.browser.takeOver(${quotedTab})`), true);
       assert.equal(await js(`window.orion.browser.handBack(${quotedTab}, 'Extra note ${index}')`), true);
@@ -2573,13 +2659,15 @@ try {
   // The fixture provider's model list was never listed, so the model picker
   // stays and can list it (#749). It lists one model: once the providers are
   // read again (after the next run) the picker goes, checked further down.
-  await until("!!document.querySelector('#composer .model-picker .model-trigger')");
-  await js("document.querySelector('#composer .model-picker .model-trigger').click()");
+  assert.ok(await js("!document.querySelector('.bot-panel, #composer .model-trigger')"), 'the chat starts without a side panel or model button');
+  await clickBot('#bot-panel-toggle');
+  await clickBot('dialog.bot-panel:modal .model-trigger');
   await until("[...document.querySelectorAll('.model-menu button')].some(button => button.textContent === 'Show all models')");
   await js("[...document.querySelectorAll('.model-menu button')].find(button => button.textContent === 'Show all models').click()");
   await until("!!document.querySelector('.model-menu') && ![...document.querySelectorAll('.model-menu button')].some(button => button.textContent === 'Show all models') && !document.querySelector('.model-menu .spinner')");
   await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
   await until("!document.querySelector('.model-menu')");
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
   assert.equal(await js(`window.orion.providers().then(view => view.providers.find(provider => provider.id === ${JSON.stringify(fixtureProvider)})?.modelCount)`), 1, 'the listed catalog is counted');
   assert.equal(await js("!!document.querySelector('#new-chat, .chat-item, #chats-list')"), false);
   await js("document.querySelector('[data-bot-id=main] .chat-open').click()");
@@ -2621,6 +2709,17 @@ try {
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Desktop Files panel and preview confirmations passed.');
+    return;
+  }
+  const checkThreads = async () => {
+    const { checkTaskThreads } = await import('./desktop-task-threads.js');
+    await checkTaskThreads({ window, js, until, click: clickBot, fill, send, shot });
+  };
+  if (process.argv.includes('--threads')) {
+    await checkThreads();
+    assert.deepEqual(errors, []);
+    result = 0;
+    console.log('Scheduled task histories and answer links passed.');
     return;
   }
   if (process.argv.includes('--review')) {
@@ -2837,7 +2936,7 @@ try {
     await until("document.getElementById('input') && document.body.textContent.includes('Send or clear it before drafting a review')");
     assert.equal(await js("document.getElementById('input').value"), 'Keep this unsent supplier question.');
     await shot('review-existing-draft');
-    await chooseInMenu('bot-tasks');
+    await botOptions('b0b0b0b0', 'Scheduled tasks');
     await click('#new-task');
     await until("document.querySelectorAll('.task-dialog .schedule-preview time').length === 3");
     await shot('schedule-preview');
@@ -2888,6 +2987,7 @@ try {
     assert.equal(await js("document.querySelector('.task-dialog form').checkValidity()"), false);
     assert.doesNotMatch(await js("document.querySelector('.task-dialog').textContent"), /Private attachment content/);
     await click('.task-dialog .editor-actions [type=button]');
+    await checkThreads();
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Review, acknowledgement, action history, file restoration and schedule preview passed.');
@@ -2923,10 +3023,11 @@ try {
   assert.equal(await js("document.getElementById('activity').hidden"), true);
   await shot('conversation');
 
-  // With one model in the provider's full list there is no model picker
-  // beside Send (#749): the list was loaded above, and the runs since have
-  // read the providers again.
-  await until("!!document.getElementById('input') && !document.querySelector('#composer .model-picker')");
+  // After the next run refreshes the one-model catalog, bot details no
+  // longer offer a picker (#749).
+  await clickBot('#bot-panel-toggle');
+  await until("!!document.querySelector('dialog.bot-panel:modal') && !document.querySelector('.model-trigger')");
+  await clickBot('.bot-panel [aria-label="Close bot details"]');
 
   // Keyboard dismissal of the rename field returns focus to its menu button.
   for (const end of ['Escape', 'Enter']) {
@@ -2937,6 +3038,12 @@ try {
     assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', end);
   }
 
+  await chooseInMenu('delete-chat');
+  await until("document.activeElement?.closest('.delete-chat-prompt') && document.activeElement.textContent === 'Cancel'");
+  await key({ key: 'Escape' }, 'document.activeElement');
+  await until("!document.querySelector('.delete-chat-prompt')");
+  assert.equal(await js("document.activeElement?.id"), 'chat-menu-toggle', 'cancelling deletion returns focus to the chat menu button');
+
   // Pinned work survives a fresh chat and can be recalled through the bot.
   await chooseInMenu('keep-conversation');
   await until("window.orion.chats.list().then(view => view.chats.some(item => item.kept))");
@@ -2944,13 +3051,13 @@ try {
   await openMenuFor('keep-conversation');
   await until("document.getElementById('keep-conversation').getAttribute('aria-checked') === 'true'");
   await closeMenu();
-  await fill('#input', '/new'); await js("document.getElementById('composer').requestSubmit()");
-  await until("document.querySelectorAll('#messages .turn, #messages .message-user').length === 0");
+  await fill('#input', 'A draft for later');
+  await clearChat();
+  assert.equal(await js("document.getElementById('input').value"), 'A draft for later');
   assert.equal(await js("typeof window.orion.sessions"), 'undefined');
   assert.equal(await js("!!document.getElementById('nav-history')"), false);
   // Pinned history is a local read. Opening the match while composing
   // must leave both the current conversation and its draft intact.
-  await fill('#input', 'A draft for later');
   await key({ key: 'k', ctrlKey: true });
   await until("document.activeElement?.id === 'history-search'");
   await js("document.querySelector('.history-page [data-filter=pinned]').click()");
@@ -3044,17 +3151,18 @@ try {
   assert.equal(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture-two', ${JSON.stringify(secondChat)}).then(() => 'changed', error => error.message)`), 'changed');
   assert.deepEqual(JSON.parse(await selectionOf(secondChat)), { providerId: fixtureProvider, model: 'fixture-two' });
   assert.deepEqual(JSON.parse(await selectionOf(firstChat)), { providerId: fixtureProvider, model: 'fixture' });
-  await until("document.querySelector('.model-trigger .model-name')?.textContent === 'fixture-two'");
-  // With two, the picker beside Send lists them and marks the current one.
-  assert.ok(await js("!!document.querySelector('#composer .composer-tools .model-picker')"), 'the picker sits under the message box');
-  await js("document.querySelector('.model-picker .model-trigger').click()");
+  // With two models, bot details list them and mark the chat's current one.
+  await clickBot('#bot-panel-toggle');
+  await until("document.querySelector('dialog.bot-panel:modal .model-trigger .model-name')?.textContent === 'fixture-two'");
+  assert.ok(await js("!document.querySelector('#composer .model-trigger')"), 'model selection stays outside the message box');
+  await clickBot('.model-picker .model-trigger');
   await until("document.querySelector('.model-option[aria-selected=true]')?.textContent.includes('fixture-two')");
   await shot('model-picker');
-  await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
-  await until("!document.querySelector('.model-menu')");
   assert.match(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture', ${JSON.stringify(firstChat)}).then(() => 'changed', error => error.message)`), /Finish or stop the current task first/);
+  await clickBot('.model-option[aria-selected=false]');
+  await until("!document.querySelector('.bot-panel')");
+  await until(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(secondChat)})?.selection?.model === 'fixture')`);
   await shot('per-chat-model');
-  assert.equal(await js(`window.orion.useModel(${JSON.stringify(fixtureProvider)}, 'fixture', ${JSON.stringify(secondChat)}).then(() => 'changed', error => error.message)`), 'changed');
 
   // Each chat has its own browser (#808): a tab the user opens belongs to the
   // chat in view, the panel's tabs follow the chat shown, and the panel
@@ -3109,6 +3217,7 @@ try {
   assert.equal(await js("document.getElementById('messages').textContent.includes('Hello from the second chat')"), false);
   assert.equal(await js("!!document.getElementById('prompt')"), false);
   assert.equal(await js("document.getElementById('input').value"), 'draft kept for later');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a running task cannot be cleared');
   await shot('first-chat-working');
   await fill('#input', '');
   await js("document.getElementById('stop').click()");
@@ -3123,6 +3232,7 @@ try {
   await until("!!document.querySelector('#prompt.approval-risky')");
   assert.equal(await selectedChat(), secondChat);
   assert.equal(await statusOf(secondChat), 'awaiting_approval');
+  assert.equal(await js("document.getElementById('clear-chat').disabled"), true, 'a pending approval cannot be cleared');
   await js("document.getElementById('cancel').click()");
   await until(`!document.getElementById('prompt') && ${idle} && (${answerText}).includes('not run')`);
   // The finished reply folds its work into one line above the answer.
@@ -3161,7 +3271,7 @@ try {
   await until("document.activeElement.matches('.settings-compact') && !!document.querySelector('#settings-panel-behavior [data-setting=MAX_WORKING_CHATS]')");
   await fill('.settings-compact', 'general');
   await until("!!document.querySelector('#settings-panel-general [data-setting=ON_CLOSE]')");
-  await clickBot('.sidebar-top [aria-label="Hide sidebar"]');
+  await toggleSidebar();
   window.setSize(...settingsSize);
   await until("!!document.getElementById('settings-tab-general')?.offsetWidth");
   await shot('settings');
@@ -3278,6 +3388,37 @@ try {
   await until(`!!document.querySelector('${tanium} input[type=password]')`);
   assert.equal(await js(`document.querySelectorAll('${tanium} input:checked').length`), 0);
   assert.equal(await js(`document.querySelector('${tanium} select').value`), 'gateway');
+  assert.equal(await js(`document.querySelector('${tanium} option[value=gateway-cac]').disabled`), process.platform !== 'win32');
+  // Exercise the session-only form even on Linux. Stand in for the native
+  // picker and card, keeping the actual renderer, IPC, validation and check.
+  const { TANIUM_APP } = await import('../src/apps/tanium.js');
+  const originalCredential = TANIUM_APP.credential;
+  const certificateCalls = [];
+  try {
+    TANIUM_APP.credential = (input, options) => originalCredential(input, options, async destination => async (address, init) => {
+      certificateCalls.push([address === destination, init.headers.get('session') === 'fixture-token', JSON.parse(init.body)]);
+      return Response.json({ data: { currentUser: { name: 'private-fixture-user' } } });
+    });
+    await fill(tanium + ' select', 'gateway-cac');
+    await until(`document.querySelector('${tanium} button[type=submit]')?.textContent === 'Choose certificate and connect'`);
+    assert.equal(await js(`document.querySelectorAll('${tanium} input[type=checkbox]').length`), 1);
+    assert.equal(await js(`document.querySelector('${tanium} input[type=checkbox]').checked`), false);
+    assert.doesNotMatch(await js(`document.querySelector('${tanium} form').textContent`), /Remember on this computer|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} input[type=checkbox]').click()`);
+    await fill(tanium + ' input[type=text]', 'tanium.example.invalid');
+    await fill(tanium + ' input[type=password]', 'fixture-token');
+    await js(`document.querySelector('${tanium} form').requestSubmit()`);
+    await until(`document.querySelector('${tanium} .app-connected')?.textContent === 'Connected'`);
+    assert.deepEqual(certificateCalls, [[true, true, { query: 'query { currentUser { name } }' }]]);
+    const connected = await js(`document.querySelector('${tanium}').textContent`);
+    assert.match(connected, /Tanium Gateway \(CAC\)/);
+    assert.match(connected, /cached C2C/i);
+    assert.doesNotMatch(connected, /fixture-token|private-fixture-user|tanium\.example\.invalid|Allow scheduled reads/);
+    await js(`document.querySelector('${tanium} .app-setup .text-button').click()`);
+    await until(`!!document.querySelector('${tanium} button.armed')`);
+    await js(`document.querySelector('${tanium} button.armed').click()`);
+    await until(`!!document.querySelector('${tanium} form')`);
+  } finally { TANIUM_APP.credential = originalCredential; }
   await fill(tanium + ' select', 'server');
   // Invalid before any network call. Neither value should remain after submission.
   await fill(tanium + ' input[type=text]', 'http://tanium.example.invalid');
@@ -3428,7 +3569,7 @@ try {
   // Only bots go in the roster. Tasks appear under their owner.
   const botsPage = 'main.bots-page';
   const rowNames = `[...document.querySelectorAll('${botsPage} .rows > .row .row-title > span:first-child')].map(node => node.textContent).join('|')`;
-  assert.equal(await js("[...document.querySelectorAll('#bots-list > li')].map(row => row.dataset.botId ?? `task:${row.dataset.taskId}`).join('|')"),
+  assert.equal(await js("[...document.querySelectorAll('#bots-list :is([data-bot-id], [data-task-id])')].map(row => row.dataset.botId ?? `task:${row.dataset.taskId}`).join('|')"),
     'main|b0b0b0b0|b1b1b1b1');
   await botOptions('b0b0b0b0', 'Scheduled tasks');
   await until("document.querySelector('.profile-header h2')?.textContent.includes('Supplier portal bot') && !!document.querySelector('#new-task')");
@@ -3494,16 +3635,39 @@ try {
   await until(`document.querySelector('.bot-item[data-bot-id="${formBot.id}"]')?.classList.contains('selected') === true`);
   await checkBotProfile(formBot.id);
   await checkBotBoard();
+  const teammates = await checkBotGroups(formBot.id);
   await closeBotConversation();
-  await botOptions(formBot.id, 'Bot settings');
-  await clickBot('.bot-editor .delete-profile');
+  await botOptions(formBot.id, 'Pin bot');
+  await until(`!!document.querySelector('#bots-list [data-bot-id="${formBot.id}"][data-tile]')`);
+  // Unpinning returns the only row to its group, even after a collapse.
+  const pinRow = `[data-bot-id="${formBot.id}"]`;
+  await until(`window.orion.preferences().then(view => view.pinnedBots.includes("${formBot.id}") && view.botGroups[0].botIds.includes("${formBot.id}"))`);
+  assert.equal(await js(`document.querySelectorAll('#bots-list ${pinRow}').length`), 1);
+  await clickBot('.group-toggle');
+  await until("document.querySelector('.group-toggle').getAttribute('aria-expanded') === 'false'");
+  await botOptions(formBot.id, 'Unpin bot');
+  await until(`document.activeElement.matches('.sidebar-group ${pinRow} .chat-open') && !!document.activeElement.offsetWidth`);
+  await botOptions(formBot.id, 'Pin bot');
+  await until(`document.activeElement.matches('#bots-list ${pinRow}[data-tile] .chat-open')`);
+  // Right-clicking a different bot reviews that bot without leaving this chat.
+  await fill('#input', 'Keep this draft with Gizmo');
+  await botOptions(formBot.id, 'Delete');
+  await until("document.querySelector('.delete-bot h2')?.textContent === 'Delete Updated form bot?'");
+  assert.ok(await js("document.querySelector('.delete-bot').textContent.includes('3 tasks') && !document.querySelector('.bots-page')"));
+  await clickBot('.delete-bot .editor-actions .text-button');
+  await until("!document.querySelector('.delete-bot') && document.getElementById('input')?.value === 'Keep this draft with Gizmo'");
+  await botOptions(formBot.id, 'Delete');
   await until("!!document.getElementById('delete-bot-browser')");
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false);
   await clickBot('#delete-bot-browser');
-  // Simulate a different window adding work after the confirmation opened.
-  await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })
-    .then(() => document.querySelector('.delete-bot [type=submit]').click())`);
+  // Even if a live refresh renders a new task before the click, the
+  // original confirmation cannot authorize deleting its reports.
+  await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })`);
+  window.webContents.send('orion:event', { type: 'schedule-changed' });
+  await until("document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
+  await clickBot('.delete-bot [type=submit]');
   await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('task list changed') && document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
+  assert.ok(await js(`window.orion.preferences().then(view => view.botGroups[0].botIds.includes("${formBot.id}"))`), 'a refused deletion keeps group membership');
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false, 'a fresh review needs a fresh choice to clear');
   await clickBot('#delete-bot-browser');
   await clickBot('.delete-bot [type=submit]');
@@ -3511,6 +3675,12 @@ try {
   assert.ok(existsSync(formBot.workspace));
   assert.equal(await js(`window.orion.schedule().then(view => view.jobs.some(job => job.botId === "${formBot.id}"))`), false);
   await until(`!document.querySelector('#bots-list [data-bot-id="${formBot.id}"]')`);
+  assert.ok(await js("document.querySelector('[data-bot-id=main].selected') && document.getElementById('input').value === 'Keep this draft with Gizmo'"));
+  await fill('#input', '');
+  assert.equal(await js("document.querySelectorAll('#bots-list [data-tile]').length"), 0, 'deleting the only pin leaves no tiles');
+  await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"] && !view.pinnedBots.includes("${formBot.id}"))`);
+  await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
+  await deleteBotGroup(teammates);
   await until("!!document.querySelector('#bots-list .bot-item[data-bot-id=f1f1f1f1]') && !document.querySelector('#bots-list [data-task-id]')");
   const madeBot = JSON.parse(readFileSync(join(fixture, '.edith/schedule.json'), 'utf8')).jobs.find(job => job.id === 'f1f1f1f1');
   assert.equal(madeBot.kind, 'bot');
@@ -3523,10 +3693,13 @@ try {
   const beforeOpen = await js(botRows);
   await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0] .chat-open').click()");
   await until("document.getElementById('chat-title')?.textContent === 'Supplier portal bot'");
-  await until("document.querySelector('.landing .bot-mission')?.textContent.includes('supplier portal')");
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Supplier portal bot'");
+  assert.doesNotMatch(await js("document.querySelector('.landing').textContent"), /Check the supplier portal/);
   assert.equal(await js(botRows), beforeOpen, "opening a specialist keeps one row per bot");
   assert.equal(await js("document.querySelector('.bot-item[data-bot-id=b0b0b0b0]').classList.contains('selected')"), true);
-  await openMenuFor('bot-tasks');
+  await openMenuFor('activity-toggle');
+  assert.equal(await js("document.activeElement.id"), 'activity-toggle', 'an empty specialist chat focuses diagnostics');
+  assert.equal(await js("!!document.getElementById('copy-conversation')"), false);
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.equal((await js("window.orion.chats.list()")).chats.filter(chat => chat.botId === 'b0b0b0b0').length, 1);
@@ -3554,7 +3727,7 @@ try {
   await until(`${priceBotSub} === 'New report'`);
   await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
   await until(`document.getElementById('chat-title')?.textContent === 'Price watch bot' && ${hasRunReport}`);
-  assert.equal(await js("!!document.querySelector('.bot-mission')"), false);
+  assert.equal(await js("!!document.querySelector('.welcome')"), false);
   await until(`${priceBotSub} !== 'New report'`);
   await shot('bot-report');
   await js("document.getElementById('history-toggle').click()");
@@ -3579,6 +3752,15 @@ try {
     await until("!document.querySelector('.place') && !!document.getElementById('conversation')");
   };
   await checkScheduleFor('Price watch bot');
+  await shotAcross('clear-chat');
+  await clearChat();
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot'");
+  assert.equal(await js(hasRunReport), false);
+  await shot('bot-chat-cleared');
+  await closeBotConversation();
+  await js("document.querySelector('.bot-item[data-bot-id=b1b1b1b1] .chat-open').click()");
+  await until("document.querySelector('.landing .welcome h1')?.textContent === 'Price watch bot' && document.getElementById('input')?.disabled === false");
+  assert.equal(await js(hasRunReport), false, 'ending the session keeps the old report out of the new conversation');
   await closeBotConversation();
   await js(`document.querySelector('[data-chat-id="${shownBeforeBot}"] .chat-open')?.click()`);
   await until("!!document.getElementById('conversation') && !document.querySelector('.place')");
@@ -3614,15 +3796,15 @@ try {
   await until(`${skillSwitch}?.disabled === false && !${skillSwitch}.checked`);
   await clickBot('#place-back');
   await openPlace('skills');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // Skills are named for people (#753): a title and a plain summary, the id
   // beside a title that does not already say it. A built-in skill gives
   // both; the fixture skill's title is its own first heading.
   const skillTitleOf = name => `document.querySelector('main[aria-label=Skills] .row[data-skill-name=${name}] .row-title > span:first-child')?.textContent`;
-  assert.equal(await js(skillTitleOf('browser-research')), 'Web research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .skill-id')?.textContent"), 'browser-research');
-  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=browser-research] .row-sub').textContent"),
-    'Answers a question from sources it reads and checks, with dated links you can follow.');
+  assert.equal(await js(skillTitleOf('create_bot')), 'Create a specialist');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .skill-id')?.textContent"), 'create_bot');
+  assert.equal(await js("document.querySelector('main[aria-label=Skills] .row[data-skill-name=create_bot] .row-sub').textContent"),
+    'Set up a bot for a job you do often, with its own instructions, folder and browser.');
   assert.equal(await js(skillTitleOf('smoke-steps')), 'Smoke steps');
   assert.equal(await js("!!document.querySelector('main[aria-label=Skills] .row[data-skill-name=smoke-steps] .skill-id')"), false);
   // One Learning control, in Settings: the page names the mode and links there.
@@ -3632,7 +3814,7 @@ try {
   await fill('main[aria-label=Skills] .search-field input', 'smoke-steps');
   await until("[...document.querySelectorAll('main[aria-label=Skills] .row')].map(row => row.dataset.skillName).join() === 'smoke-steps'");
   await fill('main[aria-label=Skills] .search-field input', '');
-  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 6");
+  await until("document.querySelectorAll('main[aria-label=Skills] .row').length >= 9");
   // A personal skill is corrected in the app: main refuses an unsafe edit,
   // a saved one is version 2 with its change in Versions, and the changed
   // text shows as text.
@@ -3658,9 +3840,20 @@ try {
   await shot('skills-edit');
   assert.match(await js("window.orion.learning.edit(null, '../smoke-steps', 'x', 2).then(() => 'accepted', error => error.message)"), /Invalid skill name/);
   assert.match(await js("window.orion.learning.edit(null, 'smoke-steps', 7, 2).then(() => 'accepted', error => error.message)"), /Invalid skill edit/);
-  assert.match(await js("window.orion.learning.source(null, 'browser-research').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
+  assert.match(await js("window.orion.learning.source(null, 'create_bot').then(() => 'accepted', error => error.message)"), /built-in skills cannot be changed/);
   assert.equal(await js("!!document.querySelector('#nav-scripts, #nav-changes')"), false);
   assert.equal(await js("!!(window.orion.scripts || window.orion.changes)"), false);
+  // A slash command cannot invite anyone. Ask another bot opens the ordinary
+  // picker, and selecting a guest still leaves the question for the user.
+  const askBotRow = "document.querySelector('[data-skill-name=ask_bot]')";
+  await js(`${askBotRow}.querySelector('.row-head').click()`);
+  await until(`!!${askBotRow}.querySelector('.row-actions button')`);
+  await js(`${askBotRow}.querySelector('.row-actions button').click()`);
+  await until("document.getElementById('input')?.value === 'Use ask_bot to get a second opinion. @' && !!document.querySelector('#suggestions.bot-options')");
+  await key({ key: 'Tab' }, "document.getElementById('input')");
+  await until("!!document.querySelector('.invited-bots button') && !document.querySelector('#suggestions.bot-options')");
+  assert.equal(await js("document.querySelectorAll('#messages .message, #messages .turn').length"), entriesBeforeSchedule);
+  await fill('#input', '');
   await openPlace('usage');
   await until("!!document.querySelector('#usage-report .usage-tile')");
   assert.equal(await js("document.querySelectorAll('#usage-report .usage-bar').length"), 7);
@@ -3732,7 +3925,7 @@ try {
   await until(`${finished}?.textContent.includes('Done')`);
   await js(`${finished}.click()`);
   await until("!!document.querySelector('.done-banner')");
-  await openMenuFor('manage-bot');
+  await openMenuFor('copy-conversation');
   assert.equal(await js("!!document.getElementById('settle-chat')"), false);
   await closeMenu();
   assert.match(await js("document.getElementById('input').placeholder"), /to continue…/);
@@ -3854,7 +4047,36 @@ try {
   await key({ key: '1', code: 'Digit1', ctrlKey: true });
   await until(`${selectedBot('main')} && ${selectedIs(shownChat)} && !!document.getElementById('conversation')`);
   await shot('no-tab-strip');
+  // Pinning from search must not replace its matches or open a chat. A
+  // deleted pin does not take up space, and new activity cannot reorder pins.
+  const tiles = "[...document.querySelectorAll('#bots-list [data-tile]')].map(row => row.dataset.botId)";
+  await fill('#sidebar-search', 'Price watch');
+  await until("document.querySelectorAll('#bots-list .bot-item').length === 1");
+  await botOptions('b1b1b1b1', 'Pin bot');
+  await until("!!document.querySelector('#bots-list [data-pinned]:not([data-tile])')");
+  await fill('#sidebar-search', '');
+  await until(`${tiles}.join() === 'b1b1b1b1'`);
+  await botOptions('main', 'Pin bot');
+  await botOptions('b0b0b0b0', 'Pin bot');
+  const pinned = 'b1b1b1b1,main,b0b0b0b0';
+  await until(`window.orion.preferences().then(view => view.pinnedBots.join() === '${pinned}')`);
+  assert.equal(await selectedChat(), shownChat);
+  await botOptions('f1f1f1f1');
+  assert.match(await js("document.querySelector('.header-menu.bot-options [aria-disabled=true]')?.textContent"), /Unpin a bot first/);
+  await key({ key: 'Escape' }, 'document.activeElement');
+  await until("!document.querySelector('.header-menu.bot-options')");
+  await key({ key: '1', code: 'Digit1', ctrlKey: true });
+  await until(selectedBot('b1b1b1b1'));
+  await key({ key: 'Tab', code: 'Tab', ctrlKey: true });
+  await until(`${selectedBot('main')} && ${selectedIs(shownChat)}`);
+  await shot('pinned-bots');
   await checkUpdateLineRestart(shownChat);
+  await until(`${tiles}.join() === '${pinned}'`);
+  await botOptions('main', 'Unpin bot');
+  await until(`${tiles}.join() === 'b1b1b1b1,b0b0b0b0'`);
+  await botOptions('b1b1b1b1', 'Unpin bot');
+  await botOptions('b0b0b0b0', 'Unpin bot');
+  await until(`!${tiles}.length && !document.querySelector('.roster-heading')`);
   // A narrow sidebar is temporary. It starts closed and should never
   // overwrite the user's wide-window choice.
   window.setSize(520, 650);
@@ -3882,12 +4104,12 @@ try {
   assert.equal(await hittable('.header-menu.bot-options [role=menuitem]'), true, 'the bot menu clears the list');
   await key({ key: 'Escape' }, "document.activeElement");
   await until("!document.querySelector('.header-menu.bot-options') && document.activeElement.matches('.chat-actions button')");
-  await js("document.querySelector('.sidebar-top [aria-label=\"Hide sidebar\"]').click()");
+  await clickBot('.sidebar-top [aria-label="Close sidebar"]');
   await until("getComputedStyle(document.querySelector('#sidebar')).display === 'none'");
   assert.equal(await js('document.documentElement.scrollWidth <= innerWidth'), true);
   window.setSize(1100, 800);
   await until("innerWidth > 760 && !!document.getElementById('sidebar')?.offsetWidth");
-  await js("document.querySelector('.sidebar-top [aria-label=\"Hide sidebar\"]').click()");
+  await toggleSidebar();
   await until("!!document.querySelector('.chat-header .show-sidebar')?.offsetWidth");
   window.setSize(520, 650);
   await until("innerWidth <= 760");

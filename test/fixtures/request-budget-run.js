@@ -134,11 +134,11 @@ async function run(mode, runtime = "api") {
     call(mode, "call_search", "search_files", { pattern: "Line 0400", path: "." }),
     final("The report lists 800 numbered lines of placeholder text; line 400 is in the middle."),
     final("The second half starts at line 400 and continues the same placeholder text."),
-    calls(mode, [["call_skill", "use_skill", { name: "data-entry" }], ["call_group", "load_tools", { groups: ["batch"] }]]),
-    final("I will enter the 800 lines as records, one batch row each, and read each one back."),
+    calls(mode, [["call_skill", "use_skill", { name: "create_bot" }], ["call_group", "load_tools", { groups: ["bots"] }]]),
+    final("I propose a Report Checker bot that reads each report and lists gaps without editing it."),
   ];
   return converse(mode, runtime, replies, [REPORT_PROMPT, "What does the second half say?",
-    "Now put each line of the report into the CRM's contact form as its own record."], REQUESTS);
+    "Design a specialist bot for checking reports like this one. Show the proposal first."], REQUESTS);
 }
 
 // Research (#793): a long public page (eval/web, the eval's own internet,
