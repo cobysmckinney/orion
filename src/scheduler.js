@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { machinePolicy, SCHEDULE_BLOCKED } from "./machine-policy.js";
-import { ownerOf } from "./bot-tasks.js";
+import { hasTaskThread, ownerOf } from "./bot-tasks.js";
 import { botComputer, checkBotFolder, isManagedFolder } from "./bot-computer.js";
 import { readJobs, intactJobs, updateJobs, findJob, removeJob, removeJobAsync, isBotJob, isRunNow, jobRunMode } from "./schedule.js";
 import { slotAfterStart } from "./schedule-spec.js";
@@ -401,6 +401,7 @@ async function reportSilentRun(job, run, notify) {
 const NOTICE_REPORT_CHARS = 200;
 const noticeTitle = (job) => `Gizmo · ${job.name}`.slice(0, 200);
 const noticeJob = (job) => ({ id: job.id, name: job.name, kind: job.kind ?? null,
+  ...(isBotJob(job) && hasTaskThread(job) && { missionThread: true }),
   ...(job.ownerBotId ? { ownerBotId: job.ownerBotId } : {}) });
 
 export function reportOpening(reply, limit = NOTICE_REPORT_CHARS) {

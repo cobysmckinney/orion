@@ -18,7 +18,7 @@ const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
 const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
 const { DEFAULT_MISSION } = await import("../src/desktop/renderer/bot-editor.js");
 const { PreferencesContext } = await import("../src/desktop/renderer/ui.jsx");
-const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { botForShortcut, botRoster, groupedRoster } = await import("../src/desktop/renderer/bots-view.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
@@ -291,6 +291,15 @@ test("an unsent message stays separate from the active text, files and invitees"
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
 
+test("the deletion review identifies the selected specialist even when two bots share a name", async () => {
+  const { BotRemoval } = await import("../src/desktop/renderer/BotsPage.jsx");
+  const directory = botRoster({ bots: [{ id: "aaaaaaaa", name: "Inbox" }, { id: "bbbbbbbb", name: "Inbox" }] }, []);
+  const review = (id) => markup(BotRemoval, { id, directory });
+  assert.match(review("bbbbbbbb"), /aria-label="Delete Inbox \(@Inbox~bbbbbbbb\)\?"/);
+  assert.equal(review("main"), "");
+  assert.equal(review("cccccccc"), "");
+});
+
 test("the sidebar offers only bots, with live status, task results and access to earlier requests", () => {
   const props = { selectedChatId: waiting.chatId, page: "chat", bots: [], featurePacks: { windowsAdmin: false }, collapsed: false,
     onToggle: NOOP, onSearch: NOOP, onNavigate: NOOP, onOpenBot: NOOP, onRunBot: NOOP, onManageBot: NOOP, onNewBot: NOOP };
@@ -299,6 +308,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.equal(pending.status, "awaiting_approval");
   const html = markup(Sidebar, { ...props, list });
   assert.match(html, /<aside id="sidebar" class="sidebar" aria-label="Bots and places">/);
+  assert.match(html, /aria-label="Compact bot list"/);
+  assert.doesNotMatch(html, /(?:Hide|Close) sidebar/);
   assert.match(html, /<input id="sidebar-search"[^>]+type="search"[^>]+aria-label="Find a bot"/);
   assert.match(html, /<button id="new-bot"[^>]*aria-label="New bot"/);
   assert.doesNotMatch(html, /new-chat|chats-list|Other conversations|New conversation/);
@@ -361,6 +372,9 @@ test("the header offers only useful conversation actions and keeps optional tota
   assert.match(pinned, /aria-checked="true"[^]*Unpin/);
   assert.doesNotMatch(pinned, /Mark done/);
   assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
+  assert.match(preview, /id="keep-conversation"[^>]*disabled/);
+  assert.match(preview, /Copy messages/);
   const busy = conversationMenu({ summary, groups, busy: true });
   assert.doesNotMatch(busy, /Mark done/);
   for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
@@ -377,6 +391,47 @@ test("specialists keep their messages and only offer a background run for actual
   assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
   assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
   assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
+});
+
+test("pinned group members have one shortcut and one row without leaving the team", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const directory = botRoster({ bots }, []);
+  const team = { id: "group-12345678", name: "Admin", botIds: ["main", bots[2].id] };
+  const roster = groupedRoster(directory.profiles, [team]);
+  const pinnedBots = [bots[2].id, bots[0].id, "main"];
+  const props = { ...directory, roster, list: [], pinnedBots };
+  const ids = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const expanded = markup(Sidebar, props);
+  const expected = [...pinnedBots, bots[1].id];
+  assert.deepEqual(ids(expanded), expected);
+  assert.deepEqual(ids(markup(Sidebar, { ...props, compact: true })), expected);
+  assert.deepEqual(expected.map((_, index) => botForShortcut(roster.ordered, null, "chat-number", index, pinnedBots)), expected);
+  assert.equal(botForShortcut(roster.ordered, bots[1].id, "next-chat", 0, pinnedBots), bots[2].id);
+  assert.match(expanded, /Pinned above/);
+  assert.doesNotMatch(expanded, /Drag bots here/);
+  assert.deepEqual(roster.groups[0].members.map(bot => bot.id), team.botIds);
+  const restored = markup(Sidebar, { ...props, pinnedBots: [] });
+  assert.doesNotMatch(restored, /Pinned above|data-tile/);
+  assert.deepEqual(ids(restored), ["main", bots[2].id, bots[0].id, bots[1].id]);
+});
+
+test("only pinned bots get tiles, and compact mode keeps their order and labels", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
+  const plain = markup(Sidebar, props);
+  assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
+  assert.match(plain, /Pinned conversation/);
+  const pinnedBots = [bots[2].id, "main"];
+  const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const pinned = markup(Sidebar, { ...props, pinnedBots });
+  assert.deepEqual(rowIds(pinned), [...pinnedBots, bots[0].id, bots[1].id]);
+  assert.equal((pinned.match(/data-tile=/g) ?? []).length, 2);
+  assert.match(pinned, /Pinned<[^]*Ledger, Pinned bot[^]*Gizmo, Main bot, Pinned bot[^]*More bots[^]*Scout/);
+  const compact = markup(Sidebar, { ...props, pinnedBots, compact: true });
+  assert.deepEqual(rowIds(compact), rowIds(pinned));
+  assert.doesNotMatch(compact, /data-tile|More bots/);
+  assert.equal((compact.match(/data-pinned=/g) ?? []).length, 2);
+  assert.match(compact, /Ledger, Pinned bot/);
 });
 
 test("the welcome screen and roster use the same current task results even when overview is older", async () => {

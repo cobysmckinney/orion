@@ -70,7 +70,7 @@ export const TOUR_STEPS = [
   { id: 'review-learning', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Review what Gizmo learned',
     body: 'Right-click a bot and choose Memory to see where a memory came from and undo learned ones. In Skills, you can correct a procedure or review suggested edits.' },
   { id: 'bot-chats', since: '5.3.0', newsOnly: true, area: 'sidebar', target: '.bots-group', title: 'Run reports from your bots',
-    body: 'Each bot sends its reports directly to you. Select the bot to read the latest report or ask a follow-up question.' },
+    body: 'Select the bot’s name above your messages, then a task under Activity to read its reports. You can also ask about a result and select the task name under the answer to open the report.' },
   { id: 'web-browser', since: '5.2.0', newsOnly: true, title: 'More from the web',
     body: 'Gizmo now saves PDF, Word, Excel and PowerPoint files it finds online and reads them, and it never fetches addresses on your private network. In the browser it can also scroll, upload files and wait for a page to be ready.' },
   { id: 'task-notes', since: '5.2.0', newsOnly: true, title: 'Notes for long tasks',

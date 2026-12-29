@@ -45,7 +45,7 @@ export function ConversationActions({ chat, bot, summary, busy, activityOpen, on
       {!busy && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => actions.settle(chat.id, true))}
         title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
       {summary?.sessionId && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
-        disabled={busy} onClick={act(() => actions.keep(chat.id, !kept))}>
+        disabled={busy || summary.workspaceMismatch} onClick={act(() => actions.keep(chat.id, !kept))}>
         <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>{kept ? 'Allow automatic cleanup' : 'Protect from automatic cleanup'}</small></span></MenuItem>}
       <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>

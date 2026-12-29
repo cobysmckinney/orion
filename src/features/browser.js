@@ -37,7 +37,7 @@ const definition = toolDefinition(BROWSER_TOOL_NAME,
   "Work on sites in Gizmo's desktop browser. Users can watch or take over in the Browser panel for sign-ins or CAPTCHAs. " +
     "Bots and scheduled runs have separate tabs. A bot's tasks use its browser profile. Signing out affects everyone using that profile. " +
     "All bots share bookmarks. " +
-    "Flow: open a url (returns a tab id); snapshot the tab (an outline in which each control has a ref such as [e12]); act on a ref with " +
+    "Open a url with snapshot: true when you need controls. This returns the tab id and an outline with refs such as [e12]. Act on a ref with " +
     "click, type, select or press; read the result (url, navigated, now, dialog, downloads) and snapshot again only when you need new refs. " +
     "An action's result comes once the page has stopped changing for a moment. Frames from other sites (sign-in, payment, embedded apps) are " +
     "in the outline between frame and end of frame, and their refs work like any other. " +

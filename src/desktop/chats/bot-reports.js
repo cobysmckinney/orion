@@ -1,9 +1,7 @@
 // --- Run reports ------------------------------------------------------------
-// The report of every unattended run of a bot is placed in the chat with
-// that bot, as part of its conversation (agent.postMessage), so it is still
-// there after the chat closes or Gizmo restarts. src/bots.js records which
-// runs the chat was given; a run that ends while the chat is closed is
-// reported when the chat next opens.
+// A bot's on-demand mission can report to its chat even across restarts.
+// The directory excludes scheduled missions and named tasks. Their reports
+// stay in the task's own history, including while this chat is closed.
 //
 // Part of the chat manager (src/desktop/chats.js), which hands it:
 //   chats              the manager's open chats (Map of id -> chat)

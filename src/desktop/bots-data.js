@@ -8,13 +8,15 @@ import {
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
-import { ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions } from '../bot-mentions.js';
+import { hasTaskThread, ownerOf } from '../bot-tasks.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { groupRoster } from '../bot-groups.js';
+import { createPreferences } from './preferences.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
 import { hasBotProfile } from './browser-profiles.js';
 import { listSessions } from '../sessions.js';
 import { desktopTask, schedulerView, shortText, jobModeView, jobTimingView } from './data.js';
-import { reportHistory, RECENT_REPORTS } from './run-summaries.js';
+import { reportHistory, markResultsSeen, taskHistory, RECENT_REPORTS } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
 
 export const validBotId = isBotId;
@@ -36,10 +38,13 @@ export function botFolder(id) {
 
 // The saved conversation a bot's chat reopens: the newest session recorded
 // from that chat (features/bots.js saves the bot's id with it), or null.
-export function botChatSession(id) {
+export function botChatSession(id, clearedThrough = null) {
   if (!validBotId(id)) return null;
-  try { return listSessions().find(session => session.botChat === id)?.id ?? null; }
-  catch { return null; }
+  try {
+    const latest = listSessions().find(session => session.botChat === id);
+    if (!latest || (clearedThrough !== null && Date.parse(latest.savedAt) <= clearedThrough)) return null;
+    return latest.id;
+  } catch { return null; }
 }
 
 // Resolve from one current directory snapshot, before accepting the
@@ -50,12 +55,15 @@ export function invitedBots(text, sender, ids) {
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
-  const peers = roster.filter(member => member !== lead);
-  const { invited } = botMentions(text, peers);
-  if (!lead || invited.length !== ids.length || invited.some(({ id }, index) => id !== ids[index])) {
+  const groups = groupRoster(createPreferences().read().botGroups, roster);
+  const peers = invitationPeers(roster, groups, lead?.id);
+  const mentions = botMentions(text, peers);
+  const { recipients } = mentions;
+  if (!lead || invitationProblem(mentions) ||
+      recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  const members = invited.map(({ id, name, handle }) => {
+  const members = recipients.map(({ id, name, handle }) => {
     const profile = bots.find(bot => bot.id === id);
     if (!profile) return { id, name, handle };
     let directory;
@@ -86,7 +94,12 @@ export const botChatDirectory = Object.freeze({
     catch { throw new Error('This bot’s folder is unavailable. Open Manage, then Computer to check it.'); }
   },
   session: botChatSession,
-  reports: id => (validBotId(id) && findBot(id) ? unreportedRuns(id) : { runs: [], earlier: 0 }),
+  // Only an explicit, on-demand mission can post in the conversation.
+  // Never include named tasks, even when catching up after a restart.
+  reports(id) {
+    const bot = validBotId(id) && findBot(id);
+    return bot && !hasTaskThread(bot) ? unreportedRuns(id, [bot]) : { runs: [], earlier: 0 };
+  },
   post: runReportPost,
   // The chat remembers delivery in memory and with its saved conversation.
   // A restored chat can retry a failed marker without repeating the report.
@@ -109,9 +122,9 @@ export function withoutBotSessions(sessions) {
   return sessions.filter(session => !ids.has(session.botChat) && !ids.has(session.scheduled));
 }
 
-// How many run reports wait for the bot's chat (0 when that cannot be read).
-function waitingReports(id, jobs, history) {
-  try { return unreportedRunCount(id, jobs, history); } catch { return 0; }
+function missionResults(bot, history) {
+  if (hasTaskThread(bot)) return taskHistory(history.get(bot.id));
+  try { return { newResults: unreportedRunCount(bot.id, [bot], history) }; } catch { return { newResults: 0 }; }
 }
 
 // The same merged mission and task timeline for any view of one specialist.
@@ -124,6 +137,8 @@ export function recentBotReports(id, jobs = readJobs(), history) {
 
 function botView(bot, jobs, history) {
   const notebook = notebookInfo(bot.id);
+  const mission = missionResults(bot, history);
+  const unreadReports = jobs.reduce((n, job) => n + (job.ownerBotId === bot.id ? history.get(job.id).newResults : 0), mission.newResults);
   let folderUnavailable = false;
   if (bot.computer?.ownFolder) {
     try { defaultFolder(bot); } catch { folderUnavailable = true; }
@@ -136,8 +151,7 @@ function botView(bot, jobs, history) {
     ...(hasBotProfile(bot.computer?.key) ? { hasPrivateBrowser: true } : {}),
     notebook: notebook.text, notebookRevision: notebook.revision, notebookUpdated: notebook.updated, notebookHasPrevious: notebook.hasPrevious,
     recentRuns: recentBotReports(bot.id, jobs, history), teachPrompt: botTeachPrompt(),
-    // Run reports the bot's chat has not been given yet (it gets them when it opens).
-    unreadReports: waitingReports(bot.id, jobs, history),
+    ...mission, unreadReports,
   };
 }
 
@@ -215,6 +229,7 @@ export async function botActionFromDesktop(id, action, payload, { checkIdle, com
   const bot = validBotId(id) && findBot(id);
   if (!bot) throw new Error('That bot no longer exists.');
   if (action === 'run') await queueBotRunAsync(id);
+  else if (action === 'seen') await markResultsSeen(id, payload);
   else if (action === 'pause') await updateBotAsync(id, { enabled: false });
   else if (action === 'resume') await updateBotAsync(id, { enabled: true });
   else if (action === 'remove') {

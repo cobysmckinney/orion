@@ -26,8 +26,8 @@ export function pdfFixture({ pages = ['First page', 'Second page'], imageOnly = 
       const pixels = deflateSync(Buffer.from([255, 0, 0]));
       image = add(Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${pixels.length} >>\nstream\n`), pixels, Buffer.from('\nendstream')]));
     }
-    const safe = (text || '').replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)').replaceAll('\n', ') Tj 0 -24 Td (');
-    const commands = onlyImage ? 'q 50 0 0 50 20 20 cm /Im1 Do Q' : `BT /F1 12 Tf 40 100 Td (${safe}) Tj ET`;
+    const safe = (typeof text === 'string' ? text : '').replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)').replaceAll('\n', ') Tj 0 -24 Td (');
+    const commands = onlyImage ? 'q 50 0 0 50 20 20 cm /Im1 Do Q' : text.commands ?? `BT /F1 12 Tf 40 100 Td (${safe}) Tj ET`;
     const stream = add(`<< /Length ${Buffer.byteLength(commands)} >>\nstream\n${commands}\nendstream`);
     const resource = onlyImage ? `/XObject << /Im1 ${image} 0 R >>` : `/Font << /F1 ${font} 0 R >>`;
     pageIds.push(add(`<< /Type /Page /Parent ${pageTree} 0 R /MediaBox [0 0 ${width} 200] /Resources << ${resource} >> /Contents ${stream} 0 R >>`));

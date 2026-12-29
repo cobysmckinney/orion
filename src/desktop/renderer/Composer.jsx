@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention } from '../../bot-mentions.js';
+import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -12,6 +12,7 @@ import { acceptsAttachments } from '../../message-input.js';
 import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion } from './composer-input.js';
 
 const api = window.orion;
+const PREVIEW_LOCK = 'Choose Continue here first';
 
 // note: said under the chips while they cannot be sent (a task is running).
 function AttachmentChips({ attachments, note, onRemove }) {
@@ -69,31 +70,43 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
   </ul>;
 }
 
-// A selected bot is part of this draft. Removing the chip also removes
-// each occurrence of its handle, so it stays removed after switching bots.
-function Invitations({ invited, attachments, onRemove }) {
+// Each chip removes its own handle. A group and a direct mention can
+// overlap, so also show the actual recipients, once each.
+function Invitations({ invited, recipients, problem, attachments, onRemove }) {
   if (!invited.length) return null;
+  const grouped = invited.some(target => target.members);
   return <div className="invitation-bar">
     <ul className="invited-bots" aria-label="Invited bots">
       {invited.map(bot => <li key={bot.id} className="inline-row">
-        <BotAvatar id={bot.id} size={19} />
+        {bot.members ? <Icon name="agents" size={18} /> : <BotAvatar id={bot.id} size={19} />}
         <BotOwner bot={bot} />
         <CloseButton label={`Remove @${bot.handle}`} onClick={() => onRemove(bot)} />
       </li>)}
     </ul>
-    <p className="caption" id="invite-scope" role="status">{invited.length > MAX_INVITES
-      ? `Choose up to ${MAX_INVITES} other bots per message.`
-      : 'Invited bots see this message and board posts.' + (attachments ? ' They won’t receive attachments.' : '')}</p>
+    {grouped && !problem && <ul className="group-recipients wrap-row" aria-label="Bots receiving this message">
+      {recipients.map(bot => <li key={bot.id} className="inline-row">
+        <BotAvatar id={bot.id} size={19} /><BotOwner bot={bot} />
+      </li>)}
+    </ul>}
+    <p className="caption" id="invite-scope" role="status" data-warning={Boolean(problem) || undefined}>
+      {grouped && !problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
+      {problem || 'Invited bots see this message and board posts.' + (attachments ? ' They won’t receive attachments.' : '')}
+    </p>
   </div>;
 }
 
 function Suggestions({ items, highlighted, choose }) {
   if (!items.length) return null;
   const bots = Boolean(items[0].handle);
-  return <div id="suggestions" role="listbox" aria-label={bots ? 'Invite a bot' : 'Commands'} className={bots ? 'bot-options' : undefined}>
+  const label = items.some(item => item.members) ? 'Invite a bot or group' : 'Invite a bot';
+  return <div id="suggestions" role="listbox" aria-label={bots ? label : 'Commands'} className={bots ? 'bot-options' : undefined}>
     {items.map((item, index) => <button type="button" role="option" id={`suggestion-${index}`} tabIndex={-1} aria-selected={index === highlighted}
       key={item.id ?? item.command} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>
-      {bots ? <>
+      {item.members ? <>
+        <Icon name="agents" size={28} />
+        <strong className="truncate">{item.name}</strong>
+        <span className="truncate">Group · @{item.handle} · {item.members.length === 1 ? '1 bot' : `${item.members.length} bots`}</span>
+      </> : bots ? <>
         <BotAvatar id={item.id} size={28} />
         <strong className="truncate">{item.name}</strong>
         {item.qualifiedName ? <BotBadge bot={item} /> : <span className="truncate">
@@ -125,11 +138,11 @@ function folderName(path) {
 // The plus menu: attach files, or choose the folder Gizmo works in
 // (without one it works in its default workspace), or open that folder.
 // The main process shows the dialogs; this only asks for them.
-// folder: { directory, ready, onPick, onClear, onOpen }. locked: a task runs
-// or a question waits, when neither files nor the folder can change.
-function AttachMenu({ folder, locked, onAttach }) {
+// folder: { directory, ready, onPick, onClear, onOpen }. Files and the
+// folder cannot change during a task, a question or a read-only preview.
+function AttachMenu({ folder, locked, preview, onAttach }) {
   const { open, setOpen, root, trigger, act } = useMenu();
-  const lockedNote = locked ? 'Finish or stop the current task first' : '';
+  const lockedNote = preview ? PREVIEW_LOCK : locked ? 'Finish or stop the current task first' : '';
   return <div className="tool-menu-root" ref={root}>
     <IconButton ref={trigger} id="attach" icon="plus" size={21} label="Attach files or work in a folder" title="Attach files, or choose a folder to work in"
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
@@ -146,12 +159,12 @@ function AttachMenu({ folder, locked, onAttach }) {
 
 // The folder the chat works in, as a chip beside the mode; × goes back to
 // the default workspace.
-function FolderChip({ folder, locked }) {
+function FolderChip({ folder, locked, preview }) {
   if (!folder?.ready || !folder.directory || folder.isDefault) return null;
   return <span className="folder-chip" title={`Gizmo works in ${folder.directory}`}>
     <Icon name="folder" size={14} /><span className="folder-name">{folderName(folder.directory)}</span>
     <CloseButton id="folder-clear" label={`Stop working in ${folder.directory}`}
-      title={locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
+      title={preview ? PREVIEW_LOCK : locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
       onClick={folder.onClear} disabled={locked} />
   </span>;
 }
@@ -164,9 +177,9 @@ function FolderChip({ folder, locked }) {
 // recall; read when an arrow is pressed, not on every streamed frame.
 // onUnsent: files finished staging after a chat switch. onFailed: a send
 // was rejected, whether or not this composer is still on screen.
-export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
+export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, groups, botId,
   failedSends = [], onFailed, onResolve, turn, conversation, onRules,
-  done = false, folder = null, model = null }) {
+  done = false, folder = null, model = null, workspaceMismatch = false }) {
   const [text, setText] = useState(saved?.text ?? '');
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
@@ -227,7 +240,13 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     const field = input.current;
     if (field && mayTakeFocus(document.activeElement, { ownField: field })) {
       field.focus();
-      field.setSelectionRange(next.length, next.length);
+      // As with the @ button, Escape or leaving the chat drops the marker.
+      // A bot with no peers gets an ordinary, editable question.
+      if (draft.invite && canAddInvite) {
+        insertBot(null, next, next.length);
+      } else {
+        field.setSelectionRange(next.length, next.length);
+      }
     }
   }, [draft]);
   // Only a request made while this composer is shown opens the picker, not
@@ -236,8 +255,9 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   useEffect(() => {
     if (!attachRequest || attachRequest === shownAttachRequest.current) return;
     shownAttachRequest.current = attachRequest;
+    if (workspaceMismatch) return;
     addAttachments(api.chats.attachDialog(chatId));
-  }, [attachRequest]);
+  }, [attachRequest, workspaceMismatch]);
   // The desktop sizes the draft as lines wrap, including on resize. Keep
   // the demo usable in browsers without field-sizing.
   useEffect(() => {
@@ -265,11 +285,12 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     marker.current = null;
     setCursor(-1);
   };
-  const peers = useMemo(() => (profiles ?? []).filter(member => member.id !== (botId ?? MAIN_BOT_IDENTITY.id)), [profiles, botId]);
+  const peers = useMemo(() => invitationPeers(profiles, groups, botId), [profiles, groups, botId]);
   const canInvite = peers.length > 0 && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
-  const { invited, active } = mentions;
-  const tooMany = invited.length > MAX_INVITES;
+  const { invited, recipients, active } = mentions;
+  const canAddInvite = canInvite && profiles?.length > 1 && recipients.length < Math.min(MAX_INVITES, profiles.length - 1);
+  const problem = invitationProblem(mentions);
   const suggestions = useMemo(() => dictating ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
     [busy, commands, text, dictating, active, peers, mentions]);
   // Set the caret only after React has written the replacement. Never
@@ -279,13 +300,13 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     input.current?.setSelectionRange(...pendingCaret.current);
     pendingCaret.current = null;
   }, [text, cursor]);
-  const insertBot = bot => {
+  const insertBot = (bot, source = text, at = input.current.selectionStart) => {
     const field = input.current;
-    const at = field.selectionStart;
-    const replacement = insertMention(text, active ?? { start: at, end: at }, bot?.handle);
-    if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to invite this bot.')); return; }
+    const replacement = insertMention(source, (bot && active) || { start: at, end: at }, bot?.handle);
+    if (replacement.text.length > field.maxLength) { onError(new Error('Shorten your message to add this invitation.')); return; }
     field.focus();
-    marker.current = bot ? null : { before: text, text: replacement.text, scrollTop: field.scrollTop, selection: [at, field.selectionEnd, field.selectionDirection] };
+    marker.current = bot ? null : { before: source, text: replacement.text, scrollTop: field.scrollTop,
+      selection: source === text ? [at, field.selectionEnd, field.selectionDirection] : [at, at] };
     pendingCaret.current = [replacement.caret, replacement.caret];
     setText(replacement.text);
     setCursor(bot ? -1 : replacement.caret);
@@ -351,6 +372,9 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       const result = finishDictation(base, text, words);
       if (!result) return;
       if (words?.trim()) setText(result.text);
+      // A dialog stopped the microphone. Even if Escape closes it before
+      // the next frame, focus belongs to the control that opened it.
+      if (covered) return;
       const field = input.current;
       requestAnimationFrame(() => {
         if (!field || field !== input.current || dictationBase.current || !mayTakeFocus(document.activeElement, { ownField: field })) return;
@@ -392,7 +416,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   };
   const send = event => {
     event.preventDefault();
-    if (dictating || tooMany) return;
+    if (dictating || problem) return;
     const value = text.trim();
     const question = sideQuestion(value);
     if (question !== null && !waiting) { askAside(value, question); return; }
@@ -406,7 +430,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
     setText(''); setSelected(0); recalled.current = null; if (attached.length) setAttachments([]);
     marker.current = null;
     setCursor(-1);
-    sendMessage(busy ? 'update' : 'submit', value, attached, invited.length ? invited.map(member => member.id) : undefined);
+    sendMessage(busy ? 'update' : 'submit', value, attached, recipients.length ? recipients.map(member => member.id) : undefined);
   };
   // Up in an empty box shows the previous message sent in this chat, Down the
   // next; not while the box holds other text (recallStep), where the arrows
@@ -443,15 +467,15 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   };
   const aside = sideQuestion(text) !== null;
   const showFollowUp = busy && !answering;
-  const placeholder = dictating ? 'Listening… your words appear here as you speak' : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…` : busy ? 'Send a follow-up, or /btw to ask a side question'
+  const placeholder = workspaceMismatch ? 'Read-only preview' : dictating ? 'Listening… your words appear here as you speak' : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…` : busy ? 'Send a follow-up, or /btw to ask a side question'
     : done ? `Message ${recipient} to continue…` : `Message ${recipient}…`;
   const inputLabel = aside ? 'Ask a side question' : busy ? 'Follow up on the running task' : `Message ${recipient}`;
 
   return <form id="composer" className={`composer${dragging ? ' dragging' : ''}${busy ? ' composer-busy' : ''}`} onSubmit={send} aria-label="Message composer"
-    onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+    onDragOver={event => { event.preventDefault(); if (!workspaceMismatch) setDragging(true); }} onDragLeave={() => setDragging(false)}
     onDrop={event => {
       event.preventDefault(); setDragging(false);
-      if (!event.dataTransfer.files.length) return;
+      if (workspaceMismatch || !event.dataTransfer.files.length) return;
       if (busy) onError(new Error(BUSY_ATTACH_MESSAGE));
       else addAttachments(api.chats.attachFiles(chatId, Array.from(event.dataTransfer.files)));
     }}>
@@ -460,7 +484,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
       onRetry={item => onResolve(item.id, 'retry', () => deliver(item))}
       onRestore={restore}
       onDiscard={item => onResolve(item.id, 'discard', () => Promise.all(item.attachments.map(file => api.chats.removeAttachment(chatId, file.id))))} />
-    <Invitations invited={invited} attachments={attachments.length} onRemove={removeBot} />
+    <Invitations invited={invited} recipients={recipients} problem={problem} attachments={attachments.length} onRemove={removeBot} />
     <AttachmentChips attachments={attachments} note={busy ? STAGED_ATTACHMENTS_NOTE : ''} onRemove={removeAttachment} />
     <div className="composer-tools">
       <textarea id="input" ref={input} rows={1} maxLength={100000} value={displayedText}
@@ -470,16 +494,16 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.target); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={waiting} readOnly={dictating} />
-      <AttachMenu folder={folder} locked={waiting || busy} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
-      {canInvite && <IconButton id="invite-bot" label="Invite a bot" title="Invite a bot to this message (type @)" aria-haspopup="listbox"
-        aria-expanded={Boolean(active && suggestions.length)} disabled={invited.length >= Math.min(MAX_INVITES, peers.length)}
+      <AttachMenu folder={folder} locked={waiting || busy} preview={workspaceMismatch} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
+      {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label={groups?.length ? 'Invite a bot or group' : 'Invite a bot'} title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
+        aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
-      <FolderChip folder={folder} locked={waiting || busy} />
+      <FolderChip folder={folder} locked={waiting || busy} preview={workspaceMismatch} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}
         <DictationButton disabled={waiting} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
-        <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={dictating || tooMany || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
+        <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={waiting || dictating || Boolean(problem) || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
         <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={dictating || !text.trim()}
           aria-label={aside ? 'Ask the side question' : 'Send follow-up'}
           title={aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>{aside ? 'Ask' : 'Follow up'}</button>

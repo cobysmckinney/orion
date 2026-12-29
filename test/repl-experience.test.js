@@ -154,12 +154,12 @@ test("completion offers commands and leaves task prose alone", () => {
 
 test("built-in workflows are shipped, and the skill index lists them by summary within its budget", () => {
   const skills = readBuiltInSkills();
-  assert.equal(skills.length, 6);
+  assert.equal(skills.length, 8);
   assert.ok(skills.every((skill) => skill.content.length > 500));
   const full = buildSkillsPromptContext(skillIndex(skills));
   assert.ok(full.length < MAX_SKILLS_CHARS);
-  assert.match(full, /- ticket-triage: Use to triage/);
-  assert.doesNotMatch(full, /read-back result/);
+  assert.match(full, /- ask_bot: Use for @invitations/);
+  assert.doesNotMatch(full, /## Procedure/);
   const bounded = buildSkillsPromptContext([...skillIndex(skills), { name: "too-large", content: "x".repeat(MAX_SKILLS_CHARS) }]);
   assert.ok(bounded.length <= MAX_SKILLS_CHARS);
   assert.doesNotMatch(bounded, /xxx/);
@@ -200,8 +200,8 @@ test("slash picker filters, navigates and inserts without submitting", async () 
     t.stdin.write("\t");
     await Promise.resolve();
     assert.equal(submitted, false);
-    t.stdin.write("ticket-triage sort the queue\r");
-    assert.equal(await pending, "/skills run ticket-triage sort the queue");
+    t.stdin.write("create_bot design a proofreader\r");
+    assert.equal(await pending, "/skills run create_bot design a proofreader");
   } finally { t.ui.close(); }
 });
 

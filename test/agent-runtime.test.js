@@ -765,7 +765,7 @@ test("buildRequestMessages only restructures the static preamble into a cacheabl
 test("request prefix stays byte-identical across turns so provider prompt caches hit", () => {
   const skills = readBuiltInSkills();
   const turnOne = [{ role: "user", content: "Research the policy", sent_at: "2026-09-25T20:00:00Z" }, { role: "assistant", content: "Found it." }];
-  const turnTwo = [...turnOne, { role: "user", content: "Now enter rows from this CSV into the CRM", sent_at: "2026-09-25T20:05:00Z" }];
+  const turnTwo = [...turnOne, { role: "user", content: "I need a specialist who can proofread my documents", sent_at: "2026-09-25T20:05:00Z" }];
   const first = buildRequestMessages({ history: [...turnOne, { role: "user", content: "Thanks" }], mode: "native", guidance: "", guidanceEnabled: false, skills, toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: false, turnState: { now: new Date() } });
   const second = buildRequestMessages({ history: turnTwo, mode: "native", guidance: "", guidanceEnabled: false, skills, toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: false, turnState: { now: new Date(Date.now() + 60_000) } });
   assert.deepEqual(second.slice(0, 3), first.slice(0, 3));
@@ -780,10 +780,10 @@ test("request context follows the workflow the current task loaded or named, nev
     { role: "assistant", content: "I found the policy." },
     { role: "user", content: last },
   ], mode: "native", guidance: "", guidanceEnabled: false, skills: skills }).map((message) => message.content).join("\n");
-  assert.doesNotMatch(request("Now enter rows from this CSV into the CRM"), /# Data entry and record transfer|# Browser research/);
-  const named = request("Now use the data-entry workflow for the rows of this CSV");
-  assert.match(named, /# Data entry and record transfer/);
-  assert.doesNotMatch(named, /# Browser research/);
+  assert.doesNotMatch(request("I need a specialist who can proofread my documents"), /# Create a specialist|# Ask another bot/);
+  const named = request("Now use the create_bot workflow to design the proofreader");
+  assert.match(named, /# Create a specialist/);
+  assert.doesNotMatch(named, /# Ask another bot/);
 
   const loaded = buildRequestMessages({ history: [{ role: "user", content: "Help me with a trip" }], mode: "native", guidance: "", guidanceEnabled: false,
     skills: [...skills, { name: "travel-booking", content: "# Travel booking\n\nDetailed private instructions." }], toolDefinitions: TOOL_DEFINITIONS, categories: {}, promptCaching: false,
@@ -2032,17 +2032,17 @@ test("built-in workflow commands inspect, validate, and dispatch without another
   const { agent, ui } = await agentWith(async (messages) => {
     requests++;
     seen = JSON.stringify(messages);
-    return final("Please provide the queue URL.");
+    return final("Here is a proposed bot for checking drafts.");
   });
-  await agent.submit("/skills show ticket-triage");
-  assert(ui.events.some((e) => e[0] === "notice" && /Ticket triage/.test(e[2])));
-  await agent.submit("/skills run ticket-triage");
+  await agent.submit("/skills show create_bot");
+  assert(ui.events.some((e) => e[0] === "notice" && /Create a specialist/.test(e[2])));
+  await agent.submit("/skills run create_bot");
   await agent.submit("/skills run not-a-skill test");
   assert.equal(requests, 0);
-  await agent.submit("/skills run ticket-triage Classify the unassigned queue; do not write changes.");
+  await agent.submit("/skills run create_bot Design a proofreader. Show the proposal first.");
   assert.equal(requests, 1);
-  assert.match(seen, /read-back result/);
-  assert.match(seen, /do not write changes/);
+  assert.match(seen, /Check for bot_created/);
+  assert.match(seen, /Show the proposal first/);
 });
 
 test("a tool's live output reaches the UI as step progress, never the model or diagnostics", async () => {

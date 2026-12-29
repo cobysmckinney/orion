@@ -2,9 +2,20 @@
 
 ## Skills
 
-A skill is a set of Markdown instructions a bot can follow for a recurring task. Every bot has six built-in skills for ticket triage, web research, inbox triage, data entry, weekly reviews and troubleshooting.
+A skill is a set of instructions a bot can follow for a recurring task. Every bot has eight **Gizmo skills**. Ask in your own words or name the skill in a message.
 
-The web research skill has a structured mode for cited, reusable reports. Each claim gets an id, a status, its source link, the source's published or updated date, the date it was fetched and a freshness mark. The report also lists conflicts and open questions. It is saved with `create_artifact` as an HTML page at a path you choose. A refresh reads the earlier report with `read_file`, fetches every source again and saves over the same path with `overwrite: true`, adding what changed since the last verified run. A scheduled refresh uses `schedule_task`. Gizmo does not store the ledger anywhere else, so a missing or unreadable earlier report means there is nothing to compare with. The inbox triage skill points to the same mode for recurring inbox reports. See [Ask for research](guide/research.md).
+| Gizmo skill | Try asking |
+| --- | --- |
+| `ask_bot` | “Check the launch date with @Editor and explain any disagreement.” |
+| `create_bot` | “Create an Editor bot that checks my drafts for clarity and leaves publishing to me.” |
+| `teach_bot` | “Teach Editor to keep product names exactly as I wrote them.” |
+| `schedule_work` | “Every Friday at 3 pm, list the open questions in our project notes.” |
+| `manage_skills` | “How can I turn the way we checked these invoices into a reusable skill?” |
+| `recall_work` | “Where did we leave the office move? Find the latest decision in this bot’s chats.” |
+| `manage_memory` | “Remember that I want dates written as day, month and year for this project.” |
+| `connect_apps` | “Can this bot read Google Calendar in a scheduled task? Show me what’s missing.” |
+
+To ask another bot, select **Use skill** under **Ask another bot** or type `@` in a regular desktop message. Pick up to four other bots and include the question in that message. The invited bots see the question and the board for this exchange. The lead bot can ask each guest for one follow-up if it still has a reply available. Slash commands cannot send invitations. See [Invite bots to a message](bots-and-schedules.md#invite-bots-to-a-message).
 
 Right-click a bot in the sidebar to open **Skills** or **Memory**. Its chat and scheduled tasks share its personal skills, memories and suggestions. Ask the bot a question such as “What did we decide about the May digest?” to recall its past conversations and scheduled work.
 
@@ -15,7 +26,7 @@ Your existing skills and memories stay with Gizmo in `~/.orion/skills` and `~/.o
 In a chat, use `/skills` to list workflows and `/skills run <name> <task>` to start one.
 
 ```
-/skills run ticket-triage Review the unassigned queue; propose changes only.
+/skills run create_bot Design a bot for proofreading reports. Show me the proposed instructions first.
 ```
 
 The Skills page names each skill for people: a title and a one-line summary, with the skill's id beside a title that does not already say it. A skill file can give its own in front matter at its very start:
@@ -31,29 +42,41 @@ Without them the title is the skill's first `# heading`, else its id, and the su
 
 Name a workflow in your message or use `/skills run` to select it. The model can also select a workflow from the bot’s catalog with `use_skill`. Each request carries up to 6,000 characters of selected instructions. A longer personal skill can be read from its file as needed. Other skills appear as short catalog entries.
 
-Choose a different name for a personal variant of a built-in skill. If a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block, Activity explains why the file was skipped. The `/skills` command lists it under Skipped files.
+The eight Gizmo names are reserved. If you already have a personal file with one of those names, Gizmo leaves it in place and lists it under **Skipped files**. Rename it to use it again. If two names differ only by punctuation, use the exact spelling, such as `create-bot` or `create_bot`. Activity and `/skills` also explain when a file exceeds 32,000 characters or has a malformed `edith-skill-metadata` block.
 
 ## Optional skills
 
 Open **Apps & skills → Skills**, check the bot beside **Skills for** and turn on a skill. Expand the row to see an example. **Try in chat** adds it to the bot’s draft for you to edit and send. Use **In use** to see enabled skills. Turn a switch off to remove the workflow from future requests. Previous messages keep their contents.
 
-All 13 optional skills start off for each bot. They are bundled with Gizmo. There is no download or account sign-in when you enable one. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
+All 23 optional skills start off for each bot. Enabling one adds it to that bot’s **Skills** page under **Optional skills in use**. There is no download or sign-in. A personal file with the same name takes precedence. Rename that file if you want the bundled version. [Connected apps](connected-apps.md) have independent sign-ins shared across bots.
 
-| Skill | Try it with |
-| --- | --- |
-| Front-end design | A grid width, gutter and type range. Ask for responsive CSS and contrast checks. |
-| Accessibility review | A form or component. Ask about keyboard access, focus, labels and color contrast. |
-| Network engineering | Two IPv4 or IPv6 prefixes to compare, or a file size and link speed. Calculations run locally without contacting devices. |
-| Windows client support | An update code, an app failure timeline or evidence of an unexpected restart. |
-| Windows Server administration | A server role, workload dependencies, restart evidence and time left for validation and recovery. |
-| Windows app rollouts | Pilot size and distinct counts of verified, failed and pending installs. Missing results stay unknown. |
-| Release readiness | A build, acceptance checks and rollback criteria. |
-| Incident review | A timeline, impact and outstanding questions. |
-| Spreadsheet audit | A workbook and the total you want to reconcile. |
-| Data visualization | A series of measurements and the question the chart should answer. |
-| User research | Interview or survey notes, including conflicting feedback. |
-| Project planning | A deadline, deliverables and team availability. |
-| Technical writing | The steps of a task, the expected outcome and common errors. |
+If a saved prompt names one of the six retired workflows, update it before the next run. The old names don’t turn on a replacement. For inbox triage, enable **Inbox catch-up** and use `/skills run mail-digest Show unanswered requests from today.` For web research, data entry or a weekly review, try **Compare sources**, **Fill web forms** or **Plan the week**. For a team’s ticket queue or troubleshooting checklist, use `/learn` with the team’s own procedure.
+
+| Skill | Name for `/skills run` | Try it with |
+| --- | --- | --- |
+| Inbox catch-up | `mail-digest` | A mailbox and date range. Ask which messages still need a reply. |
+| Meeting prep | `meeting-prep` | A calendar event. Gather decisions, relevant files and questions. |
+| Meeting follow-up | `meeting-notes` | Rough notes or a transcript. List commitments, owners and deadlines. |
+| Plan the week | `weekly-plan` | Calendar commitments and deadlines. Check what fits and what needs to move. |
+| Compare sources | `evidence-brief` | A shortlist and criteria. Ask for a [cited report you can refresh](guide/research.md#a-report-you-can-check-and-refresh). |
+| Fill web forms | `web-forms` | A spreadsheet and the destination form. Preview the field mapping and duplicate checks. |
+| Make documents and slides | `document-builder` | A brief and the audience for a report, presentation or workbook. |
+| Expense reports | `expense-report` | Receipts and a statement. Match transactions and flag exceptions by currency. |
+| Organize files | `file-organizer` | A folder and naming rules. Preview changes before moving anything. |
+| Project updates | `project-update` | A reporting period, project notes and issues. Separate progress from blockers. |
+| Front-end design | `front-end-design` | A grid width, gutter and type range. Ask for responsive CSS and contrast checks. |
+| Accessibility review | `accessibility-review` | A form or component. Ask about keyboard access, focus, labels and color contrast. |
+| Network engineering | `network-engineering` | Two IPv4 or IPv6 prefixes to compare, or a file size and link speed. Calculations run locally without contacting devices. |
+| Windows client support | `windows-client` | An update code, an app failure timeline or evidence of an unexpected restart. |
+| Windows Server administration | `windows-server` | A server role, workload dependencies, restart evidence and time left for validation and recovery. |
+| Windows app rollouts | `windows-rollout` | Pilot size and distinct counts of verified, failed and pending installs. Missing results stay unknown. |
+| Release readiness | `release-readiness` | A build, acceptance checks and rollback criteria. |
+| Incident review | `incident-review` | A timeline, impact and outstanding questions. |
+| Spreadsheet audit | `spreadsheet-audit` | A workbook and the total you want to reconcile. |
+| Data visualization | `data-visualization` | A series of measurements and the question the chart should answer. |
+| User research | `user-research` | Interview or survey notes, including conflicting feedback. |
+| Project planning | `project-planning` | A deadline, deliverables and team availability. |
+| Technical writing | `technical-writing` | The steps of a task, the expected outcome and common errors. |
 
 For a Windows review, start with a redacted summary and when each observation was made. Include the original installer or update code. For example, ask “A pilot targets 100 devices. We verified 78, 5 failed and 10 await a restart. What remains unknown?” The answer should account for seven devices with no reported outcome.
 
