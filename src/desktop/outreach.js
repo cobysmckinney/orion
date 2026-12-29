@@ -11,8 +11,8 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { machinePolicy } from "../machine-policy.js";
 import { messageStamp } from "../reply-watch.js";
 import { intactJobs } from "../schedule.js";
-import { DAY, MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
-import { assignmentReason, conversationReason, fileKey, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
+import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
+import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
 import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
 import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
 
@@ -51,24 +51,6 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return !closed && !controller?.signal.aborted && chats.configured && !chats.draining && !chats.anyWorking() && available();
   }
 
-  // Do not keep enumerating a folder while a check is deferred. Still
-  // notice a different batch, or a directory that changed identity.
-  async function filesFor(bot, schedule, rules, state, time, prefs) {
-    const owner = ownerKey(bot);
-    let prior = state.folders[owner];
-    let waiting = false;
-    if (prior?.pending) {
-      const key = fileKey(owner, prior);
-      const checked = state.checks.findLast(item => item.key === key);
-      if ((checked && !checked.next) || time - prior.observed > (checked ? REVIEW_HORIZON : DAY)) {
-        const { pending, observed, revision, ...baseline } = prior;
-        prior = baseline;
-      } else waiting = checked?.next > time && !(prior.revision && checked.pending);
-    }
-    const work = Boolean(runMission) && actionsEnabled(bot, prefs) && actionAvailable(state.checks, owner, time);
-    return inspectFiles(bot, schedule, prior, time, rules, { launched, waiting, work });
-  }
-
   async function candidates(schedule, prefs, rules, state, time) {
     const choices = [];
     const folders = {};
@@ -79,19 +61,19 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const owner = ownerKey(bot);
       const room = withinLimits(state.checks, owner, time);
       let deferAssignment = false;
-      const add = (reason, snapshot, documents) => {
+      const add = (reason, selection, documents) => {
         if (!room || !reason || !opportunity(state.checks, reason, time)) return;
         const previous = state.checks.findLast(item => item.key === reason.key);
-        choices.push({ bot, reason, previous, snapshot, documents });
+        choices.push({ bot, reason, previous, selection, documents });
       };
       if (isBotJob(bot)) {
         try {
-          const { snapshot, reason, documents, settling } = await filesFor(bot, schedule, rules, state, time, prefs);
+          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { launched, room });
           if (snapshot) folders[owner] = snapshot;
           // Give arrivals one check before starting an assignment without
           // inputs. A long copy must never block the chat or other work.
           deferAssignment = settling;
-          add(reason, snapshot, documents);
+          for (const batch of batches ?? []) add(batch.reason, batch.selection, batch.documents);
         } catch { /* A folder that cannot be verified needs a new baseline. */ }
       }
       if (!room) continue;
@@ -130,7 +112,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
 
   // Repeat the checks after waiting for the provider. A reply, deletion,
   // reassignment, resolved issue, mute or permission change wins the race.
-  async function current({ bot, reason, snapshot }, chat, context, notebook) {
+  async function current({ bot, reason, selection }, chat, context, notebook) {
     const prefs = preferences.read();
     const rules = policy();
     if (!idle() || !backgroundAllowed(prefs, rules) || !chats.outreachReady(chat) || chat.botId !== idOf(bot) ||
@@ -139,10 +121,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     if (!schedule) return false;
     const found = isBotJob(bot) ? listBots(schedule).find(row => row.id === bot.id) : MAIN_BOT_IDENTITY;
     if (!active(found, prefs) || identity(found) !== identity(bot) || (isBotJob(bot) && readNotebook(bot.id) !== notebook)) return false;
-    if (snapshot) {
-      const files = await inspectFiles(found, schedule, snapshot, now(), rules, { force: true, work: Boolean(snapshot.revision) });
-      return files.reason?.key === reason.key;
-    }
+    if (selection) return confirmFiles(found, schedule, selection, rules);
     if (reason.taskId) {
       const issue = await unresolvedReason(found, schedule.find(job => job.id === reason.taskId), schedule, now(), rules);
       return issue?.key === reason.key && issue.evidence === reason.evidence;
@@ -152,7 +131,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return assignmentReason(found, now(), chat)?.key === reason.key;
   }
 
-  function offered({ bot, reason, documents, snapshot }) {
+  function offered({ bot, reason, documents, selection }) {
     const actions = [];
     let mission;
     if (actionsEnabled(bot, preferences.read()) && actionAvailable(store.read().checks, reason.owner, now())) {
@@ -163,7 +142,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (runMission) {
         try { mission = automaticMission(bot, reason.source, documents, rules); }
         catch { /* An unavailable folder does not prevent a message. */ }
-        if (mission && (!snapshot || fingerprint(mission.files) === snapshot.revision)) actions.push("mission");
+        if (mission && (!selection || fingerprint(mission.files) === selection.revision)) actions.push("mission");
       }
     }
     return { actions, mission };

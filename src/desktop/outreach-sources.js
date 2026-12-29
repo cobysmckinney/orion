@@ -1,6 +1,6 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
-import { automaticDocuments, canRunAssignment, documentNames } from "../automatic-work.js";
+import { automaticDocuments, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
@@ -51,70 +51,133 @@ export function notebookReason(bot, now, chat) {
 
 // A new specialist gets a dedicated folder. A shared workspace, a folder
 // selected in a chat and the contents of a file are all outside this scope.
-export const fileKey = (owner, snapshot) => fingerprint(owner, snapshot.directory, snapshot.pending, snapshot.observed,
-  ...(snapshot.revision ? [snapshot.revision] : []));
+function botFolder(bot, policy) {
+  const { folder } = botComputer(bot);
+  return folder && eventFolder(checkBotFolder(folder), policy);
+}
+
+async function folderFiles(bot, jobs, binding, policy) {
+  const { rows, version } = await folderSnapshot({ binding, filter: "" }, policy);
+  if (rows.length > 200) return null;
+  const manual = jobs.filter(job => isEventTask(job) && job.ownerBotId === bot.id &&
+    job.event?.source === "file" && job.event.binding?.key === binding.key);
+  const uncovered = rows.filter(row =>
+    !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
+  return { version, seen: rows.map(row => row.stamp), uncovered };
+}
+
+const fileKey = (owner, directory, batch) => fingerprint(owner, directory, batch.pending, batch.observed,
+  ...(batch.revision ? [batch.revision] : []));
+
+// A decision or retry time belongs to one exact group of files. Never
+// fill its slots with other arrivals, even after restarting the app.
+function openBatches(owner, prior, checks, now) {
+  if (!prior) return [];
+  // The first format kept a single pending group on the folder itself.
+  const { pending, observed, revision } = prior;
+  const batches = prior.batches ?? (pending ? [{ pending, observed, revision }] : []);
+  const open = [];
+  for (const batch of batches) {
+    const key = fileKey(owner, prior.directory, batch);
+    const checked = checks.findLast(item => item.key === key);
+    if ((checked && !checked.next) || now - batch.observed > (checked ? REVIEW_HORIZON : DAY)) continue;
+    open.push({ batch, waiting: checked?.next > now && !checked.pending });
+  }
+  return open;
+}
+
+function matchingNames(batch, rows, folder) {
+  const names = rows.filter(row => batch.pending.includes(row.stamp)).map(row => row.item.name);
+  if (names.length !== batch.pending.length) return null;
+  if (batch.revision) {
+    const revisions = [...automaticDocuments(folder, names).values()].filter(Boolean).sort();
+    if (revisions.length !== names.length || fingerprint(revisions) !== batch.revision) return null;
+  }
+  return names;
+}
+
+// Recheck only the proposed batch. This never counts as an observation
+// of a different file that arrived while the model was deciding.
+export async function confirmFiles(bot, jobs, selection, policy) {
+  const binding = botFolder(bot, policy);
+  if (!binding || binding.key !== selection.directory) return false;
+  const files = await folderFiles(bot, jobs, binding, policy);
+  return Boolean(files && matchingNames(selection, files.uncovered, binding.path));
+}
 
 // The version stamp includes the name and file identity. Only unchanged
 // nonempty documents advance. Other copies stay outside the seen set so
 // the next tick can check them independently of this batch's decision.
-function stableDocuments(rows, folder, prior, snapshot) {
+function newBatches(rows, folder, prior, snapshot, add) {
   const documents = automaticDocuments(folder, rows.map(row => row.item.name));
-  if (!documents.size) return null;
+  if (!documents.size) {
+    if (rows.length && rows.length <= 20) add({ pending: rows.map(row => row.stamp).sort(), observed: snapshot.at },
+      rows.map(row => row.item.name));
+    return;
+  }
   const previous = new Set(prior?.copies);
   const copying = new Set();
   const ready = [];
   for (const row of rows) {
     const revision = documents.get(row.item.name);
     if (revision === undefined) continue;
-    if (revision && previous.has(revision) && ready.length < 20) ready.push(row);
-    else copying.add(row.stamp);
+    if (revision && previous.has(revision)) ready.push(row);
+    else {
+      copying.add(row.stamp);
+      snapshot.copies ??= [];
+      if (revision) snapshot.copies.push(revision);
+    }
   }
-  snapshot.copies = [...documents.values()].filter(Boolean).sort();
-  snapshot.seen = snapshot.seen.filter(stamp => !copying.has(stamp));
-  if (ready.length) snapshot.revision = fingerprint(ready.map(row => documents.get(row.item.name)).sort());
-  return ready;
+  if (copying.size) {
+    snapshot.copies.sort();
+    snapshot.seen = snapshot.seen.filter(stamp => !copying.has(stamp));
+  }
+  ready.sort((a, b) => a.item.name.localeCompare(b.item.name));
+  for (let i = 0; i < ready.length; i += 20) {
+    const group = ready.slice(i, i + 20);
+    const names = group.map(row => row.item.name);
+    const revision = fingerprint(names.map(name => documents.get(name)).sort());
+    add({ pending: group.map(row => row.stamp).sort(), observed: snapshot.at, revision }, names);
+  }
 }
 
-export async function inspectFiles(bot, jobs, previous, now, policy, { force = false, launched, waiting = false, work = false } = {}) {
-  const { folder } = botComputer(bot);
-  if (!folder) return {};
-  const binding = eventFolder(checkBotFolder(folder), policy);
-  const prior = previous?.directory === binding.key && now >= previous.at && now - previous.at < DAY ? previous : null;
-  if (!force && prior && !prior.copies && (!prior.pending || waiting) && now - prior.at < 10 * MINUTE &&
+export async function inspectFiles(bot, jobs, state, now, policy, { launched, room }) {
+  const binding = botFolder(bot, policy);
+  if (!binding) return {};
+  const owner = ownerKey(bot);
+  const previous = state.folders[owner];
+  const sameFolder = previous?.directory === binding.key && now >= previous.at;
+  const prior = sameFolder && now - previous.at < DAY ? previous : null;
+  const open = sameFolder ? openBatches(owner, previous, state.checks, now) : [];
+  if (prior && !prior.copies && (!room || open.every(item => item.waiting)) && now - prior.at < 10 * MINUTE &&
       checkFolder(binding, policy) === prior.version) return { snapshot: prior };
-  const { rows, version } = await folderSnapshot({ binding, filter: "" }, policy);
-  if (rows.length > 200) return {};
-  const snapshot = { directory: binding.key, version, seen: rows.map(row => row.stamp), at: now };
-  // A folder just created by Gizmo was empty at creation. Otherwise the
-  // first look is a baseline, never a reason to announce old files.
-  if (!prior && !(Date.parse(bot.created_at) >= launched && now - Date.parse(bot.created_at) < 10 * MINUTE)) return { snapshot };
-  const seen = new Set(prior?.seen);
-  const manual = jobs.filter(job => isEventTask(job) && job.ownerBotId === bot.id &&
-    job.event?.source === "file" && job.event.binding?.key === binding.key);
-  const uncovered = rows.filter(row =>
-    !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
-  // Rechecking one decision must not count as a second observation
-  // of a different file that arrived during the same tick.
-  const fresh = force ? [] : uncovered.filter(row => !seen.has(row.stamp));
-  if (prior?.pending && (!fresh.length || prior.revision)) {
-    fresh.push(...uncovered.filter(row => prior.pending.includes(row.stamp)));
-    if (!prior.revision && fresh.length !== prior.pending.length) return { snapshot };
+  const files = await folderFiles(bot, jobs, binding, policy);
+  if (!files) return {};
+  const snapshot = { directory: binding.key, version: files.version, seen: files.seen, at: now };
+  // After a long shutdown only an agreed revisit survives. Everything
+  // else already present is a baseline, unless we just created the bot.
+  const created = Date.parse(bot.created_at);
+  const baseline = !prior && !(created >= launched && now - created < 10 * MINUTE);
+  const seen = new Set(baseline ? files.seen : prior?.seen);
+  const choices = [];
+  function add(batch, names) {
+    const labels = batch.revision ? [...documentNames(names).values()] : names;
+    const evidence = labels.map(name => excerpt(name, 160)).filter(Boolean).sort().join("\n");
+    if (!evidence) return;
+    (snapshot.batches ??= []).push(batch);
+    choices.push({ selection: { directory: binding.key, ...batch }, documents: batch.revision ? names : [],
+      reason: { source: "new filenames", owner, evidence: batch.revision ? evidence : evidence.slice(0, 1000),
+        observed: batch.observed, key: fileKey(owner, binding.key, batch) } });
   }
-  if (!fresh.length) return { snapshot };
-  const ready = work && canRunAssignment(bot, policy) ? stableDocuments(fresh, binding.path, prior, snapshot) : null;
-  const batch = ready ?? fresh;
-  if (!batch.length) return { snapshot, settling: !prior?.copies || snapshot.copies.length > prior.copies.length };
-  if (batch.length > 20) return { snapshot };
-  const names = batch.map(row => row.item.name);
-  const labels = ready ? [...documentNames(names).values()] : names;
-  const evidence = labels.map(name => excerpt(name, 160)).filter(Boolean).sort().join("\n");
-  if (!evidence) return { snapshot };
-  snapshot.pending = batch.map(row => row.stamp).sort();
-  const same = prior?.pending?.length === batch.length && snapshot.pending.every((stamp, i) => stamp === prior.pending[i]);
-  snapshot.observed = same ? prior.observed : now;
-  return { snapshot, documents: ready ? names : [], reason: { source: "new filenames", owner: ownerKey(bot),
-    evidence: ready ? evidence : evidence.slice(0, 1000), observed: snapshot.observed,
-    key: fileKey(ownerKey(bot), snapshot) } };
+  for (const { batch } of open) {
+    const names = matchingNames(batch, files.uncovered, binding.path);
+    if (names) add(batch, names);
+    else if (!baseline) for (const stamp of batch.pending) seen.delete(stamp);
+  }
+  const fresh = files.uncovered.filter(row => !seen.has(row.stamp));
+  newBatches(fresh, binding.path, prior, snapshot, add);
+  const settling = snapshot.copies && (!prior?.copies || snapshot.copies.length > prior.copies.length);
+  return { snapshot, choices, settling };
 }
 
 export function taskKey(bot, job) {

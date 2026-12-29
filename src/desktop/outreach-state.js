@@ -18,6 +18,16 @@ const time = value => Number.isSafeInteger(value) && value >= 0;
 const optional = (validate, value) => value === undefined || validate(value);
 const draftKey = key => isRecord(key) && [key.name, key.revision, key.session].every(stamp) &&
   typeof key.empty === "boolean" && typeof key.checklist === "boolean";
+const validBatch = batch => isRecord(batch) && time(batch.observed) && optional(stamp, batch.revision) &&
+  Array.isArray(batch.pending) && batch.pending.length > 0 && batch.pending.length <= 20 && batch.pending.every(stamp);
+
+function validBatches(folder) {
+  if (folder.pending !== undefined || folder.revision !== undefined) return folder.batches === undefined && validBatch(folder);
+  if (folder.batches === undefined) return true;
+  if (!Array.isArray(folder.batches) || folder.batches.length > 200 || !folder.batches.every(validBatch)) return false;
+  const files = folder.batches.flatMap(batch => batch.pending);
+  return files.length <= folder.seen.length && new Set(files).size === files.length && files.every(id => folder.seen.includes(id));
+}
 
 function parseHistory(text) {
   const record = parse(text);
@@ -31,9 +41,7 @@ function parseHistory(text) {
         isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
         Array.isArray(folder.seen) && folder.seen.length <= 200 && folder.seen.every(stamp) &&
         (folder.copies === undefined || (Array.isArray(folder.copies) && folder.copies.length <= 200 && folder.copies.every(stamp))) &&
-        (folder.revision === undefined || (stamp(folder.revision) && folder.pending)) &&
-        (folder.pending === undefined || (Array.isArray(folder.pending) && folder.pending.length <= 20 &&
-          folder.pending.every(stamp) && time(folder.observed))))) {
+        validBatches(folder))) {
     throw new Error("Invalid follow-up history.");
   }
   return record;

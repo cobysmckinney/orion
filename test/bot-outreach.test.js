@@ -399,12 +399,11 @@ test("a file disappearing or losing read permission invalidates the observation 
     return answer(input.evidence, "Did you want to compare these invoices?");
   }, { policy: () => policy });
   await tick();
-  writeFileSync(join(bot.workspace, "one.pdf"), "");
-  await tick(1);
-  writeFileSync(join(bot.workspace, "two.pdf"), "");
-  await tick(1);
-  writeFileSync(join(bot.workspace, "three.pdf"), "");
-  await tick(1);
+  for (const name of ["one.pdf", "two.pdf", "three.pdf"]) {
+    writeFileSync(join(bot.workspace, name), "Invoice");
+    await tick(1);
+    await tick(1);
+  }
   assert.equal(calls.length, 2);
   assert.deepEqual(notices, []);
 });
@@ -422,10 +421,12 @@ test("an explicit file or task trigger takes precedence, including a paused rule
   updateJobs(jobs => jobs.map(row => row.id === file.id ? { ...row, enabled: false, next_run_at: null } : row));
   const { tick, calls } = await desktop(t, () => quiet);
   await tick();
-  writeFileSync(join(bot.workspace, "already-watched.PDF"), "");
+  writeFileSync(join(bot.workspace, "already-watched.PDF"), "Invoice");
   await tick(61);
+  await tick(1);
   assert.equal(calls.length, 0);
-  writeFileSync(join(bot.workspace, "packing list.txt"), "");
+  writeFileSync(join(bot.workspace, "packing list.txt"), "Packing list");
+  await tick(1);
   await tick(1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input.evidence, "packing list.txt");
@@ -436,12 +437,14 @@ test("files received while muted are not replayed on resume", async t => {
   const { tick, calls, preferences } = await desktop(t, () => quiet);
   await tick();
   await preferences.set({ mutedFollowUps: [bot.id] });
-  writeFileSync(join(bot.workspace, "during-pause.pdf"), "");
+  writeFileSync(join(bot.workspace, "during-pause.pdf"), "Muted");
   await tick(3);
   await preferences.set({ mutedFollowUps: [] });
   await tick(2);
+  await tick(1);
   assert.equal(calls.length, 0);
-  writeFileSync(join(bot.workspace, "new item.pdf"), "");
+  writeFileSync(join(bot.workspace, "new item.pdf"), "New item");
+  await tick(1);
   await tick(1);
   assert.equal(calls[0].input.evidence, "new item.pdf");
 });
@@ -452,6 +455,7 @@ test("a deferred file check confirms the same batch and never sends file content
     : answer("spec.pdf", "I see spec.pdf. Is it the version you need for tomorrow?"));
   await env.tick();
   writeFileSync(join(bot.workspace, "spec.pdf"), "never send the document text");
+  await env.tick(1);
   await env.tick(1);
   await env.tick(8);
   assert.equal(env.calls.length, 1);
@@ -860,6 +864,8 @@ test("an existing specialist independently selects work when a document arrives 
   assert.equal(calls.length, 1);
   write("second.txt", "Another document");
   await tick(2);
+  assert.equal(calls.length, 1, "a message-only review still waits for a complete input");
+  await tick(1);
   assert.deepEqual(calls[1].input.actions, [], "one automatic action per bot per day");
   assert.equal(readJobs().length, 1);
   assert.equal(readJobs()[0].runs, 1);
@@ -937,6 +943,104 @@ test("a busy file leaves completed documents and conversation follow-ups availab
   assert.deepEqual(calls.slice(1).map(call => call.input.evidence), ["brief.docx", "activity.csv"]);
   assert.equal(store.read().checks.length, 3);
   assert.doesNotMatch(JSON.stringify(store.read()), /activity\.csv|brief\.docx/);
+});
+
+for (const decision of ["later", "failure", "quiet"]) {
+  test(`21 documents keep separate batches after a ${decision} decision without crowding out another bot`, async t => {
+    const bot = make("Filing", mission, true);
+    updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+    const env = await desktop(t, input => {
+      if (input.bot !== bot.name) return answer();
+      if (decision === "failure") throw new Error("Service unavailable");
+      return decision === "later" && !input.reconsidering ? later(input.evidence.split("\n")[0], env.now() + 30 * MINUTE) : quiet;
+    }, { runMission: async () => false });
+    const { tick, calls, store, notices } = env;
+    await tick();
+    const names = Array.from({ length: 21 }, (_, i) => "Minutes " + i + ".txt");
+    for (const name of names) writeFileSync(join(bot.workspace, name), "Private notes");
+    for (let i = 0; i < 20; i++) await tick(1);
+    const batches = () => calls.filter(call => call.input.bot === bot.name).map(call => call.input.evidence);
+    assert.equal(calls.length, 2);
+    const original = batches();
+    assert.deepEqual(original.map(batch => batch.split("\n").length), [20, 1]);
+    assert.deepEqual(original.join("\n").split("\n").sort(), names.sort());
+    const other = make("Planning");
+    await tick(1);
+    assert.equal(notices[0]?.title, other.name);
+    await tick(16);
+    await tick(1);
+    await tick(35);
+    assert.deepEqual(batches(), decision === "quiet" ? original : [...original, ...original]);
+    assert.equal(store.read().checks.length, calls.length);
+    assert.doesNotMatch(JSON.stringify(store.read()), /Minutes|Private notes/);
+  });
+}
+
+test("a new arrival can be handled while an earlier document is deferred, even across a restart", async t => {
+  const bot = make("Filing", mission, true);
+  updateJobs(jobs => jobs.map(job => ({ ...job, created_at: new Date(Date.now() - 3 * DAY).toISOString() })));
+  const options = { runMission: async () => false };
+  const before = await desktop(t, () => later("minutes.txt", before.now() + 60 * MINUTE), options);
+  await before.tick();
+  writeFileSync(join(bot.workspace, "minutes.txt"), "Earlier notes");
+  await before.tick(1);
+  await before.tick(1);
+  assert.equal(before.calls.length, 1);
+  before.service.close();
+  await before.chats.quitAll();
+  writeFileSync(join(bot.workspace, "report.txt"), "Later report");
+  const { tick, calls } = await desktop(t, () => quiet, options);
+  await tick(4);
+  await tick(1);
+  await tick(15);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["report.txt"]);
+  await tick(45);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["report.txt", "minutes.txt"]);
+  assert.equal(calls[1].input.reconsidering, true);
+});
+
+test("an earlier single-batch promise survives a long shutdown without replaying other files", async t => {
+  const bot = make("Filing", DEFAULT_MISSION, true);
+  const before = await desktop(t, () => later("review.pdf", before.now() + 3 * DAY));
+  await before.tick();
+  writeFileSync(join(bot.workspace, "review.pdf"), "Review");
+  await before.tick(1);
+  await before.tick(1);
+  assert.equal(before.calls.length, 1);
+  await before.store.updateAsync(history => {
+    const [folder] = Object.values(history.folders);
+    const [batch] = folder.batches;
+    delete folder.batches;
+    Object.assign(folder, batch);
+    return history;
+  });
+  before.service.close();
+  await before.chats.quitAll();
+  writeFileSync(join(bot.workspace, "unseen.txt"), "While offline");
+  const { tick, calls } = await desktop(t, () => quiet);
+  await tick(2 * DAY / MINUTE);
+  await tick(1);
+  assert.equal(calls.length, 0);
+  await tick(DAY / MINUTE + 5);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["review.pdf"]);
+  assert.equal(calls[0].input.reconsidering, true);
+});
+
+test("message-only bots wait for a nonempty stable document and never get its contents", async t => {
+  const bot = make("Filing", DEFAULT_MISSION, true);
+  const { tick, calls, preferences } = await desktop(t, () => quiet);
+  await preferences.set({ automaticActions: false });
+  await tick();
+  const path = join(bot.workspace, "minutes.txt");
+  for (const value of ["", "", "Private", "Private meeting"]) {
+    writeFileSync(path, value);
+    await tick(1);
+  }
+  assert.equal(calls.length, 0);
+  await tick(1);
+  assert.deepEqual(calls.map(call => call.input.evidence), ["minutes.txt"]);
+  assert.deepEqual(calls[0].input.actions, []);
+  assert.doesNotMatch(JSON.stringify(calls), /Private meeting/);
 });
 
 test("private filename labels leave both incoming documents eligible for their assignment", async t => {
