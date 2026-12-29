@@ -412,23 +412,40 @@ test("report sources count toward history batch and replay limits without changi
   assert.equal(replay.view().events.length, 2, "evicted sources no longer count");
 });
 
-test("Gizmo can read its own scheduled result from an ordinary chat with no specialists", async t => {
+test("Gizmo keeps its own scheduled result across a mid-task correction and reload", async t => {
   const job = schedule.addJob(fields("Inbox summary"));
   const started = savedRun(job, 1, "Finance asked for the March invoice.");
   const events = [];
+  const read = Promise.withResolvers(), release = Promise.withResolvers();
   const agent = createAgent(createDesktopUI(event => events.push(event)), { processHooks: false, loadCustomTools: async () => [],
     executeLlmCall: async messages => {
       const result = messages.find(message => message.tool_call_id === "inbox");
+      if (result && !JSON.stringify(messages).includes("Just the document name.")) {
+        read.resolve(true);
+        await release.promise;
+        return finishReply({ role: "assistant", content: "Outdated answer" }, "stop");
+      }
       if (result) return finishReply({ role: "assistant", content: result.content.includes("March invoice") ? "The March invoice." : "Unavailable." }, "stop");
       return finishReply({ role: "assistant", content: null, tool_calls: [{ id: "inbox", type: "function",
         function: { name: "read_scheduled_result", arguments: JSON.stringify({ id: job.id }) } }] }, "tool_calls");
     } });
   await agent.start();
   t.after(() => agent.quit());
-  await agent.submit("What did Finance ask for in my inbox summary?");
+  const run = agent.submit("What did Finance ask for in my inbox summary?");
+  try {
+    assert.equal(await Promise.race([read.promise, run.then(() => false)]), true, "Expected a scheduled read");
+    await agent.submit(`/update ${agent.sessionSnapshot().taskEvidence.taskId} Just the document name.`);
+  } finally { release.resolve(); }
+  await run;
   const source = { owner: "main", taskId: job.id, task: job.name, started };
   assert.deepEqual(events.find(event => event.type === "step-finish")?.source, source);
   assert.deepEqual(historyEntries(agent.conversation).at(-1), { role: "ORION", text: "The March invoice.", sources: [source] });
+  await agent.submit("/save");
+  const manual = listSessions().find(session => !session.recovery);
+  events.length = 0;
+  await agent.submit(`/resume ${manual.id}`);
+  const rows = events.filter(event => event.type === "history").flatMap(event => event.entries);
+  assert.deepEqual(rows.find(row => row.text === "The March invoice.")?.sources, [source]);
 });
 
 test("sources survive bridge replay, exclude model prose and other tools, and stay in their own answer", () => {
