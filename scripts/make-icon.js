@@ -11,10 +11,11 @@ const iconDir = join(root, 'src', 'desktop', 'icons');
 // Every size Windows asks a shortcut or taskbar button for, at 100-200% scaling.
 const ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const original = readFileSync(join(root, 'design', 'orion.svg')).toString('base64');
+const bots = readFileSync(join(root, 'site', 'public', 'bots.svg')).toString('base64');
 
 // Chromium rasterizes the same vector at each requested size. Supersample
 // small taskbar marks to preserve the eye cutouts and the tail.
-async function drawAssets(source, sizes) {
+async function drawAssets(source, faces, sizes) {
   const image = new Image();
   image.src = 'data:image/svg+xml;base64,' + source;
   await image.decode();
@@ -32,22 +33,25 @@ async function drawAssets(source, sizes) {
     return canvas.toDataURL('image/png').split(',')[1];
   });
 
+  const row = new Image();
+  row.src = 'data:image/svg+xml;base64,' + faces;
+  await row.decode();
   const card = document.createElement('canvas');
   card.width = 1200;
   card.height = 630;
   const g = card.getContext('2d');
-  g.fillStyle = '#101010';
+  g.fillStyle = '#f8f8f6';
   g.fillRect(0, 0, card.width, card.height);
   g.imageSmoothingQuality = 'high';
-  g.drawImage(image, 77, 126, 378, 378);
-  g.fillStyle = '#ffffff';
-  g.font = '600 156px "Segoe UI Variable Display", "Segoe UI", sans-serif';
-  g.letterSpacing = '-6px';
-  g.fillText('Gizmo', 504, 333);
-  g.fillStyle = '#b8b8b8';
-  g.font = '400 40px "Segoe UI", sans-serif';
+  g.drawImage(image, 80, 76, 76, 76);
+  g.fillStyle = '#0a0a0a';
+  g.font = '600 40px "Segoe UI", Arial, sans-serif';
   g.letterSpacing = '-1px';
-  g.fillText('Know what needs your attention.', 511, 412, 630);
+  g.fillText('letgizmo.work', 178, 127);
+  g.font = '600 148px "Segoe UI Variable Display", "Segoe UI", Arial, sans-serif';
+  g.letterSpacing = '-8px';
+  g.fillText('Let Gizmo Work', 70, 348, 1050);
+  g.drawImage(row, 72, 423, 500, 120);
   return [...icons, card.toDataURL('image/png').split(',')[1]];
 }
 
@@ -81,7 +85,7 @@ async function main() {
     [join(root, 'site', 'public', 'favicon.png'), 96, false],
   ];
   const sizes = [...ICO_SIZES.map(size => [size, true]), ...outputs.map(([, size, desktop]) => [size, desktop])];
-  const data = await page.webContents.executeJavaScript(`(${drawAssets})('${original}', ${JSON.stringify(sizes)})`);
+  const data = await page.webContents.executeJavaScript(`(${drawAssets})('${original}', '${bots}', ${JSON.stringify(sizes)})`);
   const pngs = data.map(base64 => Buffer.from(base64, 'base64'));
   mkdirSync(iconDir, { recursive: true });
   writeFileSync(join(iconDir, 'orion.ico'), packIco(ICO_SIZES.map((size, i) => ({ size, data: pngs[i] }))));
