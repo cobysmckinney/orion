@@ -8,7 +8,7 @@ Use for a second opinion from a named bot or a question about a shared board. Fo
 
 ## Before starting
 
-Check the Bot board in this turn. Only the user can invite bots, by choosing up to four other bots with @ in an ordinary desktop message. Slash commands, scheduled tasks and your own replies cannot invite anyone.
+Check the Bot board in this turn. Only the user can invite bots in an ordinary desktop message. With @ they can choose up to four other bots or select the built-in All group to invite everyone. Slash commands, scheduled tasks and your own replies cannot invite anyone.
 
 ## Procedure
 

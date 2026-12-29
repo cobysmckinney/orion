@@ -124,7 +124,56 @@ test("autocomplete, recipient preview and chip removal treat a group as one ment
   assert.equal(removed.text, "Ask @Research and @Operations with again");
   assert.deepEqual(ids(botMentions(removed.text, peers).recipients), [research.id, sales.id]);
   const next = "@Admin-Team @";
-  assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, calendar.id, projects.id, ops.id]);
+  assert.deepEqual(ids(matchingBots(peers, botMentions(next, peers, next.length))), [sales.id, "group-all", calendar.id, projects.id, ops.id]);
+});
+
+test("All is a single removable invitation to every other bot, independent of sidebar assignments", () => {
+  const peers = invitationPeers(roster);
+  const choices = text => matchingBots(peers, botMentions(text, peers, text.length));
+  const [first, all] = choices("@");
+  assert.equal(first.id, inbox.id, "Tab still defaults to one bot");
+  assert.equal(all.name, "All");
+  assert.equal(all.handle, "All");
+  assert.deepEqual(ids(all.members), ids(roster.slice(1)));
+  assert.equal(choices("@al")[0], all);
+  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @"), [all]);
+  assert.deepEqual(choices("@Inbox @Research @Sales @Calendar @Projects @"), [all]);
+  assert.deepEqual(choices("@All @"), []);
+  const text = "Ask @Research @ALL and @Admin-Team then @all.";
+  const grouped = invitationPeers(roster, resolved([admin, ops]), inbox.id);
+  const parsed = botMentions(text, grouped);
+  assert.deepEqual(ids(parsed.invited), [research.id, all.id, admin.id]);
+  assert.deepEqual(ids(parsed.recipients), [research.id, main.id, sales.id, calendar.id, projects.id]);
+  assert.equal(invitationProblem(parsed), "");
+  const removed = removeMention(text, parsed.invited[1]);
+  assert.equal(removed.text, "Ask @Research and @Admin-Team then .");
+  assert.deepEqual(ids(botMentions(removed.text, grouped).recipients), [research.id]);
+  const solo = invitationPeers([main]);
+  assert.deepEqual(matchingBots(solo, botMentions("@", solo, 1)), []);
+  assert.match(invitationProblem(botMentions("@All", solo)), /no other bots/);
+});
+
+test("All cannot widen an existing bot or group mention, including a lead or a duplicate name", () => {
+  const named = { ...sales, name: "ＡＬＬ" };
+  for (const [people, groups, lead, expected] of [
+    [botRosterHandles([named, inbox]), [], main.id, [sales.id]],
+    [botRosterHandles([named, inbox]), [], sales.id, []],
+    [botRosterHandles([named, { ...inbox, name: "All" }]), [], main.id, []],
+    [roster, resolved([{ ...admin, name: "all" }]), main.id, admin.botIds],
+  ]) {
+    const peers = invitationPeers(people, groups, lead);
+    const original = botMentions("@All", peers);
+    assert.deepEqual(ids(original.recipients), expected);
+    assert.equal(original.inviteAll, false);
+    const all = matchingBots(peers, botMentions("@All", peers, 4)).find(bot => bot.handle === "All~everyone");
+    assert.equal(all.name, "All");
+    assert.deepEqual(ids(botMentions("@All~everyone", peers).recipients), ids(people).filter(id => id !== lead));
+  }
+  const saved = invitationPeers(roster, resolved([{ ...admin, name: "All" }]));
+  assert.equal(matchingBots(saved, botMentions("@al", saved, 3))[0].id, admin.id);
+  const peers = invitationPeers(roster, resolved([{ ...admin, name: "All Hands" }]));
+  assert.deepEqual(ids(botMentions("@All Hands", peers).recipients), admin.botIds);
+  assert.deepEqual(ids(botMentions("@All, please", peers).recipients), ids(roster.slice(1)));
 });
 
 test("typing a group's full name respects word boundaries, shared prefixes and the original selection", () => {
@@ -179,7 +228,8 @@ test("the current bot leads once and a message cannot silently skip a group or e
 test("an email, URL, command, quote, escape or code example never shares a message with a group", () => {
   const peers = invitationPeers(roster, resolved([admin]));
   for (const text of ["a@Admin-Team", "https://example.org/@Admin-Team", "@Admin-Team.com", "/learn @Admin-Team",
-    "> @Admin-Team", "\\@Admin-Team", "`@Admin-Team`", "~~~\n@Admin-Team\n~~~"]) {
+    "> @Admin-Team", "\\@Admin-Team", "`@Admin-Team`", "~~~\n@Admin-Team\n~~~",
+    "staff@all", "https://example.org/@All", "@All.com", "/learn @all", "> @All", "\\@all", "`@All`", "~~~\n@All\n~~~", "@Allison"]) {
     assert.deepEqual(botMentions(text, peers).recipients, [], text);
   }
 });

@@ -34,8 +34,10 @@ Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-T
 
 Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
 
+To ask everyone, type `@All` or pick **All** from the **@** menu. This built-in group always includes every other bot, even if you have more than four. In a specialist’s chat, that includes Gizmo. You don’t need to set up a sidebar group. If a bot or saved group already uses the name All, it keeps its handle. Choose **All** with the handle `@All~everyone` to reach everyone.
+
 1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
-2. Check the names above the message. You can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
+2. Check the names above the message. Unless you choose **All**, you can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
 Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.

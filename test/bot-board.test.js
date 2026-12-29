@@ -3,6 +3,7 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { MAX_BOTS } from "../src/bot-tasks.js";
 
 agentFixture("bot-board");
 const { CONFIG_DIR } = await import("../src/constants.js");
@@ -137,6 +138,42 @@ test("a group never authorizes a stale, partial or expanded recipient list", asy
   assert.throws(() => invitedBots(text + " @Inbox", null, [a]), /list changed/);
   await preferences.set({ botGroups: [] });
   assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
+});
+
+test("@All reaches a full roster once, including Gizmo when a specialist leads", async t => {
+  const [lead, ...bots] = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));
+  const members = ["main", ...bots.map(bot => bot.id)];
+  const text = "@All check the plan with @Bot1 and @all.";
+  const board = invitedBots(text, lead.id, members);
+  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? "Checked by " + bot + "." : "Combined."));
+  agent.featureAction("bindBotChat", lead.id);
+  await agent.submit(text, { board });
+  assert.deepEqual(requests.map(request => request.bot), ["Gizmo", ...bots.map(bot => bot.name), null]);
+  for (const request of requests.slice(0, -1)) {
+    assert.ok(request.text.includes(text));
+    assert.ok(requests.at(-1).text.includes("Checked by " + request.bot + "."));
+  }
+  assert.equal(agent.conversation.at(-1).content, "Combined.");
+});
+
+test("only the built-in All group authorizes more than four recipients and the host requires the exact current list", async () => {
+  const bots = ["Inbox", "Research", "Calendar", "Writing", "Sales"].map(make);
+  const ids = bots.map(bot => bot.id);
+  const text = "@All check the quote.";
+  assert.deepEqual(invitedBots(text, null, ids).members.map(bot => bot.id), ids);
+  for (const changed of [ids.slice(0, 4), ids.toReversed(), [...ids, "main"], [...ids, ids[0]]]) {
+    assert.throws(() => invitedBots(text, null, changed), /list changed/);
+  }
+  const names = bots.map(bot => "@" + bot.name).join(" ");
+  for (const message of [names, names + " `@All`", "/learn " + text]) {
+    assert.throws(() => invitedBots(message, null, ids), /list changed/);
+  }
+  await createPreferences().set({ botGroups: [{ id: "group-12345678", name: "All", botIds: ids.slice(0, 4) }] });
+  assert.throws(() => invitedBots("@All @Sales", null, ids), /list changed/);
+  const everyone = "@All~everyone check the quote.";
+  assert.deepEqual(invitedBots(everyone, null, ids).members.map(bot => bot.id), ids);
+  make("Newcomer");
+  assert.throws(() => invitedBots(everyone, null, ids), /list changed/);
 });
 
 test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {

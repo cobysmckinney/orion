@@ -243,7 +243,7 @@ const METHODS = [
   {"path":"chats.activate","channel":"chats:activate","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.snapshot","channel":"chats:snapshot","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.openSession","channel":"chats:open-session","params":[{"name":"sessionId"},{"name":"here","default":false}]},
-  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",4],"optional":true,"message":"Check the bots mentioned in your message."}]},
+  {"path":"chats.submit","channel":"chats:submit","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"text"},{"name":"attachmentIds","default":[]},{"name":"invitees","check":["botInvites",40],"optional":true,"message":"Check the bots mentioned in your message."}]},
   {"path":"chats.cancel","channel":"chats:cancel","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},
   {"path":"chats.setReasoning","channel":"chats:set-reasoning","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true},{"name":"visible","check":["boolean"]}],"invalid":"Invalid reasoning setting."},
   {"path":"chats.pickDirectory","channel":"chats:pick-directory","params":[{"name":"chatId","check":["string",{"pattern":"CHAT_ID"}],"message":"Invalid chat.","last":true}]},

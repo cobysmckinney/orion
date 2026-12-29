@@ -289,6 +289,26 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(bot, /Review rules/);
 });
 
+test("All previews every recipient before sending and keeps the finished board compact", () => {
+  const { profiles } = botRoster({ bots: Array.from({ length: 7 }, (_, index) => ({
+    id: String(index).padStart(8, "0"), name: "Bot" + index,
+  })) }, []);
+  const draft = (text, busy = false) => markup(Composer, { chatId: "chat-a", commands: [], profiles, busy,
+    saved: { text, attachments: [{ id: "f", name: "invoice.txt" }] } });
+  const ready = draft("Check with @All");
+  assert.match(ready, /aria-label="Remove @All"/);
+  assert.match(ready, /Sharing with Bot0, Bot1, Bot2, Bot3, Bot4, Bot5, Bot6\./);
+  assert.match(ready, /7 bots see this message and board posts\. They won’t receive attachments\./);
+  assert.match(ready, /id="invite-bot"[^>]* disabled=""/);
+  assert.doesNotMatch(ready, /id="send"[^>]* disabled=""/);
+  assert.doesNotMatch(draft("@Bot0 @Bot1 @Bot2 @Bot3"), /id="invite-bot"[^>]* disabled=""/);
+  assert.doesNotMatch(draft("Check with @All", true), /class="invitation-bar"/);
+  const entries = profiles.slice(1).map(({ id }) => ({ role: "STEP", status: "done", speaker: id }));
+  const reply = markup(Turn, { entries: [...entries, entries[0]], turn: { startedAt: 1, finishedAt: 2, outcome: "Finished" } });
+  assert.match(reply, /Bot board with 7 bots[^]*>\+3<\/span>/);
+  assert.match(reply, /8 steps/);
+});
+
 test("an unsent message stays separate from the active text, files and invitees", () => {
   const failed = { id: 1, kind: "submit", text: "Check @Scout <sample>", attachments: [{ id: "f", name: "invoice.txt" }], invitees: ["scout"] };
   const show = saved => markup(Composer, { chatId: "chat-a", commands: [], saved, failedSends: [failed] });

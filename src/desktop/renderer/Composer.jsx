@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Icon, CloseButton, IconButton } from './Icons.jsx';
 import { BRAND } from './brand.js';
 import { BotAvatar, BotBadge, BotOwner } from './BotAvatar.jsx';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botMentions, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
+import { MAIN_BOT_IDENTITY, botMentions, canInviteMore, insertMention, matchingBots, removeMention, invitationPeers, invitationProblem } from '../../bot-mentions.js';
 import { DictationButton } from './Dictation.jsx';
 import { Button, useMenu, onMenuKeys, MenuItem } from './ui.jsx';
 import { mayTakeFocus } from './focus-policy.js';
@@ -75,6 +75,7 @@ function FailedSends({ items, occupied, busy, waiting, turn, conversation, onRet
 function Invitations({ invited, recipients, problem, attachments, onRemove }) {
   if (!invited.length) return null;
   const grouped = invited.some(target => target.members);
+  const audience = grouped ? (recipients.length === 1 ? '1 bot sees' : `${recipients.length} bots see`) : 'Invited bots see';
   return <div className="invitation-bar">
     <ul className="invited-bots" aria-label="Invited bots">
       {invited.map(bot => <li key={bot.id} className="inline-row">
@@ -90,7 +91,7 @@ function Invitations({ invited, recipients, problem, attachments, onRemove }) {
     </ul>}
     <p className="caption" id="invite-scope" role="status" data-warning={Boolean(problem) || undefined}>
       {grouped && !problem && <span className="sr-only">Sharing with {recipients.map(bot => bot.qualifiedName ?? bot.name).join(', ')}. </span>}
-      {problem || 'Invited bots see this message and board posts.' + (attachments ? ' They won’t receive attachments.' : '')}
+      {problem || audience + ' this message and board posts.' + (attachments ? ' They won’t receive attachments.' : '')}
     </p>
   </div>;
 }
@@ -288,7 +289,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   const canInvite = peers.length > 0 && !busy && !waiting && !dictating && !text.trimStart().startsWith('/');
   const mentions = useMemo(() => botMentions(text, canInvite ? peers : [], cursor), [text, peers, canInvite, cursor]);
   const { invited, recipients, active } = mentions;
-  const canAddInvite = canInvite && profiles?.length > 1 && recipients.length < Math.min(MAX_INVITES, profiles.length - 1);
+  const canAddInvite = canInvite && profiles?.length > 1 && canInviteMore(mentions, profiles.length - 1);
   const problem = invitationProblem(mentions);
   const suggestions = useMemo(() => dictating ? [] : active ? matchingBots(peers, mentions) : commandSuggestions(text, commands, busy),
     [busy, commands, text, dictating, active, peers, mentions]);
@@ -494,7 +495,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={waiting} readOnly={dictating} />
       <AttachMenu folder={folder} locked={waiting || busy} preview={workspaceMismatch} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
-      {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label={groups?.length ? 'Invite a bot or group' : 'Invite a bot'} title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
+      {canInvite && profiles?.length > 1 && <IconButton id="invite-bot" label="Invite a bot or group" title="Invite a bot or group to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={!canAddInvite}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>

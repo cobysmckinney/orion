@@ -284,6 +284,13 @@ function fakeProvider(request, response, body, models) {
     ].join('\n'));
   }
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
+  if (lastText.includes('Check in with @All')) {
+    const speaker = /GIZMO BOT BOARD\nYou are @([\w-]+)\./.exec(lastText)?.[1];
+    if (speaker) return say(response, speaker + ' checked in.');
+    const everyone = ['Gizmo', 'Morning-inbox-summary', 'Supplier-portal-bot', 'Price-watch-bot'];
+    return say(response, everyone.every(name => body.includes(name + ' checked in.'))
+      ? 'Everyone checked in.' : 'Missing a check-in.');
+  }
   if (lastText.includes('Check orders with @Admin-Team')) {
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
@@ -689,6 +696,16 @@ try {
     await clickBot('#send');
     await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The orders total $12.') && " + idle);
     assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await fill('#input', 'Check in with @al');
+    await until("document.querySelector('#suggestions strong')?.textContent === 'All'");
+    await key({ key: 'Tab' }, input);
+    await until(`${input}.value === 'Check in with @All ' && document.querySelectorAll('.group-recipients li').length === 4`);
+    assert.equal(await js("document.getElementById('invite-bot').disabled"), true);
+    assert.equal(await js("document.querySelectorAll('.invited-bots li').length"), 1);
+    await shot('invite-all');
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('Everyone checked in.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 4);
     await clickBot('.group-head .icon-button');
     await clickBot(`.group-editor input[value="${removing}"]`);
     await clickBot('.group-editor [type=submit]');

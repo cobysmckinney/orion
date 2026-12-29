@@ -21,7 +21,7 @@
     "src/apps/hosting-directory.js": "446fc85df5efaee872c07f9ada57d8878f3c7385131c41d510255842f10fcec8",
     "src/apps/operations-directory.js": "d8b4aec35c2c81e33b37c71a404bb2d61cd10fccb983b43277eef2769f08a2a4",
     "src/bot-groups.js": "a7907e88181b487874d5339263e0b8d1e5ba691c1308ad12b4d610ee055b1a6a",
-    "src/bot-mentions.js": "130f071f21e218d4538b24c0d4aa49c4c086340ae75245d3d144354e687c11f7",
+    "src/bot-mentions.js": "1e11dd025e891371d6d878199862d8d910bc04c7532b5ed17bc72b7e14962bdf",
     "src/bot-tasks.js": "4c3aaf9b423ffd8c0f5d30a55780dcb22ef5ca20748ab96f617fee89f80a8438",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
     "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
@@ -50,7 +50,7 @@
     "src/desktop/renderer/BrowserPanel.jsx": "ae11ef73a4be35606d79bcefc05b7d83370eb838389421e9482753668a55fc6c",
     "src/desktop/renderer/ChatMenu.jsx": "57e01e23b3ad0717e6cec1ccbbc1ea69dac4cced0f1630575d0e838eeb6bed26",
     "src/desktop/renderer/ChatView.jsx": "9900cc2dc343b12bb0c3268f27bb4961b54e7b26fcda8a4a35a9841ec5569d98",
-    "src/desktop/renderer/Composer.jsx": "c62ca5f0082b757ec0cd56c81995059880f64645e5fecc64e4bb69737fb6c4d6",
+    "src/desktop/renderer/Composer.jsx": "dc55cd1d32a6e493c4b017d08dcb9dcf7d66dbb590b0cbf5c73ce0783105efe8",
     "src/desktop/renderer/ConnectionsSettings.jsx": "42a92f0942418bb815055bac850dccce34ccea962f7c0aeb9f91fc1bb8f1bd2e",
     "src/desktop/renderer/CustomToolsSettings.jsx": "61b850943a0b6f473d1a794a95a366fee4da47edf58315ad647c90908546642c",
     "src/desktop/renderer/DataTransferSettings.jsx": "f74091e8022bf16da9e04901396086b6d3995f5ee7d59401f22824bc018b4c55",
@@ -90,7 +90,7 @@
     "src/desktop/renderer/SuggestionInput.jsx": "7f5fd0c1c6d61769da042dfe92ec092d383c63f2c9061ded34f8004b65c21439",
     "src/desktop/renderer/TaskThread.jsx": "2b4fc8cb1e20509ead0fcdc35cdca24c3939c0eb0fbfebc618628d4b2be618f4",
     "src/desktop/renderer/Tour.jsx": "d103c18dad70904f329eff9f2b57da64679a16f5e1a67b7b9dd5c457e9dbb6e0",
-    "src/desktop/renderer/Turn.jsx": "a7d18634fba15a8eb2e7b99df63dbc66c855f086a3040bdc46e5bf7daa9aba2d",
+    "src/desktop/renderer/Turn.jsx": "8ee47b73bb836735022e0be0c31420600ecdb9b28c2e5896883138a62eafa9b0",
     "src/desktop/renderer/UpdateBars.jsx": "4d3f492a903e13209641f5e5fbb537280ce880f0e14bfc0cf8cf1312a00e6efd",
     "src/desktop/renderer/UpdateLine.jsx": "3cefc5446f08034da9aa3decd8fdbcb23cf50751a4c059a42fc1ae0d810785eb",
     "src/desktop/renderer/UpdatesSettings.jsx": "64e56e1dc6dabf91953cc04b17cf007185c658bfe8acbeec3b69e224d07529b8",
@@ -203,8 +203,8 @@
   },
   "outputs": {
     "assets/index-BWPzYtKZ.css": "80770b59facfc78915fa071fc7ed6afd230068578c6f02babd414f3e4a07dc1d",
-    "assets/index-CDi_YJzq.js": "e9fb23a658ad1dc75e71f5658c474fd65f70254b44614f2687fcb49c8f502e87",
+    "assets/index-Cdcsvlvf.js": "734ffb2b627a29da8035909e7138c8aeeea08dab6bd0c5fc45b702584de7b6e1",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "ddc197e06c61c92cc403c1f64e9ff0fcbdde4959532f190efb272a42cdbb07f9"
+    "index.html": "280ac534249e617267d06e606e8f08e728a100a4b846ea49bf3264e3dafd4b5f"
   }
 }

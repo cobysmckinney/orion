@@ -1,7 +1,7 @@
 // One board belongs to one accepted request. Only explicitly invited
 // profiles get a seat. Each sees the user's text, its own role and notebook
 // and the public posts on this board. No transcript or attachment is copied.
-import { botMentions, MAX_INVITES } from "../bot-mentions.js";
+import { botMentions, invitationLimit } from "../bot-mentions.js";
 import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
@@ -56,7 +56,7 @@ async function allowed(ctx, turn, members) {
 
 export async function startBotBoard(ctx, turn, board) {
   const { lead, members } = board;
-  if (turn.depth || !members.length || members.length > MAX_INVITES) throw new Error("Check your bot invitations.");
+  if (turn.depth || !members.length || members.length > invitationLimit(board.inviteAll)) throw new Error("Check your bot invitations.");
   const posts = [];
   const replies = new Set();
   const ready = () => !turn.current.pendingUpdate && !turn.current.deadline?.expired;

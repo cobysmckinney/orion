@@ -1,7 +1,11 @@
 // Only an ordinary message from the composer can invite bots. Both sides
 // of the desktop bridge resolve exactly the same words before sharing it.
+import { MAX_BOTS } from "./bot-tasks.js";
+
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
+const ALL_GROUP_ID = "group-all";
+export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
 export const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
@@ -56,8 +60,8 @@ function* tokens(text) {
 // first occurrence of each recipient, even if also mentioned individually.
 export function invitationPeers(profiles = [], groups = [], leadId) {
   const other = bot => bot.id !== (leadId ?? MAIN_BOT_IDENTITY.id);
-  const peers = (profiles ?? []).filter(other);
-  if (!groups.length) return peers;
+  const members = (profiles ?? []).filter(other);
+  const peers = [...members];
   const reserved = new Set((profiles ?? []).map(bot => botNameKey(bot.name)));
   for (const group of groups) {
     const peer = { ...group, members: group.members.filter(other) };
@@ -69,6 +73,13 @@ export function invitationPeers(profiles = [], groups = [], leadId) {
       if (!reserved.has(first)) peer.firstWord = first;
     }
     peers.push(peer);
+  }
+  // All exists only in the composer. Keep existing handles and their
+  // priority in autocomplete, including when the lead is named All.
+  if (profiles?.length) {
+    const taken = reserved.has("all") || groups.some(group => keyOf(group.handle) === "all");
+    const handle = taken ? "All~everyone" : "All";
+    peers.push({ id: ALL_GROUP_ID, name: "All", handle, members });
   }
   return peers;
 }
@@ -110,19 +121,28 @@ export function botMentions(text, peers, caret = -1) {
       if (!recipients.has(bot.id)) recipients.set(bot.id, bot);
     }
   }
-  return { invited: [...invited.values()], recipients: [...recipients.values()], active };
+  return { invited: [...invited.values()], recipients: [...recipients.values()], active, inviteAll: invited.has(ALL_GROUP_ID) };
 }
 
-export function invitationProblem({ invited, recipients }) {
+export function invitationProblem({ invited, recipients, inviteAll }) {
   const incomplete = invited.find(target => target.members && target.unavailable);
   if (incomplete) return `Some bots in @${incomplete.handle} are unavailable. Wait for them to return or edit the group.`;
   const empty = invited.find(target => target.members?.length === 0);
+  if (empty?.id === ALL_GROUP_ID) return "There are no other bots to invite. Remove the mention to send this message.";
   if (empty) return `@${empty.handle} has no other bots to invite. Edit the group or remove the mention.`;
-  if (recipients.length > MAX_INVITES) return `Choose up to ${MAX_INVITES} other bots per message.`;
+  if (recipients.length > invitationLimit(inviteAll)) return inviteAll ? "Too many bots to invite everyone."
+    : `Choose up to ${MAX_INVITES} other bots or pick All to invite everyone.`;
   return "";
 }
 
-export function matchingBots(peers, { active, invited, recipients }) {
+// Even if every bot was named separately, allow All to resolve an
+// over-limit draft without having to remove those mentions first.
+export function canInviteMore({ recipients, inviteAll }, available) {
+  return !inviteAll && (recipients.length < available || recipients.length > MAX_INVITES);
+}
+
+export function matchingBots(peers, mentions) {
+  const { active, invited, recipients } = mentions;
   if (!active) return [];
   const query = keyOf(active.word);
   const exact = invited.find(member => member.tokens.includes(active));
@@ -132,10 +152,16 @@ export function matchingBots(peers, { active, invited, recipients }) {
     const longer = peers.filter(bot => bot.members?.length && bot.id !== exact.id && keyOf(bot.handle).startsWith(query));
     return exact.members?.length === 0 ? longer : [exact, ...longer];
   }
-  if (recipients.length >= MAX_INVITES) return [];
   const chosen = new Set(recipients.map(bot => bot.id));
-  const matches = peers.filter(bot => (bot.members ?? [bot]).some(member => !chosen.has(member.id)) &&
+  const eligible = bot => bot.id === ALL_GROUP_ID ? canInviteMore(mentions, bot.members.length)
+    : recipients.length < MAX_INVITES && (bot.members ?? [bot]).some(member => !chosen.has(member.id));
+  const matches = peers.filter(bot => eligible(bot) &&
     (keyOf(bot.handle).includes(query) || keyOf(bot.name).includes(query)));
+  // Keep All in view without making a broadcast the default on Tab.
+  if (!query) {
+    if (matches.length > 2 && matches.at(-1).id === ALL_GROUP_ID) matches.splice(1, 0, matches.pop());
+    return matches;
+  }
   const starts = bot => Number(keyOf(bot.handle).startsWith(query));
   return matches.sort((a, b) => starts(b) - starts(a));
 }

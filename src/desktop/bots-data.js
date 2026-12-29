@@ -8,8 +8,8 @@ import {
   MAX_NOTEBOOK_CHARS, MAX_MISSION_CHARS, isBotId,
 } from '../bots.js';
 import { intactJobs, readJobs } from '../schedule.js';
-import { hasTaskThread, ownerOf } from '../bot-tasks.js';
-import { MAX_INVITES, MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
+import { hasTaskThread, MAX_BOTS, ownerOf } from '../bot-tasks.js';
+import { MAIN_BOT_IDENTITY, botRosterHandles, botMentions, invitationPeers, invitationProblem } from '../bot-mentions.js';
 import { groupRoster } from '../bot-groups.js';
 import { createPreferences } from './preferences.js';
 import { botComputer, checkBotFolder, computerSettings, checkProfileKey } from '../bot-computer.js';
@@ -51,7 +51,7 @@ export function botChatSession(id, clearedThrough = null) {
 // message. Only the composer supplies ids. Model text, browser hand-backs,
 // slash commands and unattended tasks can never start a board.
 export function invitedBots(text, sender, ids) {
-  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BOTS) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
   const roster = botRosterHandles(bots);
   const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
@@ -71,7 +71,7 @@ export function invitedBots(text, sender, ids) {
     catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
     return { id, name, handle, directory, mission: profile.prompt, notebook: readNotebook(id) };
   });
-  return { lead, members, text: text.trim() };
+  return { lead, members, text: text.trim(), inviteAll: mentions.inviteAll };
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
