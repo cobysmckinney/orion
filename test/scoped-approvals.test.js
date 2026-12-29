@@ -438,6 +438,35 @@ for (const route of ['continue', 'update']) {
     assert.equal(readFileSync(path, 'utf8'), 'title\ndate\nfooter\n');
   });
 
+  test('a named retry in /' + route + ' must match the declined operation and destination', async () => {
+    for (const [message, expected] of [
+      ['Try editing first.txt again.', []], ['Try reading second.txt again.', []],
+      ['Try saving the skill again.', []], ['Retry the summary.', []],
+      ['Try opening “second.txt” again.', []], ['Try editing second.txt again.', ['title']],
+      ['Try it again, please.', ['title']], ['Please ask again about the edit.', ['title']],
+    ]) {
+      const prompts = await afterRefusal(route, message, ['first.txt', 'second.txt'], [
+        editNote('first.txt', 'title', 'DRAFT'), editNote('second.txt', 'title', 'DRAFT'),
+      ]);
+      assert.deepEqual(prompts, expected, message);
+      for (const file of ['first.txt', 'second.txt']) assert.match(readFileSync(file, 'utf8'), /^title\n/);
+    }
+  });
+
+  test('an excluded destination in /' + route + ' stays refused even if a new rule allows it', async () => {
+    for (const message of [
+      'Change the date, but not in budget.txt.', 'Change the date in every file except budget.txt.',
+      'Change the date in notes.txt, excluding budget.txt.',
+    ]) {
+      const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
+        editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
+      ]);
+      assert.deepEqual(prompts, ['date'], message);
+      assert.match(readFileSync('budget.txt', 'utf8'), /\ndate\n/);
+      assert.match(readFileSync('notes.txt', 'utf8'), /\nMonday\n/);
+    }
+  });
+
   test('mixed instructions in /' + route + ' preserve the named selection and allow specific revisions', async () => {
     for (const message of [
       'Change the title to Final instead. Do not use capitals.', 'Use Final for the title, keep it short.',
@@ -511,6 +540,14 @@ for (const route of ['continue', 'update']) {
       ['notes.txt', 'plan, notes.txt', '‘plan, notes.txt’'],
       ['notes.txt', '.notes', '.notes'],
       ['previous/current/notes.txt', 'current/notes.txt', './current/notes.txt'],
+      ['previous/Project Notes', 'current/Project Notes', '"current/Project Notes"'],
+      ['previous/README', 'current/README', '"current/README"'],
+      ['previous/README', 'current/README', 'current/README'],
+      ['previous/notes.2026', 'current/notes.2026', '"current/notes.2026"'],
+      ['previous/notes.2026', 'notes.2026', './notes.2026'],
+      ['other.txt', 'README', 'README'],
+      ['other.txt', 'Project Notes', '"Project Notes"'],
+      ['other.txt', 'notes.org', 'notes.org'],
     ];
     if (process.platform === 'linux') pairs.push(['notes.txt', 'Notes.txt', 'Notes.txt']);
     mkdirSync('previous/current', { recursive: true });
@@ -533,6 +570,11 @@ for (const route of ['continue', 'update']) {
       ['Keep the footer unchanged. Change only the date.', '2026-12-15'],
       ['Change only the date.', '2026-12-15'],
       ['Could you change the date?', '2026-12-15'],
+      ['Change only the date to Friday at 5 p.m. sharp.', '2026-12-18 17:00'],
+      ['Change the date to Friday (i.e. tomorrow).', '2026-12-18'],
+      ['Change the date to U.S. format.', '12/14/2026'],
+      ['Change the date for the meeting with team@example.org.', '2026-12-15'],
+      ['Change the date for the launch at https://example.com/news.', '2026-12-15'],
     ]) {
       const date = '2026-12-14';
       const prompts = await afterRefusal(route, message, [path], [

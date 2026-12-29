@@ -211,7 +211,7 @@ export function installRootFrame(ctx) {
       const retry = turn.reviewedDirection.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
-      if (tool.name === "save_skill" && retry && retry === turn.current.reconsider &&
+      if (retry && retry === turn.current.reconsider && retry.matches(tool) &&
           retry.keys.has(denialKey(tool.name, tool.args))) return null;
       return { error: "This correction applies here. Let the user decide whether to save it. Do not retry.", not_executed: true, blocked_by_update: true };
     },

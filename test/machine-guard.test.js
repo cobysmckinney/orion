@@ -60,12 +60,17 @@ test("desktop checks clean up after the runtime releases its profile, including 
 
 test("desktop fixtures redirect launchers, file dialogs, downloads and temporary cleanup before startup", async () => {
   const { useDesktopFixture } = await import("../scripts/desktop-fixture.js");
+  const { installBlocker } = await import("../src/update/updater.js");
+  const { setEnv } = await import("../src/env-names.js");
   const { terminalCommandPath, posixCommandPath } = await import("../src/desktop/app-identity.js");
   const root = mkdtempSync(join(homedir(), "desktop-"));
   const home = mkdtempSync(join(root, "profile-"));
   const env = { WINGMAN_HOME: "outside", WINGMAN_BIN_DIR: "outside", APPDATA: "outside", TEMP: "outside" };
   const paths = {};
+  setEnv(env, "NODE", "fixture-launcher");
+  assert.equal(installBlocker({ checkout: false }, env), null);
   useDesktopFixture({ setPath: (key, path) => { paths[key] = path; } }, root, { home, env });
+  assert.ok(installBlocker({ checkout: false }, env), "an archive must not contact the updater or switch releases");
   assert.ok(env.NODE_TEST_CONTEXT, "the desktop and its children must not use the account's keyring");
   assert.equal(env.WINGMAN_HOME, undefined);
   assert.equal(env.HOME, home);

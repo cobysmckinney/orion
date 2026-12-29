@@ -783,6 +783,16 @@ button.work-summary:hover { background: var(--hover); color: var(--ink); }
    Keep drafts full size if a prompt arrived halfway through typing. */
 #composer:has(#input:disabled:placeholder-shown) { gap: 4px; padding: 6px 10px; border-radius: 14px; box-shadow: none; }
 #input:disabled:placeholder-shown { min-height: 28px; max-height: 28px; padding-block: 2px; font-size: var(--t-ui); }
+/* Keep the queue and rules beside the hint so the approval has room.
+   A draft, an open menu or a queued message gets the full composer. */
+#composer[data-waiting]:not(:has(.model-menu,.tool-menu,.dictation-offer)) {
+  flex-flow: row wrap;
+  align-items: center;
+  & .composer-tools { display: contents; }
+  & .composer-tools > :is(.tool-menu-root, .folder-chip, .composer-actions) { display: none; }
+  & #input { order: -1; flex: 1 1 170px; width: 0; padding-inline: 4px; }
+  & .composer-destinations button { color: var(--ink); border: 1px solid var(--line-strong); }
+}
 .composer-dock:has(#input:disabled)::before { display: none; }
 .composer-tools { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; anchor-name: --tools; }
 .composer-tools .icon-button { border-radius: 50%; }

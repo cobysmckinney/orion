@@ -87,6 +87,16 @@ export function relevantSkills(target) {
 
 export function noteDirection(ctx, turn, text, update = false) {
   if (ctx.isHeadless() || ctx.dependencies.readOnly || ctx.learningSource()) return;
+  // One host decision covers every supported retry wording. It can only
+  // reopen the original operation for confirmation. Don't let the model
+  // substitute another save, learn the retry itself or clear a correction.
+  const retry = turn.current?.reconsider;
+  if (retry?.matches) {
+    if (!turn.reviewedDirection || turn.reviewedDirection.retry) {
+      turn.reviewedDirection = { wrong: false, direction: "", retry };
+    }
+    return;
+  }
   const signal = correctionSignal(text, { update, prior: ctx.replyRecords.length > 0 });
   if (!signal) {
     // An applied correction can be followed by an explicit request to
@@ -95,12 +105,6 @@ export function noteDirection(ctx, turn, text, update = false) {
       turn.reviewedDirection = { ...turn.reviewedDirection, direction: "", explicitMemory: true, confirmMemory: true };
     }
     return;
-  }
-  // A bare retry may follow a declined skill save. Keep automatic
-  // learning suppressed, and never clear an earlier correction here.
-  if (turn.current?.reconsider && /^try\s+again[.!]*$/i.test(text.trim())) {
-    if (turn.reviewedDirection) return;
-    signal.retry = turn.current.reconsider;
   }
   if (!ctx.ui.reviewCorrections && signal.direction) return;
   turn.reviewedDirection = { ...signal, ...(update && { at: turn.history.at(-1).sent_at }) };

@@ -322,7 +322,7 @@ export function installToolDispatch(ctx) {
     // change. A different edit must be requested in its own right.
     const retry = review?.keys.size && (review.revision
       ? denialKeys().some(key => review.keys.has(key)) && editArgs && review.revision(editArgs, denials.has(selection))
-      : denialKeys().every(key => review.keys.has(key)));
+      : denialKeys().every(key => review.keys.has(key)) && review.matches(tool));
     let confirmedRetry = false;
     const refusedBy = (set, exception) => set?.size && (set.size >= MAX_DENIALS ||
       denialKeys().some(key => set.has(key) && !exception?.has(key)));

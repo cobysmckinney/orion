@@ -173,7 +173,10 @@ test("a denied authoring save leaves the task open for an approved retry without
   assert.deepEqual(events("endRun").at(-1), ["Finished", {}]);
 });
 
-for (const [i, retry] of ["Try again.", "Please try saving the skill again.", "Try the save again."].entries()) {
+for (const [i, retry] of [
+  "Try again.", "Please try saving the skill again.", "Try the save again.",
+  "Try again, please.", "Can you try again?", "OK, try it again.", "Retry the save.",
+].entries()) {
   test("retrying a declined skill by saying “" + retry + "” still asks once", async t => {
     const name = "retry-skill-" + i;
     const { agent, ui, events } = await scriptedAgent(t, [
@@ -197,20 +200,42 @@ for (const [i, retry] of ["Try again.", "Please try saving the skill again.", "T
   });
 }
 
-test("a bare retry cannot authorize revised skill content or use it to replace the reviewed proposal", async t => {
-  const name = "retry-exact-content";
-  const { agent, ui, events } = await scriptedAgent(t, [
-    saveSkill(name), final("Skipped."), callsWith("save_skill", { name, content: "# Another procedure\n\nCheck the date." }),
-    saveSkill(name), final("Checked the draft."),
-  ], { approve: false });
+test("unrelated retries cannot reopen a declined skill save", async t => {
+  const name = "declined-skill";
+  const requests = [
+    "Try reading the file again.", "Try checking the totals again.", "Try saving a-different-skill again.",
+    "Retry the summary.", "Ask me again about the folder.", "Try editing the skill again.",
+    "Please do not try saving the skill again.", "Try again with a different skill.",
+  ];
+  const { agent, events } = await scriptedAgent(t,
+    Array.from({ length: requests.length + 1 }, () => [saveSkill(name), final("Skipped.")]).flat(), { approve: false });
   await agent.submit("/author-skill " + name + " check the totals");
-  assert.deepEqual(events("approval"), [["save_skill"]]);
-  const offered = [];
-  ui.confirmTool = async call => { offered.push(call.args.content); return false; };
-  await agent.submit("Try again.");
-  assert.deepEqual(offered, ["# Weekly check\n\nCheck the totals."]);
+  const id = agent.sessionSnapshot().taskEvidence.taskId;
+  for (const message of requests) {
+    await agent.submit("/continue " + id + " " + message);
+    assert.deepEqual(events("approval"), [["save_skill"]], message);
+  }
   assert.equal(existsSync(join(SKILLS_DIR, name + ".md")), false);
 });
+
+for (const [index, message] of [
+  "Try again.", "Try saving the skill again.", "Try saving NAME again.", "Ask me again about the save.",
+].entries()) {
+  test("only the original skill can be proposed again after “" + message + "”", async t => {
+    const name = "retry-exact-content-" + index;
+    const { agent, ui, events } = await scriptedAgent(t, [
+      saveSkill(name), final("Skipped."), callsWith("save_skill", { name, content: "# Another procedure\n\nCheck the date." }),
+      saveSkill("other-skill"), saveSkill(name), final("Checked the draft."),
+    ], { approve: false });
+    await agent.submit("/author-skill " + name + " check the totals");
+    assert.deepEqual(events("approval"), [["save_skill"]]);
+    const offered = [];
+    ui.confirmTool = async call => { offered.push(call.args.content); return false; };
+    await agent.submit(message.replace("NAME", name));
+    assert.deepEqual(offered, ["# Weekly check\n\nCheck the totals."]);
+    assert.equal(existsSync(join(SKILLS_DIR, name + ".md")), false);
+  });
+}
 
 test("a failed authoring save cannot hide an earlier change with an unknown effect", async t => {
   const { agent, events } = await scriptedAgent(t, [callsWith("change", {}), saveSkill("different-name"), marked("Done.")], {

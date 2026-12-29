@@ -476,6 +476,7 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   const inputLabel = aside ? 'Ask a side question' : queue ? 'Next task' : busy ? 'Follow up on the running task' : `Message ${recipient}`;
 
   return <form id="composer" className={`composer${dragging ? ' dragging' : ''}${busy ? ' composer-busy' : ''}`} onSubmit={send} aria-label="Message composer"
+    data-waiting={canQueueAside && blocked && !occupied && !failedSends.length && !invited.length || undefined}
     onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
     onDrop={event => {
       event.preventDefault(); setDragging(false);

@@ -121,7 +121,13 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
         await until(`(() => {
           const viewport = document.getElementById('conversation').getBoundingClientRect();
           const focus = document.activeElement.getBoundingClientRect();
+          const decision = document.getElementById('confirm')?.getBoundingClientRect();
+          const queue = document.querySelector('.composer-destinations button').getBoundingClientRect();
+          const rules = document.getElementById('mode-chip').getBoundingClientRect();
           return document.activeElement.id === ${quoted(target)} &&
+            (!decision || decision.top >= viewport.top && decision.bottom <= viewport.bottom + 1) &&
+            [queue, rules].every(r => r.width && r.height && r.bottom <= innerHeight) &&
+            document.getElementById('composer').offsetHeight <= 60 &&
             focus.top >= viewport.top && focus.bottom <= viewport.bottom + 1;
         })()`);
       }
@@ -276,8 +282,16 @@ async function checkReview({ fixture, js, has, click, until, idle, fill, capture
     assert.equal(existsSync(join(folder, 'Inventory.txt')), false);
     await capture('confirm-note');
     await click('.composer-destinations button', 'Queue next task');
-    await until('!document.getElementById("input").disabled && !document.getElementById("update-task").hidden');
-    await send('Keep waiting for the file decision.');
+    await until('document.activeElement?.id === "input" && !document.getElementById("update-task").hidden');
+    const draft = 'Keep waiting for the file decision.';
+    await fill('#input', draft);
+    await click('.composer-destinations button', 'Queue next task');
+    await until('document.getElementById("input").disabled && !document.querySelector("#composer[data-waiting]")');
+    assert.equal(await js('document.getElementById("input").value'), draft);
+    await click('.composer-destinations button', 'Queue next task');
+    await until('document.activeElement?.id === "input"');
+    assert.equal(await js('document.getElementById("input").value'), draft);
+    await js('document.getElementById("composer").requestSubmit()');
     await has('.task-queue', 'Task queue · 1');
     assert.equal(existsSync(join(folder, 'Inventory.txt')), false, 'a queued task cannot authorize a waiting action');
     await click('.task-queue button');
