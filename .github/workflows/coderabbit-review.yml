@@ -1,0 +1,29 @@
+name: Request CodeRabbit review
+
+# Exercise the comment on the setup PR before enabling the opened event.
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions: {}
+
+jobs:
+  request-review:
+    if: github.repository == 'cobysmckinney/orion' && github.event.number == 1082 && github.head_ref == 't3/setup-coderabbit-pr-review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post the review command once
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = { ...context.repo, issue_number: context.issue.number };
+            const body = "@coderabbitai review";
+            // A previous attempt may have posted the comment before timing out.
+            const pages = github.paginate.iterator(github.rest.issues.listComments, { ...pr, per_page: 100 });
+            for await (const { data } of pages) {
+              if (data.some(c => c.user?.login === "github-actions[bot]" && c.body === body)) return;
+            }
+            await github.rest.issues.createComment({ ...pr, body });
