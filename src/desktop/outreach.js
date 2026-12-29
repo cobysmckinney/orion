@@ -12,7 +12,7 @@ import { machinePolicy } from "../machine-policy.js";
 import { intactJobs } from "../schedule.js";
 import { DAY, MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, conversationReason, fileKey, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
-import { claimOpportunity, finishOpportunity, opportunity, outreachStore, releaseUnsent, saveFolders, withinLimits } from "./outreach-state.js";
+import { claimOpportunity, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
 
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
@@ -140,7 +140,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const context = contextOf(chat);
     if (previous && (previous.context !== context || (reason.chatId && previous.chat !== fingerprint(chat.id)))) return false;
     const notebook = isBotJob(bot) ? readNotebook(bot.id) : "";
-    const valid = async () => await current(choice, chat, context, notebook) && idle() && chats.outreachReady(chat) && contextOf(chat) === context;
+    const ready = () => idle() && chats.outreachReady(chat) && contextOf(chat) === context;
+    const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
     const claim = await claimOpportunity(store, reason, chat.id, context, now());
     if (!claim) return false;
@@ -156,13 +157,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (reply) decision = outreachDecision(reply, reason.evidence, now()) ?? { decision: "quiet" };
     } catch { /* No provider details, model text or user data in diagnostics. */ }
     if (!signal.aborted && await valid()) {
-      const send = await finishOpportunity(store, claim, decision);
-      if (send) {
-        let posted = false;
-        try { posted = await valid() && chats.postFollowUp(chat, decision.message); }
-        finally { if (!posted) await releaseUnsent(store, claim); }
-        if (posted) notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
-      }
+      const posted = await finishOpportunity(store, claim, decision, text => ready() && chats.postFollowUp(chat, text));
+      if (posted) notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
     }
     return true;
   }

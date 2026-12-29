@@ -44,12 +44,15 @@ export function opportunity(checks, reason, now) {
   return now >= reason.observed && now - reason.observed <= DAY;
 }
 
-export function withinLimits(checks, owner, now) {
-  const today = checks.filter(item => now - item.at < DAY);
-  const sent = today.filter(item => item.sent);
+function canMessage(checks, owner, now) {
+  const sent = checks.filter(item => item.sent && now - item.at < DAY);
   const own = sent.filter(item => item.owner === owner);
-  return today.length < MAX_REQUESTS && sent.length < MAX_MESSAGES && own.length < 2 &&
+  return sent.length < MAX_MESSAGES && own.length < 2 &&
     sent.every(item => now - item.at >= 15 * MINUTE) && own.every(item => now - item.at >= 240 * MINUTE);
+}
+
+export function withinLimits(checks, owner, now) {
+  return checks.filter(item => now - item.at < DAY).length < MAX_REQUESTS && canMessage(checks, owner, now);
 }
 
 export async function saveFolders(store, previous, folders) {
@@ -79,38 +82,36 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
   return claim;
 }
 
-export async function finishOpportunity(store, { entry, attempts }, decision) {
-  let send = false;
+// The chat saves the message synchronously. Check ownership and duplicates,
+// then save it before recording delivery, without yielding to a quit between
+// the two writes. A refused post leaves the original pending claim intact.
+export async function finishOpportunity(store, { entry, attempts }, decision, post) {
+  let posted = false;
+  const sending = decision?.decision === "message";
+  // Never wait on a lock with evidence that could go stale. A pending
+  // claim permits a fresh look if another writer holds the lock.
+  const options = sending ? { waitMs: 0 } : undefined;
   await store.updateAsync(current => {
     const item = current.checks.findLast(row => row.key === entry.key);
     if (!item || item.at !== entry.at || !item.pending) return;
+    if (sending) {
+      const digest = fingerprint(decision.message.toLowerCase().replace(/\s+/g, " "));
+      if (!current.checks.some(row => row.sent === digest && row.owner === entry.owner)) {
+        // Another bot may have posted while this model was deciding.
+        if (!canMessage(current.checks, entry.owner, entry.at) || post(decision.message) !== true) return;
+        item.sent = digest;
+        posted = true;
+      }
+    }
     delete item.pending;
     delete item.next;
-    if (decision?.decision === "message") {
-      const digest = fingerprint(decision.message.toLowerCase().replace(/\s+/g, " "));
-      if (current.checks.some(row => row.sent === digest && row.owner === entry.owner)) return current;
-      item.sent = digest;
-      send = true;
-    } else if (decision?.decision === "later" && attempts < 3 && decision.next <= entry.observed + REVIEW_HORIZON) {
+    if (decision?.decision === "later" && attempts < 3 && decision.next <= entry.observed + REVIEW_HORIZON) {
       item.next = decision.next;
     } else if (!decision && attempts === 1) {
       // A busy model or a transport failure gets one later chance.
       item.next = entry.at + 30 * MINUTE;
     }
     return current;
-  });
-  return send;
-}
-
-// A task can start while the final history write is waiting for its lock.
-// Undo only our own reservation, and only when no message was posted.
-export async function releaseUnsent(store, { entry }) {
-  await store.updateAsync(current => {
-    const item = current.checks.findLast(row => row.key === entry.key);
-    if (item?.at !== entry.at || !item.sent) return;
-    delete item.sent;
-    item.pending = true;
-    item.next = entry.at + INTERRUPTED_RETRY;
-    return current;
-  });
+  }, options);
+  return posted;
 }

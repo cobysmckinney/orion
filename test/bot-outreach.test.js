@@ -291,16 +291,17 @@ test("unrelated foreground work delays a promised check without spending the las
   assert.deepEqual(followUps(chats.historyChats(bot.id)[0]), [answer().message]);
 });
 
-test("a late interruption frees the reserved message and a fresh decision precedes delivery", async t => {
+test("an interruption at the final write leaves the message pending for a fresh decision", async t => {
   const actual = outreachStore();
   let interrupted = false;
-  const store = { ...actual, async updateAsync(change) {
-    const saved = await actual.updateAsync(change);
-    if (!interrupted && saved?.checks.at(-1)?.sent) {
-      interrupted = true;
-      env.service.cancel();
-    }
-    return saved;
+  const store = { ...actual, updateAsync(change, options) {
+    return actual.updateAsync(current => {
+      if (!interrupted && current.checks.at(-1)?.pending) {
+        interrupted = true;
+        env.service.cancel();
+      }
+      return change(current);
+    }, options);
   } };
   make();
   const env = await desktop(t, () => answer(), { store });
@@ -312,6 +313,30 @@ test("a late interruption frees the reserved message and a fresh decision preced
   assert.equal(env.calls.length, 2);
   assert.equal(env.notices.length, 1);
   assert.equal(actual.read().checks.filter(item => item.sent).length, 1);
+});
+
+test("quitting at delivery never records a message before the chat accepts it", async t => {
+  make();
+  const before = await desktop(t, () => answer());
+  let atShutdown;
+  before.chats.postFollowUp = () => {
+    // A quit can leave only the record already on disk. No cleanup after
+    // this point can be relied on to restore a message slot.
+    atShutdown = before.store.read().checks.at(-1);
+    before.service.close();
+    return false;
+  };
+  await before.tick(6);
+  assert.equal(atShutdown.sent, undefined);
+  assert.equal(atShutdown.pending, true);
+  assert.deepEqual(before.store.read().checks.at(-1), atShutdown);
+  assert.equal(before.notices.length, 0);
+  await before.chats.quitAll();
+  const after = await desktop(t, () => answer());
+  await after.tick(12);
+  assert.equal(after.calls.length, 1);
+  assert.equal(after.notices.length, 1);
+  assert.equal(after.store.read().checks.filter(item => item.sent).length, 1);
 });
 
 test("closing mid-decision can resume from the same evidence after restarting", async t => {
@@ -511,19 +536,34 @@ test("reject ungrounded, malformed, tool-bearing or unbounded decisions", () => 
   assert.deepEqual(review(quiet), quiet);
 });
 
+test("two overlapping checks cannot spend the same interruption allowance", async () => {
+  const store = outreachStore();
+  const time = Date.now();
+  const reserve = name => claimOpportunity(store, {
+    key: fingerprint(name, "new files"), observed: time, owner: fingerprint(name),
+  }, name, fingerprint("empty", name), time);
+  const first = await reserve("Planning");
+  const second = await reserve("Shipping");
+  assert.ok(first && second);
+  assert.ok(await finishOpportunity(store, first, answer(), () => true));
+  const other = answer("delivery date", "Is the delivery date confirmed?");
+  assert.equal(await finishOpportunity(store, second, other, () => assert.fail("sent too soon")), false);
+  assert.equal(store.read().checks.at(-1).pending, true);
+});
+
 test("an atomic claim, spacing, deduplication and rolling daily limits bound both cost and interruptions", async () => {
   const store = outreachStore();
   const owner = fingerprint("Alice"), other = fingerprint("Bob"), time = Date.now();
   const reason = { key: fingerprint("one"), observed: time, owner };
   const claims = await Promise.all([1, 2].map(() => claimOpportunity(store, reason, "chat", fingerprint("exchange"), time)));
   assert.equal(claims.filter(Boolean).length, 1);
-  assert.ok(await finishOpportunity(store, claims.find(Boolean), answer()));
+  assert.ok(await finishOpportunity(store, claims.find(Boolean), answer(), () => true));
   assert.equal(withinLimits(store.read().checks, other, time + MINUTE), false);
   assert.equal(withinLimits(store.read().checks, other, time + 15 * MINUTE), true);
   assert.equal(withinLimits(store.read().checks, owner, time + 15 * MINUTE), false);
   const again = await claimOpportunity(store, { ...reason, key: fingerprint("another") }, "chat", fingerprint("new"), time + 240 * MINUTE);
   assert.ok(again);
-  assert.equal(await finishOpportunity(store, again, answer()), false, "same wording on a new piece of evidence");
+  assert.equal(await finishOpportunity(store, again, answer(), () => assert.fail("posted a duplicate")), false);
   const rows = Array.from({ length: 16 }, () => ({ owner, at: time }));
   assert.equal(withinLimits(rows, owner, time + 1), false);
   assert.equal(withinLimits(rows, owner, time + DAY), true);
