@@ -4,7 +4,7 @@
   "output": "src/desktop/dist",
   "sources": {
     "scripts/build-inputs.js": "f602dad4e8006004646e8a0ec5c7f679f3eb1a9223f2930c9e6669865b4dec7c",
-    "src/approval-wording.js": "356a0255bf52d45b9d6ca3cfe4facb7cf8d7f20293688f54b44872f18e1d65d3",
+    "src/approval-wording.js": "62c2b49ea11c018aa182c56b8756f9b672b42866e027b1b750ecb4547adc12b3",
     "src/apps/collaboration-directory.js": "02992ffc30019dcce6349ae05f56b6e416a77086bd6d643850f05a0e4a18a840",
     "src/apps/design-directory.js": "04c745a6163f39f67ae010011c37709a0267e4c5690a18311116c60ac25c89e1",
     "src/apps/directory.js": "12e32f9e982b0c3cc9feb7e40c37121865918d64e315cba7597f626f51bafb4b",
@@ -152,7 +152,7 @@
     "src/graph/permissions.js": "ee4b8e82903bc687f50876380a39b329dd1d4af96817a12f96f285cecfed2796",
     "src/graph/policy.js": "627921b9a4241f7f1fd5d8d5be87095669a49abee6be3d6a44f12f58a11fff06",
     "src/is-record.js": "f3e0f5d208909a27c07f55aa84aa1f2e6fd64f97a5ba7bbab734293a957a7b48",
-    "src/legacy-names.js": "6b65a6e5cfc8608dcffb2af54928682cd865d1e4317b419e50911cc6634a5ca7",
+    "src/legacy-names.js": "85103a1dfbc2b9d0433e2eafd2427ce38eded5ce1628f0c0e0418ad46af25666",
     "src/message-input.js": "e4798b727e6175ae4a3fd4edf1cb2fd83e5f80b8a9ba6c62b37cde84325710a7",
     "src/model-profiles.js": "875e2992962bd4502adf5ecbdf61f4ffaec60c20c1bb8d8f72dd592b97b7a9f1",
     "src/optional-skills/catalog.js": "81ea0829be46c8e19b94921e60ae0a92a6d834ca10a61acb345a44989a5ed323",
@@ -178,7 +178,7 @@
   },
   "outputs": {
     "assets/index.css": "31c0c8ba3a608a81f14d866a9a4b90d96b864037422793aec5e6e917165b5fa8",
-    "assets/index.js": "ee0793a4862d54c8cde2b29510be9b43ae2f67280782ff323db4586772271779",
+    "assets/index.js": "87043c91441e86d3fa9f6d36c5014a5d8809a128c8e38d6dcc6f3923afef0ea2",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

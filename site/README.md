@@ -16,6 +16,8 @@ Deploying the site and publishing a release are separate steps: see
 [Deploying the site](#deploying-the-site) and
 [Publishing a release](#publishing-a-release).
 
+The [feedback service](feedback/README.md) at `feedback.ascii.computer` is a separate Cloudflare Worker. It files approved Gizmo issues through a GitHub App. Deploy it separately from Pages and keep its secrets in Cloudflare.
+
 The layout of the release tree and the release key are in
 [docs/maintaining.md](../docs/maintaining.md#releases). The app's default
 update address is `https://agent.ascii.computer/content/`

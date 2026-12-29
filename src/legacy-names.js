@@ -6,6 +6,10 @@
 // WRITTEN_FOR_64 also stays on disk until 6.4 is no longer a rollback
 // target (#826). Keep this module pure for the renderer.
 
+// The public issue tracker kept the repository's original address. Both
+// the approval and the website that files the issue use this exact target.
+export const ISSUE_REPOSITORY = "cobysmckinney/orion";
+
 // Kept for good.
 export const KEPT = /* @__PURE__ */ Object.freeze({
   // Windows keys taskbar pins, notification settings and the Start Menu

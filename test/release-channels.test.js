@@ -138,10 +138,11 @@ test("a release does not depend on the clone's line endings", () => {
 // Installed copies never run the tests, and network filters refuse to deliver
 // the ones that quote malicious commands (test/command-safety.test.js). The
 // gallery and original artwork under design/ are for development only.
-test('a release holds every tracked file except the tests and design files', () => {
+// The feedback Worker is deployed separately from Gizmo.
+test('a release excludes the tests, design files and server-side feedback relay', () => {
   const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', 'HEAD'], { encoding: 'utf8', maxBuffer: 100_000_000 }).split('\0').filter(Boolean);
   const released = releaseFiles().map(file => file.path);
-  const left = (path) => path.startsWith('test/') || path.startsWith('design/');
+  const left = (path) => path.startsWith('test/') || path.startsWith('design/') || path.startsWith('site/feedback/');
   assert.ok(tracked.some(path => path.startsWith('test/')), 'the tests are tracked');
   assert.deepEqual(released.filter(left), []);
   assert.deepEqual([...released].sort(), tracked.filter(path => !left(path)).sort());

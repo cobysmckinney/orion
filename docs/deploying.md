@@ -35,6 +35,8 @@ Use the exact case-sensitive tool names from the deployed build, up to 256 per l
 
 Open **Managed by your organization** above the workspace to review the active restrictions. These controls apply to Gizmo's named capabilities. A shell, script, custom extension or another application can perform similar work. Use Windows application control, user rights and network policy to enforce isolation. Apply the same review when rolling back to an older build that may predate these settings.
 
+To turn off public Gizmo issue reports, include `submit_gizmo_issue` in `disabledTools`. The optional feedback service uses HTTPS to `feedback.ascii.computer` only after an interactive, one-time approval. Installation and updates work without this host.
+
 ## Pilot checks
 
 Before broad deployment, use a managed test computer and a disposable account with your organization's usual policies. Record the build, policy, runtime and result for each check. Keep credentials, conversation content and card details out of test reports.

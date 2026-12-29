@@ -6,6 +6,8 @@ Gizmo works on its own. Routine changes run automatically, including edits to fi
 
 Gizmo still asks before Administrator actions, actions that require review under a managed policy, and changes such as sending a Microsoft 365 message. A risky shell command prompts for review unless an exact approval already covers that command, its working folder and the scripts it runs. An explicit block always wins.
 
+Posting a [Gizmo issue](guide/when-something-goes-wrong.md#report-a-bug-or-suggest-a-feature) always requires **Allow once**. The prompt shows the public destination, title and full body. You can block `submit_gizmo_issue` in Rules. Scheduled runs and subagents cannot post.
+
 ## What an approval says
 
 An approval leads with what will happen, in plain words that Gizmo's code writes from the call and the risk checks, never the model:
@@ -15,7 +17,7 @@ An approval leads with what will happen, in plain words that Gizmo's code writes
 - **Undo**: whether it can be undone, and how.
 - **Why**: the model's own explanation, quoted and labelled as such, last. It can be persuasive, so it never becomes the headline.
 
-These are written for shell deletes and moves, file changes, saved documents, browser forms that are filled in or sent, and Microsoft 365 requests. Other tools keep their usual description. Under them is the request itself: the exact command is shown for risky and Administrator actions (it is the record of what was approved) and under Details for routine ones. The desktop card, the terminal and the plain line-by-line terminal show the same lines.
+These are written for shell deletes and moves, file changes, saved documents, browser forms that are filled in or sent, public Gizmo issues and Microsoft 365 requests. Other tools keep their usual description. The exact request stays visible for mandatory reviews, risky commands and Administrator actions. For routine actions, open Details. The desktop card, the terminal and the plain line-by-line terminal show the same lines.
 
 On the desktop card "Don't allow" has the focus for risky and Administrator actions, "Allow once" accepts nothing for a moment after the card appears, and no shortcut approves. "Always allow…" first shows what the saved rule would cover, with its own "Always allow" and "Back".
 

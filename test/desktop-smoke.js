@@ -261,6 +261,17 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  // The result can be followed by Gizmo's turn context.
+  const feedback = messages.slice(-2).find(message => message.tool_call_id === 'call_feedback');
+  if (feedback) {
+    const { url } = JSON.parse(feedback.content);
+    return say(response, url ? `[Issue filed](${url})` : 'No issue filed.');
+  }
+  if (lastText.includes('Suggest searching across bots')) {
+    return toolCall(response, 'call_feedback', 'submit_gizmo_issue', {
+      kind: 'feature', action: 'Search', subject: 'chat history', option: 'across bots', benefit: 'Find information faster',
+    });
+  }
   if (lastText.includes('Ask a review question')) {
     return messages.some(message => message.tool_call_id === 'call_review_question')
       ? say(response, 'Question closed.')
@@ -3127,6 +3138,34 @@ try {
   await js("lastTurn().querySelector('.step-head').click()");
   await until("!!lastTurn().querySelector('.step-detail .step-facts')");
   await shot('step-details');
+
+  // A public issue needs a visible preview and a one-time decision. Even a
+  // regression that skips approval can only reach this synthetic service.
+  const { FEEDBACK_URL, ISSUES_URL } = await import('../src/feedback/report.js');
+  const beforeFeedback = globalThis.fetch;
+  const submissions = [];
+  try {
+    globalThis.fetch = async (url, options) => {
+      if (String(url) !== FEEDBACK_URL) return beforeFeedback(url, options);
+      const payload = JSON.parse(options.body);
+      submissions.push(payload);
+      return Response.json({ digest: payload.digest, number: 123 }, { status: 201 });
+    };
+    await send('Suggest searching across bots. My email is fictional@example.test.');
+    await until("document.getElementById('prompt-title')?.textContent.includes('public GitHub issue')");
+    assert.equal(await js("document.activeElement?.id"), 'cancel');
+    assert.equal(await js("!!document.getElementById('always')"), false);
+    const preview = await js("document.querySelector('.approval-exact #prompt-label')?.textContent");
+    assert.match(preview, /\[Feature\] Search chat history across bots[\s\S]*Find information faster/);
+    assert.doesNotMatch(preview, /fictional@example/);
+    assert.equal(submissions.length, 0);
+    await until("document.getElementById('confirm')?.getAttribute('aria-disabled') === 'false'");
+    await js("document.getElementById('confirm').click()");
+    await until(`${idle} && (${answerText}).includes('Issue filed')`);
+    assert.equal(await js("lastTurn().querySelector('.answer a')?.getAttribute('href')"), ISSUES_URL + '/123', await js("lastTurn().textContent"));
+    assert.equal(submissions.length, 1);
+    assert.doesNotMatch(JSON.stringify(submissions), /fictional@example/);
+  } finally { globalThis.fetch = beforeFeedback; }
 
   // A running step expands to its live output; the result replaces it.
   // Ordinary commands run under the same policy without a mode switch.

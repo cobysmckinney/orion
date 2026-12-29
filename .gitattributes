@@ -30,3 +30,5 @@ site/demo-inputs.json linguist-generated -diff
 # The design gallery and original artwork are for developers. The app
 # reads its built icons and renderer from src/desktop.
 /design export-ignore
+# The issue relay runs on Cloudflare only. Gizmo ships the shared report schema.
+/site/feedback export-ignore

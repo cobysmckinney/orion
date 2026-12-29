@@ -26,6 +26,7 @@ An **@mention** in a new message invites another bot to a board for that request
 - **To the web**: searches go to the search service in Settings, Web search, and pages are fetched from their sites.
 - **To Microsoft**, when you use Microsoft 365.
 - **To GitHub**, when GitHub CLI checks or changes your sign-in, when a bot uses GitHub, or when you open the pstack catalog or preview a workflow. The catalog and preview requests use public links without your GitHub credentials.
+- **To Gizmo’s feedback service**, only when you approve a [public bug report or feature request](when-something-goes-wrong.md#report-a-bug-or-suggest-a-feature). It receives the selected choices, Gizmo release and a checksum of the preview. The service posts the title and body through its own GitHub App. Like any website, the hosting provider handles connection information such as your IP address. The report excludes it.
 
 What stays here: your conversations, memories, skills, bots, browser sign-ins and keys, all in Gizmo's data folder. Dictation turns speech into text on this computer, and the audio never leaves it. Logs and debug packs stay on this computer and leave out conversation and page content, keys and passwords. Gizmo sends no usage statistics. It also connects to check for and download updates, list provider models and download the dictation model when you request it.
 
