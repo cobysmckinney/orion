@@ -65,7 +65,10 @@ export function outputStamp(event, tool, result) {
   return matchesFile(name, event.filter.toLowerCase()) ? messageStamp(name) : null;
 }
 
-export async function folderSnapshot(event, policy) {
+// A bounded observer can request less than the scheduler's full scan.
+// Return null for an incomplete enumeration so it keeps its last snapshot.
+// Optional details use the existing stat and stay outside the event item.
+export async function folderSnapshot(event, policy, { limit, describe } = {}) {
   const { binding, filter } = event;
   const version = checkFolder(binding, policy);
   const suffix = filter.toLowerCase();
@@ -77,7 +80,10 @@ export async function folderSnapshot(event, policy) {
   const rows = [];
   let count = 0;
   for await (const entry of await opendir(binding.path)) {
-    if (++count > 5000) throw new Error("Choose a folder with at most 5,000 entries.");
+    if (++count > 5000) {
+      if (limit !== undefined) return null;
+      throw new Error("Choose a folder with at most 5,000 entries.");
+    }
     const name = entry.name;
     if (!entry.isFile() || !matchesFile(name, suffix)) continue;
     let info;
@@ -87,6 +93,7 @@ export async function folderSnapshot(event, policy) {
       throw error;
     }
     if (!info.isFile() || info.nlink > 1) continue;
+    if (rows.length + pendingFiles.length === limit) return null;
     if (rows.length + pendingFiles.length === MAX_FILES) throw new Error("Choose a folder or filter with at most 1,000 matching files.");
     const stamp = messageStamp(name);
     if (prior && !prior.has(stamp)) {
@@ -96,7 +103,9 @@ export async function folderSnapshot(event, policy) {
         continue;
       }
     }
-    rows.push({ stamp, item: { name } });
+    const row = { stamp, item: { name } };
+    if (describe) row.details = describe(name, info);
+    rows.push(row);
   }
   checkFolder(binding, policy);
   return { rows, version, pendingFiles };

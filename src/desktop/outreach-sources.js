@@ -1,6 +1,6 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
-import { automaticDocuments, documentNames } from "../automatic-work.js";
+import { describeArrival, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
@@ -57,8 +57,9 @@ function botFolder(bot, policy) {
 }
 
 async function folderFiles(bot, jobs, binding, policy) {
-  const { rows, version } = await folderSnapshot({ binding, filter: "" }, policy);
-  if (rows.length > 200) return null;
+  const scan = await folderSnapshot({ binding, filter: "" }, policy, { limit: 200, describe: describeArrival });
+  if (!scan) return null;
+  const { rows, version } = scan;
   const manual = jobs.filter(job => isEventTask(job) && job.ownerBotId === bot.id &&
     job.event?.source === "file" && job.event.binding?.key === binding.key);
   const uncovered = rows.filter(row =>
@@ -86,14 +87,12 @@ function openBatches(owner, prior, checks, now) {
   return open;
 }
 
-function matchingNames(batch, rows, folder) {
-  const names = rows.filter(row => batch.pending.includes(row.stamp)).map(row => row.item.name);
-  if (names.length !== batch.pending.length) return null;
-  if (batch.revision) {
-    const revisions = [...automaticDocuments(folder, names).values()].filter(Boolean).sort();
-    if (revisions.length !== names.length || fingerprint(revisions) !== batch.revision) return null;
-  }
-  return names;
+const groupVersion = group => fingerprint(group.map(row => row.details.revision).sort());
+
+function matchingFiles(batch, rows) {
+  const group = rows.filter(row => batch.pending.includes(row.stamp));
+  if (!batch.revision || group.length !== batch.pending.length || group.some(row => !row.details.revision)) return null;
+  return groupVersion(group) === batch.revision ? group : null;
 }
 
 // Recheck only the proposed batch. This never counts as an observation
@@ -102,25 +101,22 @@ export async function confirmFiles(bot, jobs, selection, policy) {
   const binding = botFolder(bot, policy);
   if (!binding || binding.key !== selection.directory) return false;
   const files = await folderFiles(bot, jobs, binding, policy);
-  return Boolean(files && matchingNames(selection, files.uncovered, binding.path));
+  return Boolean(files && matchingFiles(selection, files.uncovered));
 }
 
 // The version stamp includes the name and file identity. Only unchanged
-// nonempty documents advance. Other copies stay outside the seen set so
+// nonempty files advance. Other copies stay outside the seen set so
 // the next tick can check them independently of this batch's decision.
-function newBatches(rows, folder, prior, snapshot, add) {
-  const documents = automaticDocuments(folder, rows.map(row => row.item.name));
-  if (!documents.size) {
-    if (rows.length && rows.length <= 20) add({ pending: rows.map(row => row.stamp).sort(), observed: snapshot.at },
-      rows.map(row => row.item.name));
-    return;
-  }
+function newBatches(rows, prior, snapshot, add) {
+  const documents = rows.filter(row => row.details.document);
+  // Keep a sidecar out of a document batch. A large set of unrelated
+  // filenames alone is too little evidence for a useful interruption.
+  if (!documents.length && rows.length > 20) return;
   const previous = new Set(prior?.copies);
   const copying = new Set();
   const ready = [];
-  for (const row of rows) {
-    const revision = documents.get(row.item.name);
-    if (revision === undefined) continue;
+  for (const row of documents.length ? documents : rows) {
+    const { revision } = row.details;
     if (revision && previous.has(revision)) ready.push(row);
     else {
       copying.add(row.stamp);
@@ -135,13 +131,11 @@ function newBatches(rows, folder, prior, snapshot, add) {
   ready.sort((a, b) => a.item.name.localeCompare(b.item.name));
   for (let i = 0; i < ready.length; i += 20) {
     const group = ready.slice(i, i + 20);
-    const names = group.map(row => row.item.name);
-    const revision = fingerprint(names.map(name => documents.get(name)).sort());
-    add({ pending: group.map(row => row.stamp).sort(), observed: snapshot.at, revision }, names);
+    add({ pending: group.map(row => row.stamp).sort(), observed: snapshot.at, revision: groupVersion(group) }, group);
   }
 }
 
-export async function inspectFiles(bot, jobs, state, now, policy, { launched, room }) {
+export async function inspectFiles(bot, jobs, state, now, policy, { createdHere, room }) {
   const binding = botFolder(bot, policy);
   if (!binding) return {};
   const owner = ownerKey(bot);
@@ -152,30 +146,39 @@ export async function inspectFiles(bot, jobs, state, now, policy, { launched, ro
   if (prior && !prior.copies && (!room || open.every(item => item.waiting)) && now - prior.at < 10 * MINUTE &&
       checkFolder(binding, policy) === prior.version) return { snapshot: prior };
   const files = await folderFiles(bot, jobs, binding, policy);
-  if (!files) return {};
+  // The bounded scan could not account for the whole folder. Preserve
+  // promises, but neither spend a check nor act on a partial listing.
+  if (!files) return sameFolder ? { snapshot: previous } : {};
   const snapshot = { directory: binding.key, version: files.version, seen: files.seen, at: now };
-  // After a long shutdown only an agreed revisit survives. Everything
-  // else already present is a baseline, unless we just created the bot.
-  const created = Date.parse(bot.created_at);
-  const baseline = !prior && !(created >= launched && now - created < 10 * MINUTE);
+  // A new folder starts empty only for a bot created since the last
+  // scan. Resuming after a pause starts with the files already present.
+  const newBot = !previous && createdHere && now - Date.parse(bot.created_at) < 10 * MINUTE;
+  const baseline = !prior && !newBot;
   const seen = new Set(baseline ? files.seen : prior?.seen);
   const choices = [];
-  function add(batch, names) {
-    const labels = batch.revision ? [...documentNames(names).values()] : names;
+  function add(batch, group) {
+    const names = group.map(row => row.item.name);
+    const documents = group.every(row => row.details.document);
+    const labels = documents ? [...documentNames(names).values()] : names;
     const evidence = labels.map(name => excerpt(name, 160)).filter(Boolean).sort().join("\n");
     if (!evidence) return;
     (snapshot.batches ??= []).push(batch);
-    choices.push({ selection: { directory: binding.key, ...batch }, documents: batch.revision ? names : [],
-      reason: { source: "new filenames", owner, evidence: batch.revision ? evidence : evidence.slice(0, 1000),
+    choices.push({ selection: { directory: binding.key, ...batch }, documents: documents ? names : [],
+      reason: { source: "new filenames", owner, evidence: documents ? evidence : evidence.slice(0, 1000),
         observed: batch.observed, key: fileKey(owner, binding.key, batch) } });
   }
-  for (const { batch } of open) {
-    const names = matchingNames(batch, files.uncovered, binding.path);
-    if (names) add(batch, names);
-    else if (!baseline) for (const stamp of batch.pending) seen.delete(stamp);
+  for (const { batch, waiting } of open) {
+    const group = matchingFiles(batch, files.uncovered);
+    if (group) add(batch, group);
+    else if (!batch.revision && waiting && batch.pending.every(id => files.uncovered.some(row => row.stamp === id))) {
+      // Honor an older name-only delay, then require two observations.
+      (snapshot.batches ??= []).push(batch);
+    } else if (!baseline) {
+      for (const stamp of batch.pending) seen.delete(stamp);
+    }
   }
   const fresh = files.uncovered.filter(row => !seen.has(row.stamp));
-  newBatches(fresh, binding.path, prior, snapshot, add);
+  newBatches(fresh, prior, snapshot, add);
   const settling = snapshot.copies && (!prior?.copies || snapshot.copies.length > prior.copies.length);
   return { snapshot, choices, settling };
 }

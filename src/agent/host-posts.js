@@ -55,7 +55,7 @@ export const endsWithPost = history => isPost(history?.at(-2), history?.at(-1));
 
 // Where the run of posts that ends the conversation begins (its length when
 // the conversation does not end with a post).
-function unansweredPostsStart(conversation) {
+export function unansweredPostsStart(conversation) {
   let start = conversation.length;
   while (start >= 2 && isPost(conversation[start - 2], conversation[start - 1])) start -= 2;
   return start;

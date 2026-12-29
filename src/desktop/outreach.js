@@ -11,6 +11,7 @@ import { recordDiagnostic } from "../diagnostics.js";
 import { machinePolicy } from "../machine-policy.js";
 import { messageStamp } from "../reply-watch.js";
 import { intactJobs } from "../schedule.js";
+import { unansweredPostsStart } from "../agent/host-posts.js";
 import { MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, confirmFiles, conversationReason, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
 import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
@@ -19,12 +20,13 @@ import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
 const directory = () => existsSync(SCHEDULE_PATH) ? intactJobs() : [];
-const active = (bot, prefs) => bot?.enabled === true && !prefs.mutedFollowUps?.includes(bot.id) && bot.last_status !== "running";
+const subscribed = (bot, prefs) => bot?.enabled === true && !prefs.mutedFollowUps?.includes(bot.id);
+const active = (bot, prefs) => subscribed(bot, prefs) && bot.last_status !== "running";
 const identity = bot => fingerprint(ownerKey(bot), bot.name, bot.prompt, bot.computer, bot.workspace,
   bot.approval_mode, bot.mission_updated_at, bot.schedule, bot.missionThread, bot.next_run_at, bot.last_run_at);
 // Until the first post, a specialist's empty chat has no saved session id.
-const contextOf = chat => chat.botId && !chat.agent.conversation.length ? fingerprint("empty", chat.botId, chat.agent.selection)
-  : fingerprint(chat.agent.conversationId, chat.agent.selection, chat.agent.conversation.length, chat.agent.conversation.at(-1));
+const contextOf = (chat, end = chat.agent.conversation.length) => chat.botId && !end ? fingerprint("empty", chat.botId, chat.agent.selection)
+  : fingerprint(chat.agent.conversationId, chat.agent.selection, end, chat.agent.conversation[end - 1]);
 
 function backgroundAllowed(preferences, policy) {
   return preferences.automaticFollowUps !== false && !policy.disableScheduledRuns && readTunables().tunables.schedulerEnabled !== false;
@@ -44,6 +46,7 @@ function draftReceipt(file, kind, source) {
 export function createBotOutreach({ chats, preferences, notify = () => {}, available = () => true, runMission,
   now = Date.now, policy = machinePolicy, jobs = directory, store = outreachStore() }) {
   const launched = now();
+  let knownBots = new Set();
   let controller = null;
   let closed = false;
 
@@ -57,8 +60,14 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const bots = [MAIN_BOT_IDENTITY, ...listBots(schedule).filter(bot => isBotId(bot.id))];
     for (const bot of bots) {
       if (!idle()) return [];
-      if (!active(bot, prefs)) continue;
+      if (!subscribed(bot, prefs)) continue;
       const owner = ownerKey(bot);
+      // Another process may be running this bot. Keep its pending checks
+      // until it is idle, without asking the model or scanning its folder.
+      if (bot.last_status === "running") {
+        if (state.folders[owner]) folders[owner] = state.folders[owner];
+        continue;
+      }
       const room = withinLimits(state.checks, owner, time);
       let deferAssignment = false;
       const add = (reason, selection, documents) => {
@@ -68,7 +77,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       };
       if (isBotJob(bot)) {
         try {
-          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { launched, room });
+          const createdHere = knownBots?.has(owner) === false && Date.parse(bot.created_at) >= launched;
+          const { snapshot, choices: batches, settling } = await inspectFiles(bot, schedule, state, time, rules, { createdHere, room });
           if (snapshot) folders[owner] = snapshot;
           // Give arrivals one check before starting an assignment without
           // inputs. A long copy must never block the chat or other work.
@@ -106,7 +116,12 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         add(reason);
       }
     }
-    if (idle()) await saveFolders(store, state.folders, folders);
+    if (idle()) {
+      await saveFolders(store, state.folders, folders);
+      // Include muted bots without reading their folders. Their first
+      // check on resuming should start with what is already there.
+      knownBots = new Set(bots.map(ownerKey));
+    }
     return choices.sort((a, b) => Number(Boolean(b.previous)) - Number(Boolean(a.previous)) || b.reason.observed - a.reason.observed);
   }
 
@@ -235,12 +250,17 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const chat = await chats.prepareOutreach(idOf(bot), reason.chatId);
     if (!chat || !idle()) return false;
     const context = contextOf(chat);
-    if (previous && (previous.context !== context || (reason.chatId && previous.chat !== fingerprint(chat.id)))) return false;
+    // Between checks the bot may have posted a report or a follow-up of
+    // its own. Only a real exchange supersedes an independent revisit.
+    // During this check any change to the live chat still wins the race.
+    const exchangeContext = contextOf(chat, unansweredPostsStart(chat.agent.conversation));
+    if (previous && previous.context !== exchangeContext && previous.context !== context) return false;
+    if (previous && reason.chatId && previous.chat !== fingerprint(chat.id)) return false;
     const notebook = isBotJob(bot) ? readNotebook(bot.id) : "";
     const ready = () => idle() && chats.outreachReady(chat) && contextOf(chat) === context;
     const valid = async () => await current(choice, chat, context, notebook) && ready();
     if (!await valid()) return false;
-    const claim = await claimOpportunity(store, reason, chat.id, context, now());
+    const claim = await claimOpportunity(store, reason, chat.id, exchangeContext, now());
     if (!claim) return false;
     const { actions, mission } = offered(choice);
     let decision;
@@ -272,6 +292,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const prefs = preferences.read();
       const rules = policy();
       if (!backgroundAllowed(prefs, rules)) {
+        knownBots = null;
         await saveFolders(store, store.read().folders, {});
         return;
       }

@@ -31,7 +31,7 @@ export function actionsEnabled(bot, preferences) {
     bot.enabled === true && jobRunMode(bot) === "auto";
 }
 
-export function canRunAssignment(bot, policy) {
+function canRunAssignment(bot, policy) {
   return isBotJob(bot) && isBotId(bot.id) && bot.enabled && !bot.next_run_at && !bot.run_now_at && !bot.pause_after_run &&
     !hasTaskThread(bot) && jobRunMode(bot) === "auto" && Boolean(bot.prompt?.trim()) && bot.prompt !== DEFAULT_MISSION &&
     WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name));
@@ -53,19 +53,29 @@ function safeName(name) {
     !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name);
 }
 
+const documentName = name => safeName(name) && /\.(?:csv|tsv|txt|md|docx|xlsx|pptx|pdf)$/i.test(name);
+const fileVersion = (name, file) => digest(name, ...[file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String));
+
+// A name alone can prompt a message, even when a file is too big or
+// cannot be read by the bot. Such files must also finish arriving first.
+export function describeArrival(name, file) {
+  return { document: documentName(name) && file.size <= MAX_SOURCE_BYTES,
+    revision: file.size > 0n ? fileVersion(name, file) : null };
+}
+
 function documentRevision(folder, name, input = false) {
-  if (!safeName(name) || !/\.(?:csv|tsv|txt|md|docx|xlsx|pptx|pdf)$/i.test(name)) return null;
+  if (!documentName(name)) return null;
   const file = regular(join(folder, name));
   if (!file?.isFile() || file.nlink !== 1n || file.size > MAX_SOURCE_BYTES) return null;
   // A downloader can reserve its final name long before writing any
   // bytes. Keep looking for this input, but never authorize the empty file.
   if (input && file.size === 0n) return false;
-  return digest(name, ...[file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String));
+  return fileVersion(name, file);
 }
 
 // A stray image, sidecar or oversized file must not veto the documents
 // beside it. Keep names on the host and bind only the accepted revisions.
-export function automaticDocuments(folder, names) {
+function automaticDocuments(folder, names) {
   const documents = new Map();
   for (const name of names) {
     const revision = documentRevision(folder, name, true);
