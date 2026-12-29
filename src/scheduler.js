@@ -20,7 +20,11 @@ import { writeRunRecord, recordedResultSince, removeRunRecords } from "./run-rec
 import { reportExcerpt } from "./run-report-text.js";
 import { isSuccess, isCompleted } from "./outcomes.js";
 import { executionOutcome } from "./run-outcome.js";
-import { isDailyBrief } from "./daily-brief.js";
+import { isBriefFollowUp, isDailyBrief } from "./daily-brief.js";
+import { isReplyWatch } from "./outlook-watch.js";
+import { recurringTask } from "./task-notifications.js";
+import { observeTask } from "./task-observations.js";
+import { saveTaskRun, taskContext } from "./task-continuity.js";
 import { readTunables } from "./config.js";
 import { DEFAULT_REQUEST_DEADLINE_MS } from "./settings-registry.js";
 import { DEADLINE_GRACE_MS } from "./agent/request.js";
@@ -259,7 +263,7 @@ function nextSlotTime(job, now) {
   // An early Run now does not spend a future one-off. Intervals still
   // count from now, and a one-off already due has no future slot.
   const next = slotAfterStart(job.schedule, now, isRunNow(job));
-  if (job.kind === "outlook") return new Date(Math.min(next, job.outlook.deadline)).toISOString();
+  if (isReplyWatch(job)) return new Date(Math.min(next, job[job.kind].deadline)).toISOString();
   return next ? new Date(next).toISOString() : null;
 }
 
@@ -383,8 +387,12 @@ async function reportSilentRun(job, run, notify) {
   const note = silentRunNote(run.outcome, run.error, run.timeoutMs);
   let path = null;
   try {
-    path = writeRunRecord(job, { started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
-      errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace });
+    const saved = await saveTaskRun({ ...job, last_run_at: run.started }, {
+      started: run.started, finished: new Date().toISOString(), outcome: run.outcome, reply: note,
+      errors: run.error ? [String(run.error)] : [], sessionId: null, workspace: job.workspace,
+    }, null, null, writeRunRecord);
+    if (!saved) return null;
+    path = saved.runRecord;
   } catch (error) { recordDiagnostic("scheduled_run_record_failed", { job: job.id, phase: "scheduler", error }); }
   if (notify) {
     try { await notify({ title: noticeTitle(job), message: `${run.outcome}. ${note}`.slice(0, 480), job: noticeJob(job), result: { outcome: run.outcome, runRecord: path } }); } catch {}
@@ -826,8 +834,10 @@ async function failMissingWorkspace(job, { notify }) {
     "or set the task up again from the folder it should work in.";
   const started = new Date().toISOString();
   // The record names the task's folder, not the one this process was started in.
-  const runRecord = writeRunRecord(job, { started, finished: started, outcome: "Failed", reply: error, errors: [error], sessionId: null,
-    workspace: job.workspace, evidence: "not run" });
+  const saved = await saveTaskRun(job, { started, finished: started, outcome: "Failed", reply: error, errors: [error], sessionId: null,
+    workspace: job.workspace, evidence: "not run" }, null, null, writeRunRecord);
+  if (!saved) return removedRunResult(null);
+  const { runRecord } = saved;
   recordDiagnostic("scheduled_job_workspace_missing", { job: job.id, phase: "run-job" });
   const message = runNoticeMessage("Failed", error);
   if (notify) {
@@ -898,14 +908,19 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   if (workspaceMissing(job)) return failMissingWorkspace(job, { notify });
   const { createHeadlessUI } = await import("./headless-ui.js");
   const started = new Date(startedAt).toISOString();
-  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job) : null;
-  const ui = createHeadlessUI({ onToolFinished: brief?.observe });
+  const observations = recurringTask(job) ? observeTask(startedAt, isDailyBrief(job)) : null;
+  const brief = isDailyBrief(job) ? (await import("./briefing-run.js")).createBriefingRun(job, { onItems: observations?.briefItems }) : null;
+  const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
+    brief?.observe(tool, result);
+    observations?.observe(tool, result);
+  } });
   // Nobody is at the computer during a run: it never gets the clipboard.
   const agent = createAgent(ui, { headless: true, scheduledJob: job.id, scheduledBot: ownerOf(job),
     scheduledApprovalMode: jobRunMode(job), excludeTools: CLIPBOARD_TOOL_NAMES,
-    ...(brief && { readOnly: true, admitTool: brief.admit }) });
+    ...((brief || isBriefFollowUp(job)) && { readOnly: true, admitTool: brief?.admit }) });
   let sessionId = null;
   let evidence = 'unavailable';
+  let notes;
   let actionCounts;
   function captureActions(task) {
     if (!task) return;
@@ -929,7 +944,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     // Use one snapshot for the prompt and the cutoff for clearing it.
     const exchanges = bots?.pendingChat(owner);
     chatTakenIn = bots?.handOffPendingChat(owner, exchanges);
-    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + (brief ? `\n\n${brief.instruction}` : "");
+    const prompt = desktopControlNote(job) + runPrompt(job, bots, exchanges) + taskContext(job) + (brief ? `\n\n${brief.instruction}` : "");
     const remaining = limitMs - RESULT_MARGIN_MS - (Date.now() - startedAt);
     if (remaining <= 0) {
       stoppedAtLimit = true;
@@ -940,6 +955,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     if (stoppedAtLimit) errors.push(stoppedAtLimitNote(limitMs));
     const snapshot = agent.sessionSnapshot();
     captureActions(snapshot.taskEvidence);
+    notes = snapshot.taskNotes;
     coverage = helperCoverage(snapshot.messages);
     try { sessionId = await saveRunSession(agent, job); }
     catch (error) { errors.push(`Session not saved: ${error.message}`); }
@@ -979,20 +995,23 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   // Filter the complete text before an excerpt can split a page reference.
   const reportText = brief?.reportText ?? (text => text);
   const answer = reportText(ui.finalReply ?? "");
-  const reply = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
+  const report = sources ? [sources.text, answer].filter(Boolean).join("\n\n") : answer;
   const reportErrors = [...errors, ...ui.errors].map(reportText);
   // The mode the run worked in and how many steps it refused (counts only).
   const approval = submitted ? { mode: agent.approvalMode, refused: ui.refusedSteps } : null;
-  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks };
-  const outcome = executionOutcome({ ...facts, outcome: reported });
-  const runRecord = writeRunRecord(job, { started, finished: new Date().toISOString(), outcome, reply, sessionId,
-    workspace: job.workspace, evidence, ...facts });
+  const facts = { errors: reportErrors, approval, coverage, actionCounts, provider: ui.provider, sourceChecks: sources?.checks, review: ui.review };
+  const saved = await saveTaskRun(job, { started, finished: new Date().toISOString(), outcome: executionOutcome({ ...facts, outcome: reported }),
+    reply: report, sessionId, workspace: job.workspace, evidence, ...facts }, observations?.result(), notes, writeRunRecord);
+  if (!saved) return removedRunResult(sessionId);
+  const { record: { outcome, reply }, runRecord } = saved;
+  if (sessionId && !stoppedAtLimit && !reportErrors.length) await ui.saveReview(sessionId);
   // Keep a complete brief's most important item in the notification.
-  const message = runNoticeMessage(outcome, (isSuccess(outcome) && answer) || reply || (reportErrors[0] ?? ""), coverage);
-  if (notify) {
+  const opening = runNoticeMessage(outcome, (isSuccess(outcome) && reply === report && answer) || reply || (reportErrors[0] ?? ""), coverage);
+  const message = saved.notify && [saved.summary, opening].filter(Boolean).join(" ").slice(0, 480);
+  if (notify && message) {
     try { await notify({ title: noticeTitle(job), message }); } catch {}
   }
-  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], notice: { message } };
+  return { outcome, sessionId, runRecord, reply: reply.slice(0, 2_000), error: reportErrors[0], ...(message && { notice: { message } }) };
 }
 
 async function useOwnersBrowser() {

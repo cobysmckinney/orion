@@ -93,6 +93,7 @@ const FILE_NOTICE_KEY = 'orion.scheduleFileNotice';
 // aside (main's scheduler.fileNotice: { kept, at, folder }), or '' for none.
 // The tasks go on from the last good copy, so nothing needs doing at once.
 export function scheduleFileNoticeText(notice) {
+  if (notice?.interrupted) return 'Some reply watches or briefing follow-ups could not be matched to this schedule. Check your tasks and recreate any that are missing.';
   const kept = text(notice?.kept);
   if (!kept) return '';
   const at = Date.parse(notice.at ?? '');
@@ -102,12 +103,14 @@ export function scheduleFileNoticeText(notice) {
     `The damaged file is kept as ${kept}${folder ? ` in ${folder}` : ''}.`;
 }
 
-// Dismissing the banner hides it until another damaged copy is set aside.
+// Keep the existing dismissal for damage. A monitoring interruption
+// has a separate lifetime and should not make the old notice reappear.
+const noticeKey = notice => notice?.interrupted ? FILE_NOTICE_KEY + '.interrupted' : FILE_NOTICE_KEY;
 export function scheduleFileNoticeDismissed(notice, storage = globalThis.localStorage) {
-  return Boolean(notice?.kept) && readStoredText(FILE_NOTICE_KEY, null, storage) === notice.kept;
+  return Boolean(notice?.kept) && readStoredText(noticeKey(notice), null, storage) === notice.kept;
 }
 export function dismissScheduleFileNotice(notice, storage = globalThis.localStorage) {
-  if (notice?.kept) writeStoredText(FILE_NOTICE_KEY, notice.kept, storage);
+  if (notice?.kept) writeStoredText(noticeKey(notice), notice.kept, storage);
 }
 
 // Where Gizmo waits when its window closes ("the notification area", "the

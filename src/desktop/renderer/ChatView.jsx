@@ -1,3 +1,4 @@
+import { ReplyChat } from './ReplyDetails.jsx';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon, IconButton } from './Icons.jsx';
 import { BotAvatar, BotOwner, SpeakingBot, useBotProfiles } from './BotAvatar.jsx';
@@ -5,6 +6,7 @@ import { botAccentStyle } from './bot-appearance.js';
 import { botPresence, orion } from './bots-view.js';
 import { SidebarOpener } from './Sidebar.jsx';
 import { Composer } from './Composer.jsx';
+import { TaskQueue } from './TaskQueue.jsx';
 import { PromptCard } from './ApprovalCard.jsx';
 import { Greeting, Welcome } from './Welcome.jsx';
 import { ChatMenu } from './ChatMenu.jsx';
@@ -25,7 +27,8 @@ import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { findAnchor, scrollToAnchor, followsAfterScroll } from './scroll-anchor.js';
 
-const PLAN_MARKS = { pending: '○', in_progress: '◐', done: '✓', blocked: '!' };
+import { PlanPanel } from './PlanPanel.jsx';
+
 // After Stop, how long to wait before offering to force quit.
 const STUCK_STOP_MS = 10_000;
 // How close to the bottom counts as "at the bottom" for following output.
@@ -47,26 +50,6 @@ function StuckStop({ phase, busy, onForceQuit }) {
     <span>Stopping is taking longer than expected.</span>
     <Button variant="danger" small onClick={onForceQuit}>Force quit Gizmo</Button>
   </div>;
-}
-
-// The model's checklist for a multi-step task, kept above the composer so
-// progress stays visible while the conversation scrolls. Once the chat is
-// idle with every step done, the reply has reported it and the panel goes.
-function PlanPanel({ plan, busy }) {
-  const [open, setOpen] = useState(true);
-  if (!plan.length) return null;
-  const done = plan.filter(item => item.status === 'done').length;
-  if (!busy && done === plan.length) return null;
-  return <section id="plan" aria-label="Plan">
-    <button type="button" className="plan-head hstack" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      <Icon name="chevron" size={14} /> Plan <span>{done} of {plan.length} done</span>
-    </button>
-    {open && <ol className="plan-items">
-      {plan.map((item, index) => <li key={index} className={`plan-item subtext plan-${item.status}`}>
-        <span className="plan-mark" aria-label={String(item.status).replace('_', ' ')}>{PLAN_MARKS[item.status] ?? '•'}</span>{item.text}
-      </li>)}
-    </ol>}
-  </section>;
 }
 
 // The conversation. Memoized on the chat's groups and turns, so a change
@@ -190,8 +173,13 @@ function QueuedFollowUp({ followUp, reader = BRAND }) {
 // a way to start a new task instead (/task new).
 function ContinuingChip({ continuation, onNewTask, onResume }) {
   if (!continuation) return null;
+  const { manual, outcome, objective } = continuation;
+  const status = manual ? 'Earlier task' : outcome === 'Unknown' ? 'Outcome uncertain' :
+    ['Paused', 'Blocked', 'Stopped', 'Needs attention'].includes(outcome) ? outcome : 'Continuing';
   return <div className="continuing-chip hstack" role="status">
-    <span className="continuing-text" title={continuation.objective}>{continuation.manual ? 'Earlier task' : 'Continuing'}: {continuation.objective}</span>
+    <span className="continuing-text" title={manual ? objective : 'Your next message continues this task. ' + objective}>{status} · {objective}</span>
+    {!continuation.manual && continuation.outcome === 'Paused' &&
+      <button type="button" className="link-button" onClick={onResume}>Resume task</button>}
     {continuation.manual
       ? <button type="button" className="link-button" onClick={onResume}>Resume previous task</button>
       : <button type="button" className="link-button" onClick={onNewTask}>Start a new task instead</button>}
@@ -223,6 +211,10 @@ function ChatHeader({ chat, title, summary, bot, profile, presence, busy, activi
   return <header className="chat-header hstack">
     <div className="chat-leading hstack">
       <SidebarOpener />
+      <IconButton id="start-conversation" icon="pencil" size={18} label="New conversation"
+        disabled={!summary || !!bot && (busy || !!summary.pending || summary.workspaceMismatch)}
+        title={bot && (busy || summary?.pending) ? 'Finish this bot’s tasks before starting a new conversation' : 'New conversation'}
+        onClick={() => actions.newConversation(summary.id)} />
       <IconButton id="history-toggle" icon="history" size={19} onClick={() => actions.navigate('bot-history')}
         label={`History for ${profile.name}`} title={withShortcut('History', 'find-history', { mac: IS_MAC })} />
     </div>
@@ -279,7 +271,14 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const pinToBottom = () => {
     const node = conversation.current;
     if (!node) return;
-    node.scrollTop = node.scrollHeight;
+    // A tall approval can grow below its focused control when the window
+    // narrows. Follow the request without scrolling its keyboard focus
+    // above the transcript. Do not search the message list while streaming.
+    const focused = document.activeElement;
+    if (focused?.closest('#prompt') && node.contains(focused)) {
+      const top = focused.getBoundingClientRect().top - node.getBoundingClientRect().top;
+      node.scrollTop += top - 14;
+    } else node.scrollTop = node.scrollHeight;
     lastTop.current = node.scrollTop;
   };
   const [atBottom, setAtBottom] = useState(savedScroll?.following ?? true);
@@ -375,7 +374,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
   const empty = !chat.entries.length && !busy && !waiting;
-  const canClear = !workspaceMismatch && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
+  const canClear = !workspaceMismatch && !summary?.pending && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setDraft({ text, starter: true });
   // Up-arrow recall reads sent messages only when the key is pressed.
   const entries = useRef(chat.entries);
@@ -431,10 +430,12 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
         {/* A reply that cannot be shown leaves the composer and the prompt working (#771). */}
         <ErrorBoundary area="conversation">
         <SpeakingBot.Provider value={bot?.id}>
+        <ReplyChat.Provider value={chat.id}>
         <Conversation key={chat.hydrated} latest={atBottom}
           groups={chat.groups} turns={chat.turns} currentTurn={chat.currentTurn} phase={phase} phaseSince={chat.phaseSince} reasoning={chat.reasoning}
           needsUser={Boolean(chat.prompt || summary?.browserWait || summary?.browserPaused)} onLearnedAction={onLearnedAction} onRevealFile={onRevealFile} onOpenArtifact={onOpenArtifact} author={bot?.name}
           onHistory={busy || waiting ? null : onHistory} onRetry={busy || waiting ? null : retry} onHelp={onHelp} />
+        </ReplyChat.Provider>
         </SpeakingBot.Provider>
         </ErrorBoundary>
         <QueuedFollowUp followUp={chat.followUp} reader={bot?.name} />
@@ -445,7 +446,8 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
     <SidePanel key={sideId ?? 'none'} side={chat.side} closing={closingSide !== null && closingSide === sideId} onClose={closeSide} author={bot?.name} />
     <footer className="chat-footer">
       {!atBottom && <button type="button" className="jump-latest inline-row" onClick={jumpToLatest}><Icon name="chevron" size={14} /> Jump to latest</button>}
-      <PlanPanel plan={chat.plan} busy={busy} />
+      <TaskQueue chatId={chat.id} pending={summary?.pending} />
+      <PlanPanel chatId={chat.id} control={chat.planControl} plan={chat.plan} busy={busy} waiting={waiting} />
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
@@ -458,11 +460,11 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       <div className="composer-dock">
         <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
           covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
-          failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
+          failedSends={chat.failedSends} conversationId={summary?.conversationId} hasQueue={!!summary?.pending} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}
           onUnsent={(text, attached) => actions.restoreUnsent(chat.id, text, attached)}
-          onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={text => actions.updateTask(chat.id, text)}
+          onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}
           recipient={bot?.qualifiedName ? `@${bot.handle}` : bot?.name} botId={summary?.botId} profiles={profiles} groups={botGroups} done={settled}

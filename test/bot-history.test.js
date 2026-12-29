@@ -1,7 +1,7 @@
 // The desktop's local history, with real worker threads and only fixture data.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, symlinkSync, truncateSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixtureHome, removeTree } from './helpers/fixture-home.js';
 
@@ -9,6 +9,10 @@ fixtureHome('bot-history', { workspace: true });
 const { CONFIG_DIR } = await import('../src/constants.js');
 const { saveSession } = await import('../src/sessions.js');
 const { createBot } = await import('../src/bots.js');
+const { withBotKnowledge, knowledgeFolders } = await import('../src/bot-knowledge.js');
+const { saveMemory } = await import('../src/memory.js');
+const { saveSkillText } = await import('../src/learning/skill-store.js');
+const { historyArtifact, historyChat, historyKey } = await import('../src/desktop/renderer/search-view.js');
 const { addJob } = await import('../src/schedule.js');
 const { writeRunRecord } = await import('../src/run-records.js');
 const { registerArtifact, createArtifactState } = await import('../src/artifacts/store.js');
@@ -38,7 +42,7 @@ function host(bot, open = []) {
     const name = 'history:' + channel;
     return handlers.get(name)(...checkArguments(methodForChannel(name), args));
   }
-  const search = (query = '', filter = 'all', offset) => call('search', main, query, filter, offset);
+  const search = (query = '', filter = 'all', offset, ...options) => call('search', main, query, filter, offset, ...options);
   return { chats, revealed, call, search };
 }
 
@@ -49,10 +53,152 @@ test('the bridge accepts only a bounded query with a known filter and a valid ch
   assert.throws(() => search('x'.repeat(201)), /Invalid history search/);
   assert.throws(() => search('', 'unknown'), /Invalid history search/);
   assert.throws(() => search('', 'chats', -1), /Invalid history search/);
+  assert.throws(() => search('', 'all', 0, '../bots'), /Invalid history scope/);
+  assert.throws(() => search('', 'all', 0, 'all', '2026-02-29'), /valid history date/);
+  assert.throws(() => search('', 'all', 0, 'all', '2026-03-01', '2026-02-28'), /end date/);
+  await assert.rejects(search('', 'all', 0, 'ff00ee11'), /could not be read/);
   assert.throws(() => call('detail', main, '../outside'), /Invalid conversation/);
   assert.throws(() => call('detail', main, 'session', -1), /Invalid conversation/);
   assert.throws(() => call('reveal', main, 'session', '../outside'), /Invalid file/);
   assert.deepEqual(await search(), { items: [], next: null, incomplete: false });
+});
+
+test('All bots groups and joins within each owner and grants only the visible saved conversations', async () => {
+  const a = profile('Books'), b = profile('Trips');
+  const conversationId = 'same-conversation';
+  const shared = { conversationId, toolMode: 'native' };
+  const first = saveSession({ ...shared, botChat: a.id, messages: [message('Bookkeeping')] });
+  const second = saveSession({ ...shared, botChat: b.id, messages: [message('Travel')] });
+  saveSession({ ...shared, messages: [message('Planning')] });
+  const live = { id: other, botId: b.id, lastActivity: Date.now(), agent: { conversationId, conversation: [message('Travel with receipts')] } };
+  const { search, call, chats } = host(a, [live]);
+  chats.openSession = (id, options) => ({ id, ...options });
+  assert.deepEqual((await search('', 'chats')).items.map(row => row.owner), [a.id]);
+  const { items } = await search('', 'chats', 0, 'all');
+  assert.equal(items.length, 3);
+  assert.deepEqual(new Set(items.map(row => row.bot)), new Set(['Books', 'Trips', 'Gizmo']));
+  const trip = items.find(row => row.owner === b.id);
+  assert.equal(trip.sessionId, second.id);
+  assert.equal(trip.chatId, other);
+  assert.match(trip.snippet, /receipts/);
+  const list = [{ id: other, botId: b.id, conversationId }];
+  assert.equal(historyChat(trip, list, 'main'), list[0]);
+  assert.ok(!historyChat({ ...trip, owner: a.id }, list, 'main'));
+  assert.ok(!historyChat({ ...trip, conversationId: 'new' }, list, 'main'));
+  assert.match((await call('detail', main, second.id, 0, trip.reference)).report, /Travel/);
+  assert.deepEqual(call('open-chat', main, second.id, trip.reference), { id: second.id, expectedBot: b.id });
+  assert.throws(() => call('open-chat', main, first.id, trip.reference), /no longer available/);
+  await assert.rejects(call('detail', main, second.id), /no longer available/);
+  assert.throws(() => call('detail', main, first.id, 0, trip.reference), /no longer available/);
+  assert.throws(() => call('detail', main, second.id, 0, '0'.repeat(32)), /no longer available/);
+  assert.deepEqual((await search('', 'chats', 0, 'main')).items.map(row => row.owner), ['main']);
+  assert.throws(() => call('detail', main, second.id, 0, trip.reference), /no longer available/);
+  assert.throws(() => call('open-chat', main, second.id, trip.reference), /no longer available/);
+  const again = await search('', 'chats', 0, b.id);
+  assert.deepEqual(again.items.map(row => row.sessionId), [second.id]);
+  call('cancel', main);
+  assert.throws(() => call('detail', main, second.id, 0, again.items[0].reference), /no longer available/);
+});
+
+test('matching memory details and skill procedures stay in the correct bot library', async () => {
+  const a = profile('Books'), b = profile('Trips');
+  for (const [owner, noun] of [[a.id, 'invoices'], [b.id, 'tickets'], [null, 'plans']]) {
+    withBotKnowledge(owner, () => {
+      saveMemory({ name: 'weekly', description: 'Weekly summary', type: 'fact', content: 'Reconcile ' + noun });
+      saveSkillText({ name: 'weekly', description: 'Weekly totals', body: '# Receipts\n\nReconcile ' + noun, source: '/private/source' });
+    });
+  }
+  const { search } = host(a);
+  const hits = await search('reconcile', 'all', 0, 'all');
+  assert.equal(hits.items.length, 6);
+  assert.equal(new Set(hits.items.map(historyKey)).size, 6);
+  assert.doesNotMatch(JSON.stringify(hits), /private|learned_from|\.md/);
+  for (const row of hits.items) {
+    assert.match(row.snippet, new RegExp(row.owner === a.id ? 'invoices' : row.owner === b.id ? 'tickets' : 'plans'));
+    assert.equal(row.title, row.type === 'skill' ? 'Receipts' : 'Weekly summary');
+  }
+  assert.deepEqual((await search('tickets')).items, []);
+  assert.deepEqual((await search('tickets', 'memories', 0, 'all')).items.map(item => item.owner), [b.id]);
+  assert.deepEqual((await search('weekly', 'skills', 0, b.id)).items.map(item => item.owner), [b.id]);
+  assert.deepEqual((await search('source', 'skills', 0, 'all')).items, []);
+});
+
+test('a substituted library cannot expose another bot’s records', { skip: process.platform === 'win32' }, async () => {
+  const a = profile('Books'), b = profile('Trips');
+  withBotKnowledge(b.id, () => saveMemory({ name: 'weekly', description: 'Weekly', type: 'fact', content: 'Tickets' }));
+  const root = knowledgeFolders(a.id);
+  mkdirSync(root.root, { recursive: true });
+  symlinkSync(knowledgeFolders(b.id).memory, root.memory, 'dir');
+  const result = await host().search('tickets', 'memories', 0, 'all');
+  assert.equal(result.incomplete, true);
+  assert.deepEqual(result.items.map(row => row.owner), [b.id]);
+  assert.deepEqual((await host(a).search('tickets')).items, []);
+});
+
+test('inclusive local dates filter each file, attachment and report by its own timestamp', async () => {
+  const bot = profile('Books'), { call, search, revealed } = host();
+  const job = task('Estimates', bot);
+  const at = new Date(2026, 1, 3, 23, 59, 59, 999).getTime();
+  const day = '2026-02-03';
+  for (const time of [at, at + 1]) {
+    const started = new Date(time).toISOString();
+    writeRunRecord(job, { started, finished: started, outcome: 'Finished', reply: 'Invoice report' });
+  }
+  const state = createArtifactState();
+  const path = join(process.cwd(), 'invoice.html');
+  writeFileSync(path, 'No file body in History.');
+  registerArtifact(state, { path, kind: 'html' }, at);
+  registerArtifact(state, { path: join(process.cwd(), 'tomorrow.html'), kind: 'html' }, at + 1);
+  const { storeAttachmentFromBytes } = await import('../src/attachments.js');
+  const attachment = storeAttachmentFromBytes('receipt.txt', Buffer.from('fixture'));
+  const session = saveSession({ botChat: bot.id, artifacts: state.items,
+    messages: [{ ...message('Read this.'), sent_at: new Date(at).toISOString(), attachments: [attachment] }] });
+  const onDay = filter => search('', filter, 0, 'all', day, day);
+  assert.deepEqual((await onDay('reports')).items.map(item => [item.at, item.owner]), [[at, bot.id]]);
+  assert.deepEqual((await onDay('documents')).items.map(item => item.name), ['invoice.html']);
+  assert.deepEqual((await onDay('attachments')).items.map(item => item.name), ['receipt.txt']);
+  const { items } = await onDay('files');
+  const file = items.find(row => row.artifactId);
+  const copy = items.find(row => row.attachmentId);
+  const chat = { artifacts: state.items };
+  assert.equal(historyArtifact(chat, file), state.items[0]);
+  assert.equal(historyArtifact(chat, { ...file, version: 2 }), undefined);
+  assert.equal(historyArtifact(chat, { ...file, at: at + 1 }), undefined);
+  assert.equal(historyArtifact({ artifacts: state.items.slice(1) }, file), undefined, 'do not open a different document');
+  assert.equal(items.length, 2);
+  assert.ok(!JSON.stringify(items).includes(path));
+  await assert.rejects(call('reveal', main, session.id, 'a2', file.reference), /no longer available/);
+  assert.throws(() => call('detail', main, session.id, 0, copy.reference), /no longer available/);
+  await call('reveal', main, session.id, 'a1', file.reference);
+  await call('reveal', main, session.id, copy.attachmentId, copy.reference);
+  assert.deepEqual(revealed, [path, attachment.path]);
+  assert.deepEqual((await search('', 'tasks', 0, 'all')).items.map(item => [item.owner, item.jobId]), [[bot.id, job.id]]);
+});
+
+test('Gmail and Outlook watches are searchable by subject only in the selected bot libraries', async () => {
+  const bot = profile('Supplier desk');
+  const started = Date.now();
+  const jobs = ['gmail', 'outlook'].map(kind => addJob({ name: kind + ' reply watch', kind, botId: bot.id,
+    schedule: 'every 15m', prompt: 'Check this thread.',
+    [kind]: { title: 'Updated quote', id: 'private-id', account: { address: 'hidden@example.org' },
+      started, checked: started, deadline: started + 3_600_000, mode: 'reply', minutes: 15 } }));
+  const { search } = host();
+  assert.equal((await search('updated quote', 'tasks')).items.length, 0);
+  const { items } = await search('updated quote', 'tasks', 0, 'all');
+  assert.deepEqual(items.map(row => row.jobId).sort(), jobs.map(job => job.id).sort());
+  assert.ok(items.every(row => row.owner === bot.id && row.title.includes('Updated quote')));
+  assert.doesNotMatch(JSON.stringify(items), /hidden@example|private-id/);
+});
+
+test('a large report cannot exhaust the search or hide another bot’s ordinary report', async () => {
+  const large = task('Large', profile('Books')), ordinary = task('Ordinary', profile('Trips'));
+  const record = { started: stamp, finished: stamp, outcome: 'Finished', reply: 'Weekly summary' };
+  const oversized = writeRunRecord(large, record);
+  truncateSync(oversized, 32_000_001);
+  writeRunRecord(ordinary, record);
+  const result = await host().search('weekly', 'reports', 0, 'all');
+  assert.equal(result.incomplete, true);
+  assert.deepEqual(result.items.map(row => row.jobId), [ordinary.id]);
 });
 
 test('readable prose, timestamps, titles and pin state are scoped before grouping saves and opening a transcript', async () => {
@@ -184,6 +330,20 @@ test('attached files are found by name without exposing inline contents or accep
   assert.deepEqual(revealed, [file.path]);
 });
 
+test('two copies with the same name in one message each open the right file and the live chat adds no duplicates', async () => {
+  const { storeAttachmentFromBytes } = await import('../src/attachments.js');
+  const attachments = ['apples', 'pears'].map(text => storeAttachmentFromBytes('list.txt', Buffer.from(text)));
+  const messages = [{ ...message('Check these lists'), sent_at: stamp, attachments }];
+  const session = saveSession({ messages, conversationId: 'lists' });
+  const chat = { id: main, botId: null, lastActivity: Date.now(), agent: { conversationId: 'lists', conversation: messages } };
+  const { search, call, revealed } = host(null, [chat]);
+  const { items } = await search('list.txt', 'attachments');
+  assert.equal(items.length, 2);
+  assert.equal(new Set(items.map(historyKey)).size, 2);
+  for (const item of items) await call('reveal', main, session.id, item.attachmentId);
+  assert.deepEqual(revealed, attachments.map(file => file.path));
+});
+
 test('paging does not repeat conversations, and a later match opens at the right part of the saved transcript', async () => {
   for (let index = 0; index < 35; index++) saveSession({ messages: [message('Budget ' + index)] });
   saveSession({ messages: [message('Compare estimates'), { role: 'assistant', content: 'a'.repeat(13000) + ' Look here.' }] });
@@ -198,6 +358,35 @@ test('paging does not repeat conversations, and a later match opens at the right
   const detail = await call('detail', main, match.sessionId, match.page);
   assert.match(detail.report, /Look here/);
   assert.equal(detail.entries, undefined, 'partial Markdown stays plain text');
+});
+
+test('a cold multi-bot search pages beyond a batch, yields to other work and can be superseded or closed', async () => {
+  const first = profile('Books'), second = profile('Trips');
+  const expected = new Set();
+  for (let index = 0; index < 205; index++) {
+    const botChat = index % 2 ? first.id : second.id;
+    expected.add(saveSession({ botChat, messages: [message('History fixture ' + index)] }).id);
+  }
+  const { call, search } = host();
+  const cold = search('absent', 'chats', 0, 'all');
+  let tick = false;
+  setImmediate(() => { tick = true; });
+  const batch = await cold;
+  assert.equal(tick, true);
+  assert.deepEqual(batch.items, []);
+  assert.ok(batch.next > 0, 'a sparse search is resumable');
+  const previous = search('', 'chats', 0, 'all');
+  const current = search('', 'chats', 0, 'all');
+  assert.equal(call('cancel', main), true);
+  for (const cancelled of [previous, current]) assert.deepEqual(await cancelled, { items: [], next: null, incomplete: true });
+  let offset = 0;
+  do {
+    const { items, next } = await search('fixture', 'chats', offset, 'all');
+    assert.ok(items.length <= 32 && (next === null || next > offset));
+    for (const row of items) assert.ok(expected.delete(row.sessionId), 'each conversation appears only once');
+    offset = next;
+  } while (offset !== null);
+  assert.equal(expected.size, 0);
 });
 
 test('older records remain reachable past the cold listing limit even when no owner can be cached', async () => {

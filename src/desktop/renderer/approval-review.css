@@ -1,0 +1,38 @@
+.approval-choices, .scoped-list { display: grid; gap: 10px; list-style: none; padding: 0; margin: 14px 0; }
+.approval-choice, .scoped-rule, .scoped-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.approval-choice, .scoped-rule { padding-top: 10px; border-top: 1px solid var(--line); }
+.approval-choice p, .scoped-rule > div { flex: 1 1 190px; min-width: 0; overflow-wrap: anywhere; }
+.approval-choice button { flex: 0 1 218px; white-space: normal; min-height: 34px; height: auto; }
+.approval-choice button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.approval-choice p { flex-basis: 148px; }
+.scoped-permissions { border-block-end: 1px solid var(--line); padding: 10px 0 14px; }
+.scoped-permissions .scoped-toolbar h3 { margin: 0 auto 0 0; }
+.scoped-toolbar select { width: auto; max-width: min(100%, 18rem); }
+.scoped-rule { font-size: var(--t-ui); }
+.scoped-rule p { margin: 4px 0; }
+.scoped-rule code { font: var(--t-small) var(--mono); }
+.scoped-rule .tag { margin-inline-start: 4px; }
+
+.review-decision {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--attention);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.review-decision h3 { font-size: var(--t-ui); font-weight: 600; margin: 0; }
+.review-decision .review-destination { margin: 5px 0 12px; }
+.review-edit { min-width: 0; padding: 0; border: 0; margin: 8px 0; display: grid; gap: 10px; }
+.review-edit textarea { width: 100%; resize: vertical; }
+.review-decision .proposed-note { white-space: pre-wrap; font: inherit; padding: 10px; background: var(--ground); border-radius: var(--radius); }
+.review-decision code { font: var(--t-small) var(--mono); }
+.review-decision-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.review-steps { padding-inline-start: 18px; font-size: var(--t-ui); }
+.review-decision[data-state="completed"] { border-inline-start-color: var(--success); }
+.review-meta .review-status[data-state="completed"] { background: var(--success-tint); color: var(--success); }
+.receipt-list .receipt-state:is([data-state="denied"], [data-state="blocked"]) { color: var(--danger); }
+.review-meta .review-status { white-space: normal; }
+.review-row .page-actions { flex-wrap: wrap; }
+.review-row .page-actions button, .review-decision button { max-width: 100%; white-space: normal; height: auto; min-height: 30px; }
+.review-row > h2 + div > p.subtext { margin-top: 8px; }

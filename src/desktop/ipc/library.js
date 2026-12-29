@@ -14,6 +14,10 @@ export default [
     invalid: 'Invalid memory query.',
   }),
   method('saveMemory', 'memory-save', { params: [bot, arg('fields', v.plainObject())], invalid: 'Invalid memory.' }),
+  method('setMemoryRecall', 'memory-recall', {
+    params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 })), arg('enabled', v.boolean())],
+    invalid: 'Invalid memory preference.',
+  }),
   method('deleteMemory', 'memory-delete', {
     params: [bot, arg('name', v.string({ min: 1, max: 64 })), arg('revision', v.string({ min: 64, max: 64 }), { optional: true })],
     invalid: 'Invalid memory.',

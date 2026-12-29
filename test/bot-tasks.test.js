@@ -439,13 +439,18 @@ test("Gizmo keeps its own scheduled result across a mid-task correction and relo
   await run;
   const source = { owner: "main", taskId: job.id, task: job.name, started };
   assert.deepEqual(events.find(event => event.type === "step-finish")?.source, source);
+  const receipt = events.find(event => event.type === "finished")?.receipt;
+  assert.ok(receipt?.id);
   assert.deepEqual(historyEntries(agent.conversation).at(-1), { role: "ORION", text: "The March invoice.", sources: [source] });
   await agent.submit("/save");
   const manual = listSessions().find(session => !session.recovery);
   events.length = 0;
   await agent.submit(`/resume ${manual.id}`);
   const rows = events.filter(event => event.type === "history").flatMap(event => event.entries);
-  assert.deepEqual(rows.find(row => row.text === "The March invoice.")?.sources, [source]);
+  const answer = rows.find(row => row.text === "The March invoice.");
+  assert.deepEqual(answer?.sources, [source]);
+  assert.deepEqual(answer.receipt, receipt);
+  assert.deepEqual(rows.filter(row => row.receipt), [answer]);
 });
 
 test("sources survive bridge replay, exclude model prose and other tools, and stay in their own answer", () => {

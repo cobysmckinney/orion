@@ -17,10 +17,11 @@ function dismissOnEscape(dismiss) {
   };
 }
 
-function PromptHeading({ icon, title, onDismiss, children }) {
+function PromptHeading({ icon, title, onDismiss, action, children }) {
   return <header className="prompt-head">
     {icon && <span className="prompt-icon" aria-hidden="true">{icon}</span>}
     <div><h2 id="prompt-title">{title}</h2>{children}</div>
+    {action}
     {onDismiss && <CloseButton id="dismiss" label="Dismiss question" onClick={onDismiss} />}
   </header>;
 }
@@ -122,8 +123,9 @@ function ApprovalCard({ prompt, onAnswer }) {
   // computer it is the record of what was approved) and goes under Details
   // for routine ones. Without them the card describes the call as before.
   const plain = view.lines.length > 0;
-  const evidence = view.details && <pre id="prompt-label" className="prompt-details">{view.details}</pre>;
   const evidenceLabel = view.details.startsWith('$ ') ? 'Exact command' : 'Exact request';
+  const evidence = view.details && <pre id="prompt-label" className="prompt-details" tabIndex={0}
+    role="group" aria-label={evidenceLabel}>{view.details}</pre>;
   return <section id="prompt" ref={cardRef} tabIndex={-1} className={`prompt-card approval${view.risky ? ' approval-risky' : ''}${view.elevated ? ' approval-elevated' : ''}`} data-kind="confirm"
     role="alertdialog" aria-modal="false" aria-labelledby="prompt-title" aria-describedby={plain ? 'approval-effect' : 'prompt-description'}
     aria-details={careful && evidence ? 'prompt-label' : undefined} onKeyDown={dismissOnEscape(() => onAnswer(null))}>
@@ -157,7 +159,8 @@ function ApprovalCard({ prompt, onAnswer }) {
     <div className="prompt-actions">
       <Button id="cancel" ref={denyRef} variant={careful ? 'primary' : 'outline'} onClick={() => onAnswer(null)}>Don't allow</Button>
       {view.allowAlways && <Button id="always" ref={alwaysRef} aria-disabled={!armed} aria-haspopup="dialog"
-        onClick={() => { if (armed) setAlways(true); }} title="Shows what it would allow before saving anything">Always allow…</Button>}
+        onClick={() => { if (armed) setAlways(true); }} title="Choose how long this permission lasts and who can use it">
+        {view.allowBot ? 'Allow for longer…' : 'Always allow…'}</Button>}
       <Button id="confirm" ref={approveRef} variant={careful ? 'danger' : 'primary'} aria-disabled={!armed} onClick={() => affirm('approve')}>
         Allow once
       </Button>
@@ -172,17 +175,28 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
   const cardRef = useRef(null);
   const backRef = useRef(null);
   const armed = usePromptFocus(`${prompt.id}:always`, cardRef, backRef, false);
+  const choice = (id, value, label, consequence) => <div className="approval-choice">
+    <Button id={id} aria-disabled={!armed} aria-describedby={`always-scope ${id}-effect`} onClick={() => { if (armed) onAnswer(value); }}>{label}</Button>
+    <p className="subtext" id={`${id}-effect`}>{consequence}</p>
+  </div>;
   return <section id="prompt" ref={cardRef} tabIndex={-1} className="prompt-card approval always-step" data-kind="confirm"
     role="alertdialog" aria-modal="false" aria-labelledby="prompt-title" aria-describedby="always-scope" onKeyDown={dismissOnEscape(onBack)}>
-    <PromptHeading icon="!" title="Always allow this?">
+    <PromptHeading icon="!" title="Who can do this without asking?"
+      action={<Button id="always-back" ref={backRef} onClick={onBack}>Back</Button>}>
       <p>{view.effect ? view.effect.what : view.description || view.tool}</p>
     </PromptHeading>
-    <p id="always-scope" className="always-scope subtext">All bots will stop asking for {view.alwaysScope || 'this'}.
-      Anything else still asks. You can remove the rule any time in <SettingsLink tab="permissions" />.</p>
-    <div className="prompt-actions">
-      <Button id="always-back" ref={backRef} onClick={onBack}>Back</Button>
-      <Button id="always-confirm" variant="primary" aria-disabled={!armed} onClick={() => { if (armed) onAnswer('always'); }}>Always allow</Button>
+    <p id="always-scope" className="always-scope subtext">If this succeeds, skip future prompts for <strong>{view.alwaysScope || 'this action'}</strong>.</p>
+    {view.tool === 'run_shell' && view.details && <pre className="prompt-details" tabIndex={0}
+      role="group" aria-label="Exact command">{view.details}</pre>}
+    <div className="approval-choices">
+      {view.allowTask && choice('allow-task', 'task', 'Allow for this task',
+        'Only while this task is open in this chat. Closing the chat or restarting clears it.')}
+      {view.allowBot && choice('allow-bot', 'bot', 'Always allow for this bot',
+        <>Only <strong>{view.approvalOwner}</strong>, including its future chats and scheduled work.</>)}
+      {choice('always-confirm', 'always', 'Always allow for all bots',
+        'Every bot, including new bots and scheduled work. Saves a global rule.')}
     </div>
+    <p className="subtext">Blocks still apply. Revoke in <SettingsLink tab="permissions" />.</p>
   </section>;
 }
 

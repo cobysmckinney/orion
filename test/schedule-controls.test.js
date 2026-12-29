@@ -1,0 +1,81 @@
+// Render the actual controls against the demo bridge without a live account.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { markup } from './fixtures/renderer-components.js';
+import { briefFollowUp, briefParts } from '../src/desktop/renderer/briefing.js';
+import { localWatchTime, watchDeadline } from '../src/outlook-watch.js';
+
+const { Briefing } = await import('../src/desktop/renderer/Briefing.jsx');
+const { ReplyWatch, WatchDetails } = await import('../src/desktop/renderer/OutlookWatch.jsx');
+const { TaskEditor } = await import('../src/desktop/renderer/BotEditor.jsx');
+const { ScheduleHistory } = await import('../src/desktop/renderer/ScheduleHistory.jsx');
+const { ScheduleFooter, ScheduleFileNotice } = await import('../src/desktop/renderer/ScheduleParts.jsx');
+const owner = { id: 'main', name: 'Gizmo' };
+const text = ['## Decide today', '- Reply to [Gmail](https://mail.google.com/mail/#all/abc) · Checked 2027-03-10 09:15',
+  '## Meeting prep', '- None', '## Waiting on others', '- None', '## Could not check', '- Another account was unavailable.'].join('\n');
+const item = briefParts(text).find(part => part.item);
+const host = { scheduler: { running: true, enabled: true, role: 'desktop' } };
+
+test('an interruption and a damaged file both have a distinct, dismissible explanation', () => {
+  const notice = { kept: 'notice-id', interrupted: true, damage: { kept: 'schedule.json.unreadable-backup' } };
+  const view = markup(ScheduleFileNotice, { notice });
+  assert.match(view, /recreate/);
+  assert.match(view, /damaged file/);
+  assert.equal(view.match(/>Dismiss</g).length, 2);
+});
+
+test('a saved report or check cannot be presented as a job that never ran', () => {
+  const job = { name: 'Orders', runs: 0, workspace: 'warehouse' };
+  const facts = details => markup(ScheduleFooter, { job: { ...job, ...details } });
+  const report = { started: '2026-03-14T09:00:00.000Z', outcome: 'Blocked', report: 'Needs review.' };
+  const saved = facts({ recentRuns: [report], historyRevision: 'verified' });
+  assert.match(saved, /Last report/);
+  assert.match(saved, /Blocked/);
+  assert.doesNotMatch(saved, /Not run yet|Times run/);
+  assert.doesNotMatch(facts({ historyRevision: 'verified' }), /Not run yet|Times run/);
+  assert.match(facts({}), /Not run yet/);
+  assert.match(facts({ lastRunAt: report.started, lastStatus: 'Finished', runs: 4 }), /Times run<\/dt><dd>4/);
+});
+
+test('only actionable brief items offer local actions and read-only task drafts', () => {
+  const rendered = markup(Briefing, { text });
+  for (const label of ['Draft a reply', 'Watch for a reply', 'Dismiss', 'Resolve', 'Later today', 'Tomorrow', 'Choose snooze date', 'Follow up…']) {
+    assert.ok(rendered.includes(label), label);
+  }
+  assert.equal(rendered.match(/class="brief-item"/g).length, 1);
+  assert.doesNotMatch(markup(Briefing, { text, active: true }), /class="brief-item"/);
+  const editor = markup(TaskEditor, { initial: briefFollowUp(item), owner, host });
+  assert.match(editor, /Read-only follow-up/);
+  assert.match(editor, /<option value="once" selected="">Once/);
+  assert.match(editor, /type="datetime-local"/);
+  assert.doesNotMatch(editor, /Make this task a bot|Briefing account|Notifications/);
+});
+
+test('a recurring task editor offers all four notification choices and a separately expandable history', () => {
+  const job = { id: 'abc12345', name: 'Check supplies', prompt: 'Check the report.', schedule: 'every 15m', notificationMode: 'digest' };
+  const editor = markup(TaskEditor, { entry: { type: 'task', item: job }, owner, host });
+  for (const mode of ['Always', 'Changes only', 'Attention only', 'Daily digest']) assert.ok(editor.includes(mode), mode);
+  assert.match(editor, /<option value="digest" selected="">Daily digest/);
+  assert.match(markup(ScheduleHistory, { job }), /<summary>Task history<\/summary>/);
+});
+
+test('the brief chooses the Gmail tab but cannot start a watch before a validated choice arrives', () => {
+  const picker = markup(ReplyWatch, { owner, context: item.item, scheduler: host.scheduler });
+  assert.match(picker, /aria-pressed="true">Gmail/);
+  assert.match(picker, /aria-pressed="false">Outlook/);
+  assert.match(picker, /<button type="submit"[^>]*disabled=""/);
+  const watch = { provider: 'Gmail', deadline: Date.now(), checked: Date.now(), account: 'test@example.invalid', link: 'https://mail.google.com/mail/#all/abc' };
+  assert.match(markup(WatchDetails, { watch }), /Open Gmail thread/);
+  const job = { id: 'abc12345', watch, schedule: 'every 5m' };
+  assert.match(markup(ScheduleFooter, { job }), /Cancel watch/);
+  assert.match(markup(ScheduleFooter, { job: { ...job, watch: { ...watch, closed: 'Reply received' } } }), /Delete watch/);
+});
+
+test('local deadlines reject dates and times silently normalized by the system clock', t => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+  for (const value of ['2027-03-14T02:15', '2027-02-30T09:00', 'invalid', '']) assert.ok(Number.isNaN(watchDeadline(value)));
+  const valid = '2027-03-14T03:15';
+  assert.equal(localWatchTime(new Date(watchDeadline(valid))), valid);
+});

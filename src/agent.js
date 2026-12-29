@@ -29,6 +29,7 @@ import { setDebugStateProvider } from "./debug.js";
 import { createAgentContext } from "./agent/agent-state.js";
 import { installDirectory } from "./agent/directory.js";
 import { installRecovery } from "./agent/recovery.js";
+import { changeReply } from "./agent/reply-record.js";
 import { installHostPosts } from "./agent/host-posts.js";
 import { installSettings } from "./agent/settings.js";
 import { installToolGroups } from "./agent/tool-groups.js";
@@ -48,6 +49,7 @@ import { installCommandHandlers } from "./agent/command-handlers.js";
 import { installRequests } from "./agent/request.js";
 import { installCommands } from "./agent/commands.js";
 import { installLifecycle } from "./agent/lifecycle.js";
+import { startReviewAction } from "./agent/review-action.js";
 import { installLearningHook } from "./agent/learning-hook.js";
 import { installSideQuestion } from "./agent/side-question.js";
 import { installAgentModules } from "./agent/agent-contract.js";
@@ -135,6 +137,8 @@ export function createAgent(ui, dependencies = {}) {
 
   return {
     submit: ctx.submit,
+    controlPlan: ctx.controlPlan,
+    reviewAction: request => ctx.inWorkspace(() => startReviewAction(ctx, request)),
     cancel: ctx.cancel,
     quit: ctx.quit,
     // Unattended runs, before quit(): waits up to timeoutMs for background
@@ -160,6 +164,8 @@ export function createAgent(ui, dependencies = {}) {
     get reopenSessionId() { return ctx.reopenSessionId(); },
     get conversationId() { return ctx.conversationId; },
     sessionSnapshot() { return ctx.sessionState(); },
+    changeReply: (id, changes) => ctx.inWorkspace(() => changeReply(ctx, id, changes)),
+    replyLocation: (id, index) => ctx.sourceLocations.get(id)?.get(index),
     usageSnapshot() { return { turn: ctx.usage.turn, session: ctx.usage.session }; },
     // The context meter (src/agent/context-report.js): numbers only.
     contextSnapshot: () => ctx.inWorkspace(() => ctx.contextReport()),

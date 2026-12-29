@@ -3,9 +3,10 @@
 // write validates its input here; the renderer is never trusted.
 import { isRecord as record } from '../is-record.js';
 import { readdirSync } from 'node:fs';
-import { listMemories, memoryRevision, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
+import { writeWholeFile } from '../core/store.js';
+import { listMemories, memoryRevision, setMemoryRecall, saveMemoryAsync, deleteMemoryAsync, MEMORY_TYPES } from '../memory.js';
 import { isBotId } from '../bot-tasks.js';
-import { BRIEF_SCOPE, briefFields, isDailyBrief } from '../daily-brief.js';
+import { BRIEF_SCOPE, briefFields, isBriefFollowUp, isDailyBrief } from '../daily-brief.js';
 import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowledge.js';
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
@@ -15,10 +16,12 @@ import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js'
 import { reportView } from './run-summary-reader.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
+import { checkNotificationMode, notificationMode, recurringTask } from '../task-notifications.js';
 import { readBundledSkills, readUserSkills, loadCustomTools, customToolsView, customToolDefinitions } from '../extensions.js';
 import { optionalSkillsView, setOptionalSkill } from '../optional-skills/library.js';
 import { skillDisplay } from '../skill-display.js';
 import { readApprovalRules, addApprovalRuleAsync, removeApprovalRuleAsync, moveApprovalRuleAsync, parseRules, ruleNote } from '../approvals.js';
+import { permissionScopes, revokePermission } from '../approval-scopes.js';
 import { ALL_TOOL_DEFINITIONS } from '../tool-definitions.js';
 import { usageReport, readUsageLedger, USAGE_PERIODS } from '../usage.js';
 import { listDebugPacks } from '../debug.js';
@@ -86,6 +89,7 @@ export function memoriesView(sessions) {
     provenance: memory.provenance, project: memory.project ?? null, application: memory.application ?? null,
     observedAt: memory.observed_at ?? null, status: memory.status, replaces: memory.replaces ?? null, replacedBy: memory.replaced_by ?? null,
     learnedFrom: learnedFromView(memory.learned_from, sources), revision: memoryRevision(memory),
+    ...(memory.auto_recall === "off" && { excluded: true }),
   })).sort((a, b) => b.updated.localeCompare(a.updated));
 }
 
@@ -120,6 +124,11 @@ export async function saveMemoryFromDesktop(fields, sessions) {
   return memoriesView(sessions);
 }
 
+export async function recallFromDesktop(name, revision, enabled) {
+  await setMemoryRecall(name, revision, enabled);
+  return memoriesView();
+}
+
 export async function deleteMemoryFromDesktop(name, sessions, revision) {
   if (!shortText(name, 64)) throw new Error('Invalid memory name.');
   await deleteMemoryAsync(name, revision);
@@ -134,6 +143,7 @@ export function jobModeView(job) {
   if (job.kind && !isBotJob(job)) return {};
   const own = jobApprovalMode(job);
   return { approvalMode: jobRunMode(job), approvalModeOwn: Boolean(own),
+    ...(isBriefFollowUp(job) && { scope: job.scope }),
     ...(isDailyBrief(job) && { scope: BRIEF_SCOPE, briefSource: job.briefSource ?? 'microsoft' }) };
 }
 
@@ -151,8 +161,11 @@ function jobView(job, history) {
   const { names, recent, lastSession } = history;
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
+    ...(recurringTask(job) && { notificationMode: notificationMode(job),
+      historyRevision: typeof job.continuity?.revision === 'string' ? job.continuity.revision.slice(0, 64) : null }),
     ...(job.ownerBotId ? { botId: job.ownerBotId } : {}),
     ...jobTimingView(job),
+    ...(job.recovered_paused === true && !job.enabled && { recoveredPaused: true }),
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
     ...taskHistory(history), createdAt: job.created_at ?? null,
@@ -185,7 +198,9 @@ function readJobViews(prepared) {
 function scheduleFileView() {
   try {
     const notice = scheduleFileNotice();
-    return notice ? { kept: notice.kept, at: notice.at, folder: DATA_DIR_LABEL } : null;
+    const withFolder = detail => ({ ...detail, folder: DATA_DIR_LABEL });
+    if (notice?.interrupted) return notice.damage ? { ...notice, damage: withFolder(notice.damage) } : notice;
+    return notice ? withFolder(notice) : null;
   } catch { return null; }
 }
 
@@ -216,9 +231,12 @@ export function desktopTask(fields) {
     throw new Error('Invalid scheduled task.');
   }
   const { name, schedule, prompt } = fields;
-  if (fields.scope === BRIEF_SCOPE) return { name, schedule, prompt, ...briefFields(fields.briefSource) };
+  const task = { name, schedule, prompt };
+  if (fields.notificationMode !== undefined) task.notificationMode = checkNotificationMode(fields.notificationMode);
+  if (fields.scope === BRIEF_SCOPE) return { ...task, ...briefFields(fields.briefSource) };
+  if (isBriefFollowUp(fields) && fields.briefSource === undefined) return { ...task, scope: fields.scope, approvalMode: 'ask' };
   if (fields.scope !== undefined || fields.briefSource !== undefined) throw new Error('Invalid scheduled task scope.');
-  return { name, schedule, prompt, approvalMode: 'auto' };
+  return { ...task, approvalMode: 'auto' };
 }
 
 export async function createJobFromDesktop(fields, workspace) {
@@ -244,6 +262,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
     }
     await updateJobAsync(id, direct ? { name: payload.name, schedule: payload.schedule }
       : { name: payload.name, schedule: payload.schedule, prompt: payload.prompt,
+          notificationMode: payload.notificationMode,
           ...(isDailyBrief(job) && payload.briefSource !== undefined && { briefSource: payload.briefSource }) });
     return scheduleViewAsync();
   }
@@ -297,7 +316,12 @@ export function knownToolNames() {
 }
 
 export function permissionsView() {
-  return { ...readApprovalRules(), tools: knownToolNames() };
+  return { ...readApprovalRules(), tools: knownToolNames(), scopes: permissionScopes() };
+}
+
+export async function removeScopedPermission(scope, bot, id) {
+  await revokePermission(scope, bot ?? 'main', id);
+  return permissionsView();
 }
 
 const RULE_FIELDS = ['tool', 'decision', 'command', 'path', 'operation'];

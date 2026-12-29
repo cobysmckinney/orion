@@ -1,20 +1,35 @@
 // Scheduled work is read and changed through the same checked bridge as chats.
 import * as bots from './bots-data.js';
 import * as data from './data.js';
-import { reviewList, reviewDetail, setReviewed } from './run-review.js';
+import { reviewList, reviewDetail, setReviewed, continueReview } from './run-review.js';
 import { outlookPicker } from '../graph/outlook-watch.js';
+import { gmailPicker } from '../apps/gmail-watch.js';
+import { resetTaskHistory, taskHistory } from '../task-continuity.js';
+import { createBriefDecisions } from '../brief-decisions.js';
 
 export function installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile, openWorkingFolder, withBackground }) {
-  const picker = outlookPicker();
-  handle('outlook-threads', subject => picker.threads(subject));
+  const outlook = outlookPicker();
+  const gmail = gmailPicker();
+  const decisions = createBriefDecisions();
+  handle('brief-status', decisions.status);
+  handle('brief-change', decisions.change);
+  handle('outlook-threads', (...args) => outlook.threads(...args));
+  handle('gmail-threads', (...args) => gmail.threads(...args));
   handle('outlook-watch', async (...args) => {
-    await picker.watch(...args);
+    await outlook.watch(...args);
+    return withBackground(await data.scheduleViewAsync());
+  });
+  handle('gmail-watch', async (...args) => {
+    await gmail.watch(...args);
     return withBackground(await data.scheduleViewAsync());
   });
   handle('review-list', reviewList);
   handle('review-detail', reviewDetail);
   handle('review-mark', setReviewed);
+  handle('review-continue', (id, ticket, edit) => continueReview(id, ticket, chats, edit));
   handle('schedule', async () => withBackground(await data.scheduleViewAsync()));
+  handle('task-history', taskHistory);
+  handle('task-history-reset', resetTaskHistory);
   handle('schedule-create', async fields => withBackground(await data.createJobFromDesktop(fields, process.cwd())));
   handle('schedule-action', async (id, action, payload = null) => {
     const view = await data.jobActionFromDesktop(id, action, payload);

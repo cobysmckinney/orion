@@ -1,4 +1,5 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
+import { containsSecret } from '../../learning/redact.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
@@ -19,8 +20,14 @@ const suggestedShapes = SHAPES.map((_, index) => (index + oval) % SHAPES.length)
 export function repeatDraft(request) {
   const text = request.text;
   const at = text.search(/(?:^|\r?\n)(?:📎 |ATTACHED FILES \(copies saved by )/u);
-  const instructions = (at < 0 ? text : text.slice(0, at)).trim();
-  const needsContext = at >= 0 || /\b(?:this|that|these|those|attached|above|previous|earlier|same as|it|them)\b/i.test(instructions);
+  const original = (at < 0 ? text : text.slice(0, at)).trim();
+  const privateText = original.length > 1000 || containsSecret(original) ||
+    /(?:https?:\/\/\S+[?#@]\S+|\b(?:approv(?:e|ed|al|als)|authori[sz](?:e|ed|ation)|consent|you (?:have|had) (?:my )?permission|go ahead (?:and|with)|without asking)\b)/i.test(original) ||
+    /\b(?:confidential|sensitive|access token|private (?:key|document|report|data)|pass(?:word|phrase|code)|credit card|bank account|social security|medical record)\b/i.test(original) ||
+    /(?:^|\n)\s*(?:[>|]|~{3}|\x60{3}|(?:begin |pasted )?(?:document|file|transcript|email|report) (?:body|content|text)|\S+\t\S+\t)/i.test(original) ||
+    /[^\s<>]+@[^\s<>]+\.[a-z]{2,}|\b\d[\d .()-]{7,}\d\b/i.test(original);
+  const instructions = privateText ? '' : original;
+  const needsContext = privateText || at >= 0 || /\b(?:this|that|these|those|attached|above|previous|earlier|same as|it|them)\b/i.test(instructions);
   return { instructions, name: instructions.split(/\r?\n/)[0].slice(0, 64).toWellFormed(), needsContext, attached: at >= 0 };
 }
 

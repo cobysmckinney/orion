@@ -3,26 +3,39 @@
 // would need a person: approvals, setup questions, pickers.
 import { isReplyRole } from "./ui-roles.js";
 import { plainLine } from "./approval-wording.js";
+import { isReadOnlyTool } from "./tool-definitions.js";
+import { captureProposal, priorDenials, saveProposal } from "./review-proposals.js";
+import { countReviewStep, reviewInfo } from "./run-review-facts.js";
 
-export function createHeadlessUI({ onActivity = () => {}, onToolFinished } = {}) {
+export function createHeadlessUI({ onActivity = () => {}, onToolFinished, job, started } = {}) {
   const transcript = [];
   let closed = false;
   let viewMode = "splash";
   let outcome = null;
   let provider = "";
-  // Steps the approval checks refused (nobody was there to ask), for the run record.
-  let refusedSteps = 0;
+  const review = { steps: [] };
+  let proposal;
   const ui = {
     transcript,
     // No person is watching: risky shell commands are refused, not prompted.
     headless: true,
+    previousDenials: priorDenials(job),
     get closed() { return closed; },
     get viewMode() { return viewMode; },
     get outcome() { return outcome; },
     get provider() { return provider; },
     processingProvider(label) { provider = plainLine(label, 80); },
     get prompting() { return false; },
-    get refusedSteps() { return refusedSteps; },
+    get refusedSteps() { return review.skipped ?? 0; },
+    get review() { return reviewInfo(review).review; },
+    skippedApproval(tool, context) {
+      proposal = captureProposal(job, started, tool, context);
+    },
+    async saveReview(sessionId) {
+      if (review.skipped === 1 && !review.uncertain && !review.denied && !review.blocked) {
+        await saveProposal(job, started, sessionId, proposal);
+      }
+    },
     // The last reply from Gizmo in the most recent run.
     get finalReply() {
       const last = transcript.findLast((entry) => isReplyRole(entry.role) && entry.text.trim());
@@ -54,7 +67,7 @@ export function createHeadlessUI({ onActivity = () => {}, onToolFinished } = {})
     ui[name] = () => {};
   }
   ui.toolFinished = (tool, result) => {
-    if (result?.denied === true) refusedSteps += 1;
+    countReviewStep(review, tool, result, !isReadOnlyTool(tool?.name, undefined, tool?.args));
     // Both root and child frames report the actual bounded result here,
     // before it can be condensed into a summary or dropped by compaction.
     onToolFinished?.(tool, result);

@@ -4,8 +4,37 @@ import { arg, chat, events, method, methodsFor, v } from './declare.js';
 import { MAX_BOTS } from '../../bot-tasks.js';
 
 const chats = methodsFor('chats');
+const replyId = arg('replyId', v.string({ min: 36, max: 36, pattern: 'REPLY_ID' }));
 
 export default [
+  chats('reply', 'chats:reply', {
+    params: [chat(), replyId], invalid: 'Invalid reply.', returns: 'Reply details',
+    notes: 'Bounded access and action records for a reply in the current conversation. No tool inputs or page contents.',
+  }),
+  chats('workflow', 'chats:workflow', {
+    params: [chat(), replyId], invalid: 'Invalid reply.', returns: 'Editable workflow',
+    notes: 'Build a local draft using the selected successful reply. No model, account or tool is called.',
+  }),
+  chats('prepareWorkflow', 'chats:prepare-workflow', {
+    params: [chat(), replyId, arg('destination', v.oneOf('preview', 'skill', 'schedule', 'specialist')), arg('fields', v.plainObject())],
+    invalid: 'Invalid workflow.', notes: 'Validate the edited instructions. Only skill saves here. Schedules and specialists have a separate editor and confirmation.',
+  }),
+  chats('correction', 'chats:correction', {
+    params: [chat(), replyId], invalid: 'Invalid correction.', returns: 'Editable proposal',
+    notes: 'Recheck the original user correction and eligible personal skills for this bot.',
+  }),
+  chats('decideCorrection', 'chats:decide-correction', {
+    params: [chat(), replyId, arg('choice', v.oneOf('dismiss', 'memory', 'skill')), arg('edit', v.plainObject())],
+    invalid: 'Invalid correction.', notes: 'Dismiss or save an inspected correction. Main rechecks eligibility, owner, content, learning settings and skill revision.',
+  }),
+  chats('undoLearning', 'chats:undo-learning', {
+    params: [chat(), replyId, arg('index', v.integer({ min: 0, max: 79 })), arg('version', v.integer({ min: 1 }))],
+    invalid: 'Invalid saved change.', notes: 'Undo the selected library change only while its saved version is still current.',
+  }),
+  chats('revealSource', 'chats:reveal-source', {
+    params: [chat(), replyId, arg('index', v.integer({ min: 0, max: 79 }))], invalid: 'Invalid source.',
+    notes: 'Show a document in its folder using a live record of the read. A saved conversation cannot supply a path.',
+  }),
   chats('changes', 'chats:changes', {
     params: [chat()], returns: '`{ actions, files, scope }`',
     notes: 'Latest task receipts and retained local file changes for this conversation. The opaque scope binds confirmation to the same conversation.',
@@ -74,6 +103,28 @@ export default [
     returns: '`ChatSummary`',
     notes: 'Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`).',
   }),
+  chats('newConversation', 'chats:new-conversation', {
+    params: [chat()], returns: 'ChatSummary',
+    notes: 'Start a separate general chat or save an idle specialist conversation and begin a fresh one with the same owner.',
+  }),
+  chats('taskQueue', 'chats:task-queue', {
+    params: [chat()], returns: 'Task queue',
+    notes: 'Pending messages for the active conversation. Files are shown by name only.',
+  }),
+  chats('enqueue', 'chats:enqueue', {
+    params: [chat(), arg('conversationId', v.string({ nonBlank: true, max: 160 })), arg('id', v.string({ pattern: 'REPLY_ID' })),
+      arg('text', v.string({ max: 50000 })), arg('attachmentIds', v.attachmentIds(), { default: [] })],
+    invalid: 'Check this request and its attachments.', returns: 'Task queue',
+    notes: 'Queue plain text and staged attachments as an independent task. A unique message id prevents duplicate acceptance.',
+  }),
+  chats('editQueue', 'chats:edit-queue', {
+    params: [chat(), arg('revision', v.string({ pattern: 'REPLY_ID' })),
+      arg('action', v.oneOf('pause', 'resume', 'remove', 'up', 'down', 'edit', 'files', 'use-folder')),
+      arg('id', v.nullOr(v.string({ pattern: 'REPLY_ID' })), { default: null }),
+      arg('text', v.string({ max: 50000 }), { default: '' }), arg('attachmentIds', v.attachmentIds(), { default: [] })],
+    invalid: 'Check this queue change.', returns: 'Task queue',
+    notes: 'Bound to the reviewed revision. Only pending messages can be moved or edited. use-folder checks a host-issued review value in text and leaves the queue paused. Interrupted claims cannot run again.',
+  }),
   chats('submit', 'chats:submit', {
     params: [chat(), arg('text'), arg('attachmentIds', null, { default: [] }),
       arg('invitees', v.botInvites(MAX_BOTS), { optional: true, message: 'Check the bots mentioned in your message.' })],
@@ -127,7 +178,7 @@ export default [
   chats('answer', 'chats:answer', {
     params: [chat(), arg('requestId'), arg('value')],
     returns: '`boolean`',
-    notes: '`value`: `null` (dismiss/deny), or a string. Confirm prompts take `\'approve\'`, `\'always\'` (when `allowAlways`), anything else denies. `false` if that prompt is no longer pending.',
+    notes: '`value`: `null` (dismiss/deny), or a string. Confirm prompts take `\'approve\'`, `\'always\'` (all bots), `\'bot\'` or `\'task\'` only when offered. Anything else denies. `false` if that prompt is no longer pending.',
   }),
   // Secure credential prompt: { username, password } (strings) or null to cancel. Resolves
   // true/false only; nothing is echoed back.
@@ -139,8 +190,14 @@ export default [
   }),
   chats('taskState', 'chats:task-state', {
     params: [chat()],
-    returns: '`{ taskId, status }`',
-    notes: 'For in-flight follow-ups.',
+    returns: '`{ taskId, status, turn }`',
+    notes: 'For in-flight follow-ups. Match turn to the displayed run-start before updating the task.',
+  }),
+  chats('controlPlan', 'chats:control-plan', {
+    params: [chat(), arg('revision', v.string({ pattern: 'REPLY_ID' })), arg('index', v.integer({ min: 0, max: 29 })),
+      arg('action', v.oneOf('instruct', 'skip', 'pause', 'up', 'down')), arg('text', v.string({ max: 2000 }), { default: '' })],
+    returns: 'boolean', invalid: 'Invalid plan change.',
+    notes: 'Only pending steps in the displayed revision of the active task. A pause stops at the next safe boundary. Resume through the normal continuation.',
   }),
   chats('updateTask', 'chats:task-update', {
     params: [chat(), arg('taskId'), arg('text')],

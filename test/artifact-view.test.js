@@ -86,6 +86,43 @@ test("a missing document shows a problem and reload retries the saved file", { s
   assert.equal((await user.reload()).problem, "");
 });
 
+test("only a successfully shown document can be staged and the bridge never gets its path or file identity", { skip }, async t => {
+  const { createArtifactStager } = await import("../src/desktop/artifact-actions.js");
+  const { discardStagedAttachments } = await import("../src/attachments.js");
+  const { makeSessionId } = await import("../src/sessions.js");
+  const chatId = "chat-000000000001";
+  const conversationId = makeSessionId();
+  const chat = { botId: "aabbccdd", agent: { conversationId, ready: true }, staged: new Map() };
+  const chats = { activeChatId: chatId, get: () => chat, busy: () => false };
+  const document = join(home, "staged.html");
+  const lookup = () => ({ id: "a1", version: 1, updatedAt: 123, path: document, kind: "html", botId: chat.botId, conversationId: chat.agent.conversationId });
+  const { user, manager } = panel(t, lookup);
+  const stage = createArtifactStager({ chats, lookup, displayed: manager.displayed });
+  const draft = () => stage(chatId, conversationId, "a1", 1, 123);
+  t.after(() => discardStagedAttachments(chat.staged));
+  await assert.rejects(draft, /changed/);
+  assert.ok((await user.show(chatId, "a1")).problem);
+  await assert.rejects(draft, /changed/);
+  writeFileSync(document, "<p>New file</p>");
+  const view = await user.reload();
+  assert.deepEqual(Object.keys(view).sort(), ["chatId", "id", "kind", "note", "problem", "version"]);
+  assert.ok(manager.displayed().identity);
+  chat.agent.conversationId = makeSessionId();
+  // Even the correct new conversation id, with the same a1 and version,
+  // cannot turn an old preview into a copy in this conversation.
+  await assert.rejects(stage(chatId, chat.agent.conversationId, "a1", 1, 123), /changed/);
+  chat.agent.conversationId = conversationId;
+  writeFileSync(document, "<p>Edited outside the app</p>");
+  await assert.rejects(draft, /changed/);
+  await user.reload();
+  const [attachment] = await draft();
+  assert.equal(attachment.name, "staged.html");
+  assert.deepEqual(Object.keys(attachment).sort(), ["id", "kind", "name", "size"]);
+  discardStagedAttachments(chat.staged);
+  user.clear();
+  await assert.rejects(draft, /changed/);
+});
+
 test("preview workers enforce hard deadlines and stop on cancellation", async () => {
   const file = { path, kind: "html" };
   assert.match((await readPreview(file, { timeoutMs: 0 })).problem, /too long/);

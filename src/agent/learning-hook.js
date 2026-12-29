@@ -1,9 +1,11 @@
 // Connects the agent to feature modules that act after a request ends (the
 // learning loop in src/learning/): what the task did, a side model call on
 // the same provider and model, and the notice path back to the chat.
+import { changeReply, learnedAction } from "./reply-record.js";
+import { releasedReplyWriter } from "../sessions.js";
 import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
-import { looksLikeCorrection } from "../learning/digest.js";
+import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { cappedTuning } from "./output-cap.js";
 import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
@@ -52,7 +54,7 @@ export function installLearningHook(ctx) {
     const turn = current.turn;
     if (!turn) return null;
     const corrections = [];
-    if (current.lastUpdate?.text) corrections.push(current.lastUpdate.text);
+    if (current.lastUpdate?.text && !isRoutineReply(current.lastUpdate.text)) corrections.push(current.lastUpdate.text);
     if (looksLikeCorrection(turn.userText)) corrections.push(turn.userText);
     // Skills loaded with use_skill, plus personal skills the request sent in
     // full because the task named or triggered them (src/protocol.js).
@@ -64,6 +66,8 @@ export function installLearningHook(ctx) {
     // Found by identity: a compaction during the turn moves every index.
     const start = turn.history.indexOf(turn.userMessage);
     return { userText: turn.userText, toolLog: turn.toolLog, corrections, usedSkills,
+      replyId: turn.replyRecord?.id, feedback: turn.feedback,
+      reviewCorrection: !!turn.reviewedDirection || !!current.knowledgeDeclined || ctx.knowledgeHolds.length > 0,
       finalText: finalReply(turn.history, Math.max(0, start)) };
   }
 
@@ -80,7 +84,41 @@ export function installLearningHook(ctx) {
     // is an ordinary turn) is not reviewed for more.
     const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;
     if (!info) return;
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...baseEvent(), kind: request.kind, outcome, info,
+    const event = baseEvent();
+    const { recoveryId } = ctx;
+    const review = { conversationId: event.conversationId };
+    // There is one learner per agent. Register only a review which
+    // actually starts. A later refusal in its own conversation cancels
+    // it permanently, even if the user switches away and back.
+    const watchReview = () => {
+      ctx.learningReview = review;
+      return () => { if (ctx.learningReview === review) ctx.learningReview = null; };
+    };
+    const sameChat = () => event.conversationId === ctx.conversationId;
+    let recordReleased;
+    const canLearn = () => {
+      if (ctx.closed || ctx.learningReview !== review) return false;
+      if (sameChat()) return !ctx.knowledgeHolds.length && !ctx.operation?.turn?.reviewedDirection &&
+        !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
+      // /new released the original chat. Verify it still exists and is
+      // eligible before applying a proposal. Deletion must win the race.
+      try { recordReleased = releasedReplyWriter(recoveryId, event.conversationId, info.replyId); }
+      catch { return false; }
+      return !!recordReleased;
+    };
+    const recordNotice = notice => {
+      if (ctx.closed) return;
+      if (!sameChat()) {
+        if (notice.status === "applied" && recordReleased) {
+          try { recordReleased(learnedAction(notice)); }
+          catch { /* The original checkpoint may have been removed. Never write to the new chat. */ }
+        }
+        return;
+      }
+      if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
+      notify(notice);
+    };
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,
       // A manual curator pass and all foreground requests bypass this slot.
       callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
         () => callModel(prompt, signal, options)) });

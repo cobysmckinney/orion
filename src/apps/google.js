@@ -89,6 +89,47 @@ async function searchMail({ query, limit }, request) {
   return { items, more: hasMore(result, limit, result.messages) };
 }
 
+// Reply watches never request snippets, bodies, attachments or a URL
+// supplied by a message. The chooser is bounded to 21 GETs. Each later
+// check is one metadata-only read of the selected thread.
+export const isGmailId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const mailFields = "id,threadId,labelIds,internalDate,payload(headers(name,value))";
+const invalidMail = () => new AppProblem("Gmail returned incomplete thread metadata.");
+
+async function gmailHeaders(request, { threadId, subject }) {
+  if (threadId !== undefined) {
+    if (!isGmailId(threadId)) throw invalidMail();
+    const thread = await get(request, "https://gmail.googleapis.com/gmail/v1/users/me/threads/" + threadId, {
+      format: "metadata", metadataHeaders: ["From", "Sender"], fields: `id,messages(${mailFields})`,
+    });
+    if (thread.id !== threadId || !Array.isArray(thread.messages) || thread.nextPageToken ||
+        thread.truncated || thread.incompleteSearch || !thread.messages.length || thread.messages.length > 500) throw invalidMail();
+    return thread.messages;
+  }
+  if (typeof subject !== "string" || subject.length > 120 || /[\x00-\x1f\x7f]/.test(subject)) throw invalidMail();
+  // Quote the whole subject. A term pasted into the search field cannot
+  // turn into additional Gmail operators or direct a request elsewhere.
+  const phrase = subject.replace(/["\\]/g, " ").trim();
+  if (subject.trim() && !phrase) throw invalidMail();
+  const list = await get(request, MAIL, { maxResults: 20, fields: "messages(id,threadId)",
+    ...(phrase && { q: `subject:"${phrase}"` }) });
+  const messages = list.messages ?? [];
+  if (!Array.isArray(messages) || messages.length > 20) throw invalidMail();
+  const rows = [];
+  for (let start = 0; start < messages.length; start += 4) {
+    const batch = messages.slice(start, start + 4);
+    rows.push(...await Promise.all(batch.map(async item => {
+      if (!isGmailId(item?.id) || !isGmailId(item.threadId)) throw invalidMail();
+      const row = await get(request, MAIL + "/" + item.id, {
+        format: "metadata", metadataHeaders: ["From", "Subject"], fields: mailFields,
+      });
+      if (row.id !== item.id || row.threadId !== item.threadId) throw invalidMail();
+      return row;
+    })));
+  }
+  return rows;
+}
+
 function instant(value) {
   if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)) return NaN;
   const date = value.slice(0, 10);
@@ -238,7 +279,7 @@ export const GOOGLE_APP = {
   ...APP_INFO.google, auth: "bearer",
   setup: "In Google Cloud, enable the APIs you want, configure OAuth consent and add yourself as a test user if needed. Create a Desktop app OAuth client, download its JSON file and select it here.",
   help: "https://developers.google.com/identity/protocols/oauth2/native-app",
-  hosts, check,
+  hosts, check, gmailHeaders,
   actions: {
     gmail_search: action("gmail", "Search Gmail with query in Gmail search syntax. Returns headers and message IDs.", ["query"], [], searchMail),
     gmail_read: action("gmail", "Read one message by id as text, without attachments.", ["id"], [],
