@@ -10,7 +10,7 @@ const { workspace } = agentFixture("reply-records");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
-const { loadSession, saveSession } = await import("../src/sessions.js");
+const { loadSession, saveRecovery, saveSession } = await import("../src/sessions.js");
 const { historyEntries } = await import("../src/agent/history-view.js");
 const { startReply, observeCall, observeRequest, finishReplyRecord } = await import("../src/agent/reply-record.js");
 const { savedReplies, sourceUrl, MAX_REPLIES, MAX_REPLY_ITEMS } = await import("../src/reply-records.js");
@@ -62,6 +62,42 @@ test("only an unchanged new memory can be undone from its original reply, includ
   assert.equal(inspectSecond().available, false);
   await assert.rejects(other["chats:undo-learning"]("two", secondId, 0, inspectSecond().version));
   assert.match(listMemories().find(item => item.name === input.name).content, /footer/);
+});
+
+test("undoing a memory during the next reply's final save keeps the undo and the hold on relearning", async t => {
+  const input = { name: "fixture-late-undo", type: "preference", description: "Show dates", content: "Always put dates in the first column." };
+  const ui = recordingUi({ also: ["replyChanged"] });
+  ui.confirmTool = async () => true;
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  let paused = false;
+  const agent = createAgent(ui, {
+    executeLlmCall: scripted(callsWith("memory_save", input), final("Saved."), final("Second reply.")),
+    loadCustomTools: async () => [],
+    saveRecovery(state, ...args) {
+      const saved = saveRecovery(state, ...args);
+      if (paused || state.messages.at(-1)?.content !== "Second reply.") return saved;
+      paused = true;
+      entered.resolve();
+      return resume.promise.then(() => saved);
+    },
+  });
+  t.after(() => { resume.resolve(); return agent.quit(); });
+  const actions = {};
+  installReplyHandlers({ handle: (name, fn) => { actions[name] = fn; }, chats: { activeChatId: "one", get: () => ({ agent }) } });
+  await agent.start();
+  await agent.submit(input.content);
+  const first = agent.sessionSnapshot().replyRecords.at(-1);
+  const done = agent.submit("Thank you");
+  await entered.promise;
+  await actions["chats:undo-learning"]("one", first.id, 0, first.actions[0].version);
+  resume.resolve();
+  await done;
+  assert.ok(!listMemories().some(item => item.name === input.name));
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.messages.at(-1).content, "Second reply.");
+  assert.ok(saved.replyRecords.find(reply => reply.id === first.id).actions[0].undoneAt);
+  assert.ok(saved.knowledgeHolds.length);
+  assert.deepEqual(saved.knowledgeHolds, agent.sessionSnapshot().knowledgeHolds);
 });
 
 test("host reads survive a saved session and belong to the last visible reply, never to a model request", async () => {

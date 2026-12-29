@@ -179,8 +179,8 @@ export function installRecovery(ctx) {
       if (!stillHere() || saved?.superseded) return true;
       noteCheckpoint(id, saved);
       if (mark) {
-        // A rename or pin is allowed during a task. Do not acknowledge an
-        // earlier snapshot as the new state if it changed during the write.
+        // A rename, pin or edit to an earlier reply can arrive during the
+        // write. Only acknowledge a snapshot that still matches the chat.
         if (!unchangedSince(mark, ctx.conversation)) return checkpoint();
         recorded = { ...mark, id: ctx.recoveryId };
       }
@@ -216,14 +216,18 @@ export function installRecovery(ctx) {
     unresolved: ctx.activeTaskEvidence?.unresolved().map(action => action.id),
     approvalMode: ctx.currentMode(), updateStatus: ctx.latestTaskUpdate?.status });
   function saveMark(id, messages) {
-    return { id, conversationId: ctx.conversationId, count: messages.length, last: messages.at(-1), details: detailsKey() };
+    // Reply edits and learning decisions replace their arrays. Compare by
+    // identity so a late Undo is caught without serializing every receipt.
+    return { id, conversationId: ctx.conversationId, count: messages.length, last: messages.at(-1), details: detailsKey(),
+      replyRecords: ctx.replyRecords, knowledgeHolds: ctx.knowledgeHolds };
   }
   function noteConversationSaved(id, { checkpointed = false } = {}) {
     kept = id ? saveMark(id, ctx.conversation) : null;
     latestId = checkpointed ? ctx.recoveryId : id;
   }
   const keptSave = () => (kept?.conversationId === ctx.conversationId && sessionExists(kept.id) ? kept : null);
-  const unchangedSince = (save, messages) => save.count === messages.length && save.last === messages.at(-1) && save.details === detailsKey();
+  const unchangedSince = (save, messages) => save.count === messages.length && save.last === messages.at(-1) &&
+    save.replyRecords === ctx.replyRecords && save.knowledgeHolds === ctx.knowledgeHolds && save.details === detailsKey();
 
   // At quit reuse a complete checkpoint if it still holds this conversation.
   function persistConversation({ unsavedOnly = false } = {}) {
