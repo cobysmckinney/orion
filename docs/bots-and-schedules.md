@@ -38,9 +38,11 @@ Try “@Inbox find the latest quote. @Research check the warranty. Write a recom
 2. Check the names above the message. You can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
-Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+Your bot can also ask another bot to join, even when you didn’t pick any guests. A guest can do the same in its first post. For example, Inbox might ask “@Calendar, is Tuesday at noon free?” Gizmo shows you the question and who would join. Choose **Allow once** to invite that bot for this request or **Don’t allow** to continue without it. Only the first handle at the start of a bot’s post can invite someone. You choose groups yourself.
 
-**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
+Guests see your message and the board posts. Files, browser hand-backs and earlier messages stay with the lead bot. Each guest uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file or send mail. The board runs inside Gizmo and uses your configured model service. The four-guest limit includes bots added along the way. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+
+**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands and scheduled tasks cannot start a board.
 
 ## Customize a face
 

@@ -11,17 +11,17 @@
     "site/demo/index.html": "e5e59cdfc16b3155c87ca9dbf1cefcfdca0b3f07374e258507ff02c8ed19b352",
     "site/demo/install.js": "b4ee16c7b1926b1946c1d0a47b2134d2364090ac5f3e515546df3ea90955823e",
     "site/demo/main.jsx": "002df50238db068683cd43c41fed5b4b5be6e4e2cb4fb32d3062628df6e2ca66",
-    "site/demo/recorded.json": "1856cd4e78ddfb51fc62acfe442c9513bd224ef1198f8f5527ea047ac15a9685",
+    "site/demo/recorded.json": "598dd0adbc433d07e4c2691ad3ba14d4b63407fcbcb92c0b7b8a13517c4b7193",
     "site/demo/scenarios.js": "264afa1521e07fc2b9998d20061e185c3c0e1f09713f0a3bef401bdf93f166fd",
     "site/vite.config.js": "513145f8e26380d3af83f73b47e2770471caba1c73c25d3471d191d6b3fcbcb3",
-    "src/approval-wording.js": "ee19326ff9a4f78a44bd8c7def428116279a1c0c4402f8d340cb10e80b01b030",
+    "src/approval-wording.js": "8414df31c795f4d0e435d566febcd131ae4a9714d0c4331b53394d284df69f93",
     "src/apps/collaboration-directory.js": "02992ffc30019dcce6349ae05f56b6e416a77086bd6d643850f05a0e4a18a840",
     "src/apps/design-directory.js": "04c745a6163f39f67ae010011c37709a0267e4c5690a18311116c60ac25c89e1",
     "src/apps/directory.js": "b5b8a54e12a3d70ee6923b2f40efae85eadf7bf4dd3fff47311ce1368331b301",
     "src/apps/hosting-directory.js": "446fc85df5efaee872c07f9ada57d8878f3c7385131c41d510255842f10fcec8",
     "src/apps/operations-directory.js": "d8b4aec35c2c81e33b37c71a404bb2d61cd10fccb983b43277eef2769f08a2a4",
     "src/bot-groups.js": "a7907e88181b487874d5339263e0b8d1e5ba691c1308ad12b4d610ee055b1a6a",
-    "src/bot-mentions.js": "130f071f21e218d4538b24c0d4aa49c4c086340ae75245d3d144354e687c11f7",
+    "src/bot-mentions.js": "60bc18ce5fde585d32d5b778c278fba4f7b88004b5dbda5eb7bd205f40606a8a",
     "src/bot-tasks.js": "4c3aaf9b423ffd8c0f5d30a55780dcb22ef5ca20748ab96f617fee89f80a8438",
     "src/core/edit-distance.js": "39197486708c17e8c5d0a617e277b2703b3760a752f45b662d22d737c05d7b3f",
     "src/core/error-stack.js": "53146ddcbe81c8490687c384144902df939e380bf48264f72dda5625a538d755",
@@ -165,7 +165,7 @@
     "src/desktop/renderer/task-thread.js": "676317afba66cd4c83b92f48d3bad23d870006a4c206bc2fd6333bac861de757",
     "src/desktop/renderer/text-format.js": "edfce8ec86a94c063cc7131da0fd4502b1a28dbd79491944bb78a999b5847e3e",
     "src/desktop/renderer/tour-layout.js": "62bd8bd511cf5fd603036b5144fe3ee27d151f80322abbede46480eff38e96a1",
-    "src/desktop/renderer/tour-steps.js": "8bda1286a1db10b47b35f24143585414f902edb59e71e4f83ec20b24855b4cc9",
+    "src/desktop/renderer/tour-steps.js": "a2231a8c0be835ed376f2210cf99baf6bbb1db0595e87da710d7f56d95a1237f",
     "src/desktop/renderer/turns.js": "3919d026b701d0becfb0b65362797d9b35365241532076541471634fbfb98c20",
     "src/desktop/renderer/ui.jsx": "bcf445cd3c2c84ef47d701e790dc9c46e9fe00bd133a6d30ed3a1a845065fad8",
     "src/desktop/renderer/unclean-exit-view.js": "26b23cee1da6485f9cde891c0a5a5329b3d0264cb9913be8de87f946a6aceb04",
@@ -214,9 +214,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-cO97-6Vh.js": "2e82e50eb4de044d81fa34be96940ccc71c42a40e87b0b697eb7ba044a3d69d5",
+    "assets/index-C5ohUGtl.js": "1659292852ab7219cf0e5ef52c26d740c1091f63b2dceb2e1114b5d2a932439f",
     "assets/index-oCn-l6WR.css": "d13f9052935037d1a33b787a9b8c9941f7d0c4aad4d48953efd2cfe6e11b5baa",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "b504178f5fe4f6bd118f41413532c23d84fed6b3024a331c1c903c80d0c6b1d0"
+    "index.html": "14169c2bb70b85395ab46747d2ad71ad52785e79f8b2ee40362d2006211c9506"
   }
 }

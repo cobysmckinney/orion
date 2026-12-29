@@ -47,9 +47,33 @@ export function botChatSession(id, clearedThrough = null) {
   } catch { return null; }
 }
 
-// Resolve from one current directory snapshot, before accepting the
-// message. Only the composer supplies ids. Model text, browser hand-backs,
-// slash commands and unattended tasks can never start a board.
+function boardMember({ id, name, handle }, bots) {
+  if (id === MAIN_BOT_IDENTITY.id) return { id, name, handle };
+  const profile = bots.find(bot => bot.id === id);
+  let directory;
+  try { directory = defaultFolder(profile) ?? profile.workspace; }
+  catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
+  return { id, name, handle, directory, mission: profile.prompt, notebook: readNotebook(id) };
+}
+
+// Keep just the identities of potential guests. After approval, a renamed
+// bot or a replacement with the same handle must not inherit the invitation.
+function approvedMember(target) {
+  const jobs = intactJobs();
+  if (!jobs) return null;
+  const bots = listBots(jobs);
+  const match = botRosterHandles(bots).find(bot => bot.id === target.id);
+  if (!match || match.handle !== target.handle || match.name !== target.name) return null;
+  return boardMember(match, bots);
+}
+
+function boardFor(text, lead, roster, members = []) {
+  const seated = new Set([lead.id, ...members.map(member => member.id)]);
+  return { lead, members, text: text.trim(), candidates: roster.filter(bot => !seated.has(bot.id)), approvedMember };
+}
+
+// Only the ids chosen in the composer authorize sharing without a new
+// prompt. Resolve them from one current directory snapshot before acceptance.
 export function invitedBots(text, sender, ids) {
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_INVITES) throw new Error('Check the bots mentioned in your message.');
   const bots = listBots(intactJobs() ?? []);
@@ -63,21 +87,21 @@ export function invitedBots(text, sender, ids) {
       recipients.length !== ids.length || recipients.some(({ id }, index) => id !== ids[index])) {
     throw new Error('The bot list changed. Check your @mentions and try again.');
   }
-  const members = recipients.map(({ id, name, handle }) => {
-    const profile = bots.find(bot => bot.id === id);
-    if (!profile) return { id, name, handle };
-    let directory;
-    try { directory = defaultFolder(profile) ?? profile.workspace; }
-    catch { throw new Error('A mentioned bot’s folder is unavailable. Right-click the bot and choose Computer.'); }
-    return { id, name, handle, directory, mission: profile.prompt, notebook: readNotebook(id) };
-  });
-  return { lead, members, text: text.trim() };
+  return boardFor(text, lead, roster, recipients.map(bot => boardMember(bot, bots)));
 }
 
 // What the chat manager (chats.js) needs for a bot's chat: the bot's name,
 // the conversation its chat last had, and the run reports the chat is owed.
 export const botChatDirectory = Object.freeze({
   invitedBots,
+  // Ordinary drafts only. Browser notes and attachment descriptions are
+  // added to the lead's input later, never to the shareable message.
+  invitationOptions(text, sender) {
+    if (!text.trim() || text.trimStart().startsWith('/')) return null;
+    const roster = botRosterHandles(listBots(intactJobs() ?? []));
+    const lead = roster.find(bot => bot.id === (sender ?? MAIN_BOT_IDENTITY.id));
+    return lead && roster.length > 1 ? boardFor(text, lead, roster) : null;
+  },
   ids() {
     const jobs = intactJobs();
     return jobs && new Set(listBots(jobs).map(bot => bot.id));

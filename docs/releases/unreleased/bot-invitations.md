@@ -1,0 +1,1 @@
+Your bot and its guests can use **@** to invite another bot to help with a message. Gizmo shows you who wants to join and the question before you decide. Choose **Allow once** to share this message and the board posts. Earlier chats and attachments stay with the bot you started with.

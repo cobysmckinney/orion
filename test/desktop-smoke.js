@@ -287,6 +287,12 @@ function fakeProvider(request, response, body, models) {
     ].join('\n'));
   }
   const answeredTool = messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_risky');
+  if (lastText.includes('Check the vendor quote date')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, '@Supplier-portal-bot, when was the quote posted?');
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'The vendor posted it on Monday.');
+    return say(response, lastText.includes('The vendor posted it on Monday.')
+      ? 'The quote dates from Monday.' : '@Price-watch-bot, can you check the quote date?');
+  }
   if (lastText.includes('Check orders with @Admin-Team')) {
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
@@ -706,6 +712,24 @@ try {
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await shot('bot-board');
+
+    // No composer guests. The lead asks for one, then that guest asks for
+    // another. Each prompt names the sender, recipient and exact question.
+    await send('Check the vendor quote date');
+    for (const [sender, target, question] of [
+      ['Updated-form-bot', 'Price-watch-bot', 'can you check the quote date?'],
+      ['Price-watch-bot', 'Supplier-portal-bot', 'when was the quote posted?'],
+    ]) {
+      await until(`document.getElementById('prompt-label')?.textContent.includes(${JSON.stringify(question)}) && document.getElementById('confirm')?.ariaDisabled !== 'true'`);
+      assert.equal(await js("document.getElementById('prompt-title').textContent"), 'Invite another bot?');
+      const effect = await js("document.getElementById('approval-effect').textContent");
+      assert.ok(effect.includes(`@${sender} wants to invite @${target}`), effect);
+      assert.equal(await js("!!document.getElementById('always')"), false);
+      await shot('bot-invites-' + target);
+      await clickBot('#confirm');
+    }
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The quote dates from Monday.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
   }
 
   // Save an empty group, fill it by dropping two bots, and send an

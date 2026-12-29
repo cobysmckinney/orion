@@ -8,13 +8,14 @@ Use for a second opinion from a named bot or a question about a shared board. Fo
 
 ## Before starting
 
-Check the Bot board in this turn. Only the user can invite bots, by choosing up to four other bots with @ in an ordinary desktop message. Slash commands, scheduled tasks and your own replies cannot invite anyone.
+Check the Bot board in this turn. In an ordinary desktop message the user can choose guests with @. You and the guests can propose another bot, up to four guests in total. Gizmo asks the user before adding each new bot. Slash commands and scheduled tasks cannot start a board.
 
 ## Procedure
 
-1. Without a board, help the user phrase a short, self-contained question and choose the bot with @ in the message box. If they only need an earlier finding, use bot_get for the named specialist’s recent reports when available. Say which source you used.
-2. With a board, read the posts first. Invited bots already had a turn. Identify the specific fact that would change the answer and which bot can check it.
-3. Only if that fact is missing and the ask_bot tool is available, use the exact @handle still listed for a follow-up. Ask one short question. Each guest has at most one reply left, including replies to other guests. Check the returned post or refusal.
+1. Read any posts first. For a past result, use bot_get for the named specialist’s recent reports when available. Say which source you used.
+2. To invite someone listed under “Available to invite”, start a short reply with that exact @handle and one question, without tool calls. For example, “@Calendar, is Tuesday at noon free?” Only the first handle can invite a bot. Wait for the result. Never retry a declined invitation.
+3. To follow up with a guest already on the board, use ask_bot with an exact handle listed for a follow-up. Each guest can reply once, including replies to other guests.
+4. If the bot is unavailable, describe the missing check. Without a board, help the user choose a bot with @ in a new desktop message.
 
 ## Pitfalls
 
