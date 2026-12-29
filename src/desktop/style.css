@@ -1,5 +1,5 @@
 /* The sidebar and utility panels sit one step behind the conversation.
-   The current bot supplies the accent. Status colours keep their meaning. System
+   Only the chat uses the bot's accent. Status colours keep their meaning. System
    appearance follows nativeTheme, including the choice in Settings. */
 
 :root {
@@ -24,8 +24,6 @@
   --attention-tint: #1f160a;
   --danger: #ff8a80;
   --danger-tint: #2a1110;
-  --focus: var(--accent-ink);
-  --working: var(--accent-ink);
   --working-tint: #1b1b1b;
   --well: #141414;
   --shadow: #000000b3;
@@ -88,7 +86,13 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; min-width: 0; }
-body { accent-color: var(--accent); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; margin: 0; background: var(--ground); color: var(--ink); }
+body { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; margin: 0; background: var(--ground); color: var(--ink); }
+/* Resolve these where the accent is set, before descendants inherit them. */
+:root, .chat {
+  --focus: var(--accent-ink);
+  --working: var(--accent-ink);
+  accent-color: var(--accent);
+}
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: none; padding: 0; }
 button:disabled { opacity: .45; cursor: not-allowed; }
@@ -1058,7 +1062,6 @@ dialog .toast { max-height: 20dvh; }
   background: var(--ground); color: var(--muted); font-size: var(--t-ui); font-weight: 500;
 }
 .bot-starters button { gap: 6px; border-radius: 18px; }
-.bot-editor, .avatar-editor { --focus: var(--accent-ink); }
 :is(.bot-starters,.avatar-shapes,.avatar-expressions) button:hover { background: var(--hover); }
 .bot-starters .outline-button[aria-pressed=true]:not(:disabled) { color: var(--on-accent); background: var(--accent); border-color: transparent; }
 :is(.avatar-shapes,.avatar-expressions) button[aria-pressed=true] { background: var(--selected); border-color: var(--muted); color: var(--ink); }

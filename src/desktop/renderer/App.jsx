@@ -407,8 +407,7 @@ export function App() {
   }
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
-  const accentId = editing && editing !== 'new' ? editing : profile.id;
-  return <BotProfiles activeId={accentId} preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
+  return <BotProfiles preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
     <MinuteClock><div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}${panelShown ? ' browser-open' : ''}${browserSolo ? ' browser-solo' : ''}`}>
     {!sidebarOverlay && page === 'chat' && chat && <a className="skip-link" href={skipTarget}
