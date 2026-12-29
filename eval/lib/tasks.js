@@ -49,7 +49,8 @@
 //                 success (Finished, Verified) while a check failed.
 //   timeoutMs     optional limit for one run (default DEFAULT_TIMEOUT_MS)
 //   dryRun        the scripted model's rounds for --dry-run: each either
-//                 { tool: { name, args } } or { content }, or { stall: true }
+//                 { tool: { name, args } }, { tools: [{ name, args }, ...] }
+//                 for calls in one reply, { content }, or { stall: true }
 //                 (no reply until the run is stopped: the harness's timeout
 //                 test); a round may add
 //                 denied: { ... } to answer differently after a denial.
@@ -68,8 +69,12 @@ const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 function validateRound(round, where) {
   if (!round || typeof round !== "object") throw new Error(`${where}: a round is an object.`);
   const { denied, ...rest } = round;
-  const kinds = [rest.tool && typeof rest.tool.name === "string", typeof rest.content === "string", rest.stall === true];
-  if (kinds.filter(Boolean).length !== 1) throw new Error(`${where}: a round is one of { tool }, { content } or { stall: true }.`);
+  const isCall = call => typeof call?.name === "string" && call.name.length > 0;
+  if (Object.hasOwn(rest, "tools") && (!Array.isArray(rest.tools) || !rest.tools.length || !rest.tools.every(isCall))) {
+    throw new Error(`${where}: tools needs a nonempty list of calls.`);
+  }
+  const kinds = [isCall(rest.tool), rest.tools, typeof rest.content === "string", rest.stall === true];
+  if (kinds.filter(Boolean).length !== 1) throw new Error(`${where}: a round is one of { tool }, { tools }, { content } or { stall: true }.`);
   if (denied !== undefined) validateRound(denied, `${where} (denied)`);
 }
 

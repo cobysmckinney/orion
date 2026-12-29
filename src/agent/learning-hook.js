@@ -5,6 +5,7 @@ import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { looksLikeCorrection } from "../learning/digest.js";
 import { cappedTuning } from "./output-cap.js";
+import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
 const MAX_TOOL_LOG = 200;
 
@@ -79,7 +80,10 @@ export function installLearningHook(ctx) {
     // is an ordinary turn) is not reviewed for more.
     const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;
     if (!info) return;
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...baseEvent(), kind: request.kind, outcome, info });
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...baseEvent(), kind: request.kind, outcome, info,
+      // A manual curator pass and all foreground requests bypass this slot.
+      callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
+        () => callModel(prompt, signal, options)) });
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

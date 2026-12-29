@@ -137,6 +137,7 @@ export function installSettings(ctx) {
   }
 
   function settingsChanged() {
+    ctx.resetBackgroundCompaction();
     try { dependencies.onSettingsChanged?.(); } catch (err) { ui.activity(`Settings sync failed: ${err.message}`, "warning"); }
   }
 
@@ -160,6 +161,7 @@ export function installSettings(ctx) {
   // chat with its own provider keeps it; only that provider's tool mode is
   // re-read (it may have been edited in Settings).
   function syncSettings() {
+    ctx.resetBackgroundCompaction();
     if (ctx.operation) return false;
     const provider = selectedProvider();
     if (ctx.selection && !provider) ctx.selection = null;
@@ -180,6 +182,7 @@ export function installSettings(ctx) {
     if (provider.dialect === "envision") offeredEnvisionModel(provider, chosen);
     if (!chosen) throw new Error("Choose a model.");
     ctx.selection = { providerId: provider.id, model: chosen };
+    ctx.resetBackgroundCompaction();
     ctx.toolMode = providerToolMode(provider);
     publishMeta();
     ui.activity(`Now using ${chosen} via ${provider.name} (${ctx.toolMode} tool mode)`);

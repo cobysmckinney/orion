@@ -13,6 +13,22 @@ const { PROCESS_STARTED_AT } = await import('../src/process-owner.js');
 fs.mkdirSync(CONFIG_DIR, { recursive: true });
 const state = (text = 'fixture task') => ({ messages: [{ role: 'user', content: text }], model: 'm', toolMode: 'native' });
 
+test('a resume can reuse the routed session once, only while its file and identity are unchanged', () => {
+  const first = sessions.saveSession(state('first')), second = sessions.saveSession(state('second'));
+  const ticket = sessions.prepareResume(first.id);
+  assert.equal(ticket.messages, undefined);
+  assert.ok(Object.isFrozen(ticket));
+  assert.deepEqual(sessions.loadSession(first.id, { resume: ticket }), sessions.loadSession(first.id));
+  assert.throws(() => sessions.loadSession(second.id, { resume: sessions.prepareResume(first.id) }), /changed/);
+  const changed = sessions.prepareResume(first.id);
+  fs.writeFileSync(first.file, fs.readFileSync(second.file));
+  assert.throws(() => sessions.loadSession(first.id, { resume: changed }), /changed/);
+  assert.equal(sessions.loadSession(first.id, { resume: ticket }).messages[0].content, 'second');
+  assert.equal(sessions.loadSession(second.id, { resume: { id: second.id, messages: [] } }).messages[0].content, 'second');
+  sessions.deleteSession(first.id);
+  sessions.deleteSession(second.id);
+});
+
 // What a listing holds of a loaded session: the listed fields, no task state.
 const LISTED = ['id', 'file', 'title', 'customTitle', 'savedAt', 'model', 'workspace', 'directory', 'toolMode', 'conversationId',
   'recovery', 'owner', 'kept', 'scheduled', 'automatic', 'botChat'];
@@ -30,7 +46,9 @@ test('listSessions does not re-read unchanged session files and saveSession coun
     sessions.saveSession(state('fourth'));
     assert.equal(reads.mock.callCount(), 0);
     assert.equal(sessions.listSessions().length, 4);
-    assert.equal(reads.mock.callCount(), 0, 'a file this process wrote is listed from what was written');
+    // Publishing the cache checks its own lock before releasing it.
+    assert.deepEqual(reads.mock.calls.map(call => String(call.arguments[0])).filter(file => !file.endsWith('.lock')), [],
+      'a file this process wrote is listed from what was written');
   } finally { reads.mock.restore(); syncBuiltinESMExports(); }
   // What is listed that way is what reading the file back gives.
   for (const listed of sessions.listSessions()) assert.deepEqual(listed, listedShape(sessions.loadSession(listed.id)));

@@ -179,9 +179,8 @@ export function installRootFrame(ctx) {
   // per turn rather than once per model round. Provider tool definitions can
   // (load_tools), so buildTurnRequest asks the toolset on every request.
   async function refreshTurnContext(turn) {
-    await ctx.refreshExtensions(turn.current);
+    await Promise.all([ctx.refreshExtensions(turn.current), ctx.refreshContextBudget(turn)]);
     ctx.checkCurrent(turn.current);
-    await ctx.refreshContextBudget(turn);
   }
 
   // The conversation's decision points: task updates, the bridge access

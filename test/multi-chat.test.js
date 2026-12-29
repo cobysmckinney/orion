@@ -12,7 +12,7 @@ const { root: fixture } = agentFixture("multi-chat");
 const { CONFIG_PATH, CONFIG_DIR, SESSION_DIR, SCHEDULE_RUNS_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
-const { final } = await import("./helpers/model-replies.js");
+const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { createChatManager, normalizeMaxWorking, CHAT_ID_PATTERN } = await import("../src/desktop/chats.js");
 mkdirSync(CONFIG_DIR);
 const config = (extra = "") => writeFileSync(CONFIG_PATH, baseConfig + extra);
@@ -646,7 +646,8 @@ test("each bot has one chat: bound to the bot, reported to by its runs, and reop
   assert.ok(restored.some((message) => /Two new orders\./.test(message.content)), "earlier reports stay in the conversation");
   assert.match(restored.at(-1).content, /^\*\*Unattended run: Finished\*\* · .*\n\nOne more order\.$/);
   // The restored view shows the earlier report as a run report, not as a note and a reply.
-  const shown = chatEvents(events, reopened.id).filter((event) => event.type === "message").map((event) => event.entry);
+  const shown = chatEvents(events, reopened.id).flatMap((event) =>
+    event.type === "history" ? event.entries : event.type === "message" ? [event.entry] : []);
   assert.equal(shown.filter((entry) => entry.role === "RUN REPORT").length, 3);
   assert.ok(!shown.some((entry) => /MESSAGE PLACED BY (EDITH|ORION)/.test(entry.text)));
   await manager.quitAll({ timeoutMs: 2000 });
@@ -1090,6 +1091,40 @@ test("the open-chat list switches from a save to recovery only once the running 
     reply.resolve();
     await task.done;
   } finally { reply.resolve(); await manager.quitAll({ timeoutMs: 2000 }); }
+});
+
+test("the desktop remembers a replacement checkpoint mid-turn and rechecks it before closing", async (t) => {
+  const { loadSession, sessionPath } = await import("../src/sessions.js");
+  let saved;
+  const store = { load: () => saved && structuredClone(saved), save: data => { saved = structuredClone(data); } };
+  const { manager, first, events } = await managerWith(scripted(final("Ready"),
+    callsWith("ask_user", { question: "When?" }), final("Saved the answer")), { store });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const listed = () => saved.chats.find(chat => chat.id === first).sessionId;
+  await manager.submit(first, "Remember this chat").done;
+  const old = listed();
+  rmSync(sessionPath(old));
+  const task = manager.submit(first, "Ask for the time");
+  const question = () => events.find(event => event.type === "prompt" && event.kind === "question");
+  await until(question, "question");
+  const current = listed();
+  assert.notEqual(current, old);
+  assert.equal(JSON.parse(loadSession(current).messages.at(-1).content).outcome_unknown, true);
+  manager.answer(first, question().id, "Tomorrow");
+  await task.done;
+  assert.equal(listed(), current);
+  assert.equal(loadSession(current).messages.at(-1).content, "Saved the answer");
+  const edit = readFileSync(sessionPath(current), "utf8").replace("Saved the answer", "Different answer");
+  writeFileSync(sessionPath(current), edit);
+  await manager.quitAll({ timeoutMs: 2000 });
+  assert.notEqual(listed(), current);
+  assert.equal(readFileSync(sessionPath(current), "utf8"), edit);
+  assert.equal(existsSync(sessionPath(old)), false);
+  assert.ok(!events.some(event => event.entry?.role === "RECOVERY ERROR"));
+  const restarted = await managerWith(async () => assert.fail("reopening must not call the provider"), { store });
+  t.after(() => restarted.manager.quitAll({ timeoutMs: 2000 }));
+  await restarted.manager.whenStarted(first);
+  assert.equal(restarted.manager.get(first).agent.conversation.at(-1).content, "Saved the answer");
 });
 
 test("a legacy recovery opt-out cannot leave a reopened chat without its session (#908)", async () => {

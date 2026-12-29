@@ -103,24 +103,59 @@ function useFirstMessage(count, latest) {
   return first;
 }
 
+// Restored rows before the first live turn are stable across streaming
+// updates. Give Chromium a block to skip, and let React skip the whole
+// prefix. Keep the last row outside it for Retry and the next reply.
+const BLOCK_ROWS = 32;
+const SavedMessages = memo(function SavedMessages({ groups, count, first, author, onLearnedAction, onHelp }) {
+  const blocks = [];
+  for (let start = 0; start < count; start += BLOCK_ROWS) {
+    const rows = [];
+    for (let index = start; index < start + BLOCK_ROWS; index++) {
+      const { entry } = groups[index];
+      rows.push(index < first ? <div key={entry.id} className="earlier-message" aria-hidden="true" />
+        : <Message key={entry.id} entry={entry} onLearnedAction={onLearnedAction} author={author}
+            request={restoredRequest(groups, index)} onRetry={null} onHelp={onHelp} />);
+    }
+    blocks.push(<div key={groups[start].entry.id} data-message-count={BLOCK_ROWS}
+      className="saved-messages" style={{ '--row-count': BLOCK_ROWS }}>{rows}</div>);
+  }
+  return blocks;
+}, (before, after) => {
+  if (before.count !== after.count || before.first !== after.first || before.author !== after.author ||
+      before.onLearnedAction !== after.onLearnedAction || before.onHelp !== after.onHelp) return false;
+  // restoredRequest also looks at the first entry after the block.
+  for (let index = 0; index <= before.count; index++) {
+    if (before.groups[index] !== after.groups[index]) return false;
+  }
+  return true;
+});
+
 // onRetry: Try again on the last message, when it is a failed request and
 // the chat is idle (null otherwise). onHelp: opens a Help topic.
 const Conversation = memo(function Conversation({ groups, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
   const first = useFirstMessage(groups.length, latest);
-  // A run that has produced nothing yet still shows its live status.
-  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
-    !groups.some(group => group.turnId === currentTurn) ? turns[currentTurn] : null;
+  let count = 0;
+  while (count + 1 < groups.length && !groups[count].turnId) count++;
+  count -= count % BLOCK_ROWS;
   const lastPart = new Map();
   // A verification notice can follow the last reply. Its task is still the
   // one whose evidence the main process holds.
   let lastReply = -1;
-  groups.forEach((group, index) => {
-    if (!group.turnId) return;
+  for (let index = count; index < groups.length; index++) {
+    const group = groups[index];
+    if (!group.turnId) continue;
     lastPart.set(group.turnId, index);
     lastReply = index;
-  });
+  }
+  // A run that has produced nothing yet still shows its live status.
+  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
+    !lastPart.has(currentTurn) ? turns[currentTurn] : null;
   return <div id="messages" role="group" aria-label="Messages">
-    {groups.map((group, index) => {
+    {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
+      onLearnedAction={onLearnedAction} onHelp={onHelp} />}
+    {groups.slice(count).map((group, offset) => {
+      const index = count + offset;
       if (index < first) return <div key={`earlier-${index}`} className="earlier-message" aria-hidden="true" />;
       if (!group.turnId) return <Message key={group.entry.id} entry={group.entry} onLearnedAction={onLearnedAction} author={author}
         request={restoredRequest(groups, index)}
@@ -210,7 +245,7 @@ function ChatMenu({ profile, bot, summary, busy, usage, showUsage, activityOpen,
       {!bot && !summary?.settled && canSettle(summary) && <MenuItem id="settle-chat" onClick={act(() => onSettle(true))}
         title="Finish this task and save the conversation"><Icon name="check" size={16} />Mark done</MenuItem>}
       {!bot && <MenuItem id="keep-conversation" role="menuitemcheckbox" aria-checked={kept}
-        disabled={busy || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
+        disabled={busy || summary?.workspaceMismatch || !summary?.sessionId} onClick={act(() => onKeep(!kept))}>
         <Icon name="pin" size={16} /><span>{kept ? 'Unpin' : 'Pin'}<small>Protects these messages from automatic cleanup</small></span></MenuItem>}
       {!bot && <MenuItem id="rename-chat" onClick={act(onRename)}>
         <Icon name="pencil" size={16} /><span>Rename conversation</span></MenuItem>}
@@ -326,8 +361,9 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const [draft, setDraft] = useState(() => composeRequest ?? pendingRestore(chat));
   // A chat another Gizmo process is finishing: Stop works, input waits.
   const backgroundWork = summary?.background === true;
+  const workspaceMismatch = summary?.workspaceMismatch === true;
   const busy = chat.busy || backgroundWork;
-  const waiting = Boolean(chat.prompt) || backgroundWork;
+  const waiting = Boolean(chat.prompt) || backgroundWork || workspaceMismatch;
   const title = bot?.name || chatTitle(summary);
   const activeTurn = chat.currentTurn && chat.turns[chat.currentTurn] && !chat.turns[chat.currentTurn].finishedAt;
   // Stable per chat (ChatView is keyed by chat id), so the memoized conversation keeps its props.
@@ -399,7 +435,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   // Answering a prompt removes its card, which often had the keyboard, and
   // enables the message box again: the box gets focus back by the same rule,
   // so a follow-up can be typed without reaching for the mouse.
-  useChange(Boolean(chat.prompt), shown => { if (!shown && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
+  useChange(waiting, locked => { if (!locked && mayTakeFocus(document.activeElement, { ownField: input.current })) input.current?.focus(); });
 
   const onScroll = event => {
     const node = event.currentTarget;
@@ -414,7 +450,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
   const empty = !chat.entries.length && !busy && !waiting;
-  const canClear = (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
+  const canClear = !workspaceMismatch && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setDraft({ text, starter: true });
   // Up-arrow recall reads the sent messages when it is used (lazily, like
   // conversationText), not on every streamed frame.
@@ -435,7 +471,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
 
   return <main className="chat" aria-label={profile.qualifiedName ?? profile.name}>
     <ErrorBoundary area="chat-header">
-    <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || waiting} usage={chat.sessionUsage} conversation={conversationText}
+    <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)} usage={chat.sessionUsage} conversation={conversationText}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
       onClear={canClear ? () => submit('/new', []).catch(report) : null}
@@ -455,7 +491,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
           <span className="spinner" aria-hidden="true" />
           <span>The bot is finishing work started before this window opened. The result will appear here. Select Stop to cancel.</span>
         </div>}
-        {settled && !busy && <div className="done-banner hstack subtext" role="status">
+        {settled && !busy && !workspaceMismatch && <div className="done-banner hstack subtext" role="status">
           <span>This conversation is saved. Send a message to continue.</span>
         </div>}
         {setupRequired && <div className="setup-banner spread" role="alert">
@@ -487,9 +523,15 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
       <StuckStop phase={chat.phase} busy={busy} onForceQuit={actions.forceQuit} />
       {/* Not a live region: the window's one (Announcer.jsx) says when a reply starts, needs an answer, ends or fails (#759). */}
       <div id="status" className={activeTurn || !phaseText ? 'sr-only' : 'status-line truncate'} aria-hidden={activeTurn ? 'true' : undefined}>{phaseText}</div>
+      {workspaceMismatch && <div className="continuing-chip hstack" role="status">
+        <span>Gizmo opened in a different folder. File paths may have changed.</span>
+        <button type="button" className="link-button" disabled={summary.status === 'working'}
+          onClick={() => actions.resumeHere(summary.sessionId)}>Continue here</button>
+      </div>}
       {!busy && !waiting && <ContinuingChip continuation={chat.continuation} onResume={() => actions.submit(chat.id, '/continue', []).catch(report)} onNewTask={() => actions.submit(chat.id, '/task new', []).catch(report)} />}
       <div className="composer-dock">
-        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
+        <Composer key={chat.id} chatId={chat.id} busy={busy} waiting={waiting} workspaceMismatch={workspaceMismatch}
+          covered={covered} answering={Boolean(chat.prompt)} commands={chat.commands} sentHistory={sentHistory} saved={savedDraft}
           failedSends={chat.failedSends} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}
