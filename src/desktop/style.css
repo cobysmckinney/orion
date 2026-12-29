@@ -217,6 +217,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .bot-item.bot-paused .chat-title { color: var(--muted); }
 .side-list.with-tiles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); align-items: start; gap: 4px; }
 .with-tiles > :not([data-tile]) { grid-column: 1 / -1; }
+.pinned-heading { margin: 0 10px 6px; gap: 5px; }
+.bot-pin { position: absolute; left: 4px; top: 4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--rail); color: var(--accent-ink); pointer-events: none; }
+.bot-pin svg { fill: currentColor; transform: rotate(35deg); }
 .bot-item[data-tile] .chat-open { flex-direction: column; padding: 6px 3px 8px; gap: 4px; text-align: center; }
 .bot-item[data-tile] .chat-text { width: 100%; gap: 2px; }
 .bot-item[data-tile] .roster-name { padding: 0; justify-content: center; gap: 3px; }
@@ -332,11 +335,11 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .header-menu.bot-options { position: fixed; width: 208px; right: auto; top: 0; max-height: calc(100vh - 16px); }
 .header-menu-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 6px; color: var(--ink); font-size: var(--t-ui); text-align: left; }
 .header-menu-item svg { flex: none; margin-top: 1px; color: var(--muted); }
-.header-menu-item:hover:not(:disabled), .header-menu-item:focus-visible { background: var(--hover); }
+.header-menu-item:hover:not(:disabled,[aria-disabled=true]), .header-menu-item:focus-visible { background: var(--hover); }
 .header-menu-item > span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .header-menu-item small { color: var(--faint); font-size: var(--t-small); line-height: 1.4; font-weight: 400; }
 .header-menu-item.danger, .header-menu-item.danger svg { color: var(--danger); }
-.header-menu-item:disabled { color: var(--faint); cursor: default; }
+.header-menu-item:disabled, .header-menu-item[aria-disabled=true] { color: var(--faint); cursor: default; }
 .header-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .tool-menu-head { padding: 6px 10px 2px; font-weight: 600; }
 .stop-button { height: 32px; gap: 6px; padding: 0 12px; margin-left: 4px; border-radius: var(--radius); background: var(--danger-tint); color: var(--danger); font-weight: 600; font-size: var(--t-ui); }

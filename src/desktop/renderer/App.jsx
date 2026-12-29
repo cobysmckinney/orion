@@ -3,7 +3,7 @@ import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
 import { BotGroupEditor } from './BotGroupEditor.jsx';
-import { botForShortcut, botForSummary, orion, sidebarRoster, welcomeWork } from './bots-view.js';
+import { botForShortcut, botForSummary, orion, groupedRoster, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
 import { ChatView } from './ChatView.jsx';
 import { SectionPage, dialogPage } from './SectionPage.jsx';
@@ -184,9 +184,12 @@ export function App() {
   const requests = usePageRequests({ page, report, openPage: layout.openPage, closeSidebarIfNarrow: layout.closeSidebarIfNarrow,
     storeRef, scheduleVersion: store.scheduleVersion });
   const { navigate } = requests;
+  const { pinnedBots } = requests.displayed.preferences;
+  const { appearance } = requests.loads;
+  const canPin = appearance.data && !appearance.error && sidebarBots && !directory.error;
   const [groupEditor, setGroupEditor] = useState(null);
   const savedGroups = requests.displayed.preferences.botGroups;
-  const roster = useMemo(() => sidebarRoster(directory.profiles, savedGroups), [directory.profiles, savedGroups]);
+  const roster = useMemo(() => groupedRoster(directory.profiles, savedGroups), [directory.profiles, savedGroups]);
   const saveGroups = useStableCallback(botGroups => requests.savePreferences({ botGroups }, groupEditor));
 
   const selectedId = store.selectedChatId;
@@ -294,7 +297,7 @@ export function App() {
     switch (id) {
       case 'new-chat': handlers.newBot(); break;
       case 'next-chat': case 'previous-chat': case 'chat-number': {
-        const target = botForShortcut(roster.ordered, shownBot?.id, id, index);
+        const target = botForShortcut(roster.ordered, shownBot?.id, id, index, pinnedBots);
         if (target) handlers.openBot(target);
         break;
       }
@@ -365,10 +368,14 @@ export function App() {
   const covered = dialog || detailsDialog || Boolean(groupEditor);
   const hiddenRequest = useMemo(() => browserSolo || covered ? awaitingUserNotice(list, selectedId, sidebarBots) : null,
     [browserSolo, covered, list, selectedId, sidebarBots]);
+  // The sidebar overlay makes the workspace inert. Keep errors such as
+  // a failed pin save visible and dismissible in the active view.
+  const toastInSidebar = sidebarOverlay && !covered;
+  const toastMessage = toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
+    <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
+  </div>;
   const notices = (toast || hiddenRequest) && <>
-    {toast && <div className={browserSolo ? 'browser-toast-bar' : 'toast'} role={toastKind === 'error' ? 'alert' : 'status'}>
-      <span>{toast}</span><CloseButton label="Dismiss" onClick={dismissToast} />
-    </div>}
+    {!toastInSidebar && toastMessage}
     {hiddenRequest && <div className="browser-waiting-bar" role="alert">
       <span>{hiddenRequest.text}</span>
       <Button variant="primary" small onClick={event => {
@@ -401,6 +408,7 @@ export function App() {
     {/* Each part of the window fails on its own (#771): the rest, and the composer, keep working. */}
     <ErrorBoundary area="sidebar">
     <Sidebar reviewCount={waiting.length + reviewCount} list={list} selectedChatId={selectedId} page={page} bots={sidebarBots} mainBot={mainBot} main={layout.main} savedDraft={handlers.savedDraft}
+      pinnedBots={pinnedBots} onPreferences={canPin ? requests.savePreferences : null} notice={toastInSidebar && toastMessage}
       roster={roster} onEditGroup={requests.loads.appearance.data && sidebarBots ? setGroupEditor : null} onSaveGroups={saveGroups}
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}

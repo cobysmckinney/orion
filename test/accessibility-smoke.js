@@ -217,23 +217,68 @@ async function checkBotMenuKeys() {
   const row = botRow('main');
   const menu = botMenu('main');
   const items = `document.querySelectorAll('${menu} [role=menuitem]')`;
+  const focusVisible = () => js(`(() => {
+    const { x, y, width, height } = document.activeElement.getBoundingClientRect();
+    return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
   await press('F10', 121, 8); // Shift+F10, the keyboard equivalent of right-click.
   await until(`document.activeElement === ${items}[0]`, 'Shift+F10 opens bot options');
   const actions = await js(`[...${items}].map(item => item.textContent.trim())`);
-  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
+  if (actions.join() !== 'Bot settings,Scheduled tasks,Skills,Memory,Computer,Pin bot') failures.push(`Unexpected Gizmo menu: ${actions.join()}`);
   await check('bot menu at 200%', { keys: false });
   for (const [key, code, index] of [['ArrowDown', 40, 1], ['End', 35, actions.length - 1], ['Home', 36, 0]]) {
     await press(key, code);
     await until(`document.activeElement === ${items}[${index}]`, `${key} focuses ${actions[index]}`);
-    const visible = await js(`(() => {
-      const { x, y, width, height } = document.activeElement.getBoundingClientRect();
-      return document.activeElement.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-    })()`);
-    if (!visible) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
+    if (!await focusVisible()) failures.push(`bot options: ${actions[index]} is obscured at 200% zoom`);
   }
   await press('Escape', 27);
   await until(`document.activeElement.matches('${row} .chat-open[aria-expanded=false]') && !document.querySelector('${menu}')`,
     'Escape returns focus to the bot without closing the sidebar');
+  // The last bot moves out of the scrolled list and back again. Its menu
+  // must stay usable from the keyboard without switching conversations.
+  const last = await js("document.querySelector('#bots-list .bot-item:last-child').dataset.botId");
+  await js(`document.querySelector('${botRow(last)} .chat-open').focus()`);
+  for (const label of ['Pin bot', 'Unpin bot']) {
+    await press('F10', 121, 8);
+    await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
+    await press('End', 35);
+    await until(`document.activeElement.textContent.trim() === '${label}'`, `End reaches ${label}`);
+    await press(' ', 32);
+    const tile = label === 'Pin bot' ? '[data-tile]' : ':not([data-tile])';
+    await until(`document.activeElement.matches('${botRow(last)}${tile} .chat-open')`, `${label} follows the moved bot`);
+    if (!await focusVisible()) failures.push(`${label} left the focused bot off screen`);
+    if (label === 'Pin bot') await check('pinned bot at 200%', { keys: false });
+  }
+  await js("a11yDemo.holdRequests('preferences')");
+  try {
+    await botAction(last, 'Pin bot');
+    await until(`a11yDemo.calls.length === 1 && document.activeElement.matches('${botRow(last)}[data-tile] .chat-open')`, 'the pin save is pending');
+    await js('a11yDemo.calls[0]()');
+    await until(`document.activeElement.matches('${botRow(last)}:not([data-tile]) .chat-open') &&
+      document.querySelector('#sidebar .toast[role=alert]')?.textContent.includes('save pinned bots')`, 'the failed pin returns to the list with an accessible error');
+    if (!await focusVisible()) failures.push('a failed pin left the focused bot off screen');
+    await click('#sidebar .toast [aria-label=Dismiss]');
+    await until("!document.querySelector('.toast')", 'dismiss the error from the sidebar');
+  } finally { await js('a11yDemo.calls.restore()'); }
+  // Pinning another bot while the directory is incomplete must not
+  // erase this one. Wait for both preferences and the restored list.
+  await botAction(last, 'Pin bot');
+  await until(`orion.preferences().then(view => view.pinnedBots.includes('${last}'))`, 'the specialist pin is saved');
+  await js(`(async () => {
+    const saved = orion.bots.view, view = await saved();
+    orion.bots.view = async () => { orion.bots.view = saved; return { ...view, bots: view.bots.filter(bot => bot.id !== '${last}') }; };
+    a11yDemo.deliver({ type: 'schedule-changed' });
+  })()`);
+  await until(`!document.querySelector('${botRow(last)}')`, 'a saved pin is temporarily absent');
+  await botAction('main', 'Pin bot');
+  await until("orion.preferences().then(view => view.pinnedBots.includes('main'))", 'Gizmo is pinned');
+  assert.deepEqual(await js('orion.preferences().then(view => view.pinnedBots)'), [last, 'main']);
+  await js("a11yDemo.deliver({ type: 'schedule-changed' })");
+  await until(`document.querySelector('#bots-list [data-tile]')?.dataset.botId === '${last}'`, 'the first pin returns in order');
+  await botAction('main', 'Unpin bot');
+  await botAction(last, 'Unpin bot');
+  await until("orion.preferences().then(view => !view.pinnedBots.length)", 'both test pins are removed');
+  await js(`document.querySelector('${row} .chat-open').focus()`);
 }
 
 // A centered composer has much less space below it at large text sizes.

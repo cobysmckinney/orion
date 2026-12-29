@@ -25,6 +25,7 @@
 .sidebar-group .side-list { border-left: 1px solid var(--line-strong); margin: 2px 0 6px 15px; padding-left: 6px; }
 .chat-open[draggable=true] { user-select: none; }
 .chat-open[draggable=true]:active { cursor: grabbing; }
+.pinned-members { margin: 4px 10px 8px 22px; overflow-wrap: anywhere; }
 .empty-group {
   width: calc(100% - 22px); margin: 4px 0 8px 22px; padding: 13px 6px;
   border: 1px dashed var(--line-strong); border-radius: var(--radius); font-size: var(--t-small);

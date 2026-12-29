@@ -14,14 +14,19 @@ const BOT_DRAG = 'application/x-gizmo-bot';
 
 // Accept only a drag started by a bot row in this list. Neither files
 // nor text dragged in from another window can change group membership.
-export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }) {
+export function SidebarGroups({ roster, mainBot, selected, pinned, onEdit, onSave, row }) {
   const { groups, mainGrouped, others } = roster;
   const [closed, setClosed] = useState([]);
   const [over, setOver] = useState(null);
   const [dragging, setDragging] = useState(null);
   const list = useRef(null);
   const source = useRef(null);
-  const active = groups.find(group => group.members.some(bot => bot.id === selected));
+  // Pins change presentation only. Invitations, drop targets and the
+  // editor always use the full membership, even in an all-pinned group.
+  const pinIds = new Set(pinned.map(bot => bot.id));
+  const unpinned = bot => !pinIds.has(bot.id);
+  const remaining = others.filter(unpinned);
+  const active = !pinIds.has(selected) && groups.find(group => group.members.some(bot => bot.id === selected));
   const visible = active && !closed.includes(active.id);
   const movingOut = dragging && groups.some(group => group.members.some(bot => bot.id === dragging));
   const expand = id => setClosed(ids => ids.includes(id) ? ids.filter(item => item !== id) : ids);
@@ -72,11 +77,17 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
       },
     };
   };
-  return <ul ref={list} id="bots-list" className="side-list vstack" onDragStart={start} onDragEnd={finish}>
-    {!mainGrouped && row(mainBot)}
+  return <ul ref={list} id="bots-list" className={pinned.length ? 'side-list with-tiles' : 'side-list vstack'} onDragStart={start} onDragEnd={finish}>
+    {pinned.map(bot => {
+      const group = groups.find(item => item.members.some(member => member.id === bot.id));
+      return row(bot, true, group ? () => expand(group.id) : undefined);
+    })}
+    {!mainGrouped && unpinned(mainBot) && row(mainBot)}
     <li className="group-heading spread subtext"><span>Groups</span><NewGroup onEdit={onEdit} full={groups.length >= MAX_GROUPS} /></li>
     {groups.map(group => {
       const { id, name, handle, members, unavailable, botIds } = group;
+      const rows = members.filter(unpinned);
+      const above = members.filter(bot => pinIds.has(bot.id));
       const open = !closed.includes(id);
       const full = over === id && botIds.length >= MAX_INVITES;
       return <li key={id} className="sidebar-group" data-group-id={id} {...dropArea(group)}>
@@ -93,7 +104,8 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
           <IconButton icon="pencil" size={15} label={`Edit group ${name}`} onClick={() => onEdit(group)} disabled={!onEdit} />
         </div>
         <div id={id} hidden={!open}>
-          {members.length > 0 && <ul className="side-list vstack" aria-label={name}>{members.map(bot => row(bot))}</ul>}
+          {above.length > 0 && <div className="subtext pinned-members">Pinned above · {above.map(bot => bot.name).join(', ')}</div>}
+          {rows.length > 0 && <ul className="side-list vstack" aria-label={name}>{rows.map(bot => row(bot))}</ul>}
           {(!members.length || unavailable > 0) && <button type="button" className="empty-group subtext"
             onClick={() => onEdit(group)} disabled={!onEdit}>
             {unavailable ? `${unavailable} unavailable · Edit group` : 'Drag bots here or choose bots'}
@@ -101,9 +113,9 @@ export function SidebarGroups({ roster, mainBot, selected, onEdit, onSave, row }
         </div>
       </li>;
     })}
-    {(others.length > 0 || movingOut) && <li className="ungrouped" {...dropArea(null)}>
+    {(remaining.length > 0 || movingOut) && <li className="ungrouped" {...dropArea(null)}>
       <div className="subtext">{movingOut ? 'Move out of group' : 'Other bots'}</div>
-      <ul className="side-list vstack" aria-label="Other bots">{others.map(bot => row(bot))}</ul>
+      <ul className="side-list vstack" aria-label="Other bots">{remaining.map(bot => row(bot))}</ul>
     </li>}
   </ul>;
 }

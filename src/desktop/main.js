@@ -403,7 +403,7 @@ const writePreferences = orderedSettingsWriter(write => write());
 // that the deletion failed, or remove any other bot from its group.
 async function onBotDeleted(id) {
   try { await writePreferences(() => preferences.forgetBot(id)); }
-  catch { globalActivity('The bot was deleted, but its group and appearance settings could not be updated.', 'warning'); }
+  catch { globalActivity('The bot was deleted, but its group, pin and appearance settings could not be updated.', 'warning'); }
   sendEvent({ type: 'schedule-changed' });
 }
 

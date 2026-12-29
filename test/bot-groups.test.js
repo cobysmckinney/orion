@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { botGroups, editGroup, groupRoster, MAX_GROUPS, moveToGroup } from "../src/bot-groups.js";
 import { botMentions, botRosterHandles, insertMention, invitationPeers, invitationProblem, matchingBots, removeMention } from "../src/bot-mentions.js";
-import { botForShortcut, findBots, sidebarRoster } from "../src/desktop/renderer/bots-view.js";
+import { botForShortcut, findBots, groupedRoster } from "../src/desktop/renderer/bots-view.js";
 
 const roster = botRosterHandles(["Inbox", "Research", "Sales", "Calendar", "Projects"]
   .map((name, i) => ({ id: String(i + 1).padStart(8, "0"), name })));
@@ -41,13 +41,13 @@ test("edits, drops, moving out and deletion leave each bot in the sidebar once",
   assert.deepEqual(renamed[0].botIds, []);
   assert.equal(renamed[1].name, "Planning");
   const remaining = editGroup(resolved(renamed), { id: ops.id });
-  assert.deepEqual(ids(sidebarRoster(roster, remaining).others), ids(roster.slice(1)));
+  assert.deepEqual(ids(groupedRoster(roster, remaining).others), ids(roster.slice(1)));
   const full = resolved([{ ...admin, botIds: ids(roster.slice(1, 5)) }]);
   assert.throws(() => moveToGroup(full, projects.id, full[0]), /up to 4/);
 });
 
 test("group and compact orders agree with shortcut and search results, including Gizmo", () => {
-  const { groups, ordered, mainGrouped } = sidebarRoster(roster, [ops, { ...admin, botIds: [research.id, main.id] }]);
+  const { groups, ordered, mainGrouped } = groupedRoster(roster, [ops, { ...admin, botIds: [research.id, main.id] }]);
   assert.equal(mainGrouped, true);
   assert.deepEqual(ids(groups), [admin.id, ops.id]);
   assert.deepEqual(ids(groups[0].members), [main.id, research.id]);
