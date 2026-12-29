@@ -385,25 +385,30 @@ export function createChatManager(options) {
   async function restoreConversation(chat) {
     if (chat.background) { chat.ui.message("SYSTEM", BACKGROUND_BUSY); return; }
     const id = chat.restoreSessionId;
-    let saved, resume, preview;
+    let saved;
     if (id) {
-      try {
-        resume = routeSession(id);
-        // Only a read-only preview needs the messages here. A normal
-        // resume consumes its ticket in the agent, with a freshness check.
-        preview = foreignWorkspace(resume);
-        saved = preview && loadSession === loadSavedSession ? loadSession(id, { resume }) : resume;
-      } catch { chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
+      try { saved = routeSession(id); }
+      catch { chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
     }
-    if (saved && preview) {
-      // The desktop may have been launched from another folder. The user
-      // can read the chat without accepting that folder for the agent.
-      // Keep the original session id and directory until they decide.
-      chat.workspaceMismatch = true;
-      chat.ui.reset();
-      chat.ui.enterConversation();
-      showHistory(chat.ui, restoredMessages(saved), { bridge: saved.toolMode === "bridge", preview: true });
-    } else if (saved) await chat.agent.submit(`/resume ${id}`, { resume, keepToolMode: Boolean(chat.agent.selection) });
+    if (saved) {
+      // Reopening is not consent to change workspace. The agent asks on
+      // the first send if the chat has no working folder of its own.
+      await chat.agent.submit(`/resume ${id}`, { resume: saved, reopen: true, keepToolMode: Boolean(chat.agent.selection) });
+      if (chat.agent.conversation.length) {
+        // A bot opened without a list entry has only its saved folder.
+        if (chat.savedDirectory === undefined) chat.savedDirectory = saved.directory;
+      } else if (foreignWorkspace(saved)) {
+        // A failed checkpoint must not turn a read-only chat into an
+        // empty, writable one. Reload for display only, then allow retry.
+        let preview;
+        try { preview = loadSession(id); } catch { /* /resume reported the failure */ }
+        if (preview?.messages.length) {
+          chat.workspaceMismatch = true;
+          chat.ui.enterConversation();
+          showHistory(chat.ui, restoredMessages(preview), { bridge: preview.toolMode === "bridge", preview: true });
+        }
+      }
+    }
     // Another chat can save the open list while /resume is pending. Keep
     // the id until the conversation is available, including on refusal.
     if (!saved || chat.agent.conversation.length) chat.restoreSessionId = null;
@@ -411,7 +416,6 @@ export function createChatManager(options) {
   }
 
   function finishRestore(chat) {
-    // Both preview and resume reset the view, including its Activity log.
     if (chat.selectionWarning) chat.ui.activity(chat.selectionWarning, "warning");
     if (chat.backgroundNote) chat.ui.message("SYSTEM", BACKGROUND_NOTES[chat.backgroundNote]);
     if (chat.workspaceMismatch) return;
@@ -427,12 +431,12 @@ export function createChatManager(options) {
     chat.savedDirectory = undefined;
     if (saved === undefined || saved === (chat.agent.directory ?? null)) return;
     try { chat.agent.setDirectory?.(saved); }
-    catch (error) {
+    catch {
       // /resume may already have applied a different, older folder. Never
       // leave tools working there after announcing the fallback.
       chat.agent.setDirectory?.(chat.botFolder ?? null);
       const fallback = chat.botFolder ? "the bot’s working folder" : "the default workspace";
-      chat.ui.message("SYSTEM", `The working folder is unavailable (${error.message}). Gizmo is using ${fallback}.`);
+      chat.ui.message("SYSTEM", `The working folder is unavailable. Gizmo is using ${fallback}.`);
     }
   }
 
@@ -725,7 +729,10 @@ export function createChatManager(options) {
     // cancels a Done Gizmo marked and that is still to happen.
     if (chat.settled) { chat.settled = false; chat.settledAt = null; chat.settledAuto = false; chat.settledByModel = false; }
     modelDoneRule.cancel(chat);
-    return { done: run(chat, () => chat.agent.submit(message, { attachments, onMessageAccepted, plainText: Boolean(notes), ...(board && { board }) })) };
+    // Return only the typed draft on cancellation. The Continue button can
+    // be used over an existing draft, and browser notes stay in their queue.
+    const draft = text === "/continue" ? "" : text;
+    return { done: run(chat, () => chat.agent.submit(message, { draft, attachments, onMessageAccepted, plainText: Boolean(notes), ...(board && { board }) })) };
   }
 
   // --- Hand-back notes (#848) ------------------------------------------------

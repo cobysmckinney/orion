@@ -14,11 +14,11 @@ Three identical failing tool operations, or three identical operations with the 
 
 Automatic recovery keeps one atomic checkpoint per running conversation, updated at each finished turn and tool step. Before tools run, a separate snapshot marks every unresolved operation as unconfirmed, with paired native results; each finished result replaces its placeholder. After a crash a tool's effects may be uncertain: not undone, and not proven unexecuted. `/new` and quitting release the checkpoint; they do not erase saved history. `/stop` keeps completed work.
 
-`/sessions` lists recovery records with the saved conversations. Use `/resume <id>` to see the history without restarting a task or repeating a saved operation. If a command was running when Gizmo closed, check what happened before retrying it. A different or unknown saved workspace needs `--here` to accept the current one. Gizmo keeps its working directory. A conversation that used a folder chosen in the desktop app continues there, or in the workspace if the folder is gone.
+When the desktop reopens a chat, you can read the messages right away. If you chose a working folder for that chat, Gizmo keeps using it while it’s available. If the chat needs the default folder and the original workspace was different or unknown, Gizmo asks before sending your next message. Choose **Continue here** to use the folder shown, or **Cancel** and pick **+ → Work in a folder…**.
 
-The current endpoint, key and model stay as they are. A manual resume restores the saved tool mode for that conversation. When the desktop app reopens a chat with its own provider, Gizmo uses that provider’s current tool mode for new requests and reads earlier replies in the mode they were written in.
+`/sessions` lists recovery records with the saved conversations. To reopen one yourself, use `/resume <id>`. Add `--here` to accept the current workspace if the saved one was different or unknown. Gizmo keeps the current endpoint, key and model and restores the saved tool mode for that conversation only. When the desktop reopens a chat with its own provider, it keeps that provider’s current tool mode.
 
-When the desktop app reopens in a different workspace or the saved workspace is unknown, you can still read your messages. Choose **Continue here** to use the current workspace before sending another message.
+Reopening a chat never runs the task or repeats saved operations. If an operation was interrupted, Gizmo warns you and the model to check what happened before trying again.
 
 A resume keeps the logical conversation id but gets a new checkpoint file, so simultaneous resumes cannot overwrite each other. A checkpoint owned by another running (or unknown) Gizmo cannot be resumed or deleted. Ownership checks are conservative: PID reuse, permission failures or unknown owners keep old records.
 

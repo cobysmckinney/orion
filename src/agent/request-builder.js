@@ -81,7 +81,7 @@ export function installRequestBuilder(ctx) {
     // compaction of a long run cannot drop them.
     const learningSource = ctx.learningSource();
     if (learningSource) notes[LEARN_NOTE_TITLE] = learnStandards(learningSource);
-    if (ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied') {
+    if (ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId) {
       notes['Task correction (continuation note)'] = `An update was applied. Current correction: ${ctx.latestTaskUpdate.text.slice(0, 500)}${ctx.latestTaskUpdate.text.length > 500 ? ' [note abbreviated; consult saved task history before acting]' : ''}. Do not replay earlier proposed actions.`;
     }
     return [...Object.entries(notes).filter(([, text]) => text && String(text).trim()).map(([name, text]) => `\n${name.toUpperCase()}\n${text}`),
@@ -112,7 +112,7 @@ export function installRequestBuilder(ctx) {
       // Correction metadata is host-owned. A compacted summary may omit or
       // paraphrase it; reserve the exact text in the budget and reattach only
       // when its user message is no longer in the request history.
-      const correction = ctx.latestTaskUpdate?.taskId === ctx.activeTaskEvidence?.taskId && ctx.latestTaskUpdate.status === 'applied'
+      const correction = ctx.latestTaskUpdate?.status === 'applied' && ctx.latestTaskUpdate.taskId === ctx.activeTaskEvidence?.taskId
         ? ctx.latestTaskUpdate.text : null;
       const protectedItems = correction && !items.some(item => item.role === 'user' && item.content === correction)
         ? [...items, { role: 'user', content: correction }] : items;

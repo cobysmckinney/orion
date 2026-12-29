@@ -152,9 +152,32 @@ export function installCommands(ctx) {
       "an action whose effect is unknown still is not repeated automatically.");
   }
 
+  // An automatic desktop reopen can show history without moving the work.
+  // A chat with its own working folder still uses that choice. Ask before
+  // sending a message from a changed default folder, never at startup.
+  async function inConfirmedWorkspace(offered, run) {
+    if (ctx.pendingWorkspace === null) return run();
+    if (!ctx.workspace.directory) {
+      const generation = ctx.generation;
+      const accepted = await ui.confirmWorkspace();
+      if (ctx.closed || ctx.generation !== generation) return;
+      if (!accepted) {
+        // A draft with attachments stays with its host until accepted.
+        if (offered.draft && !offered.attachments.length) ui.restoreInput(offered.draft);
+        return;
+      }
+    }
+    ctx.pendingWorkspace = null;
+    return run();
+  }
+
+  function startMessage(offered, request) {
+    return inConfirmedWorkspace(offered, () => sendMessage(offered, request));
+  }
+
   // Check every file before starting a request. A failed read must not
   // change the outcome of the previous task or consume a draft.
-  function startMessage(offered, request) {
+  function sendMessage(offered, request) {
     const staged = [...ctx.stagedAttachments.values()];
     const attachments = [...staged, ...offered.attachments];
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -357,7 +380,7 @@ export function installCommands(ctx) {
     return ctx.dependencies.requestExit ? ctx.dependencies.requestExit() : ctx.quit();
   }
 
-  // name -> handler(argument, { raw, offered, command, quiet, keepToolMode, resume }). beforeReady
+  // name -> handler(argument, { raw, offered, command, quiet, keepToolMode, reopen, resume }). beforeReady
   // handlers also run while Gizmo is still starting.
   const HANDLERS = {
     "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Gizmo help", HELP_TEXT)),
@@ -365,11 +388,11 @@ export function installCommands(ctx) {
     "/task": taskCommand,
     "/continue": continueCommand,
     "/update": updateCommand,
-    "/btw": (argument) => ctx.btwCommand(argument),
+    "/btw": (argument, { offered }) => inConfirmedWorkspace(offered, () => ctx.btwCommand(argument)),
     "/scope-drop": scopeDropCommand,
     "/save": (argument, { command }) => ctx.sessionCommand(command, argument),
     "/sessions": (argument, { command, quiet }) => ctx.sessionCommand(command, argument, { quiet }),
-    "/resume": (argument, { command, keepToolMode, resume }) => ctx.sessionCommand(command, argument, { keepToolMode, resume }),
+    "/resume": (argument, { command, keepToolMode, reopen, resume }) => ctx.sessionCommand(command, argument, { keepToolMode, reopen, resume }),
     "/settings": () => ctx.settingsCommand(),
     "/config": (argument) => ctx.configCommand(argument),
     "/model": modelCommand,
@@ -421,7 +444,7 @@ export function installCommands(ctx) {
     const attachments = Array.isArray(options.attachments) ? options.attachments : [];
     const input = raw.trim() || (attachments.length ? "Please look at the attached files." : "");
     if (!input || ctx.closed) return;
-    const offered = { attachments, onMessageAccepted: options.onMessageAccepted };
+    const offered = { draft: options.draft ?? raw, attachments, onMessageAccepted: options.onMessageAccepted };
 
     // A browser note prefixed to plain text can start with a slash. Only
     // the command the user actually typed in the composer is a command.
@@ -435,7 +458,7 @@ export function installCommands(ctx) {
     const leavesTask = isCommand && (command === "/stop" || command === "/btw");
     if (!leavesTask && options.housekeeping !== true && ctx.cancelPendingResume()) ui.activity("Automatic continuation cancelled.");
     // quiet: asked by a host button outside this conversation (see sessionCommand).
-    const request = { raw, offered, command, quiet: options.housekeeping === true, keepToolMode: options.keepToolMode === true, resume: options.resume };
+    const request = { raw, offered, command, quiet: options.housekeeping === true, keepToolMode: options.keepToolMode === true, reopen: options.reopen === true, resume: options.resume };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
     if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });

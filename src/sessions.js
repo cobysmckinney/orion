@@ -701,7 +701,8 @@ function rewriteStoredSession(id, { raw, session, key }, change) {
 const preparedResumes = new WeakMap();
 export function prepareResume(id) {
   const { session, key } = readStoredSession(id);
-  const ticket = Object.freeze({ id, conversationId: session.conversationId, botChat: session.botChat, workspace: session.workspace });
+  const ticket = Object.freeze({ id, conversationId: session.conversationId, botChat: session.botChat,
+    workspace: session.workspace, directory: session.directory });
   preparedResumes.set(ticket, { session, key });
   return ticket;
 }

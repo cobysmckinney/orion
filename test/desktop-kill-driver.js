@@ -5,7 +5,7 @@
 //   --phase=work   start a long task and say when its command runs
 //   --phase=check  the relaunch after the kill (see the stage)
 //   --phase=clean  the launch after a clean quit
-//   --phase=moved  the same chat opened from a different working folder
+//   --phase=restored  a completed conversation after folder confirmation
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -21,7 +21,7 @@ const say = (type, fields = {}) => console.log(`KILL-SMOKE ${JSON.stringify({ ty
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function drive() {
-  if (!fixture || !['work', 'check', 'clean', 'moved'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
+  if (!fixture || !['work', 'check', 'clean', 'restored'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
   os.homedir = () => fixture;
   syncBuiltinESMExports();
   useDesktopFixture(app, fixture);
@@ -46,13 +46,15 @@ async function drive() {
   const packs = () => { try { return readdirSync(join(dataDir, 'debug')).filter(name => name.endsWith('incident-previous_run_unclean.txt')); } catch { return []; } };
   await until("!!document.getElementById('input') && !!document.querySelector('#bots-list [data-bot-id=main].selected')");
 
+  const send = text => js(`(() => {
+    const field = document.getElementById('input');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(text)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  })()`);
+
   if (phase === 'work') {
-    await js(`(() => {
-      const field = document.getElementById('input');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, 'Run the long task');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    })()`);
+    await send('Run the long task');
     await until("!!document.querySelector('.turn-active .step-running')");
     // The checkpoint naming the command as pending is written before it runs.
     await waitFor(() => readdirSync(join(dataDir, 'sessions')).some(name => name.startsWith('recovery-')));
@@ -61,6 +63,22 @@ async function drive() {
     return;
   }
 
+  if (phase === 'restored') {
+    await until("document.querySelector('#messages .message-user')?.textContent.includes('Remember the blue folder') && document.querySelector('#messages .message-reply')?.textContent.includes('Done.')");
+    assert.equal(await js("document.querySelectorAll('#messages .session-note').length"), 0);
+    assert.equal(await js("!!document.querySelector('#prompt, #unclean-exit')"), false);
+    assert.equal(await js("document.getElementById('input').disabled"), false);
+    assert.equal(packs().length, 1, 'no new pack');
+    say('passed');
+    app.quit();
+    return;
+  }
+
+  // Both relaunches restore the chat quietly, even if the previous window
+  // closed before the user wrote anything.
+  await until("(document.getElementById('messages')?.textContent ?? '').includes('Run the long task')");
+  assert.doesNotMatch(await js("document.getElementById('messages').textContent"), /Saved workspace:|Current workspace:|previous project|--here|recovery-/);
+  assert.equal(await js("!!document.querySelector('#prompt')"), false);
   if (phase === 'check') {
     await until("!!document.getElementById('unclean-exit')");
     const text = await js("document.getElementById('unclean-exit').textContent");
@@ -69,7 +87,6 @@ async function drive() {
     assert.equal(packs().length, 1, 'one previous_run_unclean pack');
     // Gizmo reopens, and the command running at the kill is shown with
     // its outcome unknown, never as not run.
-    await until("(document.getElementById('messages')?.textContent ?? '').includes('Run the long task')");
     await until("(document.getElementById('messages')?.textContent ?? '').includes('Outcome unknown: run_shell was still running when Gizmo closed.')");
     // Details opens that pack in the Activity drawer.
     await js("document.querySelector('#unclean-exit .outline-button').click()");
@@ -86,33 +103,30 @@ async function drive() {
     const dumps = () => { try { return readdirSync(join(dataDir, 'crashes'), { recursive: true }).filter(name => String(name).endsWith('.dmp')); } catch { return []; } };
     await waitFor(() => dumps().length > 0, 1200);
     if (!crasher.isDestroyed()) crasher.destroy();
-    // Leave a completed conversation open for both kinds of relaunch.
-    const id = await js('window.orion.chats.create().then(chat => chat.id)');
-    await js(`window.orion.chats.submit('${id}', 'Remember the blue folder')`);
-    await until(`window.orion.chats.list().then(view => view.chats.some(chat => chat.id === '${id}' && chat.sessionId && chat.status === 'idle'))`);
     say('passed', { dumps: dumps().length });
     app.quit();
     return;
   }
 
-  // The run before quit cleanly. Read the actual chat, including its reply.
-  const restored = "document.querySelector('#messages .message-user')?.textContent.includes('Remember the blue folder') && document.querySelector('#messages .message-reply')?.textContent.includes('Done.')";
-  await until(restored);
-  assert.equal(await js("document.querySelectorAll('#messages .session-note').length"), 0);
-  if (phase === 'moved') {
-    await until("document.getElementById('input').disabled && document.querySelector('.continuing-chip button')?.textContent === 'Continue here'");
-    await js("document.getElementById('attach').click()");
-    await until("document.getElementById('attach-files')?.disabled && document.querySelector('#attach-files small')?.textContent.includes('Continue here')");
-    await js("document.getElementById('attach').click()");
-    await js("document.querySelector('.continuing-chip button').click()");
-    await until("!document.getElementById('input').disabled && !document.querySelector('.continuing-chip')");
-    await until("document.activeElement === document.getElementById('input')");
-    assert.ok(await js(restored));
-    assert.equal(await js("document.querySelectorAll('#messages .message-user').length"), 1);
-  } else assert.equal(await js("document.getElementById('input').disabled"), false);
+  // clean: the run before quit cleanly.
+  await sleep(2000);
   assert.equal(await js("!!document.getElementById('unclean-exit')"), false);
   assert.equal(await js('window.orion.uncleanExit.notice()'), null);
   assert.equal(packs().length, 1, 'no new pack');
+  const draft = 'What did you find?';
+  await send(draft);
+  await until("document.querySelector('#prompt .choice')?.getAttribute('aria-disabled') === 'false'");
+  await js("document.querySelector('#prompt .choice').click()");
+  await until(`document.getElementById('input').value === ${JSON.stringify(draft)}`);
+  await until("document.activeElement === document.getElementById('input')");
+  await send(draft);
+  await until("document.querySelector('#prompt .choice:last-child')?.getAttribute('aria-disabled') === 'false'");
+  await js("document.querySelector('#prompt .choice:last-child').click()");
+  await until("document.getElementById('messages').textContent.includes('Done.') && !document.querySelector('#prompt')");
+  // Reopen an ordinary completed chat too, including its reply.
+  const id = await js('window.orion.chats.create().then(chat => chat.id)');
+  await js(`window.orion.chats.submit('${id}', 'Remember the blue folder')`);
+  await until(`window.orion.chats.list().then(view => view.chats.some(chat => chat.id === '${id}' && chat.sessionId && chat.status === 'idle'))`);
   say('passed');
   app.quit();
 }

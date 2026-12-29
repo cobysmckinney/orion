@@ -4,13 +4,13 @@
 // the boot guard, as src/main.js does) in an isolated home with a local fake
 // provider, gives it a long task, and kills the whole Electron process tree
 // while the task's shell command runs, as a crash or a power cut would.
-// Then it starts the app again:
+// Then it starts the app three more times:
 //   check  exactly one "Gizmo closed unexpectedly" notice and one
 //          previous_run_unclean pack; the command pending at the kill shows
 //          its outcome as unknown; Details opens the pack; a renderer
 //          process.crash() leaves a dump in <data>/crashes; a clean quit.
-//   clean  after that clean quit, the conversation with no notice or new pack.
-//   moved  the same conversation visible before accepting the new folder.
+//   clean  no notice or new pack. Cancel and retry the first message.
+//   restored  a completed chat reopens without another prompt.
 // Never touches the user's own data folder or credentials.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -70,9 +70,8 @@ function killTree(pid) {
 
 // One start of the app in a phase. Lines the driver prints as
 // "KILL-SMOKE {json}" are its messages.
-function startPhase(executable, phase, env) {
-  const child = spawn(executable, [DRIVER, `--phase=${phase}`], { env, cwd: phase === 'moved' ? env.ORION_KILL_FIXTURE : undefined,
-    stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+function startPhase(executable, phase, env, cwd) {
+  const child = spawn(executable, [DRIVER, `--phase=${phase}`], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   const messages = [];
   const waiters = [];
   const output = [];
@@ -133,22 +132,27 @@ async function runKillSmoke() {
   const env = { ...process.env, ORION_KILL_FIXTURE: fixture, HOME: fixture, USERPROFILE: fixture };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'ORION_HOME', 'WINGMAN_HOME', 'API_URL', 'API_KEY', 'MODEL', 'NODE_TEST_CONTEXT', 'EDITH_LOG']) delete env[key];
   try {
-    // A long task, killed while its command runs.
-    const work = startPhase(executable, 'work', env);
+    // Start in a project, then relaunch from the home folder as a shortcut
+    // would. The changed launch folder must not hide the interrupted work.
+    const project = join(fixture, 'previous project');
+    mkdirSync(project);
+    const work = startPhase(executable, 'work', env, project);
     await work.wait('ready-to-kill');
     killTree(work.child.pid);
     await work.exited;
     const killed = launchRecord(dataDir);
     if (killed.closedAt !== null) throw new Error(`The killed run's record says it closed: ${JSON.stringify(killed)}`);
 
-    const check = startPhase(executable, 'check', env);
+    const check = startPhase(executable, 'check', env, fixture);
     await finished(check, 'check');
     if (incidentPacks(dataDir).length !== 1) throw new Error(`Expected one previous_run_unclean pack, found ${incidentPacks(dataDir).length}.`);
     if (!launchRecord(dataDir).closedAt) throw new Error('A clean quit did not close the launch record.');
 
-    for (const phase of ['clean', 'moved']) await finished(startPhase(executable, phase, env), phase);
+    const clean = startPhase(executable, 'clean', env, fixture);
+    await finished(clean, 'clean');
     if (incidentPacks(dataDir).length !== 1) throw new Error('A clean quit was reported as an unclean exit.');
-    console.log('Desktop kill smoke passed. Crash reported once, pending command shown as outcome unknown, dump saved, chat restored after a clean quit and a change of folder.');
+    await finished(startPhase(executable, 'restored', env, fixture), 'restored');
+    console.log('Desktop kill smoke passed: killed mid-task, one notice and one incident after the relaunch, the pending command shown as outcome unknown, a local crash dump, none after a clean quit.');
   } finally {
     server.closeAllConnections();
     server.close();
