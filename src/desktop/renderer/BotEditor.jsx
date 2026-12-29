@@ -110,10 +110,17 @@ export function BotEditor({ entry, draft, duplicate, profiles, limits, onBrief, 
 export function DeleteBotDialog({ bot, onDelete, onCancel }) {
   const [clear, setClear] = useState(false);
   const tasks = bot.schedule ? [bot, ...bot.tasks] : bot.tasks;
+  // Live activity can refresh the list under the user's pointer. Ask
+  // the host to check the set they opened, even if the new tasks have
+  // already rendered. A failed attempt reloads the list for review.
+  const [taskIds, setTaskIds] = useState(() => tasks.map(task => task.id));
+  useLayoutEffect(() => {
+    if (!taskIds) setTaskIds(tasks.map(task => task.id));
+  }, [taskIds, tasks]);
   const remove = async () => {
     const clearBrowser = Boolean(clear && bot.hasPrivateBrowser);
-    try { await onDelete({ tasks: tasks.length, taskIds: tasks.map(task => task.id), clearBrowser }); }
-    catch (error) { setClear(false); throw error; }
+    try { await onDelete({ tasks: taskIds.length, taskIds, clearBrowser }); }
+    catch (error) { setClear(false); setTaskIds(null); throw error; }
   };
   const label = `Delete ${bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>

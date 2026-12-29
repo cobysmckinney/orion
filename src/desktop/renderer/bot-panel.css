@@ -25,6 +25,33 @@ dialog.bot-panel::backdrop { background: var(--scrim); }
 .bot-destination > svg:last-child { transform: rotate(-90deg); }
 .bot-schedule .switch-only { flex: none; padding: 12px 9px; }
 .bot-panel-more { width: 100%; padding: 6px; border-radius: 10px; color: var(--muted); }
+.thread-new, .task-source svg:first-child, .source-title svg { color: var(--accent-ink); }
+.task-source {
+  gap: 5px; margin: 4px 0 0; padding: 3px 6px; max-width: 100%; font-size: var(--t-small);
+  color: var(--muted); border-radius: 8px; text-align: left;
+}
+.task-source svg, .task-source time { flex: none; }
+.task-source svg:last-child, .result-pager button:last-child svg { transform: rotate(-90deg); }
+.task-source:hover, .thread-back:hover, .result-pager button:enabled:hover, .bot-panel-more:hover { background: var(--hover); color: var(--ink); }
+.task-thread { padding: 0 2px; overflow-wrap: anywhere; }
+.task-thread .bot-panel-actions { gap: 4px; }
+.task-thread .hstack { gap: 6px; }
+.thread-back, .source-title { min-height: 32px; font-weight: 500; }
+.thread-back { border-radius: 8px; text-align: left; padding: 2px 5px; margin-left: -5px; }
+.thread-back svg, .thread-heading svg { flex: none; }
+.thread-heading, .result-copy { margin-top: 22px; }
+.task-thread h2 { text-align: left; line-height: 1.35; margin: 0 0 5px; }
+.thread-heading, .result-copy time { display: block; padding-bottom: 15px; }
+.thread-results { margin: 0; list-style: none; padding: 0; }
+.thread-results > li, .result-copy > .thread-body, .result-pager { border-top: 1px solid var(--line); padding: 13px 0; }
+.thread-results time { display: block; margin-bottom: 4px; }
+.thread-body { font-size: var(--t-ui); }
+.thread-body .message-content :is(h2,h3,h4) { font-size: var(--t-body); }
+.thread-body .row-actions { flex-wrap: wrap; }
+.thread-body .result-error { margin: 6px 0 0; color: var(--danger); }
+.result-outcome { display: block; margin-bottom: 4px; font-size: var(--t-small); }
+.result-pager button { padding: 5px 4px; font-size: var(--t-small); border-radius: 8px; }
+.result-pager button:first-child svg { transform: rotate(90deg); }
 @media (forced-colors: active) {
   .bot-panel-tabs button[aria-pressed=true] { outline: 2px solid Highlight; }
 }

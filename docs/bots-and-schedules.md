@@ -20,12 +20,22 @@ In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** 
 
 Specialists also have **Notebook** and **Duplicate bot**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
 
+## Group bots in the sidebar
+
+Choose **New group** in the expanded sidebar and name it, for example **Admin Team**. Select up to four bots or create the group empty and drag bots onto its name. You can include Gizmo. Each bot has one place in the sidebar, so dragging it to a second group moves it there.
+
+Select a group’s name to collapse or expand it. Use the pencil beside the name to rename the group, change its members or delete it. You can also drag a member to **Move out of group**. Removing a bot from a group or deleting a group leaves the bots, chats and schedules intact.
+
+If a member is unavailable, Gizmo keeps its place and pauses group invitations. Wait for it to return or uncheck it in **Edit group** before sending. Deleting a bot in a desktop chat or **Bot settings** removes it from its group.
+
+Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-Team check this week’s deadlines and suggest what to do first.” You can also type `@Admin Team`. If two groups share a first word, the longest complete name wins. If a bot already uses `@Admin`, use `@Admin-Team`. The group editor shows the exact handle, including a `~group` suffix if a bot has the same name as the group.
+
 ## Invite bots to a message
 
 Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
 
-1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot with the arrow keys and Enter or Tab. Escape closes the list.
-2. Check the faces above the message. You can invite up to four other bots. Use **×** to remove one. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
+1. Type **@** or select **@** in the message box. Start typing a name. Pick a bot or group with the arrow keys and Enter or Tab. Escape closes the list.
+2. Check the names above the message. You can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
 Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
@@ -142,15 +152,15 @@ Ask the bot what it found, tell it what to do differently or have it work while 
 
 To teach the bot, ask it to follow its instructions with you watching. Answer its questions and correct anything it should do differently. You can also tell Gizmo, “Tell the inbox bot to skip newsletters.” The usual approval rules apply to notebook edits in chat.
 
-**End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
+To start a fresh conversation with the same specialist, select the green checkmark beside **⋯**. The bot keeps its instructions, notebook and scheduled tasks. **End session** closes a specialist’s chat while keeping its messages. Opening that bot again picks up where you left off, even after a restart. Gizmo protects its latest conversation from automatic cleanup.
 
 ### Finding earlier work
 
-Look in the bot’s chat for reports from its scheduled tasks. Reports arrive after a reply in progress or the next time you open the bot. You can reply directly to a report. Open a scheduled task for its **Recent reports**.
+Select the bot’s name above the conversation. In **Activity → Scheduled tasks**, select a task to read its results, newest first. Choose **Show older results** for earlier runs. Gizmo keeps the last 50 reports per task. The gear opens the task’s settings. A notification opens the task for you.
 
-To revisit earlier work, ask that bot to recall it. For example, “Which supplier did we recommend last Thursday? Find the quote we used.” The bot can search its own saved conversations and scheduled work. There’s no separate **Runs** list for the bot or **History** page to search.
+Scheduled reports stay out of the conversation. You can ask the same bot, “Which supplier had the lowest price last Thursday?” When it checks a saved report, select the task name under its answer to see the original. **Older** and **Newer** move through that task’s reports. Your draft stays in the conversation.
 
-A specialist’s chat keeps its newest 20 reports without replies and reports you answered. Gizmo marks a report as delivered in `~/.orion/bots/<id>.reported` once its message is saved. It tries again if saving fails. The first delivery includes the most recent report. When many reports are waiting, the bot shows the newest five and a count of earlier ones.
+Gizmo and each specialist can still recall their own conversations and scheduled work. The **History** button in the header searches both. A specialist with instructions that only run on demand still reports back in chat when you choose **Run instructions now**.
 
 ### Learning from messages
 

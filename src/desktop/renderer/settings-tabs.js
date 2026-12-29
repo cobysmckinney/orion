@@ -53,6 +53,8 @@ const destinations = [
   ['updates', 'release-notes', 'Release notes', 'whats new changes'],
   ['updates', 'tour', 'Tour and feature guide', 'show walkthrough welcome help learn gizmo orion'],
   ['model-details', '', 'Message history', 'context window tokens compaction summarize messages fill budget'],
+  ['model-details', 'BACKGROUND_COMPACTION', 'Prepare summaries in the background', 'automatic compaction summarize long chats'],
+  ['model-details', 'AUTO_COMPACT_TOKENS', 'Automatic compaction threshold', 'summary input tokens model window'],
   ['model-details', 'prices', 'Token prices', 'usage and cost estimates price input cached output stream counts mtok per ask'],
   ['subagents', 'subagents', 'Subagents', 'delegate delegation helper agent roles profiles tools use'],
   ['web', '', 'Web search', 'provider engine key api url brave tavily searxng duckduckgo address'],

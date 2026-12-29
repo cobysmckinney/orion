@@ -42,6 +42,10 @@ export function installCommands(ctx) {
   // one; /models, /tools test or /skills curate would leave it queued.
   function updateCommand(argument) {
     const { message, error } = activeTaskMessage(argument);
+    if (ctx.operation?.finishing && message && !error) {
+      if (typeof ui.followUp === "function") return ctx.followUp("cancelled", message);
+      return display("Task", "The reply is already finished. Send your message when the save completes.");
+    }
     if (!ctx.operation?.turn || !ctx.activeTaskEvidence || error || !message || message.length > MAX_TASK_TEXT_CHARS ||
         ctx.operation.controller.signal.aborted) {
       return display('Task', 'Update requires a running task and a message of at most 50000 characters: /update <message>. Nothing queued.');
@@ -148,9 +152,32 @@ export function installCommands(ctx) {
       "an action whose effect is unknown still is not repeated automatically.");
   }
 
+  // An automatic desktop reopen can show history without moving the work.
+  // A chat with its own working folder still uses that choice. Ask before
+  // sending a message from a changed default folder, never at startup.
+  async function inConfirmedWorkspace(offered, run) {
+    if (ctx.pendingWorkspace === null) return run();
+    if (!ctx.workspace.directory) {
+      const generation = ctx.generation;
+      const accepted = await ui.confirmWorkspace();
+      if (ctx.closed || ctx.generation !== generation) return;
+      if (!accepted) {
+        // A draft with attachments stays with its host until accepted.
+        if (offered.draft && !offered.attachments.length) ui.restoreInput(offered.draft);
+        return;
+      }
+    }
+    ctx.pendingWorkspace = null;
+    return run();
+  }
+
+  function startMessage(offered, request) {
+    return inConfirmedWorkspace(offered, () => sendMessage(offered, request));
+  }
+
   // Check every file before starting a request. A failed read must not
   // change the outcome of the previous task or consume a draft.
-  function startMessage(offered, request) {
+  function sendMessage(offered, request) {
     const staged = [...ctx.stagedAttachments.values()];
     const attachments = [...staged, ...offered.attachments];
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -266,7 +293,8 @@ export function installCommands(ctx) {
       if (matched) return ui.notice(`Skill: ${matched.name}`, matched.content);
       return display("Skills", `Skill not found: ${argument}. Available: ${ctx.userSkills.map(s => s.name).join(", ")}`);
     }
-    const listing = ctx.userSkills.map((s) => `  ${s.name}${s.builtIn ? "  [built-in]" : s.learned ? `  [${s.learned.origin} v${s.learned.version}]` : "  [personal]"}\n    ${s.description || "Your custom workflow."}`).join("\n\n");
+    const label = (s) => s.optional ? "optional" : s.builtIn ? "built-in" : s.learned ? `${s.learned.origin} v${s.learned.version}` : "personal";
+    const listing = ctx.userSkills.map((s) => `  ${s.name}  [${label(s)}]\n    ${s.description || "Your custom workflow."}`).join("\n\n");
     return display("Workflows", `${listing}\n\n/skills show <name>             Read the workflow\n/skills run <name> <task>        Start a workflow\n\nPersonal skills: ${botKnowledge().skills}${skipped}`);
   }
 
@@ -316,11 +344,11 @@ export function installCommands(ctx) {
     const skillName = argument.trim().split(/\s+/)[0];
     if (!skillName) return display("Author skill", "Usage: /author-skill <name> [description]");
     // The names save_skill accepts: those of every learned skill.
-    if (!LEARNED_NAME.test(skillName)) {
-      return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
-    }
     if (readBundledSkills().some((skill) => skill.name.toLowerCase() === skillName.toLowerCase())) {
       return display("Author skill", "That name belongs to a built-in skill. Choose a different name.");
+    }
+    if (!LEARNED_NAME.test(skillName)) {
+      return display("Author skill", "Skill name must be 2-64 lowercase letters, digits or dashes, starting with a letter or digit (for example weekly-report).");
     }
     if (ctx.refuseWhenBusy(raw, true)) return;
     return startMessage(offered, { kind: "author_skill", state: "Authoring skill", taskTurn: true, checkpointAfter: true,
@@ -353,7 +381,7 @@ export function installCommands(ctx) {
     return ctx.dependencies.requestExit ? ctx.dependencies.requestExit() : ctx.quit();
   }
 
-  // name -> handler(argument, { raw, offered, command, quiet }). beforeReady
+  // name -> handler(argument, { raw, offered, command, quiet, keepToolMode, reopen, resume }). beforeReady
   // handlers also run while Gizmo is still starting.
   const HANDLERS = {
     "/help": () => (ui.openHelp ? ui.openHelp("commands") : ui.notice("Gizmo help", HELP_TEXT)),
@@ -361,11 +389,11 @@ export function installCommands(ctx) {
     "/task": taskCommand,
     "/continue": continueCommand,
     "/update": updateCommand,
-    "/btw": (argument) => ctx.btwCommand(argument),
+    "/btw": (argument, { offered }) => inConfirmedWorkspace(offered, () => ctx.btwCommand(argument)),
     "/scope-drop": scopeDropCommand,
     "/save": (argument, { command }) => ctx.sessionCommand(command, argument),
     "/sessions": (argument, { command, quiet }) => ctx.sessionCommand(command, argument, { quiet }),
-    "/resume": (argument, { command }) => ctx.sessionCommand(command, argument),
+    "/resume": (argument, { command, keepToolMode, reopen, resume }) => ctx.sessionCommand(command, argument, { keepToolMode, reopen, resume }),
     "/settings": () => ctx.settingsCommand(),
     "/config": (argument) => ctx.configCommand(argument),
     "/model": modelCommand,
@@ -417,7 +445,7 @@ export function installCommands(ctx) {
     const attachments = Array.isArray(options.attachments) ? options.attachments : [];
     const input = raw.trim() || (attachments.length ? "Please look at the attached files." : "");
     if (!input || ctx.closed) return;
-    const offered = { attachments, onMessageAccepted: options.onMessageAccepted };
+    const offered = { draft: options.draft ?? raw, attachments, onMessageAccepted: options.onMessageAccepted };
 
     // A browser note prefixed to plain text can start with a slash. Only
     // the command the user actually typed in the composer is a command.
@@ -431,7 +459,7 @@ export function installCommands(ctx) {
     const leavesTask = isCommand && (command === "/stop" || command === "/btw");
     if (!leavesTask && options.housekeeping !== true && ctx.cancelPendingResume()) ui.activity("Automatic continuation cancelled.");
     // quiet: asked by a host button outside this conversation (see sessionCommand).
-    const request = { raw, offered, command, quiet: options.housekeeping === true };
+    const request = { raw, offered, command, quiet: options.housekeeping === true, keepToolMode: options.keepToolMode === true, reopen: options.reopen === true, resume: options.resume };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
     if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });

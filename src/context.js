@@ -267,6 +267,37 @@ export function measureRequest(messages, tools = null) {
   return { chars: text.length + images * IMAGE_ALLOWANCE_CHARS, images };
 }
 
+// A fit renders many variants of one request. Measure the fixed tool schema
+// once and count long strings by their exact JSON-escaped length. Keep the
+// cache local and bounded: a bridge can merge messages differently at every
+// cut. The final outgoing request still uses measureRequest on the whole body.
+export function requestSizer(tools) {
+  const toolChars = tools ? measureRequest([], tools).chars - measureRequest([]).chars : 0;
+  const lengths = new Map();
+  let retained = 0;
+  return messages => {
+    let extra = toolChars;
+    const text = JSON.stringify({ messages }, (key, value) => {
+      if (isImagePart(value)) {
+        extra += IMAGE_ALLOWANCE_CHARS;
+        return "[image]";
+      }
+      if (typeof value !== "string" || value.length < 1024) return value;
+      let length = lengths.get(value);
+      if (length === undefined) {
+        length = JSON.stringify(value).length - 2;
+        if (retained + value.length <= 8_000_000) {
+          retained += value.length;
+          lengths.set(value, length);
+        }
+      }
+      extra += length;
+      return "";
+    });
+    return text.length + extra;
+  };
+}
+
 const SHRINK_MIN_CHARS = 1_000;
 const SHRINK_EXCERPT_CHARS = 400;
 
@@ -371,25 +402,70 @@ export const SHRINK_TARGET = 0.85;
 // fits within SHRINK_TARGET of the budget, or as far as it can. Results after
 // the last assistant message (the latest batch) stay intact. Returns null if
 // the list still does not fit. fits(items, share = 1): whether items fit in
-// `share` of the budget; it is called once up front and once per shortened
-// result, never for messages that were skipped. readOnly(name, args): whether
+// `share` of the budget. readOnly(name, args): whether
 // a call only read something, for each shortened result's note.
 export function shrinkToolResults(items, start, fits, readOnly = NOTHING_READ_ONLY) {
   let lastAssistant = items.length - 1;
   while (lastAssistant >= start && items[lastAssistant]?.role !== "assistant") lastAssistant--;
   const result = items.slice();
-  let shortened = 0;
-  let roomy = fits(result, SHRINK_TARGET);
-  let calls = null;
-  for (let index = start; index < lastAssistant && !roomy; index++) {
+  if (fits(result, SHRINK_TARGET)) return { items: result, shortened: 0 };
+  const candidates = [];
+  for (let index = start; index < lastAssistant; index++) {
     const message = result[index];
     if (!isToolResultMessage(message) || typeof message.content !== "string" || message.content.length < SHRINK_MIN_CHARS) continue;
-    calls ??= toolResultCalls(items);
-    result[index] = truncatedResult(message, calls.get(index), readOnly);
-    shortened++;
-    roomy = fits(result, SHRINK_TARGET);
+    candidates.push(index);
   }
-  return roomy || fits(result) ? { items: result, shortened } : null;
+  // Building the entire prompt once per result was quadratic in long tool
+  // runs. Probe increasingly large prefixes, then narrow the last interval.
+  // Cache the replacements and always verify the actual rendered list. A
+  // profile can already have shortened some results, so raw character savings
+  // do not predict whether a particular prefix will fit.
+  const calls = candidates.length && toolResultCalls(items);
+  const replacements = [];
+  let shortened = 0, uncertain = false;
+  function select(count) {
+    while (shortened > count) {
+      const i = candidates[--shortened];
+      result[i] = items[i];
+    }
+    while (shortened < count) {
+      const i = candidates[shortened++];
+      if (!replacements[i]) {
+        const replacement = truncatedResult(items[i], calls.get(i), readOnly);
+        // A retained path or escaped excerpt can make the replacement grow.
+        // Such a step can conceal a fitting prefix inside a skipped interval.
+        if (JSON.stringify(replacement.content).length > items[i].content.length + 2) uncertain = true;
+        replacements[i] = replacement;
+      }
+      result[i] = replacements[i];
+    }
+  }
+  let lower = 0;
+  while (lower < candidates.length) {
+    let upper = Math.min(candidates.length, Math.max(1, lower * 2));
+    select(upper);
+    if (uncertain) {
+      // Fall back to the original ordered scan from the last failed probe.
+      for (let count = lower + 1; count <= candidates.length; count++) {
+        select(count);
+        if (fits(result, SHRINK_TARGET)) return { items: result, shortened };
+      }
+      break;
+    }
+    if (!fits(result, SHRINK_TARGET)) {
+      lower = upper;
+      continue;
+    }
+    while (lower + 1 < upper) {
+      const mid = (lower + upper) >> 1;
+      select(mid);
+      if (fits(result, SHRINK_TARGET)) upper = mid;
+      else lower = mid;
+    }
+    select(upper); // This exact prefix passed fits, including any storage limit.
+    return { items: result, shortened };
+  }
+  return fits(result) ? { items: result, shortened } : null;
 }
 
 // One active turn ([its user message, ...rounds]) with its oldest complete
@@ -469,7 +545,8 @@ export function exceedsStorage(history, limits, share = STORED_TRIGGER) {
 // A history near them is compacted as well, even when the request fits.
 // readOnly(name, args): see shrinkToolResults.
 export function fitRequestHistory(history, buildMessages, tools, budget, keepRecent, storage = null, readOnly = NOTHING_READ_ONLY) {
-  const size = (items) => measureRequest(buildMessages(items), tools).chars;
+  const measure = requestSizer(tools);
+  const size = (items) => measure(buildMessages(items));
   const charsBefore = size(history);
   if (storage && exceedsStorage(history, storage)) {
     // Best effort: when the stored target cannot be met (one enormous active

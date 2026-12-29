@@ -14,6 +14,7 @@ import { PLACES, FOOT_PLACES } from './nav-view.js';
 import { withShortcut } from '../shortcuts.js';
 import { IS_MAC } from './app-shortcuts.js';
 import { UpdateLine } from './UpdateLine.jsx';
+import { NewGroup, SidebarGroups } from './SidebarGroups.jsx';
 
 // Shortcut keys shown in the tooltips of the controls that have one.
 const SHORTCUT_OF = { settings: 'settings', help: 'shortcuts' };
@@ -37,24 +38,12 @@ export function SidebarOpener() {
 
 // There is one destination per bot, regardless of how many saved sessions
 // date from before the roster.
-const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, onTogglePin, selected, onOpen, onManage, otherWork, onOpenWork }) {
+const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, onTogglePin, selected, onOpen, onManage, otherWork, onOpenWork, draggable, reveal }) {
   const main = bot.id === MAIN_BOT;
   const now = useMinute();
   const { root, trigger, open, setOpen, act } = useMenu();
   const menu = useRef(null);
   const position = useRef(null);
-  const moving = useRef(false);
-  // Follow the move from Options. If a save fails and the row moves back,
-  // keep it in view only while the user is still focused on it.
-  useLayoutEffect(() => {
-    const row = root.current;
-    const button = row.querySelector('.chat-open');
-    if (!moving.current && document.activeElement !== button) return;
-    moving.current = false;
-    button.focus({ preventScroll: true });
-    if (tile) row.closest('.sidebar-scroll').scrollTop = 0;
-    else row.scrollIntoView({ block: 'nearest', container: 'nearest' });
-  }, [pinned, tile]);
   const showMenu = event => {
     event.preventDefault();
     // Escape returns to the control that opened the menu, including the
@@ -90,7 +79,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
     : !pinned && pinsFull ? 'All three spots are full. Unpin a bot first.' : '';
   return <li ref={root} onContextMenu={showMenu} className={`bot-item bot-${tone}${selected ? ' selected' : ''}`} data-bot-id={bot.id} data-chat-id={chat?.id}
     data-tile={tile || undefined} data-pinned={pinned || undefined} data-draft={unsent || undefined}>
-    <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined}
+    <button type="button" className="chat-open" aria-haspopup="menu" aria-expanded={open} aria-current={selected ? 'page' : undefined} draggable={draggable || undefined}
       onClick={() => onOpen(bot.id)} onKeyDown={event => {
         if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) showMenu(event);
       }} title={label}>
@@ -125,7 +114,7 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
       </MenuItem>)}
       <div className="header-menu-sep" role="separator" />
       <MenuItem aria-disabled={pinHint ? true : undefined} onClick={pinHint ? undefined : act(() => {
-        moving.current = true;
+        reveal?.();
         onTogglePin(bot.id);
       })}>
         <Icon name="pin" size={16} /><span>{pinned ? 'Unpin bot' : 'Pin bot'}
@@ -152,7 +141,7 @@ function PlaceRow({ id, label, icon, page, onNavigate, count, dot = '', domId = 
 }
 
 // Search opens the first matching bot on Enter.
-export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
+export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId, page, main, savedDraft, bots, mainBot = orion, roster, onEditGroup, onSaveGroups, collapsed, compact, onCompact, overlay, finding, onToggle, settingsDot = '', update = null,
   pinnedBots, onPreferences, notice, onNavigate, onOpenBot, onManageBot, onNewBot, onOpenWork }) {
   const hide = useRef(null);
   const search = useRef(null);
@@ -173,13 +162,34 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
   const primary = main ?? mainConversation(list, bots, selectedChatId);
   const otherWork = useMemo(() => otherBotWork(list, bots, primary, savedDraft), [list, bots, primary, savedDraft]);
   const placeProps = { page, onNavigate };
-  const { entries: ordered, pins } = useMemo(() => sidebarRoster(mainBot, bots, pinnedBots), [mainBot, bots, pinnedBots]);
-  const entries = !rail && query ? findBots(mainBot, bots, query) : ordered;
+  const sorted = roster?.ordered ?? bots;
+  const { entries: ordered, pins } = useMemo(() => sidebarRoster(mainBot, sorted, pinnedBots), [mainBot, sorted, pinnedBots]);
+  // Search includes the members of closed groups. The rail follows the shortcut order.
+  const entries = !rail && query ? findBots(mainBot, sorted, query, roster?.groups) : ordered;
+  const grouped = !rail && !query && Boolean(roster?.groups.length);
   const tiles = !rail && !query && pins.length > 0;
-  const togglePin = React.useCallback(id => {
-    const next = pins.includes(id) ? pins.filter(pin => pin !== id) : [...pins, id];
-    onPreferences({ pinnedBots: next });
+  // From New bot, Tab reaches the first bot before the group controls.
+  const firstRows = tiles ? pins.length : 1;
+  // Moving out of a group replaces the row. Follow the pin across that
+  // move and a possible rollback, unless focus has gone elsewhere.
+  const moving = useRef(null);
+  const togglePin = React.useCallback(async id => {
+    const move = { id, pinned: pins.includes(id) };
+    moving.current = move;
+    const next = move.pinned ? pins.filter(pin => pin !== id) : [...pins, id];
+    if (await onPreferences({ pinnedBots: next }) && moving.current === move) moving.current = null;
   }, [pins, onPreferences]);
+  useLayoutEffect(() => {
+    const move = moving.current;
+    if (!move || move.pinned === pins.includes(move.id)) return;
+    const row = scroll.current.querySelector(`[data-bot-id="${move.id}"]`);
+    if (move.rollback) moving.current = null;
+    else { move.pinned = !move.pinned; move.rollback = true; }
+    if (!row || (document.activeElement !== document.body && !row.contains(document.activeElement))) return;
+    row.querySelector('.chat-open').focus({ preventScroll: true });
+    if (row.dataset.tile) scroll.current.scrollTop = 0;
+    else row.scrollIntoView({ block: 'nearest', container: 'nearest' });
+  }, [pins]);
   useLayoutEffect(() => {
     if (collapsed) return;
     if (query) scroll.current.scrollTop = 0;
@@ -203,12 +213,21 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
       clear();
       onOpenBot(entries[0].id);
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const rows = [...scroll.current.querySelectorAll('.chat-open')];
+      const rows = [...scroll.current.querySelectorAll('.chat-open')].filter(row => row.offsetWidth);
       const index = rows.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
       event.preventDefault();
       (rows[index] ?? search.current)?.focus();
     }
   };
+  const row = (bot, tile = false, reveal) => {
+    const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
+    const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
+    return <BotRow key={bot.id} bot={bot} chat={chat} selected={selected} tile={tile} draggable={grouped} reveal={reveal}
+      pinned={pins.includes(bot.id)} pinsFull={pins.length >= MAX_PINNED_BOTS} onTogglePin={onPreferences ? togglePin : null}
+      draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
+      otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />;
+  };
+  const selected = page === 'chat' ? list.find(chat => chat.id === selectedChatId) : null;
   return <aside id="sidebar" className={`sidebar${collapsed ? ' collapsed' : ''}${rail ? ' compact' : ''}${overlay ? ' overlay' : ''}`} aria-label="Bots and places" onKeyDown={event => { searchKeys(event); if (overlay) overlayKey(event); }}>
     <div className="sidebar-top hstack">
       {!rail && <span className="brand inline-row"><LogoMark size={30} />{BRAND}</span>}
@@ -224,18 +243,16 @@ export const Sidebar = memo(function Sidebar({ reviewCount, list, selectedChatId
       <nav className="bots-group" aria-label="Bots">
         {query && <span className="sr-only" role="status">{entries.length === 1 ? 'One matching bot' : `${entries.length} matching bots`}</span>}
         {tiles && <div className="pinned-heading inline-row subtext"><Icon name="pin" size={15} />Pinned</div>}
-        <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>{entries.map((bot, index) => {
-          const chat = bot.id === MAIN_BOT ? primary : botChatOf(list, bot.id);
-          const selected = page === 'chat' && chat?.id === selectedChatId && Boolean(chat);
-          const pinned = pins.includes(bot.id);
-          return <React.Fragment key={bot.id}>
-            {tiles && index === pins.length && <li className="roster-heading subtext" aria-hidden="true">More bots</li>}
-            <BotRow bot={bot} chat={chat} selected={selected} tile={tiles && pinned} pinned={pinned}
-              pinsFull={pins.length >= MAX_PINNED_BOTS} onTogglePin={onPreferences ? togglePin : null}
-              draft={chat && !selected ? savedDraft?.(chat.id) : null} onManage={onManageBot} onOpen={openBot}
-              otherWork={bot.id === MAIN_BOT ? otherWork : null} onOpenWork={onOpenWork} />
-          </React.Fragment>;
-        })}</ul>
+        {grouped ? <SidebarGroups roster={roster} mainBot={mainBot} selected={selected && (selected.botId ?? MAIN_BOT)}
+          pinned={entries.slice(0, pins.length)} onEdit={onEditGroup} onSave={onSaveGroups} row={row} /> :
+          <ul id="bots-list" className={tiles ? 'side-list with-tiles' : 'side-list vstack'}>
+            {entries.slice(0, firstRows).map(bot => row(bot, tiles))}
+            {!rail && !query && <li className="group-heading spread subtext">
+              {tiles && entries.length > pins.length && <span>More bots</span>}
+              <NewGroup onEdit={onEditGroup} />
+            </li>}
+            {entries.slice(firstRows).map(bot => row(bot))}
+          </ul>}
         {!entries.length && <button type="button" className="side-empty subtext" onClick={clear}>No matches · Clear search</button>}
       </nav>
     </div>

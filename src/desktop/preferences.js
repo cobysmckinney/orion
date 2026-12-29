@@ -20,6 +20,7 @@
 //   botLooks      preset or custom avatars, keyed by bot id or "main"
 //   animateBots   avatar motion (the system's reduced motion still wins)
 //   pinnedBots    bot ids in sidebar pin order
+//   botGroups     sidebar group names and ordered bot ids
 //
 // The file is written whole on the first start that has none, so an install
 // that is new then stays new; fields it does not know are kept on save.
@@ -29,6 +30,8 @@ import { defineStore, jsonObjectParser } from "../core/store.js";
 import { CONFIG_DIR, CONFIG_PATH, USAGE_PATH, SESSION_DIR, PROVIDERS_PATH } from "../constants.js";
 import { botLooks } from "./renderer/bot-appearance.js";
 import { botPins } from "./renderer/bot-pins.js";
+import { botGroups, moveToGroup } from "../bot-groups.js";
+import { isBotId } from "../bot-tasks.js";
 
 export const PREFERENCES_PATH = join(CONFIG_DIR, "desktop-preferences.json");
 // The choices Settings, Behavior offers for automatic Done, in days.
@@ -39,7 +42,7 @@ export const THEMES = Object.freeze(["system", "light", "dark"]);
 // Every preference the file holds. None is a secret, so the file goes into
 // the data export as it is (src/data-transfer.js); test/data-transfer.test.js
 // fails when a name here looks like one.
-export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "pinnedBots"]);
+export const PREFERENCE_KEYS = Object.freeze(["autoDoneDays", "showUsage", "modelDone", "theme", "botLooks", "animateBots", "botGroups", "pinnedBots"]);
 
 const parsePreferences = jsonObjectParser("Not a preferences file.");
 const preferencesStore = (path) => defineStore({ name: "desktop-preferences", path, parse: parsePreferences });
@@ -50,6 +53,7 @@ function portableCopy(value) {
   const copy = { ...value };
   if (Object.hasOwn(value, "botLooks")) copy.botLooks = botLooks(value.botLooks);
   if (Object.hasOwn(value, "pinnedBots")) copy.pinnedBots = botPins(value.pinnedBots);
+  if (Object.hasOwn(value, "botGroups")) copy.botGroups = botGroups(value.botGroups);
   if (typeof copy.animateBots !== "boolean") delete copy.animateBots;
   return copy;
 }
@@ -82,7 +86,8 @@ export function preferencesView(saved = {}, { fresh = true } = {}) {
   return { autoDoneDays: days, showUsage, modelDone, theme,
     pinnedBots: botPins(saved.pinnedBots),
     botLooks: saved.botLooks == null ? null : botLooks(saved.botLooks),
-    animateBots: typeof saved.animateBots === "boolean" ? saved.animateBots : null };
+    animateBots: typeof saved.animateBots === "boolean" ? saved.animateBots : null,
+    botGroups: botGroups(saved.botGroups) };
 }
 
 // A change from the renderer, checked whole before anything is saved.
@@ -106,6 +111,8 @@ export function checkPreferenceChanges(changes) {
       checked.botLooks = botLooks(value, { strict: true });
     } else if (key === "pinnedBots") {
       checked.pinnedBots = botPins(value, { strict: true });
+    } else if (key === "botGroups") {
+      checked.botGroups = botGroups(value, { strict: true });
     } else if (key === "animateBots") {
       if (typeof value !== "boolean") throw new Error("Invalid avatar motion setting.");
       checked.animateBots = value;
@@ -140,6 +147,25 @@ export function createPreferences({ path = PREFERENCES_PATH, isExisting = existi
       const checked = checkPreferenceChanges(changes);
       const saved = await store.updateAsync((current) => ({ ...current, ...checked }));
       return preferencesView(saved, { fresh: false });
+    },
+    // A confirmed deletion in a chat or Bot settings is final. Never infer
+    // one from a missing row in the directory. Read all three fields under lock.
+    async forgetBot(id) {
+      if (!isBotId(id)) throw new Error("Invalid bot id.");
+      await store.updateAsync(current => {
+        const groups = moveToGroup(botGroups(current.botGroups), id, null);
+        const pins = botPins(current.pinnedBots);
+        const hasLook = Object.hasOwn(current.botLooks ?? {}, id);
+        if (!groups && !hasLook && !pins.includes(id)) return undefined;
+        const next = { ...current };
+        if (groups) next.botGroups = groups;
+        if (pins.includes(id)) next.pinnedBots = pins.filter(pin => pin !== id);
+        if (hasLook) {
+          next.botLooks = { ...current.botLooks };
+          delete next.botLooks[id];
+        }
+        return next;
+      });
     },
   };
 }
