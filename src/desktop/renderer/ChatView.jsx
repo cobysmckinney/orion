@@ -103,24 +103,59 @@ function useFirstMessage(count, latest) {
   return first;
 }
 
+// Restored rows before the first live turn are stable across streaming
+// updates. Give Chromium a block to skip, and let React skip the whole
+// prefix. Keep the last row outside it for Retry and the next reply.
+const BLOCK_ROWS = 32;
+const SavedMessages = memo(function SavedMessages({ groups, count, first, author, onLearnedAction, onHelp }) {
+  const blocks = [];
+  for (let start = 0; start < count; start += BLOCK_ROWS) {
+    const rows = [];
+    for (let index = start; index < start + BLOCK_ROWS; index++) {
+      const { entry } = groups[index];
+      rows.push(index < first ? <div key={entry.id} className="earlier-message" aria-hidden="true" />
+        : <Message key={entry.id} entry={entry} onLearnedAction={onLearnedAction} author={author}
+            request={restoredRequest(groups, index)} onRetry={null} onHelp={onHelp} />);
+    }
+    blocks.push(<div key={groups[start].entry.id} data-message-count={BLOCK_ROWS}
+      className="saved-messages" style={{ '--row-count': BLOCK_ROWS }}>{rows}</div>);
+  }
+  return blocks;
+}, (before, after) => {
+  if (before.count !== after.count || before.first !== after.first || before.author !== after.author ||
+      before.onLearnedAction !== after.onLearnedAction || before.onHelp !== after.onHelp) return false;
+  // restoredRequest also looks at the first entry after the block.
+  for (let index = 0; index <= before.count; index++) {
+    if (before.groups[index] !== after.groups[index]) return false;
+  }
+  return true;
+});
+
 // onRetry: Try again on the last message, when it is a failed request and
 // the chat is idle (null otherwise). onHelp: opens a Help topic.
 const Conversation = memo(function Conversation({ groups, latest, turns, currentTurn, phase, phaseSince, needsUser, reasoning, onLearnedAction, onRevealFile, onOpenArtifact, onHistory, author, onRetry, onHelp }) {
   const first = useFirstMessage(groups.length, latest);
-  // A run that has produced nothing yet still shows its live status.
-  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
-    !groups.some(group => group.turnId === currentTurn) ? turns[currentTurn] : null;
+  let count = 0;
+  while (count + 1 < groups.length && !groups[count].turnId) count++;
+  count -= count % BLOCK_ROWS;
   const lastPart = new Map();
   // A verification notice can follow the last reply. Its task is still the
   // one whose evidence the main process holds.
   let lastReply = -1;
-  groups.forEach((group, index) => {
-    if (!group.turnId) return;
+  for (let index = count; index < groups.length; index++) {
+    const group = groups[index];
+    if (!group.turnId) continue;
     lastPart.set(group.turnId, index);
     lastReply = index;
-  });
+  }
+  // A run that has produced nothing yet still shows its live status.
+  const waitingTurn = currentTurn && turns[currentTurn] && !turns[currentTurn].finishedAt &&
+    !lastPart.has(currentTurn) ? turns[currentTurn] : null;
   return <div id="messages" role="group" aria-label="Messages">
-    {groups.map((group, index) => {
+    {count > 0 && <SavedMessages groups={groups} count={count} first={first} author={author}
+      onLearnedAction={onLearnedAction} onHelp={onHelp} />}
+    {groups.slice(count).map((group, offset) => {
+      const index = count + offset;
       if (index < first) return <div key={`earlier-${index}`} className="earlier-message" aria-hidden="true" />;
       if (!group.turnId) return <Message key={group.entry.id} entry={group.entry} onLearnedAction={onLearnedAction} author={author}
         request={restoredRequest(groups, index)}

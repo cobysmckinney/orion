@@ -42,6 +42,10 @@ export function installCommands(ctx) {
   // one; /models, /tools test or /skills curate would leave it queued.
   function updateCommand(argument) {
     const { message, error } = activeTaskMessage(argument);
+    if (ctx.operation?.finishing && message && !error) {
+      if (typeof ui.followUp === "function") return ctx.followUp("cancelled", message);
+      return display("Task", "The reply is already finished. Send your message when the save completes.");
+    }
     if (!ctx.operation?.turn || !ctx.activeTaskEvidence || error || !message || message.length > MAX_TASK_TEXT_CHARS ||
         ctx.operation.controller.signal.aborted) {
       return display('Task', 'Update requires a running task and a message of at most 50000 characters: /update <message>. Nothing queued.');
@@ -365,7 +369,7 @@ export function installCommands(ctx) {
     "/scope-drop": scopeDropCommand,
     "/save": (argument, { command }) => ctx.sessionCommand(command, argument),
     "/sessions": (argument, { command, quiet }) => ctx.sessionCommand(command, argument, { quiet }),
-    "/resume": (argument, { command }) => ctx.sessionCommand(command, argument),
+    "/resume": (argument, { command, resume }) => ctx.sessionCommand(command, argument, { resume }),
     "/settings": () => ctx.settingsCommand(),
     "/config": (argument) => ctx.configCommand(argument),
     "/model": modelCommand,
@@ -431,7 +435,7 @@ export function installCommands(ctx) {
     const leavesTask = isCommand && (command === "/stop" || command === "/btw");
     if (!leavesTask && options.housekeeping !== true && ctx.cancelPendingResume()) ui.activity("Automatic continuation cancelled.");
     // quiet: asked by a host button outside this conversation (see sessionCommand).
-    const request = { raw, offered, command, quiet: options.housekeeping === true };
+    const request = { raw, offered, command, quiet: options.housekeeping === true, resume: options.resume };
     if (handler?.beforeReady) return handler(argument, request);
     if (!ctx.ready) return;
     if (!isCommand) return submitText(input, raw, { ...offered, board: options.board });

@@ -30,6 +30,23 @@ async function until(condition, label = "condition") {
 
 // --- The modules moved out of chats.js -------------------------------------------
 
+test("history batches charge each row against the replay limits without mutating live events", () => {
+  const entries = Array.from({ length: 6 }, (_, id) => ({ id, text: "abcdef" }));
+  const first = { type: "history", seq: 1, entries };
+  for (const limits of [{ events: 3, chars: 5000 }, { events: 30, chars: 210 }]) {
+    const replay = createReplayBuffer(limits);
+    replay.push(first);
+    assert.deepEqual(replay.view(), { truncated: true, events: [{ ...first, entries: entries.slice(-3) }] });
+    replay.push({ type: "message", seq: 2, entry: { id: 6, text: "abcdef" } });
+    assert.deepEqual(replay.view().events[0].entries, entries.slice(-2));
+    assert.equal(entries.length, 6);
+    replay.push({ type: "reset", seq: 3 });
+    assert.deepEqual(replay.view(), { truncated: false, events: [{ type: "reset", seq: 3 }] });
+    replay.push({ type: "history", seq: 4, entries: [{ id: 7, text: "x".repeat(6000) }] });
+    assert.deepEqual(replay.view().events.map(event => event.seq), [4]);
+  }
+});
+
 test("the replay buffer and list store are their own modules, still exported by chats.js", () => {
   assert.equal(chats.createReplayBuffer, createReplayBuffer);
   assert.equal(chats.createChatListStore, createChatListStore);

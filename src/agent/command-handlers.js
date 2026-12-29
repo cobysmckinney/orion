@@ -2,6 +2,7 @@
 // Settings, /tools status and test, /models, /author-skill, /learn
 // and /attach. The command table in commands.js routes to them.
 import { join } from "node:path";
+import { recordDiagnostic } from "../diagnostics.js";
 import { parseResume } from "../message-input.js";
 import { sameFile } from "../paths.js";
 import { saveSession, listSessions, loadSession, deleteSession, makeSessionId, saveRecovery, assertRecoveryAvailable, unreadableSessions } from "../sessions.js";
@@ -37,7 +38,7 @@ export function installCommandHandlers(ctx) {
 
   // quiet: a host button outside this conversation asked (deleting from the
   // desktop's History page), so success is noted in Activity, not here.
-  async function sessionCommand(command, argument, { quiet = false } = {}) {
+  async function sessionCommand(command, argument, { quiet = false, resume } = {}) {
     if (ctx.operation) return display("Sessions", "A request is active. Use /stop and wait for completion before saving, resuming or managing sessions.");
     try {
       if (command === "/save") {
@@ -69,7 +70,8 @@ export function installCommandHandlers(ctx) {
         return display("Sessions", unreadable ? `${unreadable}.\n\n${listing}` : listing);
       }
       const { sessionId, here } = parseResume(argument);
-      const saved = loadSession(sessionId);
+      const restoringAt = Date.now();
+      const saved = loadSession(sessionId, { resume });
       const mismatch = !saved.workspace || !sameFile(saved.workspace, process.cwd());
       if (mismatch && !here) {
         throw new Error(`Saved workspace: ${saved.workspace || "unknown"}\nCurrent workspace: ${process.cwd()}\nNothing changed. To explicitly continue in this workspace: /resume ${saved.id} --here`);
@@ -82,6 +84,7 @@ export function installCommandHandlers(ctx) {
       ctx.releaseCheckpoint();
       ctx.cancelSideQuestion();
       ctx.generation++;
+      ctx.resetBackgroundCompaction();
       discardStagedAttachments(ctx.stagedAttachments);
       ctx.conversation = restored;
       ctx.restoreTaskState(saved);
@@ -111,7 +114,10 @@ export function installCommandHandlers(ctx) {
       ctx.publishContinuation();
       // The reader sees the conversation and one short line; the caution
       // about saved requests (ctx.resumeNotice) is for the model.
-      for (const entry of historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" })) ui.message(entry.role, entry.text);
+      const entries = historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" });
+      if (ui.restoreMessages) ui.restoreMessages(entries);
+      else for (const entry of entries) ui.message(entry.role, entry.text);
+      recordDiagnostic("session_restored", { duration_ms: Date.now() - restoringAt, messages: entries.length });
       ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
         foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);

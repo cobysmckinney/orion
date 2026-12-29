@@ -5,7 +5,7 @@
 // The IPC protocol built on this is described in PROTOCOL.md.
 import { randomBytes } from "node:crypto";
 import { createDesktopUI } from "./ui.js";
-import { loadSession as loadSavedSession, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
+import { loadSession as loadSavedSession, prepareResume, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
 import { sameFile } from "../paths.js";
 import { clearFileChanges } from "../file-undo.js";
 import { recordDiagnostic } from "../diagnostics.js";
@@ -110,6 +110,7 @@ export function createChatManager(options) {
     background = null, backgroundPollMs = 1500, bots = null, loadSession = loadSavedSession, conversations = { history: () => [] },
     onChatEnd = () => {}, resetBrowser = () => {}, modelDone = () => true, onScreen = () => true, browserWaiting = () => [],
   } = options;
+  const routeSession = loadSession === loadSavedSession ? prepareResume : loadSession;
   const chats = new Map();
   let activeChatId = null, configured = false, quitting = false, restored = false, lastStatusKey = "";
   // The chat the window showed at the last status: when another is shown,
@@ -381,12 +382,13 @@ export function createChatManager(options) {
     if (chat.background) { chat.ui.message("SYSTEM", BACKGROUND_BUSY); return; }
     const id = chat.restoreSessionId;
     let found = Boolean(id);
+    let resume;
     if (id) {
-      try { loadSession(id); }
+      try { resume = routeSession(id); }
       catch { found = false; chat.ui.message("SYSTEM", "Gizmo couldn’t restore the previous messages. You can still send this bot a message."); }
     }
     if (found) {
-      await chat.agent.submit(`/resume ${id}`);
+      await chat.agent.submit(`/resume ${id}`, { resume });
     }
     // Another chat can save the open list while /resume is pending. Keep
     // the id until the conversation is available, including on refusal.
@@ -942,13 +944,13 @@ export function createChatManager(options) {
   // housekeeping: a button that does not act on the chat's task (Save,
   // deleting a conversation in History), so a task paused on a usage limit
   // still continues by itself.
-  async function command(chatId, text, { housekeeping = false } = {}) {
+  async function command(chatId, text, { housekeeping = false, resume } = {}) {
     await whenStarted(chatId);
     const chat = getForInput(chatId);
     if (chat.background) throw new Error(BACKGROUND_BUSY);
     if (!configured || !chat.agent.ready) throw new Error("Finish setup first.");
     if (isWorking(chat) || chat.ui.prompting) throw new Error(TASK_BUSY);
-    return run(chat, () => chat.agent.submit(text, housekeeping ? { housekeeping: true } : {}));
+    return run(chat, () => chat.agent.submit(text, { ...(housekeeping && { housekeeping: true }), ...(resume && { resume }) }));
   }
 
   // A follow-up for the chat's running task (/update), alongside the run.
@@ -1145,7 +1147,7 @@ export function createChatManager(options) {
     checkSessionRequest(sessionId, here);
     if (quitting) throw new Error("Gizmo is closing.");
     if (!configured) throw new Error("Finish setup first.");
-    const saved = loadSession(sessionId);
+    const saved = routeSession(sessionId);
     const route = resumeRoute(sessionId, saved, { here });
     if (route.open) return showSession(route.open);
     // A conversation with a bot opens in that bot's chat.
@@ -1159,16 +1161,16 @@ export function createChatManager(options) {
     // chat's conversation nothing else says which session it is for, and a
     // second request would open the conversation in a second chat.
     openingToShow = created ? chat.id : null;
-    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created) };
+    chat.opening = { sessionId, conversationId: saved.conversationId ?? null, done: resumeInChat(chat, sessionId, here, created, saved) };
     return chat.opening.done;
   }
 
   // Only a chat created for this request is closed when the resume fails.
-  async function resumeInChat(chat, sessionId, here, created) {
+  async function resumeInChat(chat, sessionId, here, created, resume) {
     try {
       await ensureStarted(chat);
       const previous = chat.agent.conversation;
-      await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`);
+      await command(chat.id, `/resume ${sessionId}${here ? " --here" : ""}`, { resume });
       getForInput(chat.id);
       if (chat.agent.conversation === previous || (created && !chat.agent.conversation.length)) {
         throw new Error(created ? "The session was not resumed." : "The session was not resumed. See the conversation for details.");
@@ -1193,7 +1195,7 @@ export function createChatManager(options) {
     if (chat.botId) return { chatId: (await openSession(sessionId, { here })).id };
     checkSessionRequest(sessionId, here);
     if (!configured) throw new Error("Finish setup first.");
-    const saved = loadSession(sessionId);
+    const saved = routeSession(sessionId);
     const route = resumeRoute(sessionId, saved, { here, current: chat });
     if (route.open) return { chatId: (await showSession(route.open)).id };
     // A conversation with a bot continues in that bot's chat, not this one.

@@ -11,6 +11,7 @@ const TRANSIENT_EVENTS = new Set(["restore-input", "focus", "follow", "activity-
 
 // Rough size of an event for the replay budget.
 function eventSize(event) {
+  if (event.type === "history") return event.entries.reduce((sum, row) => sum + row.text.length + 64, 0);
   if (event.type === "append") return event.text.length;
   if (event.type === "message") return event.entry.text.length + 64;
   if (event.type === "step-finish") return String(event.detail ?? "").length + String(event.summary ?? "").length + 64;
@@ -68,14 +69,28 @@ function createCarriedState(live) {
 // bounded tail per step, so a chatty command cannot push the conversation
 // out of the replay budget. It is dropped when the step finishes.
 export function createReplayBuffer(limits = REPLAY_LIMITS) {
-  let events = [], chars = 0, truncated = false;
+  let events = [], chars = 0, count = 0, truncated = false;
   const live = new Map();
   const carried = createCarriedState(live);
   const dropOldest = () => {
-    const event = events.shift();
+    const event = events[0];
+    truncated = true;
+    if (event.type === "history") {
+      // Charge every restored row against both limits. Trim only as many
+      // as necessary, without changing the event already sent to the view.
+      let cut = 0;
+      while (cut < event.entries.length && count > 1 && (count > limits.events || chars > limits.chars)) {
+        chars -= event.entries[cut++].text.length + 64;
+        count--;
+      }
+      if (cut === event.entries.length) events.shift();
+      else events[0] = { ...event, entries: event.entries.slice(cut) };
+      return;
+    }
+    events.shift();
+    count--;
     chars -= eventSize(event);
     carried.trimmed(event);
-    truncated = true;
   };
   return {
     push(event) {
@@ -93,6 +108,7 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
         // The command list is sent once, when the chat starts. A /resume
         // right after must not lose it for a view that hydrates later.
         events = events.filter((earlier) => earlier.type === "initialize").slice(-1);
+        count = events.length;
         carried.reset();
         chars = events.reduce((sum, earlier) => sum + eventSize(earlier), 0);
         truncated = false;
@@ -102,9 +118,12 @@ export function createReplayBuffer(limits = REPLAY_LIMITS) {
       // Consecutive streamed text for one entry is stored as one event.
       if (event.type === "append" && last?.type === "append" && last.id === event.id) {
         events[events.length - 1] = { ...last, text: last.text + event.text, seq: event.seq };
-      } else events.push(event);
+      } else {
+        events.push(event);
+        count += event.type === "history" ? event.entries.length : 1;
+      }
       chars += eventSize(event);
-      while (events.length > 1 && (events.length > limits.events || chars > limits.chars)) dropOldest();
+      while (count > 1 && (count > limits.events || chars > limits.chars)) dropOldest();
     },
     view() {
       const tails = [...live.values()].filter(Boolean);
