@@ -49,7 +49,7 @@ export function MessageActions({ text, request, label = 'Copy', title = 'Copy as
 
 export function Author({ label, error = false, state, children }) {
   return <div className="message-author wrap-row subtext">
-    <span className={`avatar${error ? ' avatar-error' : ''}`} aria-hidden="true">{error ? '!' : <BotAvatar size={30} state={state} />}</span>
+    <span className={`avatar${error ? ' avatar-error' : ''}`} aria-hidden="true">{error ? '!' : <BotAvatar size={30} state={state} reply />}</span>
     <span className="author-name">{label}</span>
     {children}
   </div>;

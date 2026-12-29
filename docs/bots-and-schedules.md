@@ -48,7 +48,8 @@ Select the avatar beside the bot’s name above its messages. This works for Giz
 
 - Choose a starting shape. The **sliders** in the last tile open **Custom shape**. Adjust width, roundness, taper, slant or tilt. **Reset** restores the selected base shape.
 - Pick one of the 12 colors. The bot’s color accents the send button, links and other controls only in its chat. Gizmo adjusts the accent for contrast in light and dark themes. A custom color saved in an earlier version stays on the bot until you pick a different color.
-- Select **Use shape** to keep the edit in the preview. **Play all** shows the expressions. **Use this look** applies the changes. When creating or editing a profile, save the profile to finish.
+- Select **Use shape** to keep the edit in the preview. **Play all** shows the five activities. Select an activity again to see another reaction, such as a wink or a little bow for **Done**.
+- Select **Use this look** to apply the changes. When creating or editing a profile, save the profile to finish.
 
 For still faces, turn off **Animate bot avatars** in Settings, General, Appearance. Gizmo also follows your computer’s reduced motion preference.
 

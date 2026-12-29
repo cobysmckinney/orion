@@ -560,11 +560,17 @@ try {
       const animations = () => preview().getAnimations({ subtree: true });
       const first = animations();
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) return !first.length;
+      const gesture = face => face.querySelector('.sway').getAnimations()[0]?.animationName;
+      const original = gesture(preview());
+      if (!original || first.some(a => a.effect.getComputedTiming().endTime >= 1800)) return false;
       first.forEach(animation => animation.finish());
       document.querySelector('.avatar-dialog .avatar-expressions button:last-child').click();
       await new Promise(requestAnimationFrame);
-      return animations().some(animation => !first.includes(animation) && animation.playState === 'running');
-    })()`), 'selecting Done again replays the preview unless motion is reduced');
+      const next = gesture(preview());
+      const selected = document.querySelector('.avatar-dialog .avatar-expressions [aria-pressed=true]');
+      return next && next !== original && next === gesture(selected) &&
+        animations().some(animation => !first.includes(animation) && animation.playState === 'running');
+    })()`), 'selecting Done again plays a different short finish on both previews unless motion is reduced');
     await clickBot('.avatar-dialog[open] .primary-button');
     await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
     await clickBot('.preview-button');
@@ -3201,6 +3207,11 @@ try {
   assert.match(await js("document.getElementById('prompt-label').textContent"), /edith-smoke-nonexistent/);
   assert.doesNotMatch(await js("document.getElementById('prompt-label').textContent"), /Risky command/);
   await until(`${chatItem(secondChat)}?.classList.contains('bot-attention') && !!${chatItem(secondChat)}.querySelector('.face-waiting') && !!document.querySelector('.turn-active .face-waiting')`);
+  assert.ok(await js(`(() => {
+    const faces = [${chatItem(secondChat)}, document.querySelector('.chat-heading'), document.querySelector('.turn-active')];
+    const gestures = faces.map(face => face.querySelector('.face-waiting .sway')?.dataset.gesture);
+    return gestures[0] && gestures.every(name => name === gestures[0]);
+  })()`), 'the same bot waits with one expression in its row, header and live reply');
   await shot('two-chats-working-and-risky-approval');
   if (screenshotDirectory) {
     // The same view in the light theme (prefers-color-scheme: light).
@@ -4089,6 +4100,13 @@ try {
   await shot('narrow-collapsed');
   await js("document.querySelector('.chat-header .show-sidebar').click()");
   await until("getComputedStyle(document.querySelector('#sidebar')).display !== 'none'");
+  // CSS has restarted the hidden row. It should join the visible face in place.
+  await until(`(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return true;
+    const [row, header] = ['#bots-list .selected', '.chat-heading'].map(s => document.querySelector(s + ' .sway')?.getAnimations()[0]);
+    const elapsed = a => a.currentTime - a.effect.getTiming().delay;
+    return row && header && row.animationName === header.animationName && Math.abs(elapsed(row) - elapsed(header)) < 80;
+  })()`);
   await shot('narrow');
   // The last bot's menu stays reachable on a narrow screen.
   await js(`(() => {

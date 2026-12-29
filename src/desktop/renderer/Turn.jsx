@@ -186,7 +186,7 @@ function ReplyFiles({ files, onReveal }) {
 export const Turn = memo(function Turn({ entries: all, turn, phase, phaseSince, needsUser, showReasoning, author = BRAND, onRevealFile, onOpenArtifact, onHistory }) {
   const active = !turn.finishedAt;
   const now = useClock(active ? 1000 : 0);
-  // A live reply gives one finishing nod. Reopening history never replays it.
+  // A live reply celebrates once. Reopening history never replays it.
   const [live, setLive] = useState(active);
   useEffect(() => {
     if (active || !live) return;
