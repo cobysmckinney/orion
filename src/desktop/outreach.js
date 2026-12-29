@@ -9,11 +9,12 @@ import { readTunables } from "../config.js";
 import { SCHEDULE_PATH } from "../constants.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { machinePolicy } from "../machine-policy.js";
+import { messageStamp } from "../reply-watch.js";
 import { intactJobs } from "../schedule.js";
 import { DAY, MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, conversationReason, fileKey, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
-import { actionAvailable, claimAction, claimOpportunity, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
-import { canDraft, prepareDraft, saveDraft } from "./outreach-drafts.js";
+import { actionAvailable, claimAction, claimOpportunity, deliverDraft, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
+import { canDraft, draftReceiptKey, prepareDraft, recoverDraft, saveDraft } from "./outreach-drafts.js";
 
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
@@ -37,7 +38,7 @@ function draftReceipt(file, kind, source) {
     "unresolved task in Activity": "To help with the task awaiting review in Activity",
     conversation: "Based on our conversation",
   };
-  return `${why[source]}, I saved “${file.title}” as a private ${kind} in Files.`;
+  return `${why[source] ? why[source] + ", " : ""}I saved “${file.title}” as a private ${kind} in Files.`;
 }
 
 export function createBotOutreach({ chats, preferences, notify = () => {}, available = () => true, runMission,
@@ -52,7 +53,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
 
   // Do not keep enumerating a folder while a check is deferred. Still
   // notice a different batch, or a directory that changed identity.
-  async function filesFor(bot, schedule, rules, state, time) {
+  async function filesFor(bot, schedule, rules, state, time, prefs) {
     const owner = ownerKey(bot);
     let prior = state.folders[owner];
     let waiting = false;
@@ -60,11 +61,12 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       const key = fileKey(owner, prior);
       const checked = state.checks.findLast(item => item.key === key);
       if ((checked && !checked.next) || time - prior.observed > (checked ? REVIEW_HORIZON : DAY)) {
-        const { pending, observed, ...baseline } = prior;
+        const { pending, observed, revision, ...baseline } = prior;
         prior = baseline;
-      } else waiting = checked?.next > time;
+      } else waiting = checked?.next > time && !(prior.revision && checked.pending);
     }
-    return inspectFiles(bot, schedule, prior, time, rules, { launched, waiting });
+    const work = Boolean(runMission) && actionsEnabled(bot, prefs) && actionAvailable(state.checks, owner, time);
+    return inspectFiles(bot, schedule, prior, time, rules, { launched, waiting, work });
   }
 
   async function candidates(schedule, prefs, rules, state, time) {
@@ -83,8 +85,11 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       };
       if (isBotJob(bot)) {
         try {
-          const { snapshot, reason, documents } = await filesFor(bot, schedule, rules, state, time);
+          const { snapshot, reason, documents, settling } = await filesFor(bot, schedule, rules, state, time, prefs);
           if (snapshot) folders[owner] = snapshot;
+          // Give the new files priority over starting the same assignment
+          // empty-handed while a copy is still in progress.
+          if (settling) continue;
           add(reason, snapshot, documents);
         } catch { /* A folder that cannot be verified needs a new baseline. */ }
       }
@@ -134,7 +139,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     const found = isBotJob(bot) ? listBots(schedule).find(row => row.id === bot.id) : MAIN_BOT_IDENTITY;
     if (!active(found, prefs) || identity(found) !== identity(bot) || (isBotJob(bot) && readNotebook(bot.id) !== notebook)) return false;
     if (snapshot) {
-      const files = await inspectFiles(found, schedule, snapshot, now(), rules, { force: true });
+      const files = await inspectFiles(found, schedule, snapshot, now(), rules, { force: true, work: Boolean(snapshot.revision) });
       return files.reason?.key === reason.key;
     }
     if (reason.taskId) {
@@ -146,7 +151,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     return assignmentReason(found, now(), chat)?.key === reason.key;
   }
 
-  function offered({ bot, reason, documents }) {
+  function offered({ bot, reason, documents, snapshot }) {
     const actions = [];
     let mission;
     if (actionsEnabled(bot, preferences.read()) && actionAvailable(store.read().checks, reason.owner, now())) {
@@ -157,10 +162,52 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (runMission) {
         try { mission = automaticMission(bot, reason.source, documents, rules); }
         catch { /* An unavailable folder does not prevent a message. */ }
-        if (mission) actions.push("mission");
+        if (mission && (!snapshot || fingerprint(mission.files) === snapshot.revision)) actions.push("mission");
       }
     }
     return { actions, mission };
+  }
+
+  async function postDraft(entry, bot, chat, file, kind, ready, source) {
+    const message = draftReceipt(file, kind, source);
+    const posted = await deliverDraft(store, entry, () => ready() && chats.postFollowUp(chat, message, file));
+    if (posted) notify({ title: bot.name, body: file ? "I prepared something for you in Files." : "I have a follow-up for you.", chatId: chat.id });
+    return posted;
+  }
+
+  // A foreground turn can interrupt delivery after the file is saved.
+  // Finish only the receipt, in its original conversation. An empty
+  // specialist chat has no saved conversation id until its first post.
+  async function restoreDraft(schedule, prefs, rules, state, time, signal) {
+    const owed = state.checks.filter(entry => entry.draft && time - entry.at <= REVIEW_HORIZON);
+    if (!owed.length || !canDraft(rules)) return false;
+    const bots = [MAIN_BOT_IDENTITY, ...listBots(schedule)];
+    for (const entry of owed) {
+      const bot = bots.find(row => ownerKey(row) === entry.owner);
+      if (!active(bot, prefs) || !actionsEnabled(bot, prefs)) continue;
+      const id = idOf(bot);
+      const target = chats.historyChats(id).find(chat => fingerprint(chat.id) === entry.chat);
+      if (!target && !(id && entry.draft.empty)) continue;
+      const chat = await chats.prepareOutreach(id, target?.id).catch(() => null);
+      if (!chat) continue;
+      const ready = () => {
+        if (!idle() || !chats.outreachReady(chat) || chat.botId !== id) return false;
+        if (messageStamp(chat.agent.conversationId) !== entry.draft.session &&
+            !(id && entry.draft.empty && !chat.agent.conversation.length)) return false;
+        const current = id ? jobs()?.find(row => row.id === id) : MAIN_BOT_IDENTITY;
+        const settings = preferences.read();
+        const managed = policy();
+        return active(current, settings) && ownerKey(current) === entry.owner && actionsEnabled(current, settings) &&
+          canDraft(managed) && backgroundAllowed(settings, managed);
+      };
+      if (!ready()) continue;
+      let file;
+      try { file = await recoverDraft(entry.draft, signal); }
+      catch { continue; } // A temporarily unavailable folder can wait until the next idle check.
+      if (!file && time - entry.at < 5 * MINUTE) continue;
+      if (await postDraft(entry, bot, chat, file, entry.draft.checklist ? "checklist" : "draft", ready)) return true;
+    }
+    return false;
   }
 
   async function act({ choice, chat, claim, decision, mission, valid, ready, signal }) {
@@ -189,7 +236,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (!enabled()) return false;
       request = prepareDraft(decision, bot, policy());
       return Boolean(request);
-    });
+    }, () => draftReceiptKey(request, chat, decision.action));
     if (!claimed) {
       if (enabled()) await finishOpportunity(store, claim, { decision: "quiet" });
       return;
@@ -198,11 +245,8 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     let file;
     try { file = await saveDraft(request, signal); }
     catch { recordDiagnostic("bot_follow_up", { outcome: "save_failed" }); }
-    if (!enabled()) return;
-    const message = draftReceipt(file, decision.action, reason.source);
-    if (chats.postFollowUp(chat, message, file)) {
-      notify({ title: bot.name, body: file ? "I prepared something for you in Files." : "I have a follow-up for you.", chatId: chat.id });
-    }
+    if (!enabled() || !file) return;
+    await postDraft(claim.entry, bot, chat, file, decision.action, enabled, reason.source);
   }
 
   async function consider(choice, signal) {
@@ -252,7 +296,10 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       }
       const schedule = jobs();
       if (!schedule) return;
-      const choices = await candidates(schedule, prefs, rules, store.read(), now());
+      const state = store.read();
+      const time = now();
+      if (await restoreDraft(schedule, prefs, rules, state, time, controller.signal)) return;
+      const choices = await candidates(schedule, prefs, rules, state, time);
       for (const choice of choices) {
         if (!idle() || await consider(choice, controller.signal)) break;
       }

@@ -1,14 +1,17 @@
 // The bot supplies plain text. Only this host chooses the format, markup
 // and destination. Files uses the normal offline viewer for these pages.
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { opendir } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { decideApproval, loadApprovalRules } from "../approvals.js";
 import { checkCreateRequest, createArtifactFile, fileNameFor } from "../artifacts/create.js";
 import { escapeHtml } from "../artifacts/preview-html.js";
+import { decodeEntities } from "../browser/bookmark-import.js";
 import { ARTIFACTS_DIR } from "../constants.js";
 import { toolDisabled } from "../machine-policy.js";
 import { validateToolArguments } from "../protocol.js";
+import { messageStamp } from "../reply-watch.js";
 import { jobRunMode } from "../schedule.js";
 
 const STYLE = `
@@ -63,4 +66,32 @@ export async function saveDraft(request, signal) {
   const saved = await createArtifactFile(request, { signal });
   if (saved.replaced || saved.path !== request.path || saved.facts.same_bytes !== true) return null;
   return { kind: "html", title: request.title, path: saved.path, bytes: saved.bytes };
+}
+
+// Reserve delivery with the action. The history needs no filename, title
+// or page content. A lost receipt can be delivered without writing again.
+export function draftReceiptKey(request, chat, kind) {
+  return { name: messageStamp(basename(request.path)), revision: messageStamp(request.html),
+    session: messageStamp(chat.agent.conversationId), empty: !chat.agent.conversation.length, checklist: kind === "checklist" };
+}
+
+// Only on an interrupted delivery. Match the exact host-generated file
+// before taking even its title. Never use a path from stored history.
+export async function recoverDraft(key, signal) {
+  const folder = lstatSync(ARTIFACTS_DIR, { throwIfNoEntry: false });
+  if (!folder?.isDirectory() || folder.isSymbolicLink()) return null;
+  for await (const entry of await opendir(ARTIFACTS_DIR)) {
+    signal.throwIfAborted();
+    if (!entry.isFile() || !entry.name.endsWith(".html") || messageStamp(entry.name) !== key.name) continue;
+    const path = join(ARTIFACTS_DIR, entry.name);
+    const current = lstatSync(ARTIFACTS_DIR);
+    if (!current.isDirectory() || current.dev !== folder.dev || current.ino !== folder.ino) return null;
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (!file?.isFile() || file.nlink !== 1 || file.size > 64 * 1024) return null;
+    const bytes = readFileSync(path);
+    if (messageStamp(bytes) !== key.revision) return null;
+    const title = bytes.toString("utf8").match(/<title>([^<]+)<\/title>/)?.[1];
+    return title ? { kind: "html", title: decodeEntities(title), path, bytes: bytes.length } : null;
+  }
+  return null;
 }

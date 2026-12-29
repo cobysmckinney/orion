@@ -626,6 +626,106 @@ test("Gizmo can turn a conversation into a checklist after the user leaves it id
   assert.match(followUps(chats.get(first)).at(-1), /private checklist/);
 });
 
+test("foreground work after saving a draft delays only its receipt", async t => {
+  const actual = outreachStore();
+  let interrupted = false;
+  const store = { ...actual, updateAsync(change, options) {
+    return actual.updateAsync(current => {
+      if (!interrupted && current.checks.at(-1)?.draft) {
+        interrupted = true;
+        env.service.cancel();
+      }
+      return change(current);
+    }, options);
+  } };
+  const env = await desktop(t, () => checklist("agenda"), { store });
+  const { chats, first, tick, notices, calls } = env;
+  await chats.submit(first, "We need an agenda for tomorrow.").done;
+  await tick(6);
+  const files = readdirSync(ARTIFACTS_DIR);
+  assert.equal(interrupted, true);
+  assert.equal(files.length, 1);
+  assert.equal(notices.length, 0);
+  assert.ok(actual.read().checks[0].draft);
+  assert.doesNotMatch(JSON.stringify(actual.read()), /Board meeting|agenda|launch|\.html/);
+  await chats.submit(first, "We have another speaker.").done;
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(readdirSync(ARTIFACTS_DIR), files);
+  assert.equal(notices.length, 1);
+  assert.equal(actual.read().checks[0].draft, undefined);
+  const chat = chats.get(first);
+  assert.match(followUps(chat).at(-1), /private checklist in Files/);
+  assert.equal(chat.agent.featureAction("artifacts")[0].name, files[0]);
+});
+
+test("a refused first post survives restart and mute, with the original file, title and action count", async t => {
+  const bot = make();
+  const title = "Research & planning for May’s launch";
+  const before = await desktop(t, () => ({ ...draft(), title }));
+  before.chats.postFollowUp = () => false;
+  await before.tick(6);
+  const files = readdirSync(ARTIFACTS_DIR);
+  assert.equal(files.length, 1);
+  assert.equal(before.notices.length, 0);
+  before.service.close();
+  await before.chats.quitAll();
+  const after = await desktop(t, () => quiet);
+  await after.preferences.set({ mutedActions: [bot.id] });
+  await after.tick(8);
+  assert.equal(after.notices.length, 0);
+  await after.preferences.set({ mutedActions: [] });
+  await after.tick(1);
+  const [chat] = after.chats.historyChats(bot.id);
+  assert.equal(after.calls.length, 0);
+  assert.equal(after.notices.length, 1);
+  assert.equal(after.chats.activeChatId, after.first);
+  assert.equal(chat.agent.featureAction("artifacts")[0].title, title);
+  assert.equal(chat.agent.featureAction("artifacts")[0].name, files[0]);
+  assert.equal(followUps(chat).length, 1);
+  assert.deepEqual(readdirSync(ARTIFACTS_DIR), files);
+  assert.equal(after.store.read().checks.length, 1);
+  assert.equal(after.store.read().checks[0].draft, undefined);
+  assert.equal(after.store.read().checks[0].action, true);
+});
+
+test("a file changed before an interrupted receipt is never registered or rewritten", async t => {
+  const bot = make();
+  const { chats, tick, calls, store } = await desktop(t, () => draft());
+  const post = chats.postFollowUp;
+  chats.postFollowUp = () => false;
+  await tick(6);
+  chats.postFollowUp = post;
+  const path = join(ARTIFACTS_DIR, readdirSync(ARTIFACTS_DIR)[0]);
+  writeFileSync(path, "<title>Replacement</title>");
+  await tick(6);
+  const [chat] = chats.historyChats(bot.id);
+  assert.equal(calls.length, 1);
+  assert.equal(store.read().checks[0].draft, undefined);
+  assert.deepEqual(chat.agent.featureAction("artifacts"), []);
+  assert.match(followUps(chat)[0], /couldn’t confirm/);
+  assert.doesNotMatch(followUps(chat)[0], /Replacement/);
+  assert.equal(readFileSync(path, "utf8"), "<title>Replacement</title>");
+});
+
+test("losing confirmation after posting never duplicates the draft or its message", async t => {
+  const bot = make();
+  const { chats, tick, calls, store } = await desktop(t, () => draft());
+  const post = chats.postFollowUp;
+  chats.postFollowUp = (...args) => { post(...args); return false; };
+  await tick(6);
+  chats.postFollowUp = post;
+  const [chat] = chats.historyChats(bot.id);
+  assert.equal(followUps(chat).length, 1);
+  assert.ok(store.read().checks[0].draft);
+  chats.activate(chat.id);
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.equal(store.read().checks[0].draft, undefined);
+  assert.equal(followUps(chat).length, 1);
+  assert.deepEqual(chat.agent.featureAction("artifacts").map(item => item.version), [1]);
+});
+
 for (const block of ["global", "mute", "restricted", "disabled", "managed approval", "mid-check mute", "rule"]) {
   test(`automatic work respects ${block} while a message can still be considered`, async t => {
     const bot = make();
@@ -689,7 +789,7 @@ test("an existing specialist independently selects work when a document arrives 
   const { startScheduler, runJobHere } = await import("../src/scheduler.js");
   const { recordingProvider, callsWith } = await import("./helpers/model-replies.js");
   const { lastRun } = await import("../src/run-records.js");
-  const backend = recordingProvider(callsWith("read_file", { path: "forecast.txt" }), callsWith("make_directory", { path: "Work" }),
+  const backend = recordingProvider(callsWith("read_file", { path: "May  forecast.txt" }), callsWith("make_directory", { path: "Work" }),
     callsWith("edit_file", { path: "Work/Outline.md", old_str: "", new_str: "1. Forecast for May" }),
     callsWith("read_file", { path: "Work/Outline.md" }), final("I prepared an outline."));
   const scheduler = startScheduler({ intervalMs: 3600000,
@@ -706,13 +806,23 @@ test("an existing specialist independently selects work when a document arrives 
   const write = (name, text) => writeFileSync(join(bot.workspace, name), text);
   write("registered.txt", "Already present");
   await tick();
-  write("forecast.txt", "Private input for the selected assignment");
+  write("May  forecast.txt", "Part of the file");
+  write("desktop.ini", "An unrelated Windows setting");
+  write("photo.jpg", "Other content");
   await tick(2);
+  assert.equal(calls.length, 0);
+  write("May  forecast.txt", "Private input for the selected assignment");
+  await tick(1);
+  assert.equal(calls.length, 0, "the writer was still copying the document");
+  assert.equal(store.read().checks.length, 0, "copying spends no checks or actions");
+  await tick(1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input.source, "new filenames");
+  assert.equal(calls[0].input.evidence, "May forecast.txt");
   assert.deepEqual(calls[0].input.actions, ["mission"]);
   assert.doesNotMatch(JSON.stringify(calls[0].messages), /Private input|registered\.txt/);
   assert.match(JSON.stringify(backend.sent.at(-1).messages), /Private input for the selected assignment/);
+  assert.doesNotMatch(JSON.stringify(backend.sent.at(-1).messages), /desktop\.ini|photo\.jpg|Part of the file/);
   assert.equal(readFileSync(join(bot.workspace, "Work", "Outline.md"), "utf8"), "1. Forecast for May");
   assert.equal(lastRun(bot.id).outcome, "Finished");
   assert.equal(store.read().checks[0].action, true);
@@ -736,17 +846,69 @@ test("an existing specialist independently selects work when a document arrives 
 test("a file replaced while the model was deciding cannot be read under the old decision", async t => {
   const bot = make("Receiving", mission, true);
   const file = join(bot.workspace, "forecast.txt");
-  let allowed;
-  const { tick, store, notices } = await desktop(t, () => {
-    writeFileSync(file, "Changed while deciding");
+  let launches = 0;
+  const { tick, store, notices, calls } = await desktop(t, (_, count) => {
+    if (count === 1) writeFileSync(file, "Changed while deciding");
     return doMission("forecast.txt");
-  }, { runMission: async (owner, mission, reserve) => { allowed = await reserve(); return false; } });
+  }, { runMission: async (owner, mission, reserve) => { assert.ok(await reserve()); launches++; return true; } });
   await tick();
   writeFileSync(file, "First version");
+  await tick(1);
   await tick(2);
-  assert.equal(allowed, false);
+  assert.equal(calls.length, 1);
+  assert.equal(launches, 0);
   assert.equal(store.read().checks.some(row => row.action), false);
   assert.deepEqual(notices, []);
+  await tick(1);
+  assert.equal(calls.length, 1);
+  await tick(1);
+  assert.equal(calls.length, 2, "the completed file gets a fresh decision");
+  assert.equal(launches, 1);
+});
+
+test("a document arriving mid-copy joins the stable batch, including names beyond a short excerpt", async t => {
+  const bot = make("Forecast", mission, true);
+  const names = Array.from({ length: 11 }, (_, index) => "May " + index + " " + "x".repeat(101) + ".txt");
+  const { automaticMission } = await import("../src/automatic-work.js");
+  let received;
+  const { tick, calls, store } = await desktop(t, () => doMission("May 10"), { runMission: async (_, task, reserve) => {
+    if (await reserve()) received = task;
+    return true;
+  } });
+  await tick();
+  const add = name => writeFileSync(join(bot.workspace, name), "Private content");
+  add(names[0]);
+  await tick(5);
+  assert.equal(calls.length, 0, "the new assignment waits for its inputs");
+  names.slice(1).forEach(add);
+  add("cover.jpg");
+  await tick(1);
+  assert.equal(calls.length, 0);
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].input.evidence.split("\n").sort(), names.slice().sort());
+  assert.deepEqual(received, automaticMission(bot, "new filenames", names, machinePolicy()));
+  assert.equal(received.files.length, names.length);
+  assert.doesNotMatch(JSON.stringify(store.read()), /May|\.txt|Private content/);
+});
+
+test("a copy that continues across a restart must settle again before any action", async t => {
+  const bot = make("Receiving", mission, true);
+  const path = join(bot.workspace, "forecast.txt");
+  const before = await desktop(t, () => quiet, { runMission: async () => false });
+  await before.tick();
+  writeFileSync(path, "Partial");
+  await before.tick(1);
+  assert.equal(before.calls.length, 0);
+  before.service.close();
+  await before.chats.quitAll();
+  writeFileSync(path, "Finished");
+  const after = await desktop(t, () => quiet, { runMission: async () => false });
+  await after.tick(2);
+  assert.equal(after.calls.length, 0);
+  await after.tick(1);
+  assert.equal(after.calls.length, 1);
+  assert.deepEqual(after.calls[0].input.actions, ["mission"]);
 });
 
 test("a claimed action with an unknown outcome is never dispatched again", async t => {

@@ -2,7 +2,7 @@
 // approvals with a scripted provider and a disposable home.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, baseConfig, removeTree } from "./helpers/fixture-home.js";
 
@@ -130,6 +130,18 @@ test("automatic work requires a real on-demand assignment and a dedicated folder
   assert.equal(missionFor(bot, ["missing.pdf"]), null);
   assert.equal(automaticMission(bot, "new assignment", [], { ...policy,
     disabledTools: ["edit_file", "write_document", "copy_path", "create_artifact"] }), null);
+});
+
+test("mixed input keeps the one eligible document and cannot widen the worker's scope", () => {
+  const bot = make();
+  const name = "Meeting  notes.txt";
+  const others = ["desktop.ini", "photo.jpg", "large.pdf"];
+  for (const file of [name, ...others]) writeFileSync(join(bot.workspace, file), file);
+  truncateSync(join(bot.workspace, "large.pdf"), 16 * 1024 * 1024 + 1);
+  assert.equal(missionFor(bot, others), null);
+  const single = missionFor(bot, [name]);
+  assert.equal(single.files.length, 1);
+  assert.deepEqual(missionFor(bot, [...others, name, "absent.txt"]), single);
 });
 
 test("a queued manual run or profile change made after the decision supersedes the proposed start", async t => {

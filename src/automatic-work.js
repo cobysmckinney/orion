@@ -30,10 +30,14 @@ export function actionsEnabled(bot, preferences) {
     bot.enabled === true && jobRunMode(bot) === "auto";
 }
 
+export function canRunAssignment(bot, policy) {
+  return isBotJob(bot) && isBotId(bot.id) && bot.enabled && !bot.next_run_at && !bot.run_now_at && !bot.pause_after_run &&
+    !hasTaskThread(bot) && jobRunMode(bot) === "auto" && Boolean(bot.prompt?.trim()) && bot.prompt !== DEFAULT_MISSION &&
+    WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name));
+}
+
 function assignment(bot, policy) {
-  if (!isBotJob(bot) || !isBotId(bot.id) || !bot.enabled || bot.next_run_at || bot.run_now_at || bot.pause_after_run ||
-      hasTaskThread(bot) || jobRunMode(bot) !== "auto" || !bot.prompt?.trim() || bot.prompt === DEFAULT_MISSION ||
-      !WRITERS.some(name => !toolDisabled(name, policy) && !policy.requireApproval.includes(name))) return null;
+  if (!canRunAssignment(bot, policy)) return null;
   const { folder } = botComputer(bot);
   if (!folder) return null;
   const binding = eventFolder(checkBotFolder(folder), policy);
@@ -55,12 +59,23 @@ function documentRevision(folder, name) {
   return digest(name, ...[file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String));
 }
 
+// A stray image, sidecar or oversized file must not veto the documents
+// beside it. Keep names on the host and bind only the accepted revisions.
+export function automaticDocuments(folder, names) {
+  const documents = new Map();
+  for (const name of names) {
+    const revision = documentRevision(folder, name);
+    if (revision) documents.set(name, revision);
+  }
+  return documents;
+}
+
 export function automaticMission(bot, source, documents, policy) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
   const task = assignment(bot, policy);
   if (!task) return null;
-  const files = source === "new filenames" ? documents.map(name => documentRevision(task.binding.path, name)) : [];
-  if (source === "new filenames" && (!files.length || files.length > 20 || files.some(file => !file))) return null;
+  const files = source === "new filenames" ? [...automaticDocuments(task.binding.path, documents).values()] : [];
+  if (source === "new filenames" && (!files.length || files.length > 20)) return null;
   return { key: task.key, files: files.sort() };
 }
 

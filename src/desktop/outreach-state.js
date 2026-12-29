@@ -16,6 +16,8 @@ const parse = jsonObjectParser("Invalid follow-up history.");
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const optional = (validate, value) => value === undefined || validate(value);
+const draftKey = key => isRecord(key) && [key.name, key.revision, key.session].every(stamp) &&
+  typeof key.empty === "boolean" && typeof key.checklist === "boolean";
 
 function parseHistory(text) {
   const record = parse(text);
@@ -23,10 +25,12 @@ function parseHistory(text) {
       [item.key, item.owner, item.chat, item.context].every(stamp) && time(item.at) && time(item.observed) &&
       optional(time, item.next) && optional(stamp, item.sent) &&
       (item.action === undefined || (item.action === true && stamp(item.sent) && item.next === undefined)) &&
+      (item.draft === undefined || (item.action && draftKey(item.draft))) &&
       (item.pending === undefined || (item.pending === true && time(item.next) && !item.sent))) ||
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
         isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
         Array.isArray(folder.seen) && folder.seen.length <= 200 && folder.seen.every(stamp) &&
+        (folder.revision === undefined || (stamp(folder.revision) && folder.pending)) &&
         (folder.pending === undefined || (Array.isArray(folder.pending) && folder.pending.length <= 20 &&
           folder.pending.every(stamp) && time(folder.observed))))) {
     throw new Error("Invalid follow-up history.");
@@ -92,7 +96,7 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
 // A real effect must not be retried after a crash or uncertain outcome.
 // Spend its slot before dispatch and only after checking the source again.
 // Its receipt replaces a regular follow-up and shares the same limits.
-export async function claimAction(store, { entry }, decision, ready) {
+export async function claimAction(store, { entry }, decision, ready, receipt) {
   const digest = fingerprint("action", decision.action === "mission" ? entry.key : decision);
   let claimed = false;
   const saved = await store.updateAsync(current => {
@@ -104,10 +108,25 @@ export async function claimAction(store, { entry }, decision, ready) {
         current.checks.some(row => row.owner === entry.owner && row.sent === digest)) return current;
     item.sent = digest;
     item.action = true;
+    if (receipt) item.draft = receipt();
     claimed = true;
     return current;
   }, { waitMs: 0 });
   return claimed && Boolean(saved);
+}
+
+// A failed post owes only a receipt. Keep the spent action and its
+// duplicate check intact, including after a crash or a busy chat.
+export async function deliverDraft(store, entry, post) {
+  let posted = false;
+  await store.updateAsync(current => {
+    const item = current.checks.find(row => row.key === entry.key && row.at === entry.at);
+    if (!item?.draft || !post()) return;
+    delete item.draft;
+    posted = true;
+    return current;
+  }, { waitMs: 0 });
+  return posted;
 }
 
 // The chat saves the message synchronously. Check ownership and duplicates,

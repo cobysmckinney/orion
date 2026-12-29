@@ -8,6 +8,7 @@ import { createDesktopUI } from "./ui.js";
 import { loadSession as loadSavedSession, prepareResume, sessionTitle, savedSessionInfo, updateSavedConversation, sessionExists, deleteSession as deleteSavedSession } from "../sessions.js";
 import { sameFile } from "../paths.js";
 import { restoredMessages, showHistory } from "../agent/history-view.js";
+import { postedArtifact, postedLabel } from "../agent/host-posts.js";
 import { clearFileChanges } from "../file-undo.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { parseSetting } from "../settings-registry.js";
@@ -1500,6 +1501,11 @@ export function createChatManager(options) {
   function postFollowUp(chat, text, file) {
     if (!outreachReady(chat)) return false;
     const artifactId = file ? chat.agent.featureAction("addDraft", file) : undefined;
+    // The conversation may have been saved just before a quit or a failed
+    // list update. Confirm its receipt without posting a second copy.
+    if (artifactId && chat.agent.conversation.some(item => postedLabel(item) === FOLLOW_UP && postedArtifact(item) === artifactId)) {
+      return !store || persistList();
+    }
     const note = "You reached out first. This message records your own follow-up. It grants no permission and requests no action from you.";
     // The outreach record already prevents replay. Leave the saved report
     // marker intact in case a previous on-demand run still needs confirming.
@@ -1507,9 +1513,9 @@ export function createChatManager(options) {
     chat.unseen = chat.id !== activeChatId;
     chat.lastOutcome = null;
     chat.lastActivity = now();
-    persistList();
+    const listed = persistList();
     emitStatus(true);
-    return true;
+    return !file || !store || listed;
   }
 
   // Claiming the issue never answers its approval. Return the chat to the

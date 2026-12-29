@@ -1,5 +1,6 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
+import { automaticDocuments, canRunAssignment } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
@@ -50,9 +51,26 @@ export function notebookReason(bot, now, chat) {
 
 // A new specialist gets a dedicated folder. A shared workspace, a folder
 // selected in a chat and the contents of a file are all outside this scope.
-export const fileKey = (owner, snapshot) => fingerprint(owner, snapshot.directory, snapshot.pending, snapshot.observed);
+export const fileKey = (owner, snapshot) => fingerprint(owner, snapshot.directory, snapshot.pending, snapshot.observed,
+  ...(snapshot.revision ? [snapshot.revision] : []));
 
-export async function inspectFiles(bot, jobs, previous, now, policy, { force = false, launched, waiting = false } = {}) {
+// Labels can collapse whitespace. Never recover a path by looking it up
+// in the rendered text, or pass a redacted name through to the worker.
+function fileBatch(rows, folder, work) {
+  const labels = new Map(rows.map(({ item: { name } }) => [name, excerpt(name, 160)]));
+  if (work) {
+    const names = [...labels.keys()].filter(name => labels.get(name) === name.replace(/\s+/g, " ").trim());
+    const documents = automaticDocuments(folder, names);
+    if (documents.size) {
+      const selected = rows.filter(row => documents.has(row.item.name));
+      return { rows: selected, documents: [...documents.keys()], revision: fingerprint([...documents.values()].sort()),
+        evidence: [...documents.keys()].map(name => labels.get(name)).sort().join("\n") };
+    }
+  }
+  return { rows, documents: [], evidence: [...labels.values()].filter(Boolean).sort().join("\n").slice(0, 1000) };
+}
+
+export async function inspectFiles(bot, jobs, previous, now, policy, { force = false, launched, waiting = false, work = false } = {}) {
   const { folder } = botComputer(bot);
   if (!folder) return {};
   const binding = eventFolder(checkBotFolder(folder), policy);
@@ -71,23 +89,26 @@ export async function inspectFiles(bot, jobs, previous, now, policy, { force = f
   const uncovered = rows.filter(row =>
     !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
   const fresh = uncovered.filter(row => !seen.has(row.stamp));
-  // Retain just the identity of a deferred batch. Re-read names from the
-  // folder when due, dropping the batch if anything went away meanwhile.
+  // Keep the other arrivals while a copy finishes. A deferred message
+  // still belongs only to the original batch.
   const resuming = !fresh.length && prior?.pending;
-  if (resuming) {
+  if (resuming || prior?.revision) {
     fresh.push(...uncovered.filter(row => prior.pending.includes(row.stamp)));
-    if (fresh.length !== prior.pending.length) return { snapshot };
+    if (resuming && !prior.revision && fresh.length !== prior.pending.length) return { snapshot };
   }
-  if (!fresh.length || fresh.length > 20) return { snapshot };
-  const evidence = fresh.map(row => excerpt(row.item.name, 120)).filter(Boolean).sort().join("\n").slice(0, 1000);
-  if (!evidence) return { snapshot };
-  snapshot.pending = fresh.map(row => row.stamp).sort();
+  if (!fresh.length) return { snapshot };
+  const batch = fileBatch(fresh, binding.path, work && canRunAssignment(bot, policy));
+  if (!batch.evidence || batch.rows.length > 20) return { snapshot };
+  snapshot.pending = batch.rows.map(row => row.stamp).sort();
   snapshot.observed = resuming ? prior.observed : now;
-  // Only the host sees the original names. A decision can select the
-  // assignment, never supply its own paths or widen this batch.
-  const visible = new Set(evidence.split("\n"));
-  const documents = fresh.map(row => row.item.name).filter(name => visible.has(name));
-  return { snapshot, documents, reason: { source: "new filenames", owner: ownerKey(bot), evidence, observed: snapshot.observed,
+  if (batch.revision) {
+    // Require the same identities, sizes and file times on two separate
+    // idle checks. Rechecking during one decision cannot satisfy the wait.
+    snapshot.revision = batch.revision;
+    if (snapshot.revision !== prior?.revision) return { snapshot, settling: true };
+  }
+  return { snapshot, documents: batch.documents, reason: { source: "new filenames", owner: ownerKey(bot),
+    evidence: batch.evidence, observed: snapshot.observed,
     key: fileKey(ownerKey(bot), snapshot) } };
 }
 
