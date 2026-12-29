@@ -118,18 +118,19 @@ export function DeleteBotDialog({ bot, onDelete, onCancel }) {
     if (!taskIds) setTaskIds(tasks.map(task => task.id));
   }, [taskIds, tasks]);
   const remove = async () => {
+    if (!onDelete) return;
     const clearBrowser = Boolean(clear && bot.hasPrivateBrowser);
     try { await onDelete({ tasks: taskIds.length, taskIds, clearBrowser }); }
     catch (error) { setClear(false); setTaskIds(null); throw error; }
   };
-  const label = `Delete ${bot.name}?`;
+  const label = `Delete ${bot.qualifiedName ?? bot.name}?`;
   return <EditorDialog label={label} className="task-dialog" onCancel={onCancel}>
     <EditorForm className="delete-bot" onCancel={onCancel} submitVariant="danger" submitLabel="Delete bot" savingLabel="Deleting…"
-      onSubmit={remove}>
+      onSubmit={remove} submitDisabled={!onDelete} cancelLabel={onDelete ? 'Cancel' : 'Close'}>
       <div className="profile-header"><h2><BotAvatar id={bot.id} size={36} />{label}</h2></div>
       <p className="row-text">This stops work in progress and deletes {tasks.length ? `${taskCountText(bot)}, the notebook, skills, memory and reports` : 'the notebook, skills, memory and reports'}.</p>
       <p className="row-text">Saved messages, files and shared sign-ins stay on this computer.</p>
-      {bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
+      {onDelete && bot.hasPrivateBrowser && <Toggle id="delete-bot-browser" label="Clear this bot’s separate browser" checked={clear} onChange={setClear}
         description="Sign out of websites and clear site data, cache and browsing history for this bot only." />}
       {tasks.length > 0 && <details>
         <summary>Review tasks</summary>

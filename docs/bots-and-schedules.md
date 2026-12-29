@@ -18,7 +18,7 @@ Pick a bot in the sidebar to open its chat. Right-click its name or point to it 
 
 In **Bot settings**, you can switch between **Profile**, **Skills**, **Memory** and the other tabs without losing unfinished edits. Save your changes before leaving the settings page or switching bots.
 
-Specialists also have **Notebook** and **Duplicate bot**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
+Specialists also have **Notebook**, **Duplicate bot** and **Delete**. A copy starts with the same instructions and appearance and a fresh notebook, personal skills and memory. Messages and scheduled tasks stay with the original bot.
 
 ## Group bots in the sidebar
 
@@ -26,7 +26,7 @@ Choose **New group** in the expanded sidebar and name it, for example **Admin Te
 
 Select a group’s name to collapse or expand it. Use the pencil beside the name to rename the group, change its members or delete it. You can also drag a member to **Move out of group**. Removing a bot from a group or deleting a group leaves the bots, chats and schedules intact.
 
-If a member is unavailable, Gizmo keeps its place and pauses group invitations. Wait for it to return or uncheck it in **Edit group** before sending. Deleting a bot in a desktop chat or **Bot settings** removes it from its group.
+If a member is unavailable, Gizmo keeps its place and pauses group invitations. Wait for it to return or uncheck it in **Edit group** before sending. Deleting a bot in the sidebar, a desktop chat or **Bot settings** removes its pin and group membership.
 
 Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-Team check this week’s deadlines and suggest what to do first.” You can also type `@Admin Team`. If two groups share a first word, the longest complete name wins. If a bot already uses `@Admin`, use `@Admin-Team`. The group editor shows the exact handle, including a `~group` suffix if a bot has the same name as the group.
 
@@ -62,7 +62,7 @@ New specialists start with a separate working folder and browser profile. Older 
 
 Finish any work in progress before switching. Saving closes the bot's tabs and stops its active browser downloads. Switching back restores its previous folder and browser profile. Renaming or deleting the bot leaves its files in place. Clearing data in a shared profile signs out everyone using it.
 
-To remove a specialist, right-click it and choose **Bot settings → Delete bot**. Expand **Review tasks** to check what will be removed. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
+To remove a specialist, right-click it in the sidebar and choose **Delete**. You can also choose **Delete bot** in **Bot settings**. Expand **Review tasks** to check what will be removed, then choose **Delete bot** to confirm. If the task list changes during review, Gizmo stops the deletion and refreshes the list.
 
 Deleting the specialist stops its work and removes its scheduled tasks, notebook, personal skills, memories and reports. Saved messages and files stay on your computer. If the bot has used a separate browser profile, you can also clear that profile’s sign-ins, cache and browsing history. Other bots’ shared sign-ins stay in place.
 

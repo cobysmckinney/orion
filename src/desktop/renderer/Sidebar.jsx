@@ -125,6 +125,12 @@ const BotRow = memo(function BotRow({ bot, chat, draft, tile, pinned, pinsFull, 
       {otherWork?.map(item => <MenuItem key={item.id} data-work-id={item.id} onClick={act(() => onOpenWork(item.id))}>
         <Icon name="chat" size={16} /><span>{item.label}<small>{item.title}</small></span>
       </MenuItem>)}
+      {!main && <>
+        <div className="header-menu-sep" role="separator" />
+        <MenuItem className="header-menu-item danger" aria-haspopup="dialog" onClick={act(() => onManage(bot.id, 'delete'))}>
+          <Icon name="trash" size={16} />Delete
+        </MenuItem>
+      </>}
     </div>}
   </li>;
 });

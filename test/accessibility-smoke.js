@@ -242,7 +242,10 @@ async function checkBotMenuKeys() {
     await press('F10', 121, 8);
     await until(`document.activeElement.matches('${botMenu(last)} [role=menuitem]')`, 'the specialist menu opens');
     await press('End', 35);
-    await until(`document.activeElement.textContent.trim() === '${label}'`, `End reaches ${label}`);
+    await until("document.activeElement.textContent.trim() === 'Delete' && document.activeElement.getAttribute('aria-haspopup') === 'dialog'", 'End reaches the specialist deletion review');
+    if (!await focusVisible()) failures.push('Delete is obscured at 200% zoom');
+    await press('ArrowUp', 38);
+    await until(`document.activeElement.textContent.trim() === '${label}'`, `ArrowUp reaches ${label}`);
     await press(' ', 32);
     const tile = label === 'Pin bot' ? '[data-tile]' : ':not([data-tile])';
     await until(`document.activeElement.matches('${botRow(last)}${tile} .chat-open')`, `${label} follows the moved bot`);
@@ -703,6 +706,17 @@ async function checkDictation() {
   await check('dictation settings', { keys: false });
   await js("document.getElementById('place-back').click()");
   await until(`${input}?.value === ${expected} && ${mic}.opens === 5`, 'settings leave the microphone off and the draft intact');
+  await start();
+  await until(`${button}.getAttribute('aria-pressed') === 'true'`, 'recording before a sidebar action');
+  const specialist = await js("window.orion.bots.view().then(data => data.bots[0].id)");
+  await botAction(specialist, 'Delete');
+  await until(`!!document.querySelector('dialog[open] .delete-bot') && ${mic}.stops === 6 && !${input}.readOnly && ${input}.value === ${expected}`,
+    'the deletion review stops the microphone and keeps the draft');
+  await press('Escape', 27);
+  // Wait through dictation's deferred focus restoration.
+  await nextPaint();
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(specialist)} .chat-open')`,
+    'one Escape cancels deletion after dictation');
   await js(`${mic}.restore()`);
   await selectWork(previous);
   await until("!!document.querySelector('#messages .turn')", 'back in the original chat');
@@ -1291,6 +1305,43 @@ async function checkBotLibraries(id, name) {
   } finally { await js(`${owners}.restore()`); }
 }
 
+// The schedule can update before deletion finishes cleaning up the bot's files.
+async function checkBotRemovalRefresh(id, failCleanup, fromTask = false) {
+  if (fromTask) {
+    await js(`a11yDemo.deliver({ type: 'open-run', jobId: '${id}' })`);
+    await until("!!document.querySelector('.bots-page #new-task')", 'the task opens its bot’s settings');
+    await settle();
+  } else {
+    await botAction(id, 'Bot settings');
+    await until("!!document.querySelector('.bot-editor')", 'editing the bot to remove');
+  }
+  await botAction(id, 'Delete');
+  await js("a11yDemo.holdRequests('profile')");
+  try {
+    await click('.delete-bot [type=submit]');
+    await until(`a11yDemo.calls.last === '${id}'`, 'removing the selected bot');
+    await js(`(async () => {
+      const saved = orion.bots.view, view = await saved();
+      const updated = { ...view, bots: view.bots.filter(bot => bot.id !== '${id}') };
+      orion.bots.view = async () => updated;
+      a11yDemo.calls.restoreView = () => { orion.bots.view = saved; };
+      a11yDemo.calls.finish = () => a11yDemo.calls[0](${failCleanup} ? null : updated);
+      a11yDemo.deliver({ type: 'schedule-changed' });
+    })()`);
+    await until(`!document.querySelector('${botRow(id)}')`, 'the sidebar updates before the reply');
+    assert.ok(await js("!!document.querySelector('dialog[open] .delete-bot[aria-busy=true]')"), 'the review stays open until the reply');
+    await js("a11yDemo.calls.finish()");
+    if (failCleanup) {
+      await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('Sample refusal') && document.querySelector('.delete-bot [type=submit]').disabled",
+        'a cleanup error stays visible without offering to remove the bot twice');
+      await click('.delete-bot .text-button');
+    }
+    await until("!document.querySelector('dialog[open], .bots-page') && !!document.querySelector('[data-bot-id=main].selected')",
+      'the completed deletion leaves the removed bot’s settings');
+  } finally { await js("a11yDemo.calls.restore(); a11yDemo.calls.restoreView?.(); a11yDemo.deliver({ type: 'schedule-changed' })"); }
+  await until(`!!document.querySelector('${botRow(id)}')`, 'restore the example bot');
+}
+
 async function checkBotProfiles() {
   await click('#new-bot');
   await until("!!document.querySelector('.bot-editor input')", 'the profile loads');
@@ -1330,6 +1381,16 @@ async function checkBotProfiles() {
   await checkCreation('bot');
   await click('#place-back');
   const { id, name } = await js("window.orion.bots.view().then(data => data.bots[0])");
+  await openBotMenu(id);
+  await press('End', 35);
+  await until(`document.activeElement.matches('${botMenu(id)} [role=menuitem]') && document.activeElement.textContent.trim() === 'Delete'`,
+    'Delete is the last specialist action');
+  await press(' ', 32);
+  await until(`document.querySelector('dialog[open] .delete-bot h2')?.textContent === ${JSON.stringify(`Delete ${name}?`)} && document.activeElement.id === 'delete-bot-browser'`,
+    'Delete opens a review without focusing the destructive action');
+  await press('Escape', 27);
+  await until(`!document.querySelector('dialog[open]') && document.activeElement.matches('${botRow(id)} .chat-open')`,
+    'Escape keeps the specialist and returns to its sidebar row');
   await botAction(id, 'Bot settings');
   await until("!!document.querySelector('.bot-sections')", 'a bot opens for editing');
   const profileSize = window.getContentSize();
@@ -1405,6 +1466,9 @@ async function checkBotProfiles() {
   await check('daily brief schedule', { keys: false });
   await press('Escape', 27);
   await until("!document.querySelector('dialog[open]')", 'close brief editor');
+  await checkBotRemovalRefresh(id, false);
+  await checkBotRemovalRefresh(id, true);
+  await checkBotRemovalRefresh(id, true, true);
 }
 
 async function selectOption(id, value) {

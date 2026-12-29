@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, u
 import { CloseButton } from './Icons.jsx';
 import { BotProfiles } from './BotAvatar.jsx';
 import { BotPanel, useBotPanel } from './BotPanel.jsx';
+import { BotRemoval, botEditorTarget } from './BotsPage.jsx';
 import { BotGroupEditor } from './BotGroupEditor.jsx';
 import { botForShortcut, botForSummary, orion, groupedRoster, welcomeWork } from './bots-view.js';
 import { Sidebar, SidebarOpenerContext } from './Sidebar.jsx';
@@ -27,7 +28,7 @@ import { saveRestartRestore, restoreToApply } from './restart-restore.js';
 import { startupNotice } from './whats-new-view.js';
 import { fullTour } from './tour-steps.js';
 import { WhatsNewContext } from './Welcome.jsx';
-import { Button, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
+import { Button, useLatest, useLoader, useStableCallback, MinuteClock, NavigationContext, PreferencesContext } from './ui.jsx';
 import { createStore, awaitingUserNotice, waitingOnUser, withBrowserWaits, unknownWindows } from './chat-store.js';
 import { storeReducer, useChatEvents, useSnapshots, useProblems, useOverview, useBots, useProviders } from './window-store.js';
 import { useWorkspaceLayout } from './workspace-layout.js';
@@ -391,13 +392,21 @@ export function App() {
   // The sidebar's button where the window's top left is, while it is hidden.
   const waitingCount = waitingOnUser(list);
   const sidebarOpener = useMemo(() => ({ collapsed, waiting: waitingCount, onShow: layout.showSidebar }), [collapsed, waitingCount]);
+  const editor = ['bots', 'skills', 'memory', 'apps'].includes(page) ? requests.botFocus : null;
+  const currentEditor = useLatest(editor);
+  const editing = botEditorTarget(editor, directory.entries);
+  const botDeleted = id => {
+    handlers.cancelBotRemoval();
+    // The host closes the chat. Only leave the deleted bot's original editor,
+    // whose task may already have disappeared from the directory.
+    if (editing === id && editor === currentEditor.current) openMain();
+  };
   if (firstRun.shown) {
     return <FirstRunWindow key={store.setupRequest} firstRun={firstRun} providers={providers} onProvidersChanged={setProviders}
       launched={launched} version={store.updateStatus?.current?.version} onSplashGone={setSplashGone} />;
   }
   const [skipTarget, skipText] = chat?.prompt ? ['#prompt', 'Skip to request']
     : summary?.background ? ['#conversation', 'Skip to conversation'] : ['#input', 'Skip to message box'];
-  const editing = ['bots', 'skills', 'memory', 'apps'].includes(page) && requests.botFocus?.target;
   const accentId = editing && editing !== 'new' ? editing : profile.id;
   return <BotProfiles activeId={accentId} preferences={requests.displayed.preferences} saved={requests.loads.appearance.data} onPreferences={requests.savePreferences}>
     <NavigationContext.Provider value={navigate}><PreferencesContext.Provider value={requests.displayed.preferences}><ChatActionsContext.Provider value={handlers.chatActions}><SidebarOpenerContext.Provider value={sidebarOpener}><WhatsNewContext.Provider value={whatsNew}>
@@ -413,6 +422,8 @@ export function App() {
       collapsed={collapsed} finding={layout.finding} compact={layout.compact} onCompact={layout.setCompact} overlay={sidebarOverlay} onToggle={layout.toggleSidebar}
       onNavigate={navigate} onOpenBot={handlers.openBot} onOpenWork={handlers.openWork}
       onManageBot={handlers.manageBot} onNewBot={handlers.newBot} settingsDot={settingsMark(requests.configWarnings, store.updateStatus)} update={update} />
+    {handlers.removingBot && <BotRemoval key={handlers.removingBot} id={handlers.removingBot} directory={directory} tasks={timetable}
+      onCancel={handlers.cancelBotRemoval} onDeleted={botDeleted} />}
     </ErrorBoundary>
     {sidebarOverlay && <button type="button" className="sidebar-scrim" onClick={layout.hideSidebar} aria-label="Hide sidebar" tabIndex={-1} />}
     <div className="workspace" inert={sidebarOverlay}>
@@ -431,7 +442,7 @@ export function App() {
             ? <ErrorBoundary key={chat.id} area="chat"><ChatView key={chat.id} chat={chat} summary={summary} bot={shownBot} profiles={directory.profiles} botGroups={roster.groups} mainBot={mainBot} providers={providers} overview={overview}
               unfinished={unfinished} onResumeWork={openWaiting}
               setupRequired={store.setupRequired} onGuidedSetup={firstRun.resumeGuided} tourOffer={tourOffer} activityOpen={store.drawerOpen} browserOpen={browserShown} artifactOpen={filesShown}
-              detailsOpen={detail.open} onDetails={detail.toggle} covered={covered}
+              detailsOpen={detail.open} onDetails={detail.toggle} covered={covered || Boolean(handlers.removingBot)}
               savedDraft={handlers.savedDraft(chat.id)} savedScroll={handlers.savedScroll(chat.id)}
               composeRequest={requests.composeRequest?.chatId === chat.id ? requests.composeRequest : null} attachRequest={requests.attachRequest?.chatId === chat.id ? requests.attachRequest.nonce : 0} /></ErrorBoundary>
             : <main className="chat chat-loading workspace-empty" aria-busy={!launched}>

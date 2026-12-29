@@ -3633,8 +3633,14 @@ try {
   await until(`document.activeElement.matches('.sidebar-group ${pinRow} .chat-open') && !!document.activeElement.offsetWidth`);
   await botOptions(formBot.id, 'Pin bot');
   await until(`document.activeElement.matches('#bots-list ${pinRow}[data-tile] .chat-open')`);
-  await botOptions(formBot.id, 'Bot settings');
-  await clickBot('.bot-editor .delete-profile');
+  // Right-clicking a different bot reviews that bot without leaving this chat.
+  await fill('#input', 'Keep this draft with Gizmo');
+  await botOptions(formBot.id, 'Delete');
+  await until("document.querySelector('.delete-bot h2')?.textContent === 'Delete Updated form bot?'");
+  assert.ok(await js("document.querySelector('.delete-bot').textContent.includes('3 tasks') && !document.querySelector('.bots-page')"));
+  await clickBot('.delete-bot .editor-actions .text-button');
+  await until("!document.querySelector('.delete-bot') && document.getElementById('input')?.value === 'Keep this draft with Gizmo'");
+  await botOptions(formBot.id, 'Delete');
   await until("!!document.getElementById('delete-bot-browser')");
   assert.equal(await js("document.getElementById('delete-bot-browser').checked"), false);
   await clickBot('#delete-bot-browser');
@@ -3653,6 +3659,8 @@ try {
   assert.ok(existsSync(formBot.workspace));
   assert.equal(await js(`window.orion.schedule().then(view => view.jobs.some(job => job.botId === "${formBot.id}"))`), false);
   await until(`!document.querySelector('#bots-list [data-bot-id="${formBot.id}"]')`);
+  assert.ok(await js("document.querySelector('[data-bot-id=main].selected') && document.getElementById('input').value === 'Keep this draft with Gizmo'"));
+  await fill('#input', '');
   assert.equal(await js("document.querySelectorAll('#bots-list [data-tile]').length"), 0, 'deleting the only pin leaves no tiles');
   await until(`window.orion.preferences().then(view => view.botGroups[0].botIds.length === 2 && !view.botLooks["${formBot.id}"] && !view.pinnedBots.includes("${formBot.id}"))`);
   await until("!document.querySelector('.sidebar-group .empty-group') && document.querySelector('.group-toggle .caption')?.textContent.startsWith('2')");
