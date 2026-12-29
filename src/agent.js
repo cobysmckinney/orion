@@ -31,6 +31,7 @@ import { installDirectory } from "./agent/directory.js";
 import { installRecovery } from "./agent/recovery.js";
 import { changeReply } from "./agent/reply-record.js";
 import { installHostPosts } from "./agent/host-posts.js";
+import { canConsiderOutreach, considerOutreach } from "./agent/outreach.js";
 import { installSettings } from "./agent/settings.js";
 import { installToolGroups } from "./agent/tool-groups.js";
 import { installToolDispatch } from "./agent/tool-dispatch.js";
@@ -182,6 +183,9 @@ export function createAgent(ui, dependencies = {}) {
     // ({ label, note, text, id? }, src/agent/host-posts.js). false while busy.
     postMessage: (post) => ctx.postMessage(post),
     get lastPostId() { return ctx.lastPostId; },
+    // Only the desktop host can initiate this optional, tool-free check.
+    get canConsiderOutreach() { return canConsiderOutreach(ctx); },
+    considerOutreach: (prompt, signal) => ctx.inWorkspace(() => considerOutreach(ctx, prompt, signal)),
     // Stops the /btw side question in flight (its panel was closed). With an
     // id, only that question. Returns whether one was stopped.
     cancelSideQuestion: (id) => ctx.cancelSideQuestion(id),

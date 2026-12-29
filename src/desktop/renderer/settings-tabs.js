@@ -40,6 +40,7 @@ const destinations = [
   ['general', 'window', 'Window and notifications', 'close closing windows mode quit background keep working tasks'],
   ['general', 'dictation', 'Dictation', 'mic microphone voice typing input speak speech text audio download language stop when i pause filler words recognition remove dictate'],
   ['behavior', 'scheduling', 'Scheduled tasks', 'scheduler enabled schedule schedules scheduling recurring pause all stop background runs running reminders'],
+  ['behavior', 'automatic-follow-ups', 'Let bots message me first', 'proactive automatic follow ups follow-up reach out initiate mute pings check in'],
   ['behavior', 'MAX_WORKING_CHATS', 'Concurrent tasks', 'max working chats parallel simultaneous requests bots limit'],
   ['behavior', 'show-usage', 'Show usage under replies', 'cost display totals conversation menu messages'],
   ['models', 'providers', 'AI model and providers', 'add edit api key token model server connect endpoint api url codex claude openai routing load balance balancing across provider quota fallback'],

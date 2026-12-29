@@ -12,7 +12,8 @@ import { shapeSettings } from "../src/desktop/renderer/bot-shape.js";
 import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const fixture = temporaryFolder("orion-preferences-");
-const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [] };
+const defaults = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: "system", botLooks: null, animateBots: null, botGroups: [], pinnedBots: [],
+  automaticFollowUps: true, mutedFollowUps: [] };
 let serial = 0;
 // A data folder of its own: files names what is in it before the first start.
 function dataFolder(files = {}) {
@@ -43,6 +44,23 @@ test("an upgraded install keeps its usage figures on", async () => {
   const withSessions = dataFolder();
   writeFileSync(join(withSessions.folder, "sessions", "recovery-1.json"), "{}");
   assert.equal((await createPreferences(withSessions).ensure()).showUsage, true, "saved conversations");
+});
+
+test("follow-ups work without setup, can be muted separately, and respect deletion and transfer", async () => {
+  const data = dataFolder({ config: "MODEL=fixture\n" });
+  const preferences = createPreferences(data);
+  assert.equal((await preferences.ensure()).automaticFollowUps, true);
+  await preferences.set({ automaticFollowUps: false, mutedFollowUps: ["main", "abeccbad"] });
+  for (const mutedFollowUps of ["main", ["main", "main"], ["bad"], [undefined]]) {
+    await assert.rejects(preferences.set({ automaticFollowUps: true, mutedFollowUps }));
+  }
+  await assert.rejects(preferences.set({ automaticFollowUps: 0 }));
+  const saved = createPreferences(data).read();
+  assert.equal(saved.automaticFollowUps, false);
+  assert.deepEqual(saved.mutedFollowUps, ["main", "abeccbad"]);
+  assert.deepEqual(portablePreferences(JSON.stringify({ mutedFollowUps: ["main", "main", {}], automaticFollowUps: "bad" })), { mutedFollowUps: ["main"] });
+  await preferences.forgetBot("abeccbad");
+  assert.deepEqual(preferences.read().mutedFollowUps, ["main"]);
 });
 
 test("changes are checked whole, saved, and keep fields another release wrote", async () => {

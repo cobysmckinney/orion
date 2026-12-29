@@ -180,6 +180,9 @@ function botEdit(id, changes, now) {
     const next = { ...job };
     if (changes.name !== undefined) next.name = checkJobName(changes.name, "name must not be empty.");
     if (changes.mission !== undefined) next.prompt = checkJobPrompt(changes.mission, { field: "mission", max: MAX_MISSION_CHARS });
+    // An existing bot can receive a new assignment. Preserve its original
+    // identity and leave the date alone when a form just resaves the text.
+    if (next.prompt !== job.prompt) next.mission_updated_at = new Date(now).toISOString();
     if (changes.enabled !== undefined) next.enabled = changes.enabled === true;
     if (changes.approvalMode !== undefined) next.approval_mode = checkJobApprovalMode(changes.approvalMode);
     if (changes.schedule !== undefined) {
@@ -321,6 +324,11 @@ export function notebookVersion(id) {
 
 function notebookStat(id) {
   try { return statSync(notebookPath(id)); } catch { return null; }
+}
+
+// The desktop can look for changed notes without opening every notebook.
+export function notebookUpdatedAt(id) {
+  return Math.floor(notebookStat(id)?.mtimeMs ?? 0);
 }
 
 function notebookStamp(id, text, info = notebookStat(id)) {

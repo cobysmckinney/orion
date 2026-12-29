@@ -121,6 +121,12 @@ function TextSetting({ value, onCommit, secret = false, ...input }) {
 function BehaviorSettings({ values, commit, preferences, onPreferences }) {
   return <>
     <SettingsGroup id="settings-scheduling" title="All bots">
+      {preferences && onPreferences && <Toggle id="automatic-follow-ups" label="Let bots message me first"
+        description={values.runsDisabled ? 'Paused by your administrator.' : !values.schedulerEnabled ? 'Paused while scheduled tasks are off.' :
+          'Bots can follow up on chats, assignments, notebook updates, new file names in their own folder or unresolved tasks. Up to 16 short model requests and four messages a day across all bots. Mute a bot in Activity.'}
+        disabled={values.runsDisabled || !values.schedulerEnabled}
+        checked={!values.runsDisabled && values.schedulerEnabled && preferences.automaticFollowUps !== false}
+        onChange={automaticFollowUps => onPreferences({ automaticFollowUps })} />}
       <Toggle setting="SCHEDULER_ENABLED" label="Run scheduled tasks" disabled={values.runsDisabled}
         description={values.runsDisabled ? 'Paused by your administrator. Your schedule is saved.' : 'Turn off to pause every schedule. You can still message your bots.'}
         checked={!values.runsDisabled && values.schedulerEnabled} onChange={value => commit({ schedulerEnabled: value })} />
@@ -146,7 +152,7 @@ function WindowSettings({ values, commit }) {
   return <SettingsGroup id="settings-window" title="Window and notifications">
     <SettingSelect setting="ON_CLOSE" label="When I close the window during a task"
       value={values.onClose} onChange={onClose => commit({ onClose })} choices={ON_CLOSE_LABELS} />
-    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes or needs me while Gizmo is in the background."
+    <Toggle setting="NOTIFY_CHATS" label="Bot notifications" description="Let me know when a bot finishes, follows up or needs me while Gizmo is in the background."
       checked={values.notifyChats} onChange={value => commit({ notifyChats: value })} />
   </SettingsGroup>;
 }

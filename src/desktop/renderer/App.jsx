@@ -459,6 +459,7 @@ export function App() {
         </div>
         {detailsDialog && <ErrorBoundary area="bot-panel" resetKey={profile.id} overlay>
           <BotPanel key={profile.id} bot={profile} notices={notices} onClose={detail.close} onOpenPanel={switchPanel}
+            scheduler={timetable.data?.scheduler ?? directory.data?.scheduler} onPreferences={requests.savePreferences}
             source={detail.thread} onActivity={detail.showActivity}
             chatId={selectedId} providers={providers} selection={summary?.selection} unknownWindow={chat.unknownWindow}
             busy={chat.busy || summary?.background === true} onTask={requests.showBots} onSchedule={changeSchedule} />

@@ -6,6 +6,8 @@ import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, briefFields } from '../../daily-brief.js';
 import { lacksPermission, requiredPermission } from '../../graph/permissions.js';
 
+export { DEFAULT_MISSION } from '../../bot-tasks.js';
+
 // Alternate warm and cool colors for new faces. Black, white and gray
 // stay available in the picker, and Gizmo starts in white.
 const suggestedColors = [
@@ -113,8 +115,6 @@ export function googleBriefingAccount(connection) {
   if (connection.session) return { name, warning: 'Reconnect with “Remember on this computer” and “Allow scheduled reads”' };
   return { name, ...(!connection.scheduled && { warning: 'Allow scheduled reads for Google Workspace' }) };
 }
-
-export const DEFAULT_MISSION = 'Help with requests I send here. Ask what I need before starting a task.';
 
 // Duplicate only the profile. The new bot starts on demand, with its own
 // conversation and notebook. It never inherits a schedule or permissions.

@@ -11,7 +11,7 @@ import { TaskThread } from './TaskThread.jsx';
 import { taskTitle } from './task-thread.js';
 import { describeSchedule } from './schedule-view.js';
 import { eventLabel } from '../../event-task.js';
-import { FormError } from './ui.jsx';
+import { FormError, Toggle, usePreferences } from './ui.jsx';
 
 // Details belong to one visit to a chat. Answer links and notifications
 // open a specific result here, without changing the bot or the draft.
@@ -40,12 +40,27 @@ function Destination({ icon, label, detail, onClick }) {
   </button>;
 }
 
-function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setAll }) {
+function FollowUpSetting({ bot, scheduler, onPreferences }) {
+  const { automaticFollowUps, mutedFollowUps = [] } = usePreferences();
+  const paused = bot.runsDisabled || scheduler?.runsDisabled ? 'Paused by your administrator.'
+    : bot.enabled === false ? 'This bot is paused.'
+    : automaticFollowUps === false ? 'Off for all bots in Settings → Behavior.'
+    : scheduler?.enabled === false ? 'Paused while scheduled tasks are off.' : '';
+  return <div className="bot-panel-group bot-follow-ups">
+    <Toggle id="bot-follow-ups" label="Automatic follow-ups"
+      description={paused || 'Let this bot decide when to message you first.'}
+      disabled={Boolean(paused)} checked={!paused && !mutedFollowUps.includes(bot.id)}
+      onChange={enabled => onPreferences({ mutedFollowUps: enabled ? mutedFollowUps.filter(id => id !== bot.id) : [...mutedFollowUps, bot.id] })} />
+  </div>;
+}
+
+function BotActivity({ bot, onManage, onRead, onSchedule, onOpenPanel, all, setAll, scheduler, onPreferences }) {
   const actions = useChatActions();
   const tasks = (bot.schedule || bot.runStarts?.length ? [bot, ...bot.tasks] : bot.tasks)
     .filter(item => !item.watch?.closed || item.runStarts?.length);
   const { run, saving, error } = useSubmission((id, action) => onSchedule(bot, id, action));
   return <>
+    <FollowUpSetting bot={bot} scheduler={scheduler} onPreferences={onPreferences} />
     <div className="bot-panel-heading spread"><h3>Scheduled tasks</h3>
       <IconButton label="New scheduled task" icon="plus" size={18} onClick={() => actions.taskDraft(bot.id, { blank: true })} />
     </div>
@@ -100,7 +115,7 @@ function BotLibrary({ bot, onManage, onOpenPanel }) {
 // The roster already contains this bot's schedules. Opening the panel
 // never reads another bot's notebook or marks a report as seen.
 export const BotPanel = memo(function BotPanel({ bot, notices, onClose, onOpenPanel, onTask, onSchedule,
-  chatId, providers, selection, busy, unknownWindow, source, onActivity }) {
+  chatId, providers, selection, busy, unknownWindow, source, onActivity, scheduler, onPreferences }) {
   const actions = useChatActions();
   const [tab, setTab] = useState('Activity');
   const [all, setAll] = useState(false);
@@ -154,7 +169,7 @@ export const BotPanel = memo(function BotPanel({ bot, notices, onClose, onOpenPa
       </div>
       {tab === 'Activity'
         ? <BotActivity bot={bot} onManage={manage} onRead={taskId => select({ taskId })} onSchedule={onSchedule}
-            onOpenPanel={openPanel} all={all} setAll={setAll} />
+            onOpenPanel={openPanel} all={all} setAll={setAll} scheduler={scheduler} onPreferences={onPreferences} />
         : <BotLibrary bot={bot} onManage={manage} onOpenPanel={openPanel} />}
     </>}
   </EditorDialog>;

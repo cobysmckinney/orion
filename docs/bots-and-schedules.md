@@ -2,6 +2,17 @@
 
 **Gizmo** is your main bot. Pick it in the sidebar and send a message. Every bot has its own conversations, personal skills and memory. You can use a bot whenever you like, with or without a schedule.
 
+## When a bot messages you first
+
+Automatic follow-ups are on by default. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
+
+While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to speak up, wait for a better time or stay quiet. A later check looks at the situation again before sending anything. A **Follow-up** appears in the bot’s chat. Reply there to continue. Your current chat and unsent draft stay where they are.
+
+- A bot can consider its latest exchange, assignment and notebook, names of new files directly in its separate working folder, and the name and status of a task that still needs review an hour later. It skips shared folders, file contents, saved reports and mailboxes. A follow-up has no tools and cannot start work or grant permission.
+- These checks use your configured model and can incur usage charges. All bots together get up to 16 checks and four messages in 24 hours. Each bot can send at most two, at least four hours apart. A bot can choose to revisit something for up to 14 days. For a specific rule or action, [set up an event trigger](#set-up-an-event-trigger).
+- Choose a bot’s name above the chat and turn off **Activity → Automatic follow-ups** to mute it. Use **Settings → Behavior → Let bots message me first** for all bots. These choices leave your explicit schedules and triggers alone. Pausing scheduled tasks also pauses automatic follow-ups.
+- **Settings → General → Bot notifications** controls desktop alerts. Follow-up alerts appear only while Gizmo is in the background, between 8 a.m. and 9 p.m. local time. The message itself stays in the chat.
+
 ## Create a specialist
 
 1. Choose **New bot** (Ctrl+N) and enter a name. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
@@ -122,7 +133,7 @@ These decisions stay on this computer and leave the mailbox and calendar alone. 
 
 ### Set up an event trigger
 
-Your bot can get in touch first. In **Bot settings → Tasks**, choose **New event trigger**. You can also open **Activity** above the chat, or ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
+For a specific rule, choose **New event trigger** in **Bot settings → Tasks**. You can also open **Activity** above the chat, or ask the bot, “Ping me whenever a PDF arrives in my Invoices folder.” In chat, review the bot, source and response before approving.
 
 Choose what counts as an event.
 

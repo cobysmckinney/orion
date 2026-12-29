@@ -1,5 +1,5 @@
-// Run by desktop-smoke --events with a fresh home. No user or model
-// message starts the flow. Only the native picker and OS toast are stubbed.
+// Run by desktop-smoke --events with a fresh home. Nobody messages
+// either bot. The model, native picker and OS toast are fixtures.
 import assert from 'node:assert/strict';
 import { dialog, Notification, nativeTheme } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -41,6 +41,27 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
   try {
     window.setContentSize(1280, 800);
     nativeTheme.themeSource = 'light';
+    // Let the real idle check find a new responsibility. No schedule,
+    // trigger, manual refresh or user message, even in another chat.
+    const planner = '#bots-list [data-bot-id="b2b2b2b2"]';
+    await fill('#input', 'A draft in another chat.');
+    await until(present(planner + '.bot-unread'), 1200);
+    assert.equal(await js('document.getElementById("input").value'), 'A draft in another chat.');
+    assert.doesNotMatch(await js(text('#messages')), /board slides/);
+    await click(planner + ' .chat-open');
+    await until(present('#messages .follow-up-text'));
+    assert.match(await js(text('#messages')), /Launch planner.*Follow-up.*board slides/);
+    assert.ok(await js("document.querySelector('#messages .message-author').offsetWidth > 50"));
+    assert.equal(await js(present('#messages .message-user')), false);
+    assert.equal(findJob('b2b2b2b2').runs, 0);
+    await shot('automatic-follow-up');
+    await click('#bot-panel-toggle');
+    await until(present('#bot-follow-ups:checked'));
+    await shotAcross('follow-up-control', null, fits);
+    await click('#bot-follow-ups');
+    await until("window.orion.preferences().then(view => view.mutedFollowUps.includes('b2b2b2b2'))");
+    await click('.bot-panel [aria-label="Close bot details"]');
+    notifications.length = 0;
     await click(`#bots-list [data-bot-id="${owner}"] .chat-open`);
     await until(`${text('#chat-title')} === 'Supplier portal bot' && !!document.getElementById('input')`);
     await fill('#input', draft);

@@ -264,6 +264,12 @@ function fakeProvider(request, response, body, models) {
   }
   const lastUser = messages.findLast(message => message.role === 'user')?.content;
   const lastText = typeof lastUser === 'string' ? lastUser : JSON.stringify(lastUser ?? '');
+  if (lastText.startsWith('GIZMO FOLLOW-UP DECISION')) {
+    const facts = JSON.parse(lastText.split('\n').at(-1));
+    const first = facts.source === 'new assignment' && facts.evidence.includes('board slides');
+    return say(response, JSON.stringify(first ? { decision: 'message', evidence: 'board slides',
+      message: 'For tomorrow’s board slides, should I use the April or May forecast?' } : { decision: 'quiet' }));
+  }
   if (continuityResponse(messages, lastText, response, { say, toolCall })) return;
   if (lastText.includes('Did the monitor drop below $300 yet?') || messages.some(message => message.tool_call_id === 'call_price')) {
     const priceTask = /- ([0-9a-f]{8}) Morning price check/.exec(messages.map(message => message.content).join('\n'))?.[1];
@@ -488,7 +494,11 @@ writeFileSync(join(fixture, '.edith/schedule.json'), JSON.stringify({ jobs: [{
   last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 3 }, {
   id: 'b1b1b1b1', kind: 'bot', name: 'Price watch bot', schedule: null, prompt: 'Report the widget price.', workspace: fixture,
   allow_computer: false, enabled: true, created_at: '2026-09-20T10:00:00.000Z', next_run_at: null,
-  last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 }] }));
+  last_run_at: '2026-09-21T09:00:00.000Z', last_status: 'Finished', runs: 1 },
+  ...process.argv.includes('--events') ? [{
+    id: 'b2b2b2b2', kind: 'bot', name: 'Launch planner', schedule: null, prompt: 'Prepare board slides for tomorrow.', workspace: fixture,
+    allow_computer: false, enabled: true, created_at: new Date(Date.now() - 600_000).toISOString(), next_run_at: null,
+    last_run_at: null, last_status: null, runs: 0 }] : []] }));
 // A run of the second bot that its chat has not been given yet.
 mkdirSync(join(fixture, '.edith/schedule-runs/b1b1b1b1'), { recursive: true });
 writeFileSync(join(fixture, '.edith/schedule-runs/b1b1b1b1/2026-09-21T09-00-00-000Z.md'),
@@ -2886,7 +2896,7 @@ try {
     await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
     assert.deepEqual(errors, []);
     result = 0;
-    console.log('Event trigger setup, scheduling, pings, reports and pause/resume passed.');
+    console.log('Automatic first message, follow-up controls, event setup, scheduling, pings, reports and pause/resume passed.');
     return;
   }
   if (process.argv.includes('--continuity')) {
@@ -3561,6 +3571,11 @@ try {
   assert.equal(await js("!!document.querySelector('[data-setting=RECOVERY_ENABLED], [data-setting=CONFIRM_TOOLS], [data-setting=AGENTS_ENABLED]')"), false);
   assert.equal(await js("window.orion.getSettings().then(value => value.recoveryEnabled === false)"), false);
   await shot('settings-behavior');
+  assert.equal(await js("document.getElementById('automatic-follow-ups').checked"), true);
+  await clickBot('#automatic-follow-ups');
+  await until("window.orion.preferences().then(view => view.automaticFollowUps === false)");
+  await clickBot('#automatic-follow-ups');
+  await until("window.orion.preferences().then(view => view.automaticFollowUps === true)");
   await js("document.getElementById('settings-tab-permissions').click()");
   await until("document.getElementById('settings-tab-permissions')?.getAttribute('aria-selected') === 'true'");
   await js("document.querySelector('.settings-tabs details').open = false");

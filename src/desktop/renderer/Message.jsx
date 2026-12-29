@@ -4,7 +4,7 @@ import { ReplyDetails, ReplyChat } from './ReplyDetails.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Briefing } from './Briefing.jsx';
 import { BRAND } from './brand.js';
-import { isReplyRole } from '../../ui-roles.js';
+import { FOLLOW_UP, isReplyRole } from '../../ui-roles.js';
 import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
 import { resultTime } from './task-thread.js';
@@ -112,6 +112,11 @@ function ProblemActions({ entry, onRetry, onHelp }) {
 export const Message = memo(function Message({ entry, request, onLearnedAction, author, onRetry, onHelp }) {
   if (entry.role === 'LEARNED' && entry.learned) return <LearnedNotice entry={entry} onAction={onLearnedAction} />;
   if (entry.role === 'SESSION') return <SessionNote text={entry.text} />;
+  if (entry.role === FOLLOW_UP) return <article className="message message-reply" aria-label="Follow-up">
+    <Author label={author || BRAND}><span className="caption turn-provider">· Follow-up</span></Author>
+    <div className="message-content follow-up-text">{entry.text}</div>
+    <MessageActions text={entry.text} />
+  </article>;
   const user = /YOU|HISTORY/.test(entry.role);
   const error = /ERROR/.test(entry.role);
   if (user) {

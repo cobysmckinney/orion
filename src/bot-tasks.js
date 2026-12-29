@@ -3,6 +3,7 @@
 // explicit. An older scheduler sees the original bot record and ignores
 // the new tasks rather than running them without their bot's context.
 export const MAX_BOTS = 40;
+export const DEFAULT_MISSION = "Help with requests I send here. Ask what I need before starting a task.";
 export const BOT_ID_PATTERN = /^[a-f0-9]{8}$/;
 export const isBotId = id => typeof id === "string" && BOT_ID_PATTERN.test(id);
 export const isBotJob = job => job?.kind === "bot";

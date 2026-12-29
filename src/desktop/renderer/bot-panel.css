@@ -30,6 +30,8 @@ dialog.bot-panel::backdrop { background: color-mix(in srgb, var(--scrim) 65%, tr
 .bot-panel-tabs button:hover { background: var(--hover); }
 .bot-panel h3 { margin: 16px 12px 6px; font-size: var(--t-ui); font-weight: 500; color: var(--muted); }
 .bot-panel-heading { margin: 0 4px 4px 0; }
+.bot-follow-ups { margin-bottom: 12px; }
+.bot-follow-ups .setting-toggle { padding: 8px 10px; }
 .bot-panel-heading h3 { margin-block: 0; }
 .bot-panel-group { border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 3px; }
 .bot-destination, .bot-schedule button { min-width: 0; flex: 1; width: 100%; text-align: left; gap: 10px; line-height: 1.4; padding: 10px; min-height: 42px; border-radius: 10px; }

@@ -5,7 +5,8 @@ import { orion } from './bots-view.js';
 import { settingsTab } from './settings-tabs.js';
 
 const api = window.orion;
-const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [] };
+const DEFAULT_PREFERENCES = { autoDoneDays: 7, showUsage: false, modelDone: true, theme: 'system', botGroups: [], pinnedBots: [],
+  automaticFollowUps: true, mutedFollowUps: [] };
 
 const warningList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
 
