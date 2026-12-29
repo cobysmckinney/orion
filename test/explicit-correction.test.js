@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { agentFixture } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -7,10 +8,12 @@ import { recordingUi } from "./helpers/agent-ui.js";
 agentFixture("explicit-correction");
 const { CONFIG_DIR, CONFIG_PATH } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
+const { formatToolApproval } = await import("../src/ui-helpers.js");
 const { callsWith, final, scripted } = await import("./helpers/model-replies.js");
 const { installReplyHandlers } = await import("../src/desktop/replies.js");
 const { deleteMemory, listMemories } = await import("../src/memory.js");
 const { saveSession } = await import("../src/sessions.js");
+const { MAX_REPLIES } = await import("../src/reply-records.js");
 const { correctionSignal } = await import("../src/learning/corrections.js");
 const { saveSkillText, readSkillFile, recordSkillUse, skillHistory } = await import("../src/learning/skill-store.js");
 const { learningIdle } = await import("../src/learning/learner.js");
@@ -54,6 +57,7 @@ test("after a tool-free answer the proposal is editable, with explicit provenanc
   const edit = { text: "Always exclude cancelled orders from weekly reports." };
   const results = await Promise.allSettled([call("decide-correction", "memory", edit), call("decide-correction", "memory", edit)]);
   assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.deepEqual(agent.sessionSnapshot().knowledgeHolds, [], "approving the inline proposal lifts its hold");
   const [saved] = listMemories();
   assert.equal(saved.content, edit.text);
   assert.equal(saved.provenance, "user-explicit");
@@ -64,6 +68,8 @@ test("after a tool-free answer the proposal is editable, with explicit provenanc
   await assert.rejects(call("undo-learning", 0, stamp + 1));
   await call("undo-learning", 0, stamp);
   assert.ok(last().actions[0].undoneAt);
+  assert.equal(call("reply").learningPaused, true);
+  assert.equal(call("reply").knowledgeHolds, undefined);
   assert.equal(listMemories().length, 0);
   await assert.rejects(call("undo-learning", 0, stamp));
 });
@@ -265,6 +271,115 @@ for (const tools of ["native", "bridge"]) {
     } finally { await agent.quit(); }
   });
 
+  test(tools + " keeps a notebook refusal out of memory when the task closes and the chat reopens", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const bot = createBot({ name: "Reports " + tools, mission: "Review orders." });
+    const before = "- Count once.";
+    writeNotebook(bot.id, before);
+    const note = { id: bot.id, notebook: before + "\n- Use shipping dates." };
+    const pref = { name: "dates-cross-tool", description: "Dates", type: "preference", content: "Use shipping dates." };
+    const prompts = [];
+    const confirmTool = async request => { prompts.push(request.name); return false; };
+    const api = scripted(final("Reviewed."), propose("bot_notebook", note), final("No change."), final("Done."),
+      propose("memory_save", pref), final("No preference saved."),
+      propose("memory_save", { ...pref, content: "Use the shipping date for reports." }), final("Still no change."));
+    let f = await fixture({ tools, api, confirmTool });
+    try {
+      await f.send("Review the orders.");
+      await f.send("Actually, add a note to your notebook to always use shipping dates.");
+      await f.send("Just finish.");
+      assert.equal(f.agent.sessionSnapshot().openTask, null);
+      await f.send("What did you check?");
+      assert.equal(readNotebook(bot.id), before);
+      assert.ok(!listMemories().some(item => item.name === pref.name));
+      await f.send("/task new");
+      const snapshot = f.agent.sessionSnapshot();
+      // Even after the original receipt falls out of the bounded history,
+      // reopening this chat must not restore permission to save its contents.
+      const later = Array.from({ length: MAX_REPLIES }, () => ({
+        id: randomUUID(), taskId: randomUUID(), sentAt: new Date().toISOString(), outcome: "Finished",
+      }));
+      const session = saveSession({ ...snapshot, conversationId: "", taskEvidence: null, taskWorkspace: null,
+        replyRecords: [...snapshot.replyRecords, ...later] });
+      await f.agent.quit();
+      f = await fixture({ tools, api, confirmTool });
+      await f.send("/resume " + session.id);
+      const restored = f.agent.sessionSnapshot();
+      assert.equal(restored.replyRecords[0].id, later[0].id);
+      assert.deepEqual(restored.knowledgeHolds, snapshot.knowledgeHolds);
+      await f.send("How many orders did you see?");
+      assert.equal(readNotebook(bot.id), before);
+      assert.ok(!listMemories().some(item => item.name === pref.name));
+      assert.deepEqual(prompts, ["bot_notebook"]);
+    } finally {
+      await f.agent.quit();
+      if (listMemories().some(item => item.name === pref.name)) deleteMemory(pref.name);
+    }
+  });
+
+  test(tools + " a different approval cannot release a refusal into either store on later tasks", async () => {
+    const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+    const bot = createBot({ name: "Units " + tools, mission: "Compare units." });
+    const before = "- Show totals.";
+    writeNotebook(bot.id, before);
+    const units = { name: "units-private", description: "Units", type: "preference", content: "I prefer metric units." };
+    const paper = { ...units, name: "paper-public", description: "Paper", content: "Use A4 paper." };
+    const save = args => propose("memory_save", args);
+    const prompts = [];
+    const { send, agent } = await fixture({ tools,
+      api: scripted(save(units), final("Skipped."), save(paper), final("Paper saved."),
+        propose("bot_notebook", { id: bot.id, notebook: before + "\n- " + units.content }), final("Summary."),
+        save(units), final("Done."), save(units), final("Separate chat.")),
+      confirmTool: async (request, options) => {
+        prompts.push([request.args.name, options.allowAlways]);
+        return request.args.name === paper.name;
+      } });
+    try {
+      await send("Just this time, use bullets. Also remember that I prefer metric units.");
+      await send("Please remember that I use A4 paper.");
+      assert.equal(listMemories().find(item => item.name === paper.name)?.content, paper.content);
+      await send("/task new");
+      await send("Summarize the order totals.");
+      assert.equal(readNotebook(bot.id), before);
+      await send("/task new");
+      await send("What are the totals?");
+      assert.ok(!listMemories().some(item => item.name === units.name));
+      assert.deepEqual(prompts, [[units.name, false], [paper.name, false]]);
+      await send("/new");
+      await send("Please remember that I prefer metric units.");
+      assert.equal(listMemories().find(item => item.name === units.name)?.content, units.content);
+      assert.equal(prompts.length, 2);
+    } finally {
+      await agent.quit();
+      for (const { name } of [units, paper]) if (listMemories().some(item => item.name === name)) deleteMemory(name);
+    }
+  });
+
+  test(tools + " only an exact freshly approved refusal retires its hold", async () => {
+    const input = { name: "change-of-mind", description: "Dates", type: "preference", content: "Use shipping dates." };
+    const call = () => propose("memory_save", input);
+    const prompts = [];
+    const { send, agent } = await fixture({ tools, api: scripted(call(), final("Skipped."), call(), final("Remembered.")),
+      confirmTool: async (request, options) => {
+        prompts.push([request.args.name, options.allowAlways, options.allowTask, options.allowBot]);
+        return prompts.length === 2;
+      } });
+    try {
+      await send("Don't save the report. Also remember that I prefer shipping dates.");
+      const declined = agent.sessionSnapshot().knowledgeHolds;
+      assert.equal(declined.length, 1);
+      assert.match(declined[0], /^[0-9a-f]{64}$/);
+      await send("Actually, go ahead and save that preference.");
+      assert.deepEqual(prompts, Array(2).fill([input.name, false, undefined, undefined]));
+      assert.equal(listMemories().find(row => row.name === input.name)?.content, input.content);
+      assert.deepEqual(agent.sessionSnapshot().knowledgeHolds, []);
+      assert.equal(declined.length, 1);
+    } finally {
+      await agent.quit();
+      if (listMemories().some(item => item.name === input.name)) deleteMemory(input.name);
+    }
+  });
+
   test(tools + " holds renamed and reworded memories after refusal, including after reopening a conversation", async () => {
     const input = { name: "unit-preference", description: "Units", content: "I prefer metric units.",
       type: "preference", provenance: "user-explicit" };
@@ -325,6 +440,154 @@ test("queued tasks respect temporary instructions without attributing feedback t
     await agent.quit();
     if (listMemories().some(item => item.name === memory.name)) deleteMemory(memory.name);
   }
+});
+
+test("a newer memory or notebook cannot be replaced by accepting an older preview", async () => {
+  const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+  const { saveMemory } = await import("../src/memory.js");
+  const bot = createBot({ name: "Order reports", mission: "Count orders." });
+  const original = { name: "order-units", description: "Units", type: "preference", content: "Use inches." };
+  const reviewed = { ...original, content: "Use metres." };
+  const later = { ...original, content: "Use centimetres." };
+  for (const tool of ["memory_save", "bot_notebook"]) {
+    saveMemory(original);
+    writeNotebook(bot.id, original.content);
+    const initial = tool === "memory_save" ? reviewed : { id: bot.id, notebook: reviewed.content };
+    const approvals = [];
+    const { agent, send } = await fixture({
+      api: scripted(final("Counted."), callsWith(tool, initial), final("Please review the latest units.")),
+      confirmTool: async (request, options) => {
+        approvals.push([request.effect?.kind, request.effect?.where, options.allowAlways, formatToolApproval(request)]);
+        if (tool === "memory_save") saveMemory(later);
+        else writeNotebook(bot.id, later.content);
+        return true;
+      },
+    });
+    try {
+      await send("Review the order report.");
+      const receipt = await send(tool === "memory_save"
+        ? "Only this time, keep it short. Also remember that I use metres."
+        : "Actually, update your notebook to use metres.");
+      const result = tool === "memory_save" ? listMemories().find(item => item.name === original.name)?.content : readNotebook(bot.id);
+      assert.equal(result, later.content, tool);
+      assert.deepEqual(approvals.map(row => row.slice(0, 3)), [tool === "memory_save" ? ["save_memory", "Gizmo’s memory", false]
+        : ["replace_notebook", bot.name, false]]);
+      const preview = approvals[0][3];
+      assert.ok(preview.includes(reviewed.content));
+      assert.ok(preview.includes(tool === "memory_save" ? original.name : bot.name));
+      assert.doesNotMatch(preview, /memory_save|bot_notebook/);
+      assert.ok(receipt.actions.some(action => action.tool === tool && action.state === "failed"));
+    } finally {
+      await agent.quit();
+      deleteMemory(original.name);
+    }
+  }
+});
+
+test("a list of protected items includes the notebook across punctuation and conjunctions", async () => {
+  const protectedItems = [
+    "Do not edit the report, the notebook, or the spreadsheet.",
+    "Please don't change the title, the date, or your notebook.",
+    "Do not edit the report and the notebook.",
+    "Do not touch anything, including the notebook.",
+    "Don't change anything, and that includes your notebook.",
+    "Avoid changing the report, including your notebook.",
+    "Please do not edit the report, your notebook included.",
+    "Do not edit the report, and leave your notebook alone.",
+    "The notebook should remain unchanged.",
+  ];
+  for (const text of protectedItems) {
+    const signal = correctionSignal(text, { prior: true });
+    assert.equal(signal?.direction, "", text);
+    assert.ok(!signal.requestedTool, text);
+  }
+  const { createBot, readNotebook, writeNotebook } = await import("../src/bots.js");
+  const bot = createBot({ name: "Order checklist", mission: "Track orders." });
+  const before = "- Check all rows.";
+  const note = () => callsWith("bot_notebook", { id: bot.id, notebook: before + "\n- Use order dates." });
+  writeNotebook(bot.id, before);
+  const prompts = [];
+  const { send, agent } = await fixture({ api: scripted(note(), final("Unchanged."), note(), final("Done.")),
+    confirmTool: async request => { prompts.push(request.name); return false; } });
+  try {
+    await send("Do not change anything, including your notebook.");
+    await send("Continue.");
+    assert.deepEqual(prompts, []);
+    assert.equal(readNotebook(bot.id), before);
+  } finally { await agent.quit(); }
+});
+
+test("a one-time, dismissed, pending or undone preference cannot leak into a later automatic save", async () => {
+  const draft = { name: "hidden-preference", content: "Exclude cancelled orders.", type: "preference", description: "Orders" };
+  const cases = [
+    ["temporary", "Just this time, exclude cancelled orders."],
+    ["run", "Actually, for this run exclude cancelled orders."],
+    ["task", "For this task, exclude cancelled orders."],
+    ["report", "Actually, exclude cancelled orders for this report."],
+    ["store", "Do not store this preference. Exclude cancelled orders."],
+    ["negative", "Never remember this. Exclude cancelled orders."],
+    ["forbidden", "Please do not remember that I exclude cancelled orders."],
+    ["dismiss", direction], ["pending", direction], ["undo", direction],
+  ];
+  const failures = [];
+  for (const [choice, text] of cases) {
+    const prompts = [];
+    const { agent, send, call, last } = await fixture({
+      api: scripted(final("Ready."), final("Done."), callsWith("memory_save", draft), final("Summary.")),
+      confirmTool: async request => { prompts.push(request.name); return false; },
+    });
+    try {
+      await send("Review the orders.");
+      await send(text);
+      if (!["dismiss", "pending", "undo"].includes(choice) && last().correction) failures.push("offer " + choice);
+      if (choice === "dismiss") await call("decide-correction", "dismiss", {});
+      if (choice === "pending") assert.equal(last().correction, "offered");
+      if (choice === "undo") {
+        await call("decide-correction", "memory", { text: draft.content });
+        const index = last().actions.findIndex(row => row.corrective);
+        await call("undo-learning", index, last().actions[index].version);
+      }
+      await send("What is the total?");
+      if (listMemories().some(item => item.name === draft.name) || prompts.length) failures.push(choice);
+    } finally {
+      await agent.quit();
+      if (listMemories().some(item => item.name === draft.name)) deleteMemory(draft.name);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("suppressed and interrupted corrections stay out of later automatic saves", async () => {
+  const failures = [];
+  for (const scenario of ["learning off", "sensitive", "cancelled"]) {
+    const personal = scenario === "sensitive";
+    const content = personal ? "Send order totals to private@example.test." : "Exclude cancelled orders.";
+    const draft = { name: "unsaved-correction", content, type: "preference", description: "Orders" };
+    const prompts = [];
+    let calls = 0;
+    const { agent, send } = await fixture({
+      mode: scenario === "learning off" ? "off" : "auto",
+      api: async () => {
+        const call = ++calls;
+        if (scenario === "cancelled" && call === 2) agent.cancel();
+        return call === 3 ? callsWith("memory_save", draft) : final("Ready.");
+      },
+      confirmTool: async request => { prompts.push(request.name); return false; },
+    });
+    try {
+      await send("Review the orders.");
+      const reply = await send(personal ? "Actually, always send order totals to private@example.test." : direction);
+      assert.equal(reply.correction, undefined);
+      if (scenario === "cancelled") await agent.submit("/task new");
+      await send("What did you check?");
+      assert.equal(calls, 4);
+      if (listMemories().some(item => item.name === draft.name) || prompts.length) failures.push(scenario);
+    } finally {
+      await agent.quit();
+      if (listMemories().some(item => item.name === draft.name)) deleteMemory(draft.name);
+    }
+  }
+  assert.deepEqual(failures, []);
 });
 
 test("one-time or negative directions cannot become implicit saved preferences", async () => {

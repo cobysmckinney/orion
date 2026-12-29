@@ -40,6 +40,9 @@ function QueueDialog({ chatId, pending, close }) {
       const changed = await api.chats.editQueue(chatId, revision, action === 'pick' ? 'files' : action, id, text, files.map(file => file.id));
       request.setData(changed);
       setEdit(null);
+      // Resuming can immediately surface an approval. Return focus to
+      // the conversation instead of holding it in a now-empty dialog.
+      if (action === 'resume') close();
     } catch (error) {
       await Promise.allSettled(files.map(file => api.chats.removeAttachment(chatId, file.id)));
       request.reload();

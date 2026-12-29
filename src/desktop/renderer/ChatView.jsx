@@ -141,8 +141,11 @@ function QueuedFollowUp({ followUp, reader = BRAND }) {
 // a way to start a new task instead (/task new).
 function ContinuingChip({ continuation, onNewTask, onResume }) {
   if (!continuation) return null;
+  const { manual, outcome, objective } = continuation;
+  const status = manual ? 'Earlier task' : outcome === 'Unknown' ? 'Outcome uncertain' :
+    ['Paused', 'Blocked', 'Stopped', 'Needs attention'].includes(outcome) ? outcome : 'Continuing';
   return <div className="continuing-chip hstack" role="status">
-    <span className="continuing-text" title={continuation.objective}>{continuation.outcome === 'Paused' ? 'Paused' : continuation.manual ? 'Earlier task' : 'Continuing'}: {continuation.objective}</span>
+    <span className="continuing-text" title={manual ? objective : 'Your next message continues this task. ' + objective}>{status} · {objective}</span>
     {!continuation.manual && continuation.outcome === 'Paused' &&
       <button type="button" className="link-button" onClick={onResume}>Resume task</button>}
     {continuation.manual

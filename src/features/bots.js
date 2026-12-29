@@ -13,6 +13,7 @@
 // queued and, once the chat goes quiet, reviewed into the bot's notebook.
 import {
   listBots, tasksOf, botRemovalCheck, findBot, createBot, updateBot, queueBotRun, deleteBot, readNotebook, writeNotebook, writeRunNotebook,
+  notebookVersion, validateNotebook, writeNotebookAsync,
   recentRuns, getActiveBotRun, botChatBrief, recordChatExchange, pendingChat, MAX_NOTEBOOK_CHARS, isBotId,
 } from "../bots.js";
 import { createChatReviewer } from "../bot-chat-review.js";
@@ -29,6 +30,7 @@ const ID = { id: param.string("Bot id (from bot_list or the BOTS section).") };
 // Approval and execution receive the same call's argument object. Keep
 // the review there only, out of history and out of the model's control.
 const deletionReviews = new WeakMap();
+const notebookReviews = new WeakMap();
 
 const definitions = [
   definition("bot_create",
@@ -62,7 +64,25 @@ const definitions = [
     // the steps a bot will follow unattended, so a write follows approval
     // rules (#993). Unattended runs other than the bot's own are
     // refused (assessUnattended).
-    ["id", "notebook"], { approval: (args) => (isBotId(args?.id) && getActiveBotRun() === args.id ? "never" : undefined), evidence: false }),
+    ["id", "notebook"], {
+      approval: (args) => (isBotId(args?.id) && getActiveBotRun() === args.id ? "never" : undefined),
+      evidence: false,
+      formatApproval: ({ args, effect }) => {
+        const target = effect?.where ? `${effect.where} (${args.id})` : args?.id;
+        const notebook = typeof args?.notebook === "string" ? args.notebook.trim() : "";
+        return notebook ? `Replace notebook for ${target}\n\n${notebook}` : `Clear notebook for ${target}`;
+      },
+      approvalDetail: args => {
+        const bot = requireBot(args.id);
+        const text = validateNotebook(args.notebook);
+        notebookReviews.set(args, { id: bot.id, name: bot.name, revision: notebookVersion(bot.id) });
+        return { effect: {
+          kind: "replace_notebook",
+          what: text ? "Replace the full notebook used in future chats and scheduled runs." : "Clear the full notebook used in future chats and scheduled runs.",
+          where: bot.name, undo: "The previous notebook is kept for undo.", undoable: "yes",
+        } };
+      },
+    }),
   definition("bot_delete", "Delete a bot, its scheduled tasks, notebook, personal skills, memories and run records. Saved conversations stay on disk. Confirm first.", ID, ["id"], {
     approval: "always",
     approvalDetail: args => {
@@ -161,12 +181,17 @@ const handlers = {
       note: "Starts within a minute while Gizmo is open, or while it is closed when \"Run when Gizmo is closed\" is on. You’ll get a notification and a report from this bot." };
   }),
   bot_notebook: guarded((args) => {
-    requireBot(args.id);
+    const bot = requireBot(args.id);
+    const reviewed = notebookReviews.get(args);
+    notebookReviews.delete(args);
+    const saved = result => result.conflict !== undefined ? notebookConflict(args.id, result.conflict)
+      : { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
     // A bot run writes its own notebook as that run; anything else is a chat turn.
-    const result = getActiveBotRun() === args.id ? writeRunNotebook(args.id, args.notebook)
-      : writeNotebook(args.id, args.notebook, { by: "chat" });
-    if (result.conflict !== undefined) return notebookConflict(args.id, result.conflict);
-    return { action: result.changed ? "notebook_saved" : "notebook_unchanged", id: args.id, chars: result.chars };
+    if (getActiveBotRun() === args.id) return saved(writeRunNotebook(args.id, args.notebook));
+    if (!reviewed) return saved(writeNotebook(args.id, args.notebook, { by: "chat" }));
+    if (bot.id !== reviewed.id || bot.name !== reviewed.name) throw new Error("This bot changed. Review its notebook again.");
+    return writeNotebookAsync(args.id, args.notebook, { by: "chat" }, reviewed.revision)
+      .then(saved, error => ({ error: error.message }));
   }),
   bot_delete: guarded((args) => {
     const check = deletionReviews.get(args);

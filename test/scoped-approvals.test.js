@@ -478,6 +478,9 @@ for (const route of ['continue', 'update']) {
       'Change the date in notes.txt and budget.txt should not be changed.',
       'Change the date in notes.txt and do nothing to budget.txt.',
       'Change the date in notes.txt with budget.txt untouched.',
+      'Change the date in notes.txt and budget.txt has to remain untouched.',
+      'Change the date in notes.txt and budget.txt needs to be left alone.',
+      'Change the date in notes.txt and budget.txt may not be edited.',
     ]) {
       const prompts = await afterRefusal(route, message, ['budget.txt', 'notes.txt'], [
         editNote('budget.txt', 'date', 'Friday'), editNote('notes.txt', 'date', 'Monday'),
@@ -503,7 +506,12 @@ for (const route of ['continue', 'update']) {
     for (const withdrawn of ['Change the date. Never mind.', 'Change the date — never mind.',
       'Change the date. Never mind, leave it.', 'Change the date – actually, scratch that.',
       'Change the date. Never mind that.', 'Change the date. Actually, don’t.',
-      'Change the date in notes.txt... actually don’t.']) {
+      'Change the date in notes.txt... actually don’t.', "Change the date. Actually, don't do that.",
+      "Change the date. Actually, don't change anything.", 'Change the date. Never mind that change.',
+      'Change the date. Please disregard my last instruction.',
+      'Change the date in notes.txt. Never mind. Change the title instead.',
+      'Change the date in notes.txt. Wait — do not change it.',
+      'Change the date in notes.txt. Cancel the change.']) {
       assert.deepEqual(await afterRefusal(route, withdrawn, ['notes.txt'], [
         editNote('notes.txt', 'date', 'Friday'),
       ]), [], withdrawn);
@@ -536,6 +544,13 @@ for (const route of ['continue', 'update']) {
   });
 
   test('exempting a known extensionless file in /' + route + ' protects only that file', async () => {
+    for (const text of ['Do not change readme.', 'readme should be left untouched.']) {
+      const paths = ['readme', 'notes.txt'];
+      const prompts = await afterRefusal(route, 'Change the date in all files. ' + text, paths,
+        paths.map(file => editNote(file, 'date', 'Today')));
+      assert.deepEqual(prompts, ['date'], text);
+      assert.deepEqual(paths.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'Today'], text);
+    }
     for (const message of [
       'Change the date without touching README.', 'Change the date in all files except for README.',
       'Change the date everywhere except the README.', 'Change the date. Do not modify README.',

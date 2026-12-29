@@ -59,6 +59,37 @@ export function refusalKeys(name, args, targets) {
 export const MAX_DENIALS = 256;
 const knowledgeWrites = new Set(['memory_save', 'save_skill', 'update_skill', 'bot_notebook']);
 export const isKnowledgeWrite = name => knowledgeWrites.has(name);
+
+// The same information can be proposed as a memory, notebook or skill
+// under a different name. Pause implicit writes in this conversation
+// until the user approves the specific draft. Only keys travel with the
+// session. Temporary directions and unresolved offers use the reply ID.
+export const correctionKey = id => operationHash('correction', { id });
+export const temporaryKey = id => operationHash('one-off', { id });
+export function savedKnowledgeHolds(value, replies = [], evidence = null) {
+  if (value === undefined) {
+    // Older chats kept only action outcomes and cannot identify a rejected
+    // tool's draft. Do not infer consent from a later unrelated success.
+    if (evidence?.knowledgeHeld || evidence?.learningRefusal ||
+        replies.some(reply => reply.actions.some(action => action.state === 'denied' && isKnowledgeWrite(action.tool)))) {
+      return ['review'];
+    }
+    return replies.filter(reply => reply.correction === 'offered' || reply.correction === 'dismissed' ||
+      reply.actions.some(action => action.library && action.undoneAt)).map(reply => correctionKey(reply.id));
+  }
+  // Dropping an old decision on overflow or damage could restore automatic writes.
+  if (!Array.isArray(value) || value.length > MAX_DENIALS || !value.every(revision)) return ['review'];
+  return [...new Set(value)];
+}
+
+export function holdKnowledge(ctx, key) {
+  if (!ctx.knowledgeHolds.includes(key)) ctx.knowledgeHolds = savedKnowledgeHolds([...ctx.knowledgeHolds, key]);
+}
+
+export function releaseKnowledge(ctx, key) {
+  ctx.knowledgeHolds = ctx.knowledgeHolds.filter(held => held !== key);
+}
+
 const approvalStatuses = new Set(['skipped', 'denied', 'blocked']);
 const inspectionHash = key => typeof key === 'string' && key ? createHash('sha256').update(key).digest('hex') : null;
 

@@ -17,7 +17,7 @@ import {
   HISTORY_MAX_CONVERSATIONS, HISTORY_MAX_BYTES, SESSION_ID_PATTERN,
 } from "./constants.js";
 import { isInternalUserMessage } from "./context.js";
-import { validTaskEvidence } from './task-evidence.js';
+import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
 import { validOpenTask } from './agent/continuation.js';
 import { validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
@@ -235,6 +235,8 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
       !["bridge", "native"].includes(toolMode)) throw new Error("Invalid session metadata or tool mode.");
   const safeMessages = validateSessionMessages(messages);
   const evidence = validTaskEvidence(taskEvidence);
+  const replies = savedReplies(rest.replyRecords);
+  const holds = savedKnowledgeHolds(rest.knowledgeHolds, replies, evidence);
   // Said as what it is, not as a fault of the workspace bound to the record.
   if (!evidence && taskEvidence != null && taskWorkspace != null) throw new Error('Invalid task evidence metadata: the task record cannot be saved.');
   const bound = validTaskWorkspace(taskWorkspace, evidence);
@@ -257,7 +259,8 @@ export function serializeSession({ messages, summary = "", model = "", toolMode 
     // The folder the chat chose to work in (src/workspace.js); absent when it
     // worked in `workspace`, the directory Gizmo was started from.
     ...(normalizeDirectory(directory) ? { directory: normalizeDirectory(directory) } : {}),
-    ...(rest.replyRecords?.length && { replyRecords: savedReplies(rest.replyRecords) }),
+    ...(replies.length && { replyRecords: replies }),
+    ...(holds.length || rest.knowledgeHolds !== undefined ? { knowledgeHolds: holds } : {}),
     taskNotes: normalizeTaskNotes(taskNotes), messages: safeMessages,
   };
 }

@@ -16,7 +16,7 @@ import { CLIENT_NOTE_PREFIX } from "../context.js";
 import { looksLikeDetachedToolRefusal, stripStoredReasoning } from "../protocol.js";
 import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
-import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, isVerifiable, openActions, describeActions } from "../task-evidence.js";
+import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
@@ -88,6 +88,11 @@ export function installRootFrame(ctx) {
         // A model retry of an explicitly declined internal save is still
         // unfinished work. The user can finish without it or start fresh.
         if (isKnowledgeWrite(tool.name) && result?.approval_status === "denied") current.knowledgeDeclined = true;
+        if (turn.reviewedSaves?.has(tool) && !failed && !result?.not_executed && !result?.outcome_unknown) {
+          const key = denialKey(tool.name, tool.args);
+          releaseKnowledge(ctx, key);
+          current.knowledgeDeclined = false;
+        }
         // save_skill checks its own writes and stays out of task evidence.
         // A failed or denied authoring save still leaves the request blocked
         // until a successful save clears the authorized name.
@@ -213,13 +218,14 @@ export function installRootFrame(ctx) {
     // for one draft, not for a renamed memory or a rewritten notebook.
     onApprovalDecision(turn, tool, approved) {
       if (!isKnowledgeWrite(tool.name)) return;
+      const key = denialKey(tool.name, tool.args);
       if (approved) {
-        // Only an explicit retry of that proposal can settle this refusal.
-        if (turn.reviewedDirection?.retry?.keys.has(denialKey(tool.name, tool.args))) {
-          turn.current.knowledgeDeclined = false;
-        }
+        // Releasing the hold also requires a successful write. A cancelled
+        // or superseded prompt must leave it in the next checkpoint.
+        if (ctx.knowledgeHolds.includes(key)) (turn.reviewedSaves ??= new WeakSet()).add(tool);
         return;
       }
+      holdKnowledge(ctx, key);
       turn.current.knowledgeDeclined = true;
       if (!ctx.learningSource()) {
         turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", declined: true };
@@ -230,14 +236,18 @@ export function installRootFrame(ctx) {
     admitProposal(turn, tool) {
       if (!isKnowledgeWrite(tool.name)) return null;
       const direction = turn.reviewedDirection;
-      if (!direction && !turn.declinedSaves?.has(tool.name)) return null;
+      if (!direction && !ctx.knowledgeHolds.length) return null;
+      // An explicit authoring command can request a new skill. It cannot
+      // authorize a memory or notebook save, or retry a rejected draft.
+      if (tool.name === "save_skill" && !direction && !turn.taskEvidence.knowledgeHeld &&
+          (ctx.learningSource() || (ctx.skillAuthoringName && ctx.skillAuthoringName === tool.args?.name))) return null;
       if (tool.name === direction?.requestedTool) return null;
       const retry = direction?.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.
       if (retry && retry === turn.current.reconsider && retry.matches(tool) &&
           retry.keys.has(denialKey(tool.name, tool.args))) return null;
-      if (!direction || direction.declined) {
+      if (direction?.declined || ctx.knowledgeHolds.includes(denialKey(tool.name, tool.args))) {
         return { error: "The user declined saving this knowledge. Do not retry without new direction.",
           denied: true, not_executed: true, approval_status: "denied" };
       }
@@ -247,7 +257,8 @@ export function installRootFrame(ctx) {
       // A separate request to save knowledge alongside a correction may
       // need a fresh review of the exact proposal, even under an allow rule.
       const direction = turn.reviewedDirection;
-      return Boolean(direction?.confirm && tool.name === direction.requestedTool);
+      return Boolean(direction?.confirm && tool.name === direction.requestedTool) ||
+        (ctx.knowledgeHolds.length > 0 && isKnowledgeWrite(tool.name));
     },
     interrupt: applyRoundUpdate,
     afterTools: applyRoundUpdate,

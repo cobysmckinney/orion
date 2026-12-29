@@ -12,6 +12,8 @@ const lastRequest = 'Review the next monthly report';
 const revisedRequest = 'Summarize the revised monthly report';
 const approvalRequest = 'Prepare a note for the next stock check';
 const folderRequest = 'Create the receipts folder in this workspace';
+const preferenceRequest = 'Only this time, use bullets. Also remember that I prefer metric units.';
+const followUpRequest = 'Which units were in the original order report?';
 let report, release, attempts = 0;
 
 // A controlled transport boundary gives the UI time to address a particular
@@ -19,11 +21,21 @@ let report, release, attempts = 0;
 export function continuityResponse(messages, lastText, response, { say, toolCall }) {
   if (!report) return false;
   // The host may append its own note after a tool result.
-  const requests = [firstRequest, correction, planRequest, approvalRequest, folderRequest, revisedRequest, 'For the current plan,', 'Continue the unfinished'];
+  const requests = [firstRequest, correction, planRequest, approvalRequest, folderRequest, revisedRequest,
+    preferenceRequest, followUpRequest, 'For the current plan,', 'Continue the unfinished'];
   const latest = messages.findLast(item => item.role === 'user' && requests.some(text => String(item.content).includes(text)));
   if (latest) lastText = String(latest.content);
   const received = id => messages.some(message => message.tool_call_id === id);
-  if (lastText.includes(approvalRequest)) {
+  if (lastText.includes(preferenceRequest)) {
+    if (!received('units')) toolCall(response, 'units', 'memory_save',
+      { name: 'order-units', description: 'Units', content: 'I prefer metric units.', type: 'preference' });
+    else say(response, 'I left the units preference unsaved.');
+  } else if (lastText.includes(followUpRequest)) {
+    // A new task and a different destination must not bypass a refusal.
+    if (!received('units_note')) toolCall(response, 'units_note', 'bot_notebook',
+      { id: 'b0b0b0b0', notebook: '- I prefer metric units.' });
+    else say(response, 'The order report did not specify units.');
+  } else if (lastText.includes(approvalRequest)) {
     if (!received('prepare_note')) toolCall(response, 'prepare_note', 'edit_file',
       { path: 'Stock reminder.txt', old_str: '', new_str: 'Check the stock on Thursday.' });
     else say(response, 'The note still needs your approval.');
@@ -73,8 +85,9 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
     if (issues.length) console.log('Accessibility', label, JSON.stringify(issues));
     assert.deepEqual(issues.filter(([impact]) => ['serious', 'critical'].includes(impact)), [], label);
   };
-  const tab = async () => {
-    const event = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
+  const tab = () => press('Tab', 9);
+  const press = async (key, windowsVirtualKeyCode) => {
+    const event = { key, code: key, windowsVirtualKeyCode };
     const debug = contents.debugger;
     const attach = !debug.isAttached();
     if (attach) debug.attach();
@@ -193,6 +206,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await click('.reply-panel button', 'Undo change');
   await click('dialog[open] button', 'Undo change');
   await has('#messages', 'Undone');
+  await has('.reply-panel', 'Automatic learning is paused in this conversation.');
   assert.equal(await js('document.querySelector(".reply-details:has(.reply-panel) .reply-tabs").textContent.includes("Saved for this bot")'), false,
     'saving a workflow on the same reply cannot keep an undone preference marked as saved');
   assert.equal(await js('document.querySelector(".reply-panel").textContent.includes("preference-")'), false);
@@ -244,12 +258,36 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   await until(idle + ' && !document.querySelector(".continuing-chip")');
   await click('.task-queue button');
   await click('.queue-dialog button', 'Resume queue');
+  await until('!document.querySelector(".queue-dialog")');
   await has('#messages', 'Reviewed the revised report once.');
   await until(idle + ' && !document.querySelector(".task-queue")');
   assert.equal(attempts, 1);
   assert.equal(await js('document.getElementById("messages").textContent.includes(' + quoted(lastRequest) + ')'), false);
+  await checkRefusal({ js, has, click, until, idle, send, press });
   await checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab });
   report = null;
+}
+
+async function checkRefusal({ js, has, click, until, idle, send, press }) {
+  const { listMemories } = await import('../../src/memory.js');
+  const { readNotebook } = await import('../../src/bots.js');
+  const notebook = readNotebook('b0b0b0b0');
+  assert.ok(notebook.includes('Orders tab'));
+  await send(preferenceRequest);
+  await until('document.querySelector("#confirm")?.getAttribute("aria-disabled") === "false"');
+  await has('#prompt', 'I prefer metric units.');
+  assert.equal(await js('!!document.querySelector("#always")'), false);
+  await until('document.activeElement?.id === "cancel"');
+  await press('Escape', 27);
+  await has('#messages', 'I left the units preference unsaved.');
+  await has('.continuing-chip', 'Blocked');
+  await click('.continuing-chip button', 'Start a new task instead');
+  await until(idle + ' && !document.querySelector(".continuing-chip")');
+  await send(followUpRequest);
+  await has('#messages', 'The order report did not specify units.');
+  await until(idle);
+  assert.equal(readNotebook('b0b0b0b0'), notebook);
+  assert.ok(!listMemories().some(item => item.name === 'order-units'));
 }
 
 async function checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab }) {

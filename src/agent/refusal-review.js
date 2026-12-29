@@ -16,8 +16,8 @@ const preserve = /^(?:(?:i )?(?:do not|don't|never)\s+\S+|(?:make )?no (?:change
 // "The heading should stay as it is" and "the file must not be
 // edited" put the protected object before the instruction. Return the
 // object alone, so a word in the predicate never matches file content.
-const fixedState = / (?:(?:must|should|will|shall|can|could|would|to|is to|are to) )?(?:(?:remains?|stays?|be|is|are) )?(?:left )?(?:unchanged|unmodified|untouched|intact|alone|as[- ](?:(?:it|they) )?(?:is|are)|the same|off[- ]limits)\b/;
-const noChange = / (?:(?:must|should|will|shall|can|could|would|does|do|is|are) not|cannot|(?:must|should|wo|ca|could|would|does|do|is|are)n't) (?:to )?(?:be |get )?(?:chang|modif|edit|updat|touch|rewrit|alter|replac)/;
+const fixedState = / (?:(?:must|should|will|shall|can|could|would|to|is to|are to|has to|have to|needs? to) )?(?:(?:remains?|stays?|be|is|are) )?(?:left )?(?:unchanged|unmodified|untouched|intact|alone|as[- ](?:(?:it|they) )?(?:is|are)|the same|off[- ]limits)\b/;
+const noChange = / (?:(?:must|should|will|shall|may|can|could|would|does|do|is|are) not|cannot|(?:must|should|wo|ca|could|would|does|do|is|are)n't) (?:to )?(?:be |get )?(?:chang|modif|edit|updat|touch|rewrit|alter|replac)/;
 function restrictionIndex(text) {
   const negative = text.search(noChange);
   const fixed = text.search(fixedState);
@@ -40,7 +40,16 @@ function fieldInFile(subject) {
   // "All headings" names a field. "All of" or "any part of" does not.
   return [...words([selection[1]])].some(word => !/^(?:all|any|every|part|making|changing|editing|touching|modifying)$/.test(word));
 }
-const withdrawn = /^(?:(?:actually|wait|on second thought) )?(?:never ?mind(?: that| it)?|cancel (?:it|that)|scratch that|forget (?:it|that)|don't|do not|stop)(?: please)?$/;
+// A bare retraction cancels earlier directions, even if it calls the
+// request “that change”. A named exception still protects just its target.
+function withdrawn(part) {
+  const words = part.replace(/^(?:actually|wait|on second thought) /, "").replace(/ please$/, "");
+  const object = /^(?:it|this|that|(?:that|this|the|my)(?: last| previous| proposed)? (?:edits?|changes?|updates?|request|instruction|modifications?))$/;
+  const cancel = /^(never ?mind|cancel|scratch|forget|disregard|stop)(?: (.+))?$/.exec(words);
+  if (cancel) return !cancel[2] || object.test(cancel[2]);
+  const negative = /^(?:don't|do not)(?: (?:do|change|edit|modify|update|make|apply|touch)(?: (.+))?)?$/.exec(words);
+  return Boolean(negative && (!negative[1] || object.test(negative[1]) || /^(?:anything|any(?:thing else| changes?| edits?| updates?)|either file)$/.test(negative[1])));
+}
 const chatOnly = /\b(?:(?:in|to|for|as) (?:this |the |your )?(?:chat|answer|response|reply|message)|(?:answer|reply|respond|message|note|summary)(?: only)? (?:here|below)|chat only)\b/;
 const leadIn = /^(?:(?:please|now|also|just|only|instead|do(?! not\b)|let's|let us|i (?:now )?(?:want|need) (?:you )?to)\s+)+/;
 const modal = /^(?:can|will|could|would) you (?:please )?/;
@@ -97,14 +106,20 @@ const nameTokens = new RegExp("(?:" + quotedPart.source + "|" + plainPart.source
 // Keep dates, abbreviations and contact details in the instruction. A
 // directory component is sufficient to identify a file, even when its
 // name has no extension. Do not probe the filesystem to guess a name.
-function fileName(name, quoted, before, knownFiles) {
+function fileName(name, quoted, before, after, knownFiles) {
   if (!name || /^(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)|^[^\s/\\]+@[^\s/\\]+\./i.test(name)) return false;
   if (/^\d+(?:[./]\d+)+$/.test(name)) return false;
   if (/[\\/]/.test(name)) return true;
   // A bare name like README can be an actual destination. Use the
   // host's existing records, and avoid treating "the date" as a file.
   const destination = /\b(?:in|of|from|on|for|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|touching|modify|ignore|besides|but|preserve)\s+$/i.test(before);
-  if (knownFiles.has(fold(name)) && (quoted || destination || /\p{Lu}/u.test(name))) return true;
+  if (knownFiles.has(fold(name))) {
+    // A known extensionless name can be lowercase. In "do not change
+    // readme" or "readme should stay untouched" it is the protected file.
+    const protectedFile = /\b(?:do not|don['’]?t|never|avoid|without)\s+\w+\s+$/i.test(before) ||
+      restrictionIndex(after.toLowerCase()) === 0;
+    if (quoted || destination || protectedFile || /\p{Lu}/u.test(name)) return true;
+  }
   if (!quoted && (/^(?:\p{L}\.)+\p{L}$/u.test(name) || /\.(?:com|org|net|edu|gov|io|co\.uk)$/i.test(name))) return false;
   return /\.[\p{L}\p{N}][\p{L}\p{N}_-]{0,12}$/u.test(name);
 }
@@ -118,7 +133,8 @@ function fileReferences(text, actions) {
   const value = text.replaceAll("\0", " ").replace(nameTokens, (token, index, input) => {
     const raw = token.replace(/[.:…]+$/, "");
     const name = raw.replace(quotedPart, part => part.slice(1, -1));
-    if (!fileName(name, name !== raw, input.slice(Math.max(0, index - 32), index), knownFiles)) return token;
+    const after = index + token.length;
+    if (!fileName(name, name !== raw, input.slice(Math.max(0, index - 32), index), input.slice(after, after + 100), knownFiles)) return token;
     const key = basename(name) === name ? fold(name) : fullName(name);
     const id = names.push(key) - 1;
     return "\0" + id + "\0" + token.slice(raw.length);
@@ -178,6 +194,7 @@ function separateExceptions(value) {
 
 function editRequest(text, names) {
   const requested = [], kept = [];
+  let retracted = false;
   const value = separateExceptions(text);
   for (const clause of value.split(clauseBreak)) {
     if (chatOnly.test(clause)) continue;
@@ -193,15 +210,16 @@ function editRequest(text, names) {
       const part = phrase.trim().replace(leadIn, "");
       // Retract earlier requests, never protections. A subsequent
       // instruction can still name a different edit in the same message.
-      if (withdrawn.test(part)) {
+      if (withdrawn(part)) {
         requested.length = 0;
+        retracted = true;
         current = null;
         continue;
       }
       const subject = preserve.test(part) ? part.replace(preserve, "") : protectedSubject(part);
       const request = direction(part);
       if (request) {
-        current = { parts: [], specific: request.indirect || /\b(?:only|just)\b/.test(phrase) };
+        current = { parts: [], specific: retracted || request.indirect || /\b(?:only|just)\b/.test(phrase) };
         requested.push(current);
       } else if (subject) {
         current = { parts: [], protectedPart: true };
@@ -235,6 +253,8 @@ function repeatLast(value, names) {
   const request = value.replace(/[.!? ]+$/, "").replace(/,? please$/, "")
     .replace(/^(?:yes|ok(?:ay)?)[, ]+/, "").replace(modal, "").replace(/^please[, ]+/, "");
   if (/^(?:retry|try(?: (?:it|that|this))? again|ask (?:me )?again|reconsider|i changed my mind|(?:go ahead and )?do (?:it|that)(?: now)?|go ahead)$/.test(request)) return sameProposal;
+  const saving = /^(?:actually[, ]+)?(?:please )?(?:go ahead and )?(?:remember|save|store|record) (?:that|this|the) (preference|memory|notebook entry|notebook change)$/.exec(request);
+  if (saving) return tool => tool.name === (saving[1].startsWith("notebook") ? "bot_notebook" : "memory_save");
   // A request to try *reading* a file again says nothing about a
   // declined edit. Never discard the words between “try” and “again”.
   const retry = /^(?:try (.+) again|(?:retry|reconsider|ask (?:me )?again about|go ahead with|i now (?:want|allow)|i approve|i authorize|you (?:may|can) now) (.+))$/.exec(request);

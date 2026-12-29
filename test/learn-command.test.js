@@ -173,6 +173,30 @@ test("/continue of the /learn task keeps saving; /new ends it", async () => {
   await agent.quit();
 });
 
+test("an explicit /learn can still review new skills after a one-time correction", async () => {
+  const ui = mockUi();
+  const decisions = [];
+  ui.confirmTool = async (tool, options) => {
+    decisions.push([tool.name, tool.reviewRequired, options.allowAlways, options.allowBot, options.allowTask]);
+    return true;
+  };
+  const { agent } = scriptedAgent([
+    final("Applied for this report."),
+    toolCall("save_skill", { name: "customer-refunds", content: refunds() }),
+    final("Reviewed the procedure."),
+  ], ui);
+  await agent.start();
+  try {
+    await agent.submit("Just this time, use a short summary.");
+    const held = agent.sessionSnapshot().knowledgeHolds;
+    assert.equal(held.length, 1);
+    await agent.submit(`/learn ${sops}`);
+    assert.deepEqual(decisions, [["save_skill", true, false, undefined, undefined]]);
+    assert.ok(existsSync(join(SKILLS_DIR, "customer-refunds.md")));
+    assert.deepEqual(agent.sessionSnapshot().knowledgeHolds, held);
+  } finally { await agent.quit(); }
+});
+
 test("an ask rule shows every /learn save first, and a denial saves nothing", async () => {
   await askBefore("save_skill");
   const ui = mockUi();

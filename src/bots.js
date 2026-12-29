@@ -329,7 +329,7 @@ export function notebookInfo(id) {
   return { text, revision: notebookStamp(id, text, file), updated: file?.mtime.toISOString() ?? null, hasPrevious: readPreviousNotebook(id) !== null };
 }
 
-function validateNotebook(text) {
+export function validateNotebook(text) {
   if (typeof text !== "string") throw new Error("notebook must be text.");
   const trimmed = text.trim();
   if (trimmed.length > MAX_NOTEBOOK_CHARS) throw new Error(`The notebook is limited to ${MAX_NOTEBOOK_CHARS} characters; condense it (merge duplicates, drop stale details).`);

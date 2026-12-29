@@ -336,7 +336,7 @@ export function installToolDispatch(ctx) {
       refusedBy(ctx.ui.previousDenials) ||
       refusedBy(denials, retry && (confirmedRetry || current.reconsider === review) ? review.keys : null);
     const recordDecision = answer => {
-      if (!denials || (!retry && answer !== false) || proposalRefusal()) return;
+      if (!denials || proposalRefusal()) return;
       if (retry) {
         confirmedRetry = answer === true;
         // Each distinct edit still requires its own fresh approval. A
@@ -348,7 +348,7 @@ export function installToolDispatch(ctx) {
         const refused = denialKeys();
         evidence.recordRefusal([...refused, ...[selection, equivalent].filter(Boolean)], editTarget, tool.name);
       }
-      if (answer === false || confirmedRetry) root?.policy?.onApprovalDecision?.(root, tool, confirmedRetry);
+      if (answer === false || answer === true) root?.policy?.onApprovalDecision?.(root, tool, answer);
     };
     if (deniedBefore()) return userDenial();
     if (toolDisabled(tool.name, managed)) {

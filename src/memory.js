@@ -603,9 +603,35 @@ function publicMemory({ name, description, type, updated, content, provenance, p
 const creations = new WeakMap();
 export const memoryCreation = result => creations.get(result);
 
+// A required review covers only the version and library the user saw.
+// Reuse the same validation before showing the proposal and at dispatch.
+const memoryReviews = new WeakMap();
+function memoryApprovalDetail(args) {
+  const existing = readMemory(args.name);
+  const original = existing ?? (args.replaces ? readMemory(args.replaces) : null);
+  const revision = original ? memoryRevision(original) : null;
+  // Saving an existing successor again edits it, without retiring a new record.
+  const check = existing && args.replaces && existing.replaces === args.replaces
+    ? { expectedRevision: revision } : { reviewedRevision: revision };
+  memoryToSave(args, check);
+  const owner = botKnowledge().id;
+  memoryReviews.set(args, { owner, check });
+  return { effect: {
+    kind: "save_memory",
+    what: existing ? "Replace the saved memory with the proposed text." :
+      original ? "Save a new memory and retire the one it replaces." : "Save this for future conversations and tasks.",
+    where: owner ? "This specialist’s memory" : "Gizmo’s memory",
+    undo: existing ? "Editing replaces the previous text. No restore copy is kept." : "You can remove the new entry in Memory.",
+    undoable: existing ? "no" : "yes",
+  } };
+}
+
 export function memorySaveTool(args = {}) {
   try {
-    const saved = saveMemory(args);
+    const reviewed = memoryReviews.get(args);
+    memoryReviews.delete(args);
+    if (reviewed && reviewed.owner !== botKnowledge().id) throw staleMemory();
+    const saved = saveMemory(args, reviewed?.check);
     const result = { action: saved.created ? "memory_created" : "memory_updated", name: saved.name };
     if (saved.created) creations.set(result, saved);
     return result;
@@ -675,6 +701,7 @@ export const MEMORY_TOOL_DEFINITIONS = [
       replaces: param.string("Optional existing name to retire while keeping it inspectable/deletable."),
     }, ["name", "description", "type", "content"], {
       approval: "never",
+      approvalDetail: memoryApprovalDetail,
       // Subagents never get it (src/agent/subagents.js).
       subagents: false,
     }),

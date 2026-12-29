@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
-import { Correction } from './Correction.jsx';
+import { Correction, learningPaused } from './Correction.jsx';
 import { api, useChatActions } from './chat-actions.js';
 import { Button, useLoader } from './ui.jsx';
 import { Confirmation } from './Dialogs.jsx';
@@ -99,6 +99,7 @@ function ActionList({ chatId, data, reload }) {
             <span className="caption">Can’t undo here</span>}
       </li>;
     })}</ul>
+    {data.learningPaused && <p className="caption">{learningPaused}</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {confirm && <Confirmation id="reply-undo" title="Undo this change?" onCancel={() => setConfirm(null)}

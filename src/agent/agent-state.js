@@ -23,6 +23,7 @@ function initialState() {
   return {
     conversation: [],
     replyRecords: [],
+    knowledgeHolds: [],
     sourceLocations: new Map(),
     generation: 0,
     // The request in flight ({ controller, generation, id, ... }) or null.

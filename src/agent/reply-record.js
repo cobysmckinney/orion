@@ -6,6 +6,7 @@ import { readSkillFile, skillRevision } from "../learning/skill-store.js";
 import { memoryCreation } from "../memory.js";
 import { rememberLearnedMemoryAsync } from "../learning/memory-undo.js";
 import { offerCorrection } from "../learning/corrections.js";
+import { correctionKey, holdKnowledge, releaseKnowledge } from "../task-evidence.js";
 import { isWorkflowRequest } from "../learning/workflow.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
@@ -215,12 +216,17 @@ export function changeReply(ctx, id, { correction, learned, undone, action }) {
   if (!prior || ctx.closed) return false;
   const reply = { ...prior, actions: prior.actions.map(item => ({ ...item })) };
   if (correction) reply.correction = correction;
+  if (correction === "saved") releaseKnowledge(ctx, correctionKey(id));
+  if (correction === "dismissed") holdKnowledge(ctx, correctionKey(id));
   if (undone) {
     // A later turn may have checkpointed and rebound the receipt while
     // Undo waited for the library lock. Match the reviewed change itself.
     const target = reply.actions.find(item => item.at === undone.at && item.library === undone.library &&
       item.name === undone.name && item.version === undone.version && item.revision === undone.revision);
-    if (target) target.undoneAt = new Date().toISOString();
+    if (target) {
+      target.undoneAt = new Date().toISOString();
+      if (target.library) holdKnowledge(ctx, correctionKey(id));
+    }
   }
   if (action) append(reply, reply.actions, action);
   if (learned?.status === "applied") {

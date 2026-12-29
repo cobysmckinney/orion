@@ -1,6 +1,7 @@
 // Receipts are addressed only inside the conversation the user is viewing.
 // Imported metadata cannot select another library or name a file to reveal.
 import { basename } from "node:path";
+import { isKnowledgeWrite } from "../task-evidence.js";
 import { safeDirection } from "../learning/corrections.js";
 import { draftWorkflow, prepareWorkflow } from "../learning/workflow.js";
 import { readBundledSkills } from "../extensions.js";
@@ -93,7 +94,9 @@ function details(current) {
     if (sourcePath(current, index)) return { ...source, reveal: true };
     return source;
   });
-  return { id: reply.id, owner, sources, actions, more: !!reply.more };
+  const review = current.state.knowledgeHolds?.length && actions.some(action =>
+    isKnowledgeWrite(action.tool) && (action.undoneAt || ["denied", "blocked"].includes(action.state)));
+  return { id: reply.id, owner, sources, actions, more: !!reply.more, ...(review && { learningPaused: true }) };
 }
 
 export function installReplyHandlers({ handle, chats, reveal }) {

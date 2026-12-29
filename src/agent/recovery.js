@@ -4,7 +4,7 @@
 import { saveRecovery, saveRecoveryAsync, releaseRecovery, sessionExists } from "../sessions.js";
 import { toolResultMessage } from "../protocol.js";
 import { reportIncident } from "../incidents.js";
-import { createTaskEvidence } from "../task-evidence.js";
+import { createTaskEvidence, savedKnowledgeHolds } from "../task-evidence.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
 import { featureSessionFields, pickFeatureSessionFields, restoreFeatureSessionFields } from "../features/index.js";
 import { normalizeTaskNotes } from "../task-notes.js";
@@ -25,7 +25,7 @@ export function installRecovery(ctx) {
   function conversationFields() {
     return { toolMode: ctx.toolMode, conversationId: ctx.conversationId, lastPostId: ctx.lastPostId, plan: ctx.plan, activeSkills: [...activeSkills],
       taskEvidence: ctx.activeTaskEvidence?.snapshot() ?? null, taskUpdate: ctx.latestTaskUpdate, taskWorkspace: ctx.taskWorkspace, openTask: ctx.openTask,
-      replyRecords: ctx.replyRecords,
+      replyRecords: ctx.replyRecords, knowledgeHolds: [...ctx.knowledgeHolds],
       toolGroups: ctx.getActiveToolGroups(), taskNotes: ctx.taskNotes, directory: ctx.workspace.directory };
   }
 
@@ -55,6 +55,7 @@ export function installRecovery(ctx) {
     const saved = session ?? {};
     forgetTaskPermissions(ctx.activeTaskEvidence);
     ctx.replyRecords = saved.replyRecords ?? [];
+    ctx.knowledgeHolds = savedKnowledgeHolds(saved.knowledgeHolds, ctx.replyRecords, saved.taskEvidence);
     ctx.sourceLocations.clear();
     ctx.activeTaskEvidence = saved.taskEvidence ? createTaskEvidence(saved.taskEvidence.taskId, saved.taskEvidence) : null;
     // Per-task feature state (the batch ledger) is kept only for its task.

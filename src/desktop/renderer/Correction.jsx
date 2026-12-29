@@ -4,6 +4,8 @@ import { EditorDialog, EditorForm, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 
 import { api } from './chat-actions.js';
+export const learningPaused = 'Automatic learning is paused in this conversation. You can still ask me to save a preference.';
+
 function EditCorrection({ proposal, kind, save, close }) {
   const isSkill = kind === 'skill';
   const [selected, setSelected] = useState(0);
@@ -40,6 +42,7 @@ export function Correction({ chatId, id, onNotice }) {
     const result = await api.chats.decideCorrection(chatId, id, choice, edit);
     setKind('');
     if (!result.recorded) onNotice(result.saved ? 'Saved, but the chat history could not be updated.' : 'The choice could not be saved with this chat.');
+    else if (choice === 'dismiss') onNotice(learningPaused);
     else if (result.saved && !result.undoable) onNotice('Saved. To remove this preference, open Memory and choose Forget.');
   };
   const dismiss = useSubmission(() => save('dismiss', {}));
@@ -47,7 +50,7 @@ export function Correction({ chatId, id, onNotice }) {
   return <div className="reply-correction">
     <div className="reply-tabs">
       <span>Should I remember that?</span>
-      <Button small variant="text" disabled={dismiss.saving} onClick={() => dismiss.run()}>Just this time</Button>
+      <Button small variant="text" title="Skip this save and pause automatic learning in this conversation" disabled={dismiss.saving} onClick={() => dismiss.run()}>Just this time</Button>
       <Button small disabled={dismiss.saving} onClick={() => setKind('memory')}>Remember for this bot</Button>
       {!!request.data.skills.length && <Button small disabled={dismiss.saving} onClick={() => setKind('skill')}>Update the relevant skill</Button>}
     </div>
