@@ -16,13 +16,13 @@ Automatic recovery keeps one atomic checkpoint per running conversation, updated
 
 When the desktop reopens a chat, you can read the messages right away. If you chose a working folder for that chat, Gizmo keeps using it while it’s available. If the chat needs the default folder and the original workspace was different or unknown, Gizmo asks before sending your next message. Choose **Continue here** to use the folder shown, or **Cancel** and pick **+ → Work in a folder…**.
 
-`/sessions` lists recovery records with the saved conversations. To reopen one yourself, use `/resume <id>`. Add `--here` to accept the current workspace if the saved one was different or unknown. Gizmo keeps the current endpoint, key and model and restores the saved tool mode for that conversation only.
+`/sessions` lists recovery records with the saved conversations. To reopen one yourself, use `/resume <id>`. Add `--here` to accept the current workspace if the saved one was different or unknown. Gizmo keeps the current endpoint, key and model and restores the saved tool mode for that conversation only. When the desktop reopens a chat with its own provider, it keeps that provider’s current tool mode.
 
 Reopening a chat never runs the task or repeats saved operations. If an operation was interrupted, Gizmo warns you and the model to check what happened before trying again.
 
 A resume keeps the logical conversation id but gets a new checkpoint file, so simultaneous resumes cannot overwrite each other. A checkpoint owned by another running (or unknown) Gizmo cannot be resumed or deleted. Ownership checks are conservative: PID reuse, permission failures or unknown owners keep old records.
 
-Gizmo always saves progress automatically. If a checkpoint fails, Gizmo reports the failure and blocks changes until it can save again. You can still chat and read data.
+If the active checkpoint changes elsewhere or disappears, Gizmo saves the open conversation in a new checkpoint and continues in the same chat. It leaves the other file alone and never restores a deleted file at its old path. If Gizmo can’t save progress, it reports the failure and blocks changes until it can save again. You can still chat and read data.
 
 ## How long conversations are kept
 

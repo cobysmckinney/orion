@@ -5,6 +5,7 @@
 //   --phase=work   start a long task and say when its command runs
 //   --phase=check  the relaunch after the kill (see the stage)
 //   --phase=clean  the launch after a clean quit
+//   --phase=restored  a completed conversation after folder confirmation
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -20,7 +21,7 @@ const say = (type, fields = {}) => console.log(`KILL-SMOKE ${JSON.stringify({ ty
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function drive() {
-  if (!fixture || !['work', 'check', 'clean'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
+  if (!fixture || !['work', 'check', 'clean', 'restored'].includes(phase)) throw new Error('Run this through test/desktop-kill-smoke.js.');
   os.homedir = () => fixture;
   syncBuiltinESMExports();
   useDesktopFixture(app, fixture);
@@ -59,6 +60,17 @@ async function drive() {
     await waitFor(() => readdirSync(join(dataDir, 'sessions')).some(name => name.startsWith('recovery-')));
     await sleep(1000);
     say('ready-to-kill');
+    return;
+  }
+
+  if (phase === 'restored') {
+    await until("document.querySelector('#messages .message-user')?.textContent.includes('Remember the blue folder') && document.querySelector('#messages .message-reply')?.textContent.includes('Done.')");
+    assert.equal(await js("document.querySelectorAll('#messages .session-note').length"), 0);
+    assert.equal(await js("!!document.querySelector('#prompt, #unclean-exit')"), false);
+    assert.equal(await js("document.getElementById('input').disabled"), false);
+    assert.equal(packs().length, 1, 'no new pack');
+    say('passed');
+    app.quit();
     return;
   }
 
@@ -106,10 +118,15 @@ async function drive() {
   await until("document.querySelector('#prompt .choice')?.getAttribute('aria-disabled') === 'false'");
   await js("document.querySelector('#prompt .choice').click()");
   await until(`document.getElementById('input').value === ${JSON.stringify(draft)}`);
+  await until("document.activeElement === document.getElementById('input')");
   await send(draft);
   await until("document.querySelector('#prompt .choice:last-child')?.getAttribute('aria-disabled') === 'false'");
   await js("document.querySelector('#prompt .choice:last-child').click()");
   await until("document.getElementById('messages').textContent.includes('Done.') && !document.querySelector('#prompt')");
+  // Reopen an ordinary completed chat too, including its reply.
+  const id = await js('window.orion.chats.create().then(chat => chat.id)');
+  await js(`window.orion.chats.submit('${id}', 'Remember the blue folder')`);
+  await until(`window.orion.chats.list().then(view => view.chats.some(chat => chat.id === '${id}' && chat.sessionId && chat.status === 'idle'))`);
   say('passed');
   app.quit();
 }

@@ -12,6 +12,7 @@ import { acceptsAttachments } from '../../message-input.js';
 import { BUSY_ATTACH_MESSAGE, BUSY_COMMAND_MESSAGE, EMPTY_SIDE_QUESTION_MESSAGE, STAGED_ATTACHMENTS_NOTE, activeSuggestion, busyInputAction, canSend, commandSuggestions, mergeAttachments, pasteAction, recallStep, sendsAsTyped, sideQuestion } from './composer-input.js';
 
 const api = window.orion;
+const PREVIEW_LOCK = 'Choose Continue here first';
 
 // note: said under the chips while they cannot be sent (a task is running).
 function AttachmentChips({ attachments, note, onRemove }) {
@@ -125,11 +126,11 @@ function folderName(path) {
 // The plus menu: attach files, or choose the folder Gizmo works in
 // (without one it works in its default workspace), or open that folder.
 // The main process shows the dialogs; this only asks for them.
-// folder: { directory, ready, onPick, onClear, onOpen }. locked: a task runs
-// or a question waits, when neither files nor the folder can change.
-function AttachMenu({ folder, locked, onAttach }) {
+// folder: { directory, ready, onPick, onClear, onOpen }. Files and the
+// folder cannot change during a task, a question or a read-only preview.
+function AttachMenu({ folder, locked, preview, onAttach }) {
   const { open, setOpen, root, trigger, act } = useMenu();
-  const lockedNote = locked ? 'Finish or stop the current task first' : '';
+  const lockedNote = preview ? PREVIEW_LOCK : locked ? 'Finish or stop the current task first' : '';
   return <div className="tool-menu-root" ref={root}>
     <IconButton ref={trigger} id="attach" icon="plus" size={21} label="Attach files or work in a folder" title="Attach files, or choose a folder to work in"
       aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)} />
@@ -146,12 +147,12 @@ function AttachMenu({ folder, locked, onAttach }) {
 
 // The folder the chat works in, as a chip beside the mode; × goes back to
 // the default workspace.
-function FolderChip({ folder, locked }) {
+function FolderChip({ folder, locked, preview }) {
   if (!folder?.ready || !folder.directory || folder.isDefault) return null;
   return <span className="folder-chip" title={`Gizmo works in ${folder.directory}`}>
     <Icon name="folder" size={14} /><span className="folder-name">{folderName(folder.directory)}</span>
     <CloseButton id="folder-clear" label={`Stop working in ${folder.directory}`}
-      title={locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
+      title={preview ? PREVIEW_LOCK : locked ? 'Finish or stop the current task to change the folder' : 'Stop working in this folder (back to the default workspace)'}
       onClick={folder.onClear} disabled={locked} />
   </span>;
 }
@@ -166,7 +167,7 @@ function FolderChip({ folder, locked }) {
 // was rejected, whether or not this composer is still on screen.
 export function Composer({ chatId, busy, waiting, covered, answering = false, commands, sentHistory = () => [], saved, onDraft, onUnsent, onSubmit, onUpdate, onSide, sideOpen = false, onCloseSide, onStop, onError, draft, attachRequest, inputRef, recipient = BRAND, profiles, botId,
   failedSends = [], onFailed, onResolve, turn, conversation, onRules,
-  done = false, folder = null, model = null }) {
+  done = false, folder = null, model = null, workspaceMismatch = false }) {
   const [text, setText] = useState(saved?.text ?? '');
   // Live words are a preview. Only a finished recording changes the draft
   // kept across chat switches and navigation.
@@ -236,8 +237,9 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   useEffect(() => {
     if (!attachRequest || attachRequest === shownAttachRequest.current) return;
     shownAttachRequest.current = attachRequest;
+    if (workspaceMismatch) return;
     addAttachments(api.chats.attachDialog(chatId));
-  }, [attachRequest]);
+  }, [attachRequest, workspaceMismatch]);
   // The desktop sizes the draft as lines wrap, including on resize. Keep
   // the demo usable in browsers without field-sizing.
   useEffect(() => {
@@ -443,15 +445,15 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
   };
   const aside = sideQuestion(text) !== null;
   const showFollowUp = busy && !answering;
-  const placeholder = dictating ? 'Listening… your words appear here as you speak' : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…` : busy ? 'Send a follow-up, or /btw to ask a side question'
+  const placeholder = workspaceMismatch ? 'Read-only preview' : dictating ? 'Listening… your words appear here as you speak' : answering ? ANSWER_PLACEHOLDER : waiting ? `${recipient} is finishing this task in the background…` : busy ? 'Send a follow-up, or /btw to ask a side question'
     : done ? `Message ${recipient} to continue…` : `Message ${recipient}…`;
   const inputLabel = aside ? 'Ask a side question' : busy ? 'Follow up on the running task' : `Message ${recipient}`;
 
   return <form id="composer" className={`composer${dragging ? ' dragging' : ''}${busy ? ' composer-busy' : ''}`} onSubmit={send} aria-label="Message composer"
-    onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+    onDragOver={event => { event.preventDefault(); if (!workspaceMismatch) setDragging(true); }} onDragLeave={() => setDragging(false)}
     onDrop={event => {
       event.preventDefault(); setDragging(false);
-      if (!event.dataTransfer.files.length) return;
+      if (workspaceMismatch || !event.dataTransfer.files.length) return;
       if (busy) onError(new Error(BUSY_ATTACH_MESSAGE));
       else addAttachments(api.chats.attachFiles(chatId, Array.from(event.dataTransfer.files)));
     }}>
@@ -470,16 +472,16 @@ export function Composer({ chatId, busy, waiting, covered, answering = false, co
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) trackCursor(event.target); }}
         aria-label={inputLabel} aria-controls={suggestions.length ? 'suggestions' : undefined} aria-autocomplete="list"
         aria-activedescendant={suggestions.length ? `suggestion-${highlighted}` : undefined} placeholder={placeholder} disabled={waiting} readOnly={dictating} />
-      <AttachMenu folder={folder} locked={waiting || busy} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
+      <AttachMenu folder={folder} locked={waiting || busy} preview={workspaceMismatch} onAttach={() => addAttachments(api.chats.attachDialog(chatId))} />
       {canInvite && <IconButton id="invite-bot" label="Invite a bot" title="Invite a bot to this message (type @)" aria-haspopup="listbox"
         aria-expanded={Boolean(active && suggestions.length)} disabled={invited.length >= Math.min(MAX_INVITES, peers.length)}
         onMouseDown={event => event.preventDefault()} onClick={() => active ? dismissBots() : insertBot()}>@</IconButton>}
       <button id="mode-chip" type="button" className="mode-chip" title="Review which actions Gizmo can take and when it asks" onClick={onRules}><Icon name="shield" size={17} /><span className="sr-only">Review rules</span></button>
-      <FolderChip folder={folder} locked={waiting || busy} />
+      <FolderChip folder={folder} locked={waiting || busy} preview={workspaceMismatch} />
       <div className={`composer-actions hstack${showFollowUp ? ' has-follow-up' : ''}`}>
         {model}
         <DictationButton disabled={waiting} field={input} onStart={dictation.start} onText={dictation.show} onEnd={dictation.end} onError={onError} />
-        <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={dictating || tooMany || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
+        <button id="send" className="send-button" type="submit" aria-label="Send message" hidden={busy || answering} disabled={waiting || dictating || tooMany || (!text.trim() && !attachments.length)}><Icon name="arrow" /></button>
         <button id="update-task" className="send-button update-button" type="submit" hidden={!showFollowUp} disabled={dictating || !text.trim()}
           aria-label={aside ? 'Ask the side question' : 'Send follow-up'}
           title={aside ? `${recipient} answers separately while the task keeps running` : `${recipient} reads your follow-up before its next step`}>{aside ? 'Ask' : 'Follow up'}</button>

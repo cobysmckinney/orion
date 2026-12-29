@@ -231,6 +231,21 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     // The path behind a file id of a 'turn-files' event, or null.
     recordedFile: (id) => files.pathOf(id),
+    // Preserve row ids and order, but keep a long resume to a few IPC
+    // messages. A single large entry travels whole, as it does in message().
+    restoreMessages(history) {
+      let entries = [], chars = 0;
+      for (const { role, text } of history) {
+        if (entries.length && (entries.length >= 1024 || chars + text.length > 256_000)) {
+          emit('history', { entries });
+          entries = [];
+          chars = 0;
+        }
+        entries.push({ id: ++serial, role: String(role), text: String(text) });
+        chars += text.length;
+      }
+      if (entries.length) emit('history', { entries });
+    },
     // options.retry: a failed chat turn that "Try again" can repeat (/continue).
     message(role, text, options = {}) {
       const entry = { id: ++serial, role: String(role), text: String(text), ...(options?.retry === true ? { retry: true } : {}) };

@@ -1,0 +1,1 @@
+Gizmo now prepares a summary in the background as long chats approach 275,000 input tokens, or earlier when the model has less room. You can change the threshold or turn off background summaries in Settings. Model summaries can use an extra paid request. Long chats reopen faster, and History search now finds older conversations that could be missed after an interrupted shutdown.

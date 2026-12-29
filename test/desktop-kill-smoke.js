@@ -4,12 +4,13 @@
 // the boot guard, as src/main.js does) in an isolated home with a local fake
 // provider, gives it a long task, and kills the whole Electron process tree
 // while the task's shell command runs, as a crash or a power cut would.
-// Then it starts the app again twice:
+// Then it starts the app three more times:
 //   check  exactly one "Gizmo closed unexpectedly" notice and one
 //          previous_run_unclean pack; the command pending at the kill shows
 //          its outcome as unknown; Details opens the pack; a renderer
 //          process.crash() leaves a dump in <data>/crashes; a clean quit.
-//   clean  after that clean quit, no notice and no new pack.
+//   clean  no notice or new pack. Cancel and retry the first message.
+//   restored  a completed chat reopens without another prompt.
 // Never touches the user's own data folder or credentials.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -150,6 +151,7 @@ async function runKillSmoke() {
     const clean = startPhase(executable, 'clean', env, fixture);
     await finished(clean, 'clean');
     if (incidentPacks(dataDir).length !== 1) throw new Error('A clean quit was reported as an unclean exit.');
+    await finished(startPhase(executable, 'restored', env, fixture), 'restored');
     console.log('Desktop kill smoke passed: killed mid-task, one notice and one incident after the relaunch, the pending command shown as outcome unknown, a local crash dump, none after a clean quit.');
   } finally {
     server.closeAllConnections();

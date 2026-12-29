@@ -257,7 +257,8 @@ test("a different launch folder leaves a chat's latest working folder in charge"
   const { manager, events } = await managerWith(async messages => readsNote(messages), { store });
   t.after(() => manager.quitAll());
   assert.equal(lastMeta(events, id).directory, folderB);
-  const text = events.filter(event => event.type === "message").map(event => event.entry.text).join("\n");
+  const text = events.flatMap(event => event.type === "history" ? event.entries : event.type === "message" ? [event.entry] : [])
+    .map(entry => entry.text).join("\n");
   assert.match(text, /earlier task/);
   assert.doesNotMatch(text, /old launch|old project|default workspace|--here/);
   const sent = manager.submit(id, "read the note").done;

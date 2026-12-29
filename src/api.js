@@ -12,6 +12,7 @@ import { TOOL_DEFINITIONS, providerToolDefinitions } from "./tool-definitions.js
 import { normalizeToolMode, normalizeModelId, saveConfig, isOpenAiEndpoint } from "./config.js";
 import { isUsageLimitError } from "./usage-limits.js";
 import { requestSignal } from "./request-signal.js";
+import { createWindowDetector } from "./context-window.js";
 import { abortableSleep } from "./abortable-sleep.js";
 import { classifyRequestFailure, describeRequestFailure, redactKey } from "./request-failure.js";
 
@@ -862,14 +863,12 @@ export async function fetchAvailableModels(signal, apiUrl = process.env.API_URL,
   try {
     await loadModelSdk();
     const client = createClient(apiUrl, apiKey, timeoutMs, transport);
-    if (transport === "google") {
-      return [...new Set((await googleModels(client, combinedSignal)).map((entry) => entry.id))].sort();
-    }
-    const page = await listSdkModels(client, combinedSignal);
-    if (!Array.isArray(page.data) || page.data.some(entry => typeof entry?.id !== "string" || !entry.id.trim())) {
+    const entries = transport === "google" ? await googleModels(client, combinedSignal) : (await listSdkModels(client, combinedSignal)).data;
+    if (!Array.isArray(entries) || entries.some(entry => typeof entry?.id !== "string" || !entry.id.trim())) {
       throw new Error('Unexpected /models response: expected {"data":[{"id":"..."}]}. Use /model <model-id> to switch manually.');
     }
-    return [...new Set(page.data.map(entry => entry.id))].sort();
+    modelWindows.remember({ apiUrl, apiKey, dialect: transport }, entries);
+    return [...new Set(entries.map(entry => entry.id))].sort();
   } catch (error) {
     const reason = combinedSignal.aborted ? combinedSignal.reason : error;
     if (reason.name === "TimeoutError" || isSdkError(error, "APIConnectionTimeoutError")) {
@@ -896,6 +895,9 @@ export async function fetchModelListing(apiUrl, apiKey, signal, timeoutMs = 5000
   const page = await listSdkModels(client, requestSignal(signal, timeoutMs));
   return Array.isArray(page.data) ? page.data : [];
 }
+
+// Explicit model pickers and chat requests share validated catalog data.
+export const modelWindows = createWindowDetector({ list: fetchModelListing });
 
 // A Google-dialect endpoint's models, every page of GET /models.
 function googleModels(client, signal) {
