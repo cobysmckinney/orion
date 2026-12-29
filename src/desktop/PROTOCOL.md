@@ -272,6 +272,8 @@ opens its owner's schedule.
 While the desktop app runs the scheduler it raises each run's notification.
 Clicking sends the global event `open-run` with `{ jobId, botId, thread }`.
 For a scheduled task the renderer opens the owner's chat and its task history.
+An event trigger's notification also carries the saved report's ISO `started`
+time, so a later match can't change which result opens.
 For an on-demand mission it opens the bot's chat.
 
 Global (not per chat) on `window.orion`: `getSettings()`,

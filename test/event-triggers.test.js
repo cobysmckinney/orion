@@ -82,7 +82,8 @@ test("Save sets a baseline, filters filenames and batches only new matches into 
 test("the real scheduler wakes early for a folder change, stays quiet on rescans, and deduplicates across processes", async () => {
   const job = await trigger();
   const notices = [], events = [];
-  const options = { ownerNotifies: true, notify: notice => notices.push(notice), onEvent: e => events.push(e),
+  let refreshes = 0;
+  const options = { ownerNotifies: true, notify: notice => notices.push(notice), onEvent: e => events.push(e), onCheck: () => refreshes++,
     intervalMs: 3600000, networkReady: () => assert.fail("Do not probe a model provider for a file check.") };
   const scheduler = startScheduler(options);
   try {
@@ -98,16 +99,55 @@ test("the real scheduler wakes early for a folder change, stays quiet on rescans
     assert.equal(findJob(job.id).runs, 1);
     assert.match(lastRun(job.id).report, /delivery.pdf/);
     assert.equal(events.length, 1);
+    assert.equal(refreshes, 0);
   } finally { await stop(scheduler); }
   nudge(job);
   const restarted = startScheduler(options);
   try {
     await restarted.tick();
+    assert.equal(refreshes, 1);
     assert.equal(events.length, 1);
     assert.equal(notices.length, 1);
     assert.equal(findJob(job.id).runs, 1);
     assert.equal(listRuns(job.id).length, 1);
   } finally { await stop(restarted); }
+});
+
+test("a 6.4 schedule edit can restore a trigger only paused, and resume ignores intervening files", async () => {
+  const owner = bot("Intake");
+  const job = await trigger({}, { botId: owner.id });
+  const { jobs } = JSON.parse(readFileSync(SCHEDULE_PATH, "utf8"));
+  assert.doesNotMatch(JSON.stringify(jobs), /New deliveries|\.pdf|watch_revision/);
+  // A legacy writer retains each profile's opaque reference but rewrites
+  // the rest of the top-level object.
+  writeFileSync(SCHEDULE_PATH, JSON.stringify({ jobs: jobs.map(profile => ({ ...profile, name: "Billing" })) }));
+  const recovered = findJob(job.id);
+  assert.equal(recovered.ownerBotId, owner.id);
+  assert.equal(recovered.recovered_paused, true);
+  assert.equal(recovered.enabled, false);
+  assert.equal(recovered.next_run_at, null);
+  assert.notEqual(recovered.watch_revision, job.watch_revision);
+  write("during-upgrade.pdf");
+  assert.equal((await runJobHere(job.id, { createAgent: never })).quiet, true);
+  await setJobEnabledAsync(job.id, true);
+  assert.equal(findJob(job.id).recovered_paused, undefined);
+  write("after-upgrade.pdf");
+  const match = await runJobHere(job.id, { createAgent: never });
+  assert.match(match.reply, /after-upgrade/);
+  assert.doesNotMatch(match.reply, /during-upgrade/);
+});
+
+test("a damaged cursor or missing action mode pauses instead of treating the folder as entirely new", async () => {
+  write("old.pdf");
+  const job = await trigger({ action: "run", prompt: "Process new receipts only." }, {}, "auto");
+  edit(job, { event: { ...job.event, seen: null } });
+  assert.equal((await runJobHere(job.id, { createAgent: never })).outcome, "Partial");
+  assert.equal(findJob(job.id).enabled, false);
+  const other = await trigger({ action: "run", prompt: "Process new receipts only." });
+  edit(other, { approval_mode: undefined });
+  write("incoming.pdf");
+  assert.equal((await runJobHere(other.id, { createAgent: never })).outcome, "Partial");
+  assert.equal(findJob(other.id).enabled, false);
 });
 
 test("simultaneous checks claim a batch once, and late results cannot undo a pause or deletion", async () => {
@@ -165,6 +205,27 @@ test("an event runs in the right bot with untrusted metadata, never on old files
   assert.doesNotMatch(received[0].message, /Private|ignore/);
   assert.equal((await run()).quiet, true);
   assert.equal(received.length, 1);
+});
+
+test("a file the bot created cannot retrigger it, and concurrent arrivals still count after the cooldown", async () => {
+  const job = await trigger({ action: "run", prompt: "Prepare the incoming invoice." }, {}, "auto");
+  write("invoice.pdf");
+  const destination = join(folder, "its-copy.pdf");
+  const provider = recordingProvider(callsWith("copy_path", { source: join(folder, "invoice.pdf"), destination }), final("Copied."));
+  const result = await runJobHere(job.id, {
+    createAgent: (ui, options) => {
+      write("unrelated-arrival.pdf");
+      return createAgent(ui, { ...options, processHooks: false, executeLlmCall: provider.api, loadCustomTools: async () => [] });
+    },
+  });
+  assert.ok(existsSync(destination), result.reply);
+  const current = findJob(job.id);
+  const now = current.event.lastMatch;
+  assert.equal((await checkEventTask(current, { now: () => now + 60_000 })).quiet, true);
+  const next = await checkEventTask(current, { now: () => now + 5 * 60_000 });
+  assert.match(next.context, /unrelated-arrival\.pdf/);
+  assert.doesNotMatch(next.context, /its-copy|invoice\.pdf/);
+  assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /its-copy|unrelated-arrival/);
 });
 
 test("unattended steps that need consent are skipped and go to review without retrying", async () => {

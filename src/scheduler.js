@@ -471,12 +471,13 @@ export async function sendRunNotification(args) {
 // notify (the desktop app's, which a click opens); runs then show none.
 // role: who runs the scheduler ("desktop", "terminal" or "background"),
 // stated in the lock for schedulerStatus.
+// onCheck(): refresh the time of a quiet event check without announcing a run.
 // networkReady(): resolves whether the model provider can be reached (the
 // apps pass providerReachable, src/provider-reachable.js; without it nothing
 // is checked). A due run that needs the model waits while it
 // cannot, up to networkWaitMs of waking time, without using its slot: the
 // slot is taken only when the run starts (markStarted). now: the clock.
-export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
+export function startScheduler({ onEvent = () => {}, onCheck, onRunStateChange, intervalMs = 30_000, runJob = spawnJobProcess, keepAlive = false, notify = null, ownerNotifies = false, role = null,
   networkReady = null, networkWaitMs = NETWORK_WAIT_MS, now = Date.now, killRun = killProcessTree, policy = machinePolicy() } = {}) {
   let running = false;
   // A window may restart during an idle check, but not between claiming
@@ -491,8 +492,11 @@ export function startScheduler({ onEvent = () => {}, onRunStateChange, intervalM
   // prevent the remaining interruption reports from being delivered.
   function announce(event) {
     // A poll with no match is invisible in the activity feed and terminal.
-    if (isEventTask(event.job) && (event.type === "started" || event.result?.quiet)) return;
-    try { onEvent(event); }
+    if (isEventTask(event.job) && event.type === "started") return;
+    try {
+      if (isEventTask(event.job) && event.result?.quiet) onCheck?.();
+      else onEvent(event);
+    }
     catch (error) { recordDiagnostic("scheduled_run_listener_failed", { phase: "scheduler", error }); }
   }
   let acquiring = false;
@@ -937,6 +941,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
   const ui = createHeadlessUI({ job, started, onToolFinished(tool, result) {
     brief?.observe(tool, result);
     observations?.observe(tool, result);
+    event?.observe(tool, result);
   } });
   // Nobody is at the computer during a run: it never gets the clipboard.
   createAgent ??= (await import("./agent.js")).createAgent;
@@ -1013,6 +1018,7 @@ export async function runJobHere(jobId, { createAgent, notify, limitMs = schedul
     if (sessionId) await discardRunCheckpoint(checkpoint, job);
   }
   if (!jobExists(job.id)) return removedRunResult(sessionId);
+  if (event) await event.rememberOutputs();
   // The request's own outcome, as the terminal and the desktop chat show it
   // (src/agent/request.js); a helper's partial report is already in it. Only
   // a run that never reported one is judged from its session.

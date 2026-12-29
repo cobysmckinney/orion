@@ -212,6 +212,11 @@ jobs:
       - name: Test queue, corrections, workflow preview, plan controls and approvals
         if: matrix.lane == 'review'
         run: npm run test:desktop -- --continuity
+      - name: Check event triggers and alerts in an idle bot chat
+        if: matrix.lane == 'review'
+        env:
+          ORION_TEST_SCREENSHOT_DIR: ${{ runner.temp }}\orion-desktop-screenshots
+        run: npm run test:desktop -- --events
       # axe-core on every screen of the built demo, which is the renderer
       # replaying recorded runs, in both themes, at 200% zoom and by keyboard
       # (#759). Offline: the demo is served from the checkout on 127.0.0.1.

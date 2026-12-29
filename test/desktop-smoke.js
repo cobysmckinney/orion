@@ -543,6 +543,7 @@ try {
   const errors = [];
   window.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
   const js = code => window.webContents.executeJavaScript(code);
+  const refreshSchedule = () => window.webContents.send('orion:event', { type: 'schedule-changed' });
   // An error nothing caught in the main process (this script's fake provider
   // included) ends the run at once with that error, rather than as a step
   // that never finishes. One thrown on purpose shows the app keeps working:
@@ -2882,7 +2883,7 @@ try {
 
   if (process.argv.includes('--events')) {
     const { checkEventTriggers } = await import('./desktop-event-triggers.js');
-    await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox });
+    await checkEventTriggers({ window, fixture, js, fill, click: clickBot, until, shot, shotAcross, withGmailMailbox, refreshSchedule });
     assert.deepEqual(errors, []);
     result = 0;
     console.log('Event trigger setup, scheduling, pings, reports and pause/resume passed.');
@@ -3922,7 +3923,7 @@ try {
   // Even if a live refresh renders a new task before the click, the
   // original confirmation cannot authorize deleting its reports.
   await js(`window.orion.createScheduledTask({ botId: "${formBot.id}", name: "Late addition", prompt: "Check notes.", schedule: "every 6h" })`);
-  window.webContents.send('orion:event', { type: 'schedule-changed' });
+  refreshSchedule();
   await until("document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");
   await clickBot('.delete-bot [type=submit]');
   await until("document.querySelector('.delete-bot .form-error')?.textContent.includes('task list changed') && document.querySelector('.delete-bot ul')?.textContent.includes('Late addition')");

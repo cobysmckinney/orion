@@ -17,6 +17,8 @@ import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
 import { hasTaskThread, ownerOf } from '../bot-tasks.js';
+import { isEventTask } from '../event-task.js';
+import { runStartedOf } from '../run-records.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
@@ -202,8 +204,12 @@ async function withBackground(view) {
 // kind of notification is shown instead, without the click: also on Windows
 // while no Start Menu shortcut carries Gizmo's ID (nativeNotifications).
 const shownNotices = new Set();
-async function notifyRun({ title, message, job }) {
+async function notifyRun({ title, message, job, result }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
+  // The user may open a notification after another match. Only the run's
+  // validated timestamp crosses the bridge, never the local report path.
+  const started = isEventTask(job) && typeof result?.runRecord === 'string'
+    ? runStartedOf(basename(result.runRecord, '.md')) : null;
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
   const forget = () => shownNotices.delete(notice);
@@ -211,7 +217,7 @@ async function notifyRun({ title, message, job }) {
     forget();
     if (!bringWindowForward()) return;
     const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job) });
+    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job), ...(started && { started }) });
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
@@ -1401,6 +1407,7 @@ app.whenReady().then(async () => {
   }
   // A run that needs the model waits for the network after sleep (#777).
   scheduler = startScheduler({ notify: notifyRun, ownerNotifies: true, role: 'desktop', runJob,
+    onCheck: () => sendEvent({ type: 'schedule-changed' }),
     networkReady: providerReachable, onEvent: scheduleEvent, onRunStateChange: () => power?.notifyBusyChanged() });
   onQuit(() => scheduler.stop());
   // Waking from sleep: a run waiting for the network counts its wait from now.

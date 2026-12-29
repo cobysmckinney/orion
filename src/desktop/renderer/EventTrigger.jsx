@@ -63,7 +63,7 @@ function EventSource({ values, change, input, tasks, choice, picker }) {
         <Button small icon="folder" disabled={picker.saving} onClick={picker.run}>Choose folder…</Button>
       </div>
       <FormError>{picker.error}</FormError>
-      <Field label="Filename ends with (optional)" hint="Only new files directly in this folder. Hidden and temporary files are skipped.">
+      <Field label="Filename ends with (optional)" hint="Only new files directly in this folder. Dotfiles and common temporary files are skipped.">
         <input {...input('suffix')} maxLength={120} placeholder="e.g. .pdf" />
       </Field>
     </>}

@@ -5,9 +5,9 @@ import { dialog, Notification, nativeTheme } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJobs, findJob, addJob } from '../src/schedule.js';
-import { listRuns } from '../src/run-records.js';
+import { listRuns, writeRunRecord } from '../src/run-records.js';
 
-export async function checkEventTriggers({ window, fixture, js, fill, click, until, shot, shotAcross, withGmailMailbox }) {
+export async function checkEventTriggers({ window, fixture, js, fill, click, until, shot, shotAcross, withGmailMailbox, refreshSchedule }) {
   const owner = 'b0b0b0b0';
   const dir = join(fixture, 'Incoming invoices');
   mkdirSync(dir);
@@ -15,6 +15,7 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
   const realPicker = dialog.showOpenDialog;
   const notifications = [];
   const show = Notification.prototype.show;
+  const supported = Notification.isSupported;
   const name = 'New supplier invoices';
   const draft = 'Remember this unsent draft.';
   const modal = '.task-dialog[aria-label="New event trigger"][open]';
@@ -32,7 +33,11 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.deepEqual(options.properties, ['openDirectory']);
     return { canceled: false, filePaths: [dir] };
   };
-  Notification.prototype.show = function () { notifications.push({ title: this.title, body: this.body }); };
+  Notification.isSupported = () => true;
+  Notification.prototype.show = function () {
+    notifications.push(this);
+    this.emit('show');
+  };
   try {
     window.setContentSize(1280, 800);
     nativeTheme.themeSource = 'light';
@@ -88,9 +93,12 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.doesNotMatch(await js(text('#messages')), /delivery-246|earlier.pdf/);
     assert.equal(listRuns(saved.id).length, 1);
     assert.equal(findJob(saved.id).runs, 1);
-    if (notifications.length) {
+    // On an unregistered Windows checkout the fallback doesn't have
+    // clickable toasts. Other platforms always take the native path here.
+    if (notifications.length || process.platform !== 'win32') {
       assert.equal(notifications.length, 1);
-      assert.doesNotMatch(JSON.stringify(notifications), /delivery-246|paused.pdf/);
+      assert.match(notifications[0].title, /Supplier portal bot.*New supplier invoices/);
+      assert.equal(notifications[0].body, 'A new file arrived.');
     }
     await shotAcross('trigger-ping', null, fits);
     await click('.event-ping button');
@@ -101,6 +109,19 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     await click('.bot-panel [aria-label="Close task results"]');
     await until('!document.querySelector(".bot-panel")');
     assert.equal(await js("document.getElementById('input').value"), draft);
+    if (notifications[0]?.listenerCount('click')) {
+      const later = new Date().toISOString();
+      writeRunRecord(saved, { started: later, finished: later, outcome: 'Finished', reply: 'Another delivery.' });
+      refreshSchedule();
+      await until(`${text('.event-ping')}?.includes('Another delivery.')`, 600);
+      notifications[0].emit('click');
+      await until(`${text('.result-copy')}?.includes('delivery-246.pdf')`);
+      assert.doesNotMatch(await js(text('.result-copy')), /Another delivery/);
+      await click('.bot-panel [aria-label="Close task results"]');
+      await until('!document.querySelector(".bot-panel")');
+      assert.match(await js(text('.event-ping')), /Another delivery/);
+      assert.equal(await js("document.getElementById('input').value"), draft);
+    } else assert.equal(process.platform, 'win32');
     addJob({ name: 'Friday reconciliation', schedule: '0 11 * * 5', prompt: 'Review missing receipts.', botId: owner });
     await click('#bot-panel-toggle');
     await until(`${text('.bot-panel')}?.includes('New event trigger')`);
@@ -141,6 +162,7 @@ export async function checkEventTriggers({ window, fixture, js, fill, click, unt
     assert.equal(findJob(saved.id), null);
   } finally {
     dialog.showOpenDialog = realPicker;
+    Notification.isSupported = supported;
     Notification.prototype.show = show;
   }
 }

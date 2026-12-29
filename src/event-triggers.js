@@ -6,7 +6,7 @@ import { addJobAsync, checkJobName, checkJobPrompt, findJob, readJobs, resumeSlo
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
-import { MAX_FILES } from "./event-files.js";
+import { MAX_FILES, outputStamp } from "./event-files.js";
 import { readTunables } from "./config.js";
 import { isSuccess } from "./outcomes.js";
 import { MIN_INTERVAL_MINUTES } from "./schedule-spec.js";
@@ -208,6 +208,21 @@ export async function checkEventTask(job, deps = {}) {
     if (!canRun() || !sameTrigger(jobs.find(entry => entry.id === job.id), committed)) throw new Error("Trigger changed. No action was taken.");
     verifyTarget(committed.event, committed.ownerBotId ?? null, jobs, deps);
   }
-  return { context: eventContext(job.event, batch.items), report, beforeSubmit,
+  const outputs = new Set();
+  function observe(tool, result) {
+    const stamp = outputStamp(job.event, tool, result);
+    if (stamp) outputs.add(stamp);
+  }
+  async function rememberOutputs() {
+    if (!outputs.size) return;
+    // Save before writing the report. An interruption here pauses this
+    // trigger just like any other action with an uncertain result.
+    await updateJobsAsync(jobs => jobs.map(entry => {
+      if (!sameTrigger(entry, committed)) return entry;
+      const seen = [...new Set([...entry.event.seen, ...outputs])];
+      return { ...entry, event: { ...entry.event, seen } };
+    }));
+  }
+  return { context: eventContext(job.event, batch.items), report, beforeSubmit, observe, rememberOutputs,
     notice: outcome => isSuccess(outcome) ? message + " Task complete." : message + " " + outcome + ". Check the report." };
 }
