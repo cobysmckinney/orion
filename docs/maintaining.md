@@ -66,9 +66,9 @@ The scheduled nightly beta (`release.yml`) is built only after a green scheduled
 
 ### Pull request reviews
 
-CodeRabbit gives advisory reviews on pull requests to `next` and `master` once they are ready for review. It reads `AGENTS.md` and the [repository settings](../.coderabbit.yaml). CI checks the generated builds that CodeRabbit skips.
+To start a CodeRabbit review, select **Trigger review** in its pull request comment or post `@coderabbitai review`. [CodeRabbit requires a manual request](https://kb.coderabbit.ai/articles/8856795235-how-do-i-activate-coderabbit-pro-for-my-open-source-project) for public repositories with fewer than 10 stars.
 
-On an existing pull request, comment `@coderabbitai review` to review changes since the last review or `@coderabbitai full review` to review the entire diff again. Use `@coderabbitai configuration` to see which settings applied.
+The [repository settings](../.coderabbit.yaml) enable automatic reviews for eligible, non-draft pull requests to `next` and `master`. Reviews are advisory. CodeRabbit reads `AGENTS.md` and skips generated builds that CI checks. After a review, `@coderabbitai review` checks new changes and `@coderabbitai full review` checks the entire diff again.
 
 ### Application bundle
 
