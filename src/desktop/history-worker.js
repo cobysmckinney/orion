@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { isBotId, isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
-import { savedAttachmentPath } from '../attachment-path.js';
+import { savedAttachmentPath, messageBeforeAttachments } from '../attachment-path.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
 import { isReplyWatch } from '../outlook-watch.js';
@@ -79,7 +79,7 @@ const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + f
 // file contents. Keep the filenames people originally saw in the chat.
 function visibleMessage(message) {
   if (message.role !== 'user' || !message.attachments?.length) return message;
-  const text = (message.content ?? '').split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
+  const text = messageBeforeAttachments(message);
   return { role: 'user', content: [text, ...message.attachments.map(file => '📎 ' + attachmentName(file))].join('\n') };
 }
 

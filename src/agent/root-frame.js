@@ -265,7 +265,11 @@ export function installRootFrame(ctx) {
       // authorize a memory or notebook save, or retry a rejected draft.
       if (tool.name === "save_skill" && !direction && !turn.taskEvidence.knowledgeHeld &&
           (ctx.learningSource() || (ctx.skillAuthoringName && ctx.skillAuthoringName === tool.args?.name))) return null;
-      if (tool.name === direction?.requestedTool && (!direction.skill || direction.skill === tool.args?.name)) return null;
+      if (tool.name === direction?.requestedTool) {
+        if (tool.name !== "update_skill" || direction.skill && direction.skill === tool.args?.name) return null;
+        return { error: "This edit does not match a single requested skill. Ask the user to name the skill before proposing changes.",
+          not_executed: true, blocked_by_update: true };
+      }
       const retry = direction?.retry;
       // Permit only the same proposal to reach the normal, mandatory
       // confirmation. A different skill or revised content stays blocked.

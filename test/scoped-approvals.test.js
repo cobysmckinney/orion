@@ -591,6 +591,16 @@ for (const route of ['continue', 'update']) {
     if (!alias) assert.equal(readFileSync(upper, 'utf8'), 'Distinct file');
   });
 
+  test('a different extensionless destination in /' + route + ' does not reopen a refused edit', async () => {
+    for (const name of ['OTHER-LIST', '"Another list"', 'README']) {
+      const files = ['pending-list', 'orders.txt'];
+      const prompts = await afterRefusal(route, 'Change the date in ' + name + '.', files,
+        files.map(file => editNote(file, 'date', 'Today')));
+      assert.deepEqual(prompts, [], name);
+      assert.deepEqual(files.map(file => readFileSync(file, 'utf8').split('\n')[1]), ['date', 'date']);
+    }
+  });
+
   test('retrying a file edit in /' + route + ' leaves a separately requested memory available', async t => {
     const { listMemories } = await import('../src/memory.js');
     setRules([{ tool: 'edit_file', decision: 'ask' }]);

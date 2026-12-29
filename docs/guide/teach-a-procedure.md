@@ -22,6 +22,8 @@ To withdraw a request to save something, say “I take that back” or “Don’
 
 While automatic learning is paused, you can still read skills and ask for a specific change. Try “Save that to memory. I use A4 paper.” or “Update the weekly orders skill to include refunds.” Check the proposed memory or the changed lines of the skill before you agree. **Action history** under the reply lets you undo a saved skill revision while it’s still current. A **New conversation** uses your usual learning setting.
 
+Gizmo recognizes common English corrections and requests to stop learning. Short replies such as “Ignore it” can be ambiguous. If privacy matters, turn learning off or say “Do not remember this” explicitly. When requesting a skill edit, use its full name. If you start a fresh conversation while a review is running, check the original response for the result.
+
 Saying “Try again” or “Just finish” by itself gives Gizmo no new preference to learn. If you flag an incorrect result, Gizmo stops offering that answer as a workflow. It adjusts a skill’s reliability only when it can identify the responsible skill.
 
 The offer skips temporary directions, repeats and potentially sensitive details. It also respects the learning setting. Gizmo leaves skills learned from a source out of correction offers. To refresh one, update the original instructions and teach them again. If you directly request a change to the saved copy, Gizmo always asks you to review that edit. The source stays untouched.

@@ -82,6 +82,22 @@ test("direct requests to save preferences still use the ordinary memory tool", (
   assert.equal(correctionSignal("Why don’t I remember the file name?", { prior: true }), null);
 });
 
+test("a pause in the work or a fact about storage does not cancel a separate save", () => {
+  const recent = { pendingSave: true, prior: true };
+  for (const message of ["Start the server and wait.", "Open the log and pause.", "Run the checks, then stop.",
+    "If the build fails, stop.", "Wait, please show the chart.", "Stop the service and ignore the warnings."]) {
+    assert.equal(correctionSignal(message, recent), null, message);
+  }
+  for (const message of ["Wait, from now on always use column C instead.", "Wait, that total is wrong. Always include refunds.",
+    "Always export the report without saving a local copy."]) {
+    assert.ok(correctionSignal(message, recent)?.direction, message);
+  }
+  for (const message of ["Wait.", "On second thought, please wait.", "Actually, stop.", "Stop that save.",
+    "Remember that I avoid storing food in the server room. Actually, avoid saving this preference."]) {
+    assert.equal(correctionSignal(message, recent)?.direction, "", message);
+  }
+});
+
 test("a simple retry or closer does not block a separate memory or offer a correction", async () => {
   for (const text of ["Try again.", "Try again, please.", "No, thanks, just finish.", "Actually, just continue."]) {
     const input = { name: "office-hours", description: "Office hours", type: "fact",
@@ -328,20 +344,44 @@ for (const tools of ["native", "bridge"]) {
     }
   });
 
+  test(tools + " a withdrawal follows the typed request across an attachment and restart", async () => {
+    const { storeAttachmentFromBytes } = await import("../src/attachments.js");
+    const request = "Please remember that I use shipping dates.";
+    const file = storeAttachmentFromBytes("orders.csv", Buffer.from("order,quantity\nA,2"));
+    const first = await fixture({ tools, api: scripted(final("Pending.")) });
+    let id;
+    try {
+      await first.agent.submit(request, { attachments: [file] });
+      id = saveSession(first.agent.sessionSnapshot()).id;
+    } finally { await first.agent.quit(); }
+    const draft = { name: "orders-" + tools, type: "preference", description: "Orders", content: "Use shipping dates." };
+    const prompts = [];
+    const { agent, send } = await fixture({ tools, api: scripted(propose("memory_save", draft), final("Checked."),
+      propose("memory_save", draft), final("Done.")), confirmTool: async tool => { prompts.push(tool.name); return false; } });
+    try {
+      await agent.submit("/resume " + id);
+      await send("Please disregard that request.");
+      await send("What else did you check?");
+      assert.deepEqual(prompts, []);
+      assert.ok(agent.sessionSnapshot().knowledgeHolds.length);
+      assert.ok(!listMemories().some(memory => memory.name === draft.name));
+    } finally { await agent.quit(); }
+  });
+
   test(tools + " a withdrawal can refer to a prior message or an earlier applied update", async () => {
     const memory = { name: "withdraw-prior-" + tools, type: "preference", description: "Dates", content: "Use shipping dates." };
     const request = "Please remember to use shipping dates.";
     const withdraw = "Actually, I take that back.";
     const failures = [];
-    for (const route of ["next", "update", "replace", "applied"]) {
+    for (const route of ["next", "update", "replace", "unread", "applied"]) {
       let round = 0;
       const prompts = [];
       const { agent, send } = await fixture({ tools,
         confirmTool: async tool => { prompts.push(tool.name); return true; },
         api: async () => {
           if (++round === 1) {
-            if (route === "applied") await agent.submit("/update " + request);
-            if (route === "replace" || route === "update") await agent.submit("/update " + withdraw);
+            if (route === "applied" || route === "unread") await agent.submit("/update " + request);
+            if (route === "replace" || route === "update" || route === "unread") await agent.submit("/update " + withdraw);
             if (route === "replace") await agent.submit("/update Check only the heading.");
             return final("I'll check.");
           }
@@ -354,7 +394,7 @@ for (const tools of ["native", "bridge"]) {
         },
       });
       try {
-        await send(route === "applied" ? "Check the orders." : request);
+        await send(route === "applied" || route === "unread" ? "Check the orders." : request);
         if (route === "next") await send(withdraw);
         const wrote = listMemories().some(row => row.name === memory.name);
         if (wrote || prompts.length || !agent.sessionSnapshot().knowledgeHolds.length) failures.push({ route, wrote, prompts });
@@ -417,6 +457,10 @@ for (const tools of ["native", "bridge"]) {
       ["I never use Fahrenheit, and remember that.", "I never use Fahrenheit."],
       ["Please don’t forget to save that to your memory.", "I use metres."],
       ["Remember that I don't eat meat.", "I don't eat meat."],
+      ["Remember that I never deploy without recording the ticket number.", "I always record the ticket number."],
+      ["Remember that I scan receipts without keeping the originals.", "I scan receipts."],
+      ["Remember that I avoid storing food in the server room.", "I store food outside the server room."],
+      ["Remember that I stop recording meetings at 5pm.", "I finish calls at five."],
     ];
     const failed = [];
     for (const held of [false, true]) for (const [text, content] of requests) {
@@ -459,6 +503,25 @@ for (const tools of ["native", "bridge"]) {
       } finally { await agent.quit(); }
     }
     assert.deepEqual(failed, []);
+  });
+
+  test(tools + " overlapping skill names never open a review for a different skill", async () => {
+    const name = "profit-and-loss-" + tools, other = "billing-guide-" + tools;
+    if (!readSkillFile("profit")) skill("profit");
+    skill(name);
+    skill(other);
+    const prior = readSkillFile(other);
+    const content = prior.body.replace("Check all totals.", "Check refunds first.");
+    const prompts = [];
+    const { agent, send } = await fixture({ tools, api: scripted(final("Ready."),
+      propose("update_skill", { name: other }), propose("update_skill", { name: other, version: 1, content }), final("Stopped.")),
+      confirmTool: async request => { prompts.push(request.args.name); return false; } });
+    try {
+      await send("For now, show the totals.");
+      await send("Please update the " + name + " skill to include refunds.");
+      assert.deepEqual(prompts, []);
+      assert.equal(readSkillFile(other).body, prior.body);
+    } finally { await agent.quit(); }
   });
 
   test(tools + " gives a new, explicit request for a memory a fresh one-time review", async () => {
@@ -834,6 +897,12 @@ test("a restriction anywhere in a long message or a list stops automatic learnin
     "This is a one-time preference.", "One time only.", "This preference is not to be stored.",
     "This preference must not be saved.", "This should never be retained.",
     "This preference should not be stored.", "Avoid saving this preference.", "No saving or storing this preference.",
+    "You must not save this preference.", "I don't want you to store this.", "I don’t want this saved.",
+    "I do not want you to save or store this preference.", "I would prefer that you did not save this.",
+    "Do not make any permanent record of this.", "Do not print, store or share it.", "No memory or notebook changes.",
+    "Please do not retain any of this.", "Only use this for the current request.", "Please keep no notes about this.",
+    "Nothing about this should be saved.", "Please don’t take notes on this.", "Please don’t write any of this down.",
+    "Under no circumstances should you save this.", "I take back my request to save this.",
     "Do not write this preference down.", "Do not retain this preference.", "Do  not  save this preference.",
     "Do not\nsave this preference.", "Do not\nremember this.", "Check without saving this preference.",
     "Do not write this down.", "Please don't record my preference.", "Keep this out of memory.",

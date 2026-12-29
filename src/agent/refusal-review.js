@@ -3,7 +3,7 @@
 // Only the host's user instructions can reopen a question.
 import { lstatSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
-import { resolveAbsPath, sameFile } from "../paths.js";
+import { resolveAbsPath } from "../paths.js";
 import { withdrawn } from "../message-input.js";
 import { isPlanRequest } from "./plan-controls.js";
 
@@ -86,11 +86,11 @@ function words(parts) {
 // Read names before looking for instructions. A comma or "and" inside a
 // quoted name is part of the name, never a boundary between two requests.
 // Resolve explicit paths lexically in the workspace. No filesystem access.
-const fold = value => process.platform === "win32" ? value.toLowerCase() : value;
-// macOS can preserve a different spelling on disk. Protect possible
-// aliases conservatively. A positive edit needs a separate identity check.
-const protectedName = name => process.platform === "darwin" ? name.normalize("NFC").toLowerCase() : fold(name);
-const fullName = name => fold(normalize(resolveAbsPath(name)));
+// Recognize a possible destination on every volume, including case-sensitive
+// ones. Dropping a differently spelled destination would broaden the request
+// to every file. Keep the spelling intact for the actual identity check.
+const candidateName = name => name.normalize("NFC").toLowerCase();
+const fullName = name => normalize(resolveAbsPath(name));
 // Quoted and unquoted components of a path form a single reference.
 // For example, the basename in current/"Project Notes.txt" must never
 // match the same name under a different directory.
@@ -108,7 +108,8 @@ function fileName(name, quoted, before, after, knownFiles) {
   // A bare name like README can be an actual destination. Use the
   // host's existing records, and avoid treating "the date" as a file.
   const destination = /\b(?:in|of|from|on|for|except|excluding|edit|editing|file|named|called|keep|leave|skip|avoid|touch|touching|modify|ignore|besides|but|preserve)\s+$/i.test(before);
-  if (knownFiles.has(protectedName(name))) {
+  if (destination && (quoted || /^(?:README|LICENSE|CHANGELOG|CONTRIBUTING|[\p{L}\d]+[-_][\p{L}\d_-]+)$/u.test(name))) return true;
+  if (knownFiles.has(candidateName(name))) {
     // A known extensionless name can be lowercase. In "do not change
     // readme" or "readme should stay untouched" it is the protected file.
     const protectedFile = /\b(?:do not|don['’]?t|never|avoid|without)\s+\w+\s+$/i.test(before) ||
@@ -122,7 +123,7 @@ function fileName(name, quoted, before, after, knownFiles) {
 function fileReferences(text, actions) {
   const knownFiles = new Set();
   for (const action of actions ?? []) {
-    if (action.name === "edit_file" && action.target) knownFiles.add(protectedName(basename(action.target)));
+    if (action.name === "edit_file" && action.target) knownFiles.add(candidateName(basename(action.target)));
   }
   const names = [];
   const value = text.replaceAll("\0", " ").replace(nameTokens, (token, index, input) => {
@@ -130,7 +131,7 @@ function fileReferences(text, actions) {
     const name = raw.replace(quotedPart, part => part.slice(1, -1));
     const after = index + token.length;
     if (!fileName(name, name !== raw, input.slice(Math.max(0, index - 32), index), input.slice(after, after + 100), knownFiles)) return token;
-    const key = basename(name) === name ? fold(name) : fullName(name);
+    const key = basename(name) === name ? name : fullName(name);
     const id = names.push(key) - 1;
     return "\0" + id + "\0" + token.slice(raw.length);
   });
@@ -140,30 +141,32 @@ function fileReferences(text, actions) {
 // Only at the actual prompt boundary, compare two spellings of a known
 // destination. Never enumerate files or read contents. On a case-sensitive
 // volume two distinct names are not interchangeable, even on macOS.
-function sameMacSpelling(file, name) {
+function matchesFile(file, name, protectedPart = false) {
+  if (name === file || name === basename(file)) return true;
   const requested = basename(name) === name ? join(dirname(file), name) : name;
-  if (protectedName(requested) !== protectedName(file)) return false;
+  if (candidateName(requested) !== candidateName(file)) return false;
+  if (protectedPart && (process.platform === "darwin" || process.platform === "win32")) return true;
+  if (process.platform === "win32" && !/^[a-z]:\\/i.test(file)) return false;
   try {
-    for (const path of [file, requested]) {
-      const stat = lstatSync(path);
-      if (!stat.isFile() || stat.nlink !== 1) return false;
-    }
-    return sameFile(file, requested);
+    // Windows supports case-sensitive directories too. Use the actual
+    // file IDs, not a canonical path that might itself fold case.
+    const a = lstatSync(file, { bigint: true });
+    const b = lstatSync(requested, { bigint: true });
+    return a.isFile() && b.isFile() && a.nlink === 1n && b.nlink === 1n &&
+      a.ino !== 0n && a.ino === b.ino && a.dev === b.dev;
   } catch { return false; }
 }
 
 // Keep destinations separate from text matching. A shared extension or
 // a word from the file name never justifies a new prompt about a line.
-const matchesFile = (files, file) => files.has(file) || files.has(basename(file));
 function references({ parts, specific, protectedPart }, names) {
   const files = new Set();
   const subject = parts.join(" ");
   const text = subject.replace(/\0(\d+)\0/g, (_, i) => {
-    files.add(protectedPart ? protectedName(names[i]) : names[i]);
+    files.add(names[i]);
     return " ";
   });
-  const applies = file => !files.size || matchesFile(files, protectedPart ? protectedName(file) : file) ||
-    !protectedPart && process.platform === "darwin" && [...files].some(name => sameMacSpelling(file, name));
+  const applies = file => !files.size || [...files].some(name => matchesFile(file, name, protectedPart));
   const terms = words([text]);
   const entire = protectedPart && files.size > 0 && !fieldInFile(subject);
   return { applies, terms, entire, specific: specific || terms.has("date") };
@@ -283,8 +286,7 @@ function repeatLast(value, names) {
     if (tool.name !== "edit_file" || typeof tool.args?.path !== "string") return false;
     const file = fullName(tool.args.path);
     const named = names[edit[1]];
-    return !named || named === file || named === basename(file) ||
-      process.platform === "darwin" && sameMacSpelling(file, named);
+    return !named || matchesFile(file, named);
   };
   const save = /^(?:save|saving)(?: (?:the |this |that )?(?:skill )?([\w-]+))?$/.exec(what);
   if (!save) return null;

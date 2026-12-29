@@ -24,6 +24,8 @@ function initialState() {
     conversation: [],
     replyRecords: [],
     knowledgeHolds: [],
+    // The single background review, if any. Its lifetime can span /new.
+    learningReview: null,
     sourceLocations: new Map(),
     generation: 0,
     // The request in flight ({ controller, generation, id, ... }) or null.

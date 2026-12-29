@@ -928,7 +928,8 @@ test("Delete removes the checkpoint and the conversation's /save (#908)", async 
   await manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("the open-chat list switches from a save to recovery only once the running turn has a checkpoint", async () => {
+test("the open-chat list reopens the first checkpoint before inference and preserves a separate manual save", async () => {
+  const { loadSession } = await import("../src/sessions.js");
   config("RECOVERY_ENABLED=0\n");
   let saved = null;
   const store = { load: () => null, save: data => { saved = structuredClone(data); } };
@@ -947,10 +948,15 @@ test("the open-chat list switches from a save to recovery only once the running 
     config("RECOVERY_ENABLED=1\n");
     const task = manager.submit(first, "next task");
     await started.promise;
-    assert.equal(listed(), manual);
+    assert.equal(listed(), agent.recoveryId);
+    const firstCheckpoint = loadSession(listed());
+    assert.equal(firstCheckpoint.conversationId, agent.conversationId);
+    assert.equal(firstCheckpoint.messages.at(-1).content, "next task");
+    assert.ok(!userSaid(loadSession(manual).messages, "next task"));
     await agent.submit("/update Check the attached report too");
     assert.equal(listed(), agent.recoveryId);
-    assert.ok(existsSync(join(SESSION_DIR, listed() + ".json")));
+    assert.equal(loadSession(listed()).taskUpdate.text, "Check the attached report too");
+    assert.ok(!userSaid(loadSession(manual).messages, "next task"));
     reply.resolve();
     await task.done;
   } finally { reply.resolve(); await manager.quitAll({ timeoutMs: 2000 }); }

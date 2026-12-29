@@ -1,7 +1,8 @@
 // Connects the agent to feature modules that act after a request ends (the
 // learning loop in src/learning/): what the task did, a side model call on
 // the same provider and model, and the notice path back to the chat.
-import { changeReply } from "./reply-record.js";
+import { changeReply, learnedAction } from "./reply-record.js";
+import { releasedReplyWriter } from "../sessions.js";
 import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
@@ -83,18 +84,40 @@ export function installLearningHook(ctx) {
     const info = request.kind === "turn" && !ctx.learningSource() ? turnInfo(current) : null;
     if (!info) return;
     const event = baseEvent();
+    const { recoveryId } = ctx;
+    const review = { conversationId: event.conversationId };
+    // There is one learner per agent. Register only a review which
+    // actually starts. A later refusal in its own conversation cancels
+    // it permanently, even if the user switches away and back.
+    const watchReview = () => {
+      ctx.learningReview = review;
+      return () => { if (ctx.learningReview === review) ctx.learningReview = null; };
+    };
+    const sameChat = () => event.conversationId === ctx.conversationId;
+    let recordReleased;
+    const canLearn = () => {
+      if (ctx.closed || ctx.learningReview !== review) return false;
+      if (sameChat()) return !ctx.knowledgeHolds.length && !ctx.operation?.turn?.reviewedDirection &&
+        !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
+      // /new released the original chat. Verify it still exists and is
+      // eligible before applying a proposal. Deletion must win the race.
+      try { recordReleased = releasedReplyWriter(recoveryId, event.conversationId, info.replyId); }
+      catch { return false; }
+      return !!recordReleased;
+    };
     const recordNotice = notice => {
-      if (event.conversationId !== ctx.conversationId || ctx.closed) return;
+      if (ctx.closed) return;
+      if (!sameChat()) {
+        if (notice.status === "applied" && recordReleased) {
+          try { recordReleased(learnedAction(notice)); }
+          catch { /* The original checkpoint may have been removed. Never write to the new chat. */ }
+        }
+        return;
+      }
       if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
       notify(notice);
     };
-    // A new privacy decision replaces the hold list. Even a later undo
-    // or approval cannot give an older background review permission.
-    const holds = ctx.knowledgeHolds;
-    const canLearn = () => !ctx.closed && ctx.conversationId === event.conversationId &&
-      ctx.knowledgeHolds === holds && !ctx.operation?.turn?.reviewedDirection &&
-      !ctx.replyRecords.some(reply => reply.id === info.replyId && reply.feedback);
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, canLearn, notify: recordNotice, kind: request.kind, outcome, info });
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info });
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

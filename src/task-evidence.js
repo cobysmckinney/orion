@@ -83,7 +83,14 @@ export function savedKnowledgeHolds(value, replies = [], evidence = null) {
   return [...new Set(value)];
 }
 
+// Only a new decision in the originating conversation revokes its
+// background review. Switching to another conversation is not a refusal.
+export function stopLearningReview(ctx) {
+  if (ctx.learningReview?.conversationId === ctx.conversationId) ctx.learningReview = null;
+}
+
 export function holdKnowledge(ctx, key) {
+  stopLearningReview(ctx);
   if (!ctx.knowledgeHolds.includes(key)) ctx.knowledgeHolds = savedKnowledgeHolds([...ctx.knowledgeHolds, key]);
 }
 

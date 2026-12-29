@@ -29,8 +29,11 @@ let requests = 0, prompts = 0;
 if (phase === 'retry-save') ui.confirmTool = async () => { prompts++; return true; };
 const api = async messages => {
   requests++;
-  if (phase === 'withdraw') {
-    if (requests === 1) return final();
+  if (phase === 'withdraw' || phase === 'replace-save') {
+    if (phase === 'replace-save') {
+      await agent.submit('/update Please remember that I prefer shipping dates.');
+      await agent.submit('/update ' + instruction);
+    } else if (requests === 1) return final();
     process.send?.({ event: 'inference', id: agent.recoveryId });
     await new Promise(resolve => process.once('message', resolve));
     return final();
@@ -56,7 +59,9 @@ const api = async messages => {
 };
 const agent = createAgent(ui, { executeLlmCall: api, loadCustomTools: async () => [custom('stale_action'), custom('corrected_action')] });
 await agent.start();
-if (phase === 'withdraw') {
+if (phase === 'replace-save') {
+  await agent.submit('Review the order report.');
+} else if (phase === 'withdraw') {
   await agent.submit('Please remember that I use the shipping date.');
   await agent.submit(instruction);
 } else if (phase === 'retry-save') {
@@ -65,7 +70,8 @@ if (phase === 'withdraw') {
   const before = structuredClone(agent.sessionSnapshot());
   await agent.submit('Continue.');
   await agent.submit('What did you check?');
-  process.send?.({ event: 'rechecked', last: before.messages.at(-1).content, holds: before.knowledgeHolds.length,
+  process.send?.({ event: 'rechecked', last: before.messages.at(-1).content, update: before.taskUpdate?.text,
+    holds: before.knowledgeHolds.length,
     wrote: listMemories().some(row => row.name === memory.name), requests, prompts }, () => process.exit(0));
 } else if (phase === 'queued' || phase === 'applied') {
   const run = agent.submit('Use stale destination');

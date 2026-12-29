@@ -1,13 +1,15 @@
 // A correction is a user's own message or applied update, never something
 // a model, tool, attachment, report or memory suggested. The saved reply
 // keeps pointers into that conversation, not another copy of the wording.
-import { followUpDirections, withdrawn } from "../message-input.js";
+import { messageBeforeAttachments } from "../attachment-path.js";
+import { followUpDirections } from "../message-input.js";
+import { privacyWords, noLearning, saveWithdrawn } from "./retention.js";
 import { looksLikeCorrection } from "./digest.js";
 import { checkMemorySafety } from "./safety.js";
 import { readLearningConfig } from "./state.js";
 import { listMemories } from "../memory.js";
 import { isSuccess } from "../outcomes.js";
-import { correctionKey, temporaryKey, reviewKey, holdKnowledge, releaseKnowledge } from "../task-evidence.js";
+import { correctionKey, temporaryKey, reviewKey, holdKnowledge, releaseKnowledge, stopLearningReview } from "../task-evidence.js";
 
 const temporary = /\b(?:(?:just|only) (?:for )?this (?:one|once|time|task|run|report|week|month|conversation|request|order|chat)|(?:just|only) for this \w+|(?:for )?this \w+ only|(?:just|only) (?:once|for today)|one[- ]off|one[- ]time (?:only|instruction|preference|request|choice|change|exception|use)|for now|today only|only today|temporar(?:y|ily))\b/i;
 const lasting = /\b(?:always|never|from now on|going forward|in (?:the )?future|by default|each time|every time|whenever|as a rule|next time|i (?:prefer|usually|always)|my preference|should always)\b/i;
@@ -42,13 +44,6 @@ function withoutFileRestrictions(text) {
   return text.replace(/\b(?:do not|don['’]?t)\s+save\s+(?:(?:the|my|that|this|your)\s+)?(?:report|file|document|draft|workbook|spreadsheet|presentation)\b/gi, ' ');
 }
 
-// Match a privacy instruction across wrapped lines and pasted space
-// without changing the user's wording in the conversation or proposal.
-const privacyWords = text => text.normalize("NFKC").replace(/\s+/gu, " ");
-const directOptOut = /\b(?:(?:do not|don['’]?t|never|without|avoid|no need to)\s+(?:ever\s+)?(?:save|remember|store|learn|memori[sz]e|make a note|write (?:this|that|it)(?: \w+)? down|(?:keep|retain|record) (?:this|that|it|these|those|my preference))|forget (?:that|this) (?:preference|memory|fact|detail)|(?:isn['’]?t|is not|not) (?:a |my )?(?:lasting |permanent )?preference|out of (?:your )?(?:memory|the notebook))\b/i;
-const noRecording = /\b(?:without|avoid|no(?: more)?|stop|refrain from|instead of) (?:ever )?(?:saving|storing|memorizing|memorising|remembering|retaining|learning|recording|keeping|making a note|writing (?:it|this|that)(?: \w+)? down)\b/i;
-const noRetention = /\b(?:this|that|it|these|those|preferences?|instructions?|details?|requests?|changes?|information|data|notes?|content|facts?|answers?) (?:(?:must|should|shall|will|can|may|is to|are to) (?:not|never)|mustn['’]?t|shouldn['’]?t|can['’]?t|cannot|(?:is |are )?(?:not|never) to) be (?:saved|stored|retained|recorded|learned|remembered|memori[sz]ed|kept|written down)\b/i;
-const noLearning = words => directOptOut.test(words) || noRecording.test(words) || noRetention.test(words);
 const withoutRecallQuestions = text => text.replace(
   /\b(?:(?:i|we) (?:do not|don['’]?t)|(?:why|how come) (?:do not|don['’]?t) (?:i|we)) remember\b/gi, "recall");
 
@@ -125,17 +120,6 @@ function protectedKnowledge(text) {
     }
     const restriction = direction.search(negative);
     if (restriction >= 0 && target.test(direction.slice(restriction))) return true;
-  }
-  return false;
-}
-
-function saveWithdrawn(text, requested) {
-  // A later withdrawal wins. A restriction before a new instruction
-  // ("don't change this, add a note to your notebook") is separate.
-  for (const part of text.split(/[,;!?\n…–—]|\s-\s|\.(?=\s|$)|(?<![\w-])(?:and|but|then)(?![\w-])/i)) {
-    if (requested && (withdrawn(part) ||
-        /^(?:(?:actually|please|wait)\s+)?(?:i(?:['’]ve| have)? changed my mind|leave (?:it|this|that) alone|cancel (?:that|this|the) save|(?:just|only) (?:for )?this (?:once|time|request|run|task)|this \w+ only)$/i.test(part.trim()))) return true;
-    requested ||= /\b(?:remember|memory|notebook|save|store|note|skill|preference|learn)\b/i.test(part);
   }
   return false;
 }
@@ -217,23 +201,47 @@ export function relevantSkills(target) {
   return [...new Set(target.sources.filter(source => source.kind === "skill" && source.access === "loaded" && !source.helper).map(source => source.label))];
 }
 
+// Match complete skill names. A shorter "profit" skill is not an
+// alternative target when the user names "profit-and-loss".
+function namedSkills(names, text) {
+  const words = " " + text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, " ") + " ";
+  const matches = names.filter(name => words.includes(" " + name.toLowerCase() + " ") ||
+    words.includes(" " + normalized(name) + " "));
+  return matches.filter(name => !matches.some(other => other !== name && other.length > name.length &&
+    (" " + normalized(other) + " ").includes(" " + normalized(name) + " ")));
+}
+
 function requestedSave(text) {
   return text && (requestsMemory(text) || notebookInstruction(text) || requestsSkillEdit(text));
 }
 
+// A withdrawal can refer to an unfulfilled request in the prior message,
+// including its typed caption. Never use an attachment to authorize a save
+// or to construct the text of a correction.
+function previousSave(prior, history) {
+  if (!prior || prior.actions?.some(action => ["memory_save", "bot_notebook", "update_skill"].includes(action.tool) &&
+      ["completed", "unchanged", "verified"].includes(action.state))) return false;
+  for (const stamp of [prior.updates?.at(-1), prior.sentAt]) {
+    if (!stamp) continue;
+    const message = history.findLast(item => item.role === "user" && item.sent_at === stamp);
+    if (requestedSave(followUpDirections(messageBeforeAttachments(message)))) return true;
+  }
+  return false;
+}
+
 function directionSignal(ctx, turn, text, update) {
   const prior = !turn.independent && ctx.replyRecords.at(-1);
-  // "I take that back" can be the next message or the next live
-  // instruction. Look only at the immediately related user messages.
-  const previous = prior && (prior.updates?.at(-1) ?? prior.sentAt);
-  const pendingSave = update
-    ? turn.reviewedDirection?.requestedTool || requestedSave(turn.userText) || requestedSave(turn.current?.lastUpdate?.text)
-    : previous && requestedSave(replyMessage(turn.history, previous));
+  // Raw /update may replace an instruction before the model sees it.
+  // A live follow-up can also retract the previous turn's pending save.
+  const pendingSave = update && (turn.reviewedDirection?.requestedTool || requestedSave(turn.userText) ||
+    requestedSave(turn.current?.pendingUpdate?.text) || requestedSave(turn.current?.lastUpdate?.text)) ||
+    previousSave(prior, turn.history);
   return correctionSignal(text, { update, pendingSave: !!pendingSave, prior: !!prior });
 }
 
 function guardDirection(ctx, turn, text, signal, update) {
   if (!signal) return false;
+  if (signal.wrong) stopLearningReview(ctx);
   const protect = signal.private || temporaryDirection(withoutFileRestrictions(text), update) || notebookInstruction(text) === false;
   if (protect) holdKnowledge(ctx, temporaryKey(turn.replyRecord.id));
   const review = signal.direction && ctx.ui.reviewCorrections;
@@ -275,9 +283,8 @@ export function noteDirection(ctx, turn, message, update = false) {
   }
   const signal = directionSignal(ctx, turn, text, update);
   const skill = () => {
-    const words = " " + normalized(text) + " ";
-    const named = ctx.userSkills.filter(item => !item.builtIn && words.includes(" " + normalized(item.name) + " "));
-    return named.length === 1 ? named[0].name : null;
+    const named = namedSkills(ctx.userSkills.filter(item => !item.builtIn).map(item => item.name), text);
+    return named.length === 1 ? named[0] : null;
   };
   if (!signal) {
     // A later explicit request can still propose separate knowledge.
@@ -317,7 +324,7 @@ export function offerCorrection(ctx, turn, record) {
     : new Set();
   if (disputed.has(target.id)) {
     const names = relevantSkills(target);
-    const named = names.filter(name => normalized(turn.userText).includes(normalized(name)));
+    const named = namedSkills(names, turn.userText);
     const name = names.length === 1 ? names[0] : named.length === 1 ? named[0] : null;
     if (name) turn.feedback = { name, replyId: target.id };
   }

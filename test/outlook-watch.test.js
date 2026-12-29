@@ -202,7 +202,7 @@ test('ten unchanged checks make no reports, a new incoming reply alerts once acr
 
 test('Outlook checks the live watch before each page, credential request and mailbox read', async () => {
   const failures = [];
-  for (const step of ['before', 'opening', 'paginating', 'renewing']) {
+  for (const step of ['before', 'opening', 'paginating', 'renewing', 'redirect']) {
     for (const change of ['pause', 'resume', 'remove']) {
       const box = mailbox();
       const created = await box.create();
@@ -224,8 +224,9 @@ test('Outlook checks the live watch before each page, credential request and mai
         return result;
       };
       const fetch = async () => {
-        if (++fetches === 1 && (step === 'paginating' || step === 'renewing')) {
+        if (++fetches === 1 && ['paginating', 'renewing', 'redirect'].includes(step)) {
           interrupt();
+          if (step === 'redirect') return Response.redirect('https://synthetic.invalid/download', 302);
           if (step === 'renewing') return Response.json({}, { status: 401 });
           return Response.json({ value: box.messages, '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/messages?$skiptoken=next' });
         }
@@ -233,7 +234,7 @@ test('Outlook checks the live watch before each page, credential request and mai
       };
       const send = (args, options) => { sends++; return sendGraphRequest(args, { ...options, fetch }); };
       const result = await checkOutlook(job, { ...box.deps, send });
-      const firstPage = step === 'paginating' || step === 'renewing';
+      const firstPage = ['paginating', 'renewing', 'redirect'].includes(step);
       if (sends !== Number(step !== 'before') || tokens !== Number(step !== 'before') || fetches !== Number(firstPage) ||
           !result.quiet || findJob(job.id)?.outlook.checked > job.outlook.checked) {
         failures.push({ step, change, sends, tokens, fetches, quiet: result.quiet });
@@ -241,6 +242,23 @@ test('Outlook checks the live watch before each page, credential request and mai
     }
   }
   assert.deepEqual(failures, []);
+});
+
+test('a reply watch never follows download redirects or treats them as complete mailbox reads', async () => {
+  const box = mailbox();
+  const { id } = await box.create();
+  const job = findJob(id);
+  const reads = [];
+  const fetch = async url => {
+    reads.push(new URL(url).host);
+    return Response.redirect('https://synthetic.invalid/download', 302);
+  };
+  const send = (args, options) => sendGraphRequest(args, { ...options, fetch });
+  const result = await checkOutlook(job, { ...box.deps, send });
+  assert.deepEqual(reads, ['graph.microsoft.com']);
+  assert.equal(findJob(id).outlook.checked, job.outlook.checked);
+  assert.ok(result.error || result.reply);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic\.invalid|test-token/);
 });
 
 test('a pause wins over a check in progress, keeps history and resumes at the deadline', async () => {

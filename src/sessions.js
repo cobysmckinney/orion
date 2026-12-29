@@ -22,7 +22,7 @@ import { validOpenTask } from './agent/continuation.js';
 import { validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
 import { stepNote, stepActivity } from "./plan-details.js";
-import { savedReplies } from "./reply-records.js";
+import { MAX_REPLY_ITEMS, savedReplies } from "./reply-records.js";
 import { validateFeatureSessionFields, featureSessionKeepKey, featureSessionKeepFields } from './features/session-fields.js';
 import { processAlive, PROCESS_STARTED_AT } from './process-owner.js';
 import { normalizeTaskNotes } from './task-notes.js';
@@ -1087,6 +1087,28 @@ export function updateSavedConversation(ids, changes = {}) {
     updated++;
   }
   return { updated, held };
+}
+
+// A background learning review can finish after /new releases its chat.
+// Append only to the exact released checkpoint. The usual file identity
+// check prevents replacing a concurrent edit or reviving a deleted chat.
+export function releasedReplyWriter(id, conversationId, replyId) {
+  const stored = readStoredSession(id);
+  const { session, raw } = stored;
+  if (!session.recovery || session.owner !== null || session.conversationId !== conversationId ||
+      session.knowledgeHolds?.length || !session.replyRecords?.some(reply => reply.id === replyId && !reply.feedback)) return null;
+  const index = raw.replyRecords.findLastIndex(reply => reply?.id === replyId);
+  const original = raw.replyRecords[index];
+  return action => {
+    const [checked] = savedReplies([{ ...original, actions: [action] }]);
+    if (!checked?.actions.length) return false;
+    const actions = Array.isArray(original.actions) ? original.actions : [];
+    const replyRecords = raw.replyRecords.with(index, { ...original,
+      actions: [...actions.slice(1 - MAX_REPLY_ITEMS), checked.actions[0]],
+      ...(actions.length >= MAX_REPLY_ITEMS && { more: true }) });
+    rewriteStoredSession(id, stored, { replyRecords });
+    return true;
+  };
 }
 
 // Recovery ids this process wrote, with their owner token and file identity.

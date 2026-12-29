@@ -214,6 +214,16 @@ function skillUndo({ name, version }, expectedText) {
   return {};
 }
 
+export function learnedAction(learned, corrective = false) {
+  const { kind, name, version } = learned;
+  const label = displayName(name, 64);
+  const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && learned.action === "created" &&
+    Number.isSafeInteger(version) ? { library: kind, name, version } : {};
+  return { tool: kind === "skill" ? "save_skill" : kind === "notebook" ? "bot_notebook" : "memory_save",
+    label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",
+    ...(corrective && { corrective: true }), ...undo };
+}
+
 // A late save or undo must update the specific reply that produced it.
 // The library change has committed independently of the chat checkpoint.
 export function changeReply(ctx, id, { correction, learned, undone, action }) {
@@ -235,13 +245,7 @@ export function changeReply(ctx, id, { correction, learned, undone, action }) {
   }
   if (action) append(reply, reply.actions, action);
   if (learned?.status === "applied") {
-    const { kind, name, version } = learned;
-    const label = displayName(name, 64);
-    const undo = kind === "skill" ? skillUndo(learned) : kind === "memory" && learned.action === "created" &&
-      Number.isSafeInteger(version) ? { library: kind, name, version } : {};
-    append(reply, reply.actions, { tool: kind === "skill" ? "save_skill" : kind === "notebook" ? "bot_notebook" : "memory_save",
-      label: "Saved " + kind + (label ? " · " + label : ""), at: new Date().toISOString(), state: "completed",
-      ...(correction === "saved" && { corrective: true }), ...undo });
+    append(reply, reply.actions, learnedAction(learned, correction === "saved"));
   }
   ctx.replyRecords = savedReplies(ctx.replyRecords.map(item => item === prior ? reply : item));
   const updated = ctx.replyRecords.find(item => item.id === id);

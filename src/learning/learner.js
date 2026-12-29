@@ -150,11 +150,15 @@ export function createLearner({ readConfig = readLearningConfig } = {}) {
     }
     if (state.running) { recordDiagnostic("learning_skipped", { kind: "busy" }); return { started: false, reason: "busy" }; }
     if (!takeReflectionSlot(config.dailyLimit)) { recordDiagnostic("learning_skipped", { kind: "daily_limit" }); return { started: false, reason: "daily_limit" }; }
+    const unwatch = event.watchReview?.();
     const run = (async () => {
       try {
         await reflect(event, info, reason, config.mode);
         if (!state.closed && event.canLearn?.() !== false) await maybeCurate(event, readConfig());
-      } finally { state.running = null; }
+      } finally {
+        state.running = null;
+        unwatch?.();
+      }
     })();
     state.running = track(run);
     return { started: true, reason };

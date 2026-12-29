@@ -547,6 +547,12 @@ export async function sendGraphRequest(args = {}, {
       answer = null;
     }
     if (request.method === "GET" && response.status >= 300 && response.status < 400 && response.headers.get("location")) {
+      // A review or mailbox watch asked for metadata, never a file.
+      // No redirect target is an authorized continuation of that read.
+      if (forReview) {
+        discard(response);
+        return { error: "Microsoft 365 redirected a metadata request. The check is incomplete." };
+      }
       timeoutMs = DOWNLOAD_TIMEOUT_MS;
       response = await followDownload(response, { fetch, signal });
       answer = await readAnswer(response, { download: true });
