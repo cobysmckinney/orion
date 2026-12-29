@@ -695,7 +695,6 @@ const WHOLE_FILE_WRITERS = new Map([
   ["bots.js", "a notebook version kept in history"],
   ["desktop/autostart.js", "the autostart entry"],
   ["desktop/background.js", "a background process's own record"],
-  ["desktop/data.js", "the newest run the user has seen"],
   ["desktop/json-file.js", "the window's place, and the version whose tour was seen"],
   ["desktop/zoom.js", "the zoom level"],
   ["graph/token-store.js", "the sign-in's stamp"],

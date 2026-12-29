@@ -9,6 +9,7 @@ const { CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { invitedBots } = await import("../src/desktop/bots-data.js");
+const { createPreferences } = await import("../src/desktop/preferences.js");
 const { finishReply } = await import("../src/api.js");
 const { createBot, writeNotebook, pendingChat } = await import("../src/bots.js");
 const { workspaceDirectory, workspaceConversation } = await import("../src/workspace.js");
@@ -85,6 +86,68 @@ test("a specialist invites two bots, one asks the other a question, and the lead
   assert.equal(requests.at(-1).tools.includes("ask_bot"), false);
 });
 
+test("a group shares one message with each other member once and the lead combines their posts", async t => {
+  const lead = make("Writing"), inbox = make("Inbox"), research = make("Research");
+  make("Outside");
+  const group = { id: "group-12345678", name: "Admin Team", botIds: [lead.id, inbox.id, research.id, "main"] };
+  await createPreferences().set({ botGroups: [group] });
+  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? bot + " checked." : "All checks done."));
+  agent.featureAction("bindBotChat", lead.id);
+  const text = "Check the quote with @Admin-Team, especially @Inbox and @Admin-Team.";
+  const board = invitedBots(text, lead.id, ["main", inbox.id, research.id]);
+  await agent.submit(text, { board });
+  assert.deepEqual(requests.map(request => request.bot), ["Gizmo", "Inbox", "Research", null]);
+  for (const request of requests.slice(0, -1)) {
+    assert.ok(request.text.includes(text));
+    assert.ok(requests.at(-1).text.includes(request.bot + " checked."));
+  }
+  assert.equal(agent.conversation.at(-1).content, "All checks done.");
+});
+
+test("all four specialists in a full group contribute and a fifth cannot be silently dropped", async t => {
+  const bots = ["Inbox", "Research", "Calendar", "Writing"].map(make);
+  const ids = bots.map(bot => bot.id);
+  make("Extra");
+  const group = { id: "group-12345678", name: "Admin Team", botIds: ids };
+  await createPreferences().set({ botGroups: [group] });
+  const text = "@Admin Team plan this week";
+  assert.throws(() => invitedBots(text + " with @Extra", null, ids), /list changed/);
+  const { agent, requests } = await setup(t, ({ bot }) => answer(bot ? "From " + bot : "Combined."));
+  await agent.submit(text, { board: invitedBots(text, null, ids) });
+  assert.deepEqual(requests.map(request => request.bot), [...bots.map(bot => bot.name), null]);
+  for (const bot of bots) assert.ok(requests.at(-1).text.includes("From " + bot.name));
+});
+
+test("a group never authorizes a stale, partial or expanded recipient list", async () => {
+  const a = make("Inbox").id, b = make("Research").id, c = make("Outside").id;
+  const preferences = createPreferences();
+  const setGroup = botIds => preferences.set({ botGroups: [{ id: "group-12345678", name: "Admin Team", botIds }] });
+  const text = "Check with @Admin-Team";
+  await setGroup([a, b]);
+  assert.deepEqual(invitedBots(text, null, [a, b]).members.map(bot => bot.id), [a, b]);
+  assert.deepEqual(invitedBots("Check with @Admin Team", null, [a, b]).members.map(bot => bot.id), [a, b]);
+  for (const ids of [[a], [b, a], [a, c], [a, b, c], ["group-12345678"]]) {
+    assert.throws(() => invitedBots(text, null, ids), /list changed/);
+  }
+  await setGroup([a, c]);
+  assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
+  await setGroup([a, "deadbeef"]);
+  assert.throws(() => invitedBots(text, null, [a]), /list changed/);
+  await setGroup(["main"]);
+  assert.throws(() => invitedBots(text + " @Inbox", null, [a]), /list changed/);
+  await preferences.set({ botGroups: [] });
+  assert.throws(() => invitedBots(text, null, [a, b]), /list changed/);
+});
+
+test("the ask_bot workflow alone cannot invite a bot or enable the board tool", async t => {
+  make("Inbox");
+  const { agent, requests } = await setup(t, () => answer("Choose Inbox with @ in a normal message."));
+  await agent.submit("/skills run ask_bot Check the deadline with @Inbox");
+  assert.deepEqual(requests.map(request => request.bot), [null]);
+  assert.match(requests[0].text, /# Ask another bot/);
+  assert.equal(requests[0].tools.includes("ask_bot"), false);
+});
+
 test("the lead can ask for one follow-up and cannot expand the board or loop", async t => {
   const inbox = make("Inbox");
   make("Secret");
@@ -95,9 +158,10 @@ test("the lead can ask for one follow-up and cannot expand the board or loop", a
     answer("Friday."),
     answer("The deadline moved to Friday."),
   ][index - 1] ?? answer("Unexpected"));
-  const text = "Check with @Inbox";
+  const text = "Use ask_bot with @Inbox to check the deadline.";
   await agent.submit(text, { board: invitedBots(text, null, [inbox.id]) });
   assert.deepEqual(requests.map(r => r.bot), ["Inbox", null, null, "Inbox", null]);
+  assert.match(requests[1].text, /# Ask another bot/);
   assert.ok(requests[1].tools.includes("ask_bot"));
   const refused = JSON.parse(requests[2].messages.find(message => message.role === "tool").content);
   assert.equal(refused.not_executed, true);

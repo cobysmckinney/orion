@@ -69,17 +69,17 @@ test("the safety checks accept a skill whose front matter has a title and summar
 });
 
 test("the Skills page shows the title, the id only when the title does not say it, and a summary", () => {
-  const built = { name: "browser-research", title: "Web research", summary: "Answers a question from sources.", description: "Model text" };
-  assert.equal(skillTitle(built), "Web research");
-  assert.equal(skillIdText(built), "browser-research");
-  assert.equal(skillSummaryText(built), "Answers a question from sources.");
-  assert.equal(skillIdText({ name: "inbox-triage", title: "Inbox triage" }), "");
+  const built = { name: "create_bot", title: "Create a specialist", summary: "Creates a bot for a recurring job.", description: "Model text" };
+  assert.equal(skillTitle(built), "Create a specialist");
+  assert.equal(skillIdText(built), "create_bot");
+  assert.equal(skillSummaryText(built), "Creates a bot for a recurring job.");
+  assert.equal(skillIdText({ name: "meeting-prep", title: "Meeting prep" }), "");
   // A view from an older main (or a recording) has neither: the id and description.
   const old = { name: "month-end", description: "Close the month." };
   assert.equal(skillTitle(old), "month-end");
   assert.equal(skillIdText(old), "");
   assert.equal(skillSummaryText(old), "Close the month.");
-  assert.deepEqual(filterSkills([built, old], "web research").map(skill => skill.name), ["browser-research"]);
+  assert.deepEqual(filterSkills([built, old], "create a specialist").map(skill => skill.name), ["create_bot"]);
 });
 
 test("the welcome brief counts the user's own skills, or offers to browse them", () => {

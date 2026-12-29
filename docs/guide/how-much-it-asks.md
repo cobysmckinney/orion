@@ -18,6 +18,6 @@ Look for the bot waiting for you in the sidebar. Open its chat to see the reques
 
 ## Bots and scheduled tasks
 
-A scheduled task skips any step that would require your approval. Check the report under **Scheduled tasks** or in your specialist’s chat. Ask the bot to complete that step with you present. Older tasks keep any stricter limits you set when you created them.
+A scheduled task skips any step that would require your approval. Select the bot’s name above your messages, then choose the task under **Activity → Scheduled tasks** to read its report. Ask the bot to complete that step with you present. Older tasks keep any stricter limits you set when you created them.
 
 See [Approvals](../approvals.md) for the full rules.

@@ -24,7 +24,8 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
   const view = () => {
     const { apps, storage } = service.directory();
     return { apps: apps.map(app => ({ ...app, problem: problems.get(app.id) ?? null })),
-      storage, googleScopes: scopes, pending: pending ? { app: pending.id, phase: pending.phase } : null };
+      storage, googleScopes: scopes, taniumCac: process.platform === 'win32',
+      pending: pending ? { app: pending.id, phase: pending.phase } : null };
   };
   const check = id => {
     if (pending) throw new AppProblem('Finish or cancel the current connection first.');
@@ -53,10 +54,10 @@ export function createAppConnections({ service, googleScopes, googleSignIn, choo
     return start(id, 'checking', signal => service.connect(id, value.trim(), { remember, scheduled, signal }));
   }
 
-  function tanium(host, accessToken, remember, scheduled, api = 'gateway') {
-    if (typeof host !== 'string' || typeof accessToken !== 'string' || !['gateway', 'server'].includes(api)) throw invalid();
-    return start('tanium', 'checking', signal => service.connect('tanium',
-      { host, api, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
+  function tanium(host, accessToken, remember, scheduled, api = 'gateway', c2c = false) {
+    if (typeof host !== 'string' || typeof accessToken !== 'string' || !['gateway', 'gateway-cac', 'server'].includes(api)) throw invalid();
+    return start('tanium', api === 'gateway-cac' ? 'certificate' : 'checking', signal => service.connect('tanium',
+      { host, api, c2c, accessToken: accessToken.trim() }, { remember, scheduled, signal }));
   }
 
   function google(selected, remember, scheduled) {

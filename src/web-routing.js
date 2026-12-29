@@ -3,9 +3,8 @@
 // Gizmo's own browser (the `browser` feature) exists only in the desktop app
 // and the scheduled runs it starts (src/browser/run-channel.js). There,
 // websites belong to it; elsewhere (the terminal) there is no route, and such
-// pages cannot be read. Every text that tells the model which one to use asks
-// this module, so the always-sent prompt, the web_fetch wording and the
-// built-in skills agree.
+// pages cannot be read. The request and web_fetch wording both use this
+// module. The optional workflows defer to the available route.
 //
 // This module imports nothing: src/web.js is loaded while the feature list is
 // still being built, so the route is declared to it (src/features/index.js)

@@ -6,6 +6,16 @@ export const REPORT_PAGE_CHARS = 12_000;
 export const RUNS_KEPT_PER_JOB = 50;
 export const EXPIRED_ISSUES_PER_JOB = 25;
 
+// The same stable run identity is used in record names and source links.
+export const runStem = (started) => String(started).replace(/[:.]/g, "-");
+
+// Date.parse alone normalizes impossible dates such as February 30.
+export function isRunStart(value) {
+  if (typeof value !== "string" || value.length !== 24) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value;
+}
+
 // Move a boundary between the halves of a supplementary character back by
 // one. Adjacent pages use the very same boundary, so no text is lost.
 function boundary(text, index) {
