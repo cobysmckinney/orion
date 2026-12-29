@@ -30,6 +30,9 @@ function initialState() {
     // The folder this chat works in (src/agent/directory.js); a null
     // directory is the directory Gizmo was started from.
     workspace: { directory: null },
+    // A reopened chat's previous launch folder, including "" for unknown.
+    // null once the chat can work in the current folder.
+    pendingWorkspace: null,
     // A one-time note for the model after the folder changed mid-conversation.
     directoryNote: "",
     ready: false,

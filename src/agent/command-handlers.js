@@ -37,7 +37,7 @@ export function installCommandHandlers(ctx) {
 
   // quiet: a host button outside this conversation asked (deleting from the
   // desktop's History page), so success is noted in Activity, not here.
-  async function sessionCommand(command, argument, { quiet = false } = {}) {
+  async function sessionCommand(command, argument, { quiet = false, reopen = false } = {}) {
     if (ctx.operation) return display("Sessions", "A request is active. Use /stop and wait for completion before saving, resuming or managing sessions.");
     try {
       if (command === "/save") {
@@ -71,20 +71,24 @@ export function installCommandHandlers(ctx) {
       const { sessionId, here } = parseResume(argument);
       const saved = loadSession(sessionId);
       const mismatch = !saved.workspace || !sameFile(saved.workspace, process.cwd());
-      if (mismatch && !here) {
-        throw new Error(`Saved workspace: ${saved.workspace || "unknown"}\nCurrent workspace: ${process.cwd()}\nNothing changed. To explicitly continue in this workspace: /resume ${saved.id} --here`);
+      // Only the desktop restoring an open chat can show the history first.
+      // A typed /resume still needs the user's explicit choice.
+      const pendingWorkspace = mismatch && !here ? saved.workspace : null;
+      if (pendingWorkspace !== null && !reopen) {
+        const reason = saved.workspace ? "This conversation was saved in another folder." : "The original folder is unknown.";
+        throw new Error(`${reason} Add --here to your command to use the current folder.`);
       }
       assertRecoveryAvailable(saved, recoveryOwner);
       const restored = saved.summary
         ? [{ role: "user", content: `${SUMMARY_PREFIX}\n${saved.summary}` }, ...saved.messages] : saved.messages;
       const nextRecoveryId = `recovery-${makeSessionId()}`;
-      (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored), nextRecoveryId, recoveryOwner);
+      (dependencies.saveRecovery ?? saveRecovery)(ctx.savedSessionState(saved, restored, pendingWorkspace), nextRecoveryId, recoveryOwner);
       ctx.releaseCheckpoint();
       ctx.cancelSideQuestion();
       ctx.generation++;
       discardStagedAttachments(ctx.stagedAttachments);
       ctx.conversation = restored;
-      ctx.restoreTaskState(saved);
+      ctx.restoreTaskState(saved, pendingWorkspace);
       // The conversation continues in the folder it worked in (the default
       // workspace when it had none).
       const directoryWarning = ctx.restoreDirectory(saved.directory);
@@ -102,7 +106,7 @@ export function installCommandHandlers(ctx) {
       // run's session does not count: those are pruned per job.
       ctx.noteConversationSaved(saved.scheduled ? null : saved.id, { checkpointed: true });
       ctx.resumeNotice = "History was resumed, not executed. Saved host requests/results are historical; never replay them automatically. Unconfirmed/interrupted operations may already have had side effects. Inspect current state before retrying." +
-        (mismatch ? ` Saved workspace was ${saved.workspace || "unknown"}; user explicitly chose current workspace ${process.cwd()}. Old paths/results may not apply.` : "");
+        (mismatch ? " The original workspace was different or unknown. Old paths/results may not apply." : "");
       ui.reset();
       ui.enterConversation();
       ctx.publishMeta();
@@ -113,9 +117,11 @@ export function installCommandHandlers(ctx) {
       // about saved requests (ctx.resumeNotice) is for the model.
       for (const entry of historyEntries(ctx.conversation, { bridge: ctx.toolMode === "bridge" })) ui.message(entry.role, entry.text);
       ui.message("SESSION", resumeSummary({ savedModel: saved.model, currentModel: ctx.currentModel(), savedWorkspace: saved.workspace,
-        foreignWorkspace: mismatch, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
+        foreignWorkspace: mismatch && !reopen, toolMode: ctx.toolMode, previousToolMode, interrupted: interruptedOperations(ctx.conversation) }));
       ui.activity(`Resumed ${saved.id}: tool mode ${ctx.toolMode} (in memory only); endpoint and key unchanged.`);
-      if (directoryWarning) ui.message("SYSTEM", directoryWarning);
+      // On automatic reopen the desktop checks the latest folder from the
+      // open-chat list, which can supersede this checkpoint's folder.
+      if (directoryWarning && !reopen) ui.message("SYSTEM", directoryWarning);
       // What features show beside the conversation (its artifacts) comes back.
       notifyConversationRestored(ctx.featureStates);
       ui.setState("Ready");

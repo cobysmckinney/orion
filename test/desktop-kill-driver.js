@@ -45,13 +45,15 @@ async function drive() {
   const packs = () => { try { return readdirSync(join(dataDir, 'debug')).filter(name => name.endsWith('incident-previous_run_unclean.txt')); } catch { return []; } };
   await until("!!document.getElementById('input') && !!document.querySelector('#bots-list [data-bot-id=main].selected')");
 
+  const send = text => js(`(() => {
+    const field = document.getElementById('input');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(text)});
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  })()`);
+
   if (phase === 'work') {
-    await js(`(() => {
-      const field = document.getElementById('input');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, 'Run the long task');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    })()`);
+    await send('Run the long task');
     await until("!!document.querySelector('.turn-active .step-running')");
     // The checkpoint naming the command as pending is written before it runs.
     await waitFor(() => readdirSync(join(dataDir, 'sessions')).some(name => name.startsWith('recovery-')));
@@ -60,6 +62,11 @@ async function drive() {
     return;
   }
 
+  // Both relaunches restore the chat quietly, even if the previous window
+  // closed before the user wrote anything.
+  await until("(document.getElementById('messages')?.textContent ?? '').includes('Run the long task')");
+  assert.doesNotMatch(await js("document.getElementById('messages').textContent"), /Saved workspace:|Current workspace:|previous project|--here|recovery-/);
+  assert.equal(await js("!!document.querySelector('#prompt')"), false);
   if (phase === 'check') {
     await until("!!document.getElementById('unclean-exit')");
     const text = await js("document.getElementById('unclean-exit').textContent");
@@ -68,7 +75,6 @@ async function drive() {
     assert.equal(packs().length, 1, 'one previous_run_unclean pack');
     // Gizmo reopens, and the command running at the kill is shown with
     // its outcome unknown, never as not run.
-    await until("(document.getElementById('messages')?.textContent ?? '').includes('Run the long task')");
     await until("(document.getElementById('messages')?.textContent ?? '').includes('Outcome unknown: run_shell was still running when Gizmo closed.')");
     // Details opens that pack in the Activity drawer.
     await js("document.querySelector('#unclean-exit .outline-button').click()");
@@ -95,6 +101,15 @@ async function drive() {
   assert.equal(await js("!!document.getElementById('unclean-exit')"), false);
   assert.equal(await js('window.orion.uncleanExit.notice()'), null);
   assert.equal(packs().length, 1, 'no new pack');
+  const draft = 'What did you find?';
+  await send(draft);
+  await until("document.querySelector('#prompt .choice')?.getAttribute('aria-disabled') === 'false'");
+  await js("document.querySelector('#prompt .choice').click()");
+  await until(`document.getElementById('input').value === ${JSON.stringify(draft)}`);
+  await send(draft);
+  await until("document.querySelector('#prompt .choice:last-child')?.getAttribute('aria-disabled') === 'false'");
+  await js("document.querySelector('#prompt .choice:last-child').click()");
+  await until("document.getElementById('messages').textContent.includes('Done.') && !document.querySelector('#prompt')");
   say('passed');
   app.quit();
 }

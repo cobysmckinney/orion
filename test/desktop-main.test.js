@@ -375,6 +375,119 @@ test("a chat that only shows a picker is not background work when the window clo
 
 // --- Only the shown chat starts at launch (#261) --------------------------------
 
+test("a restart from a different folder reopens idle history and waits until the first message to ask", async () => {
+  const { listPath } = setup();
+  const id = "chat-0000000000ab";
+  const previous = join(fixture, "old worktree");
+  const messages = [
+    { role: "user", content: "Check the notes" },
+    { role: "assistant", content: null, tool_calls: [{ id: "read", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "read", content: JSON.stringify({ error: "Recovery boundary: interrupted", outcome_unknown: true }) },
+  ];
+  const saved = sessions.saveRecovery({ messages, workspace: previous, toolMode: "native" }, "recovery-old-worktree", "previous");
+  sessions.releaseRecovery(saved.id, "previous");
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const requests = [];
+  const reply = async messages => { requests.push(JSON.stringify(messages)); return final("ok"); };
+  const { manager, events } = await started(listPath, { reply });
+  await manager.whenStarted(id);
+  const agent = manager.get(id).agent;
+  assert.deepEqual(agent.conversation, messages);
+  assert.equal(agent.directory, null);
+  assert.equal(summaryOf(manager, id).status, "idle");
+  assert.equal(requests.length, 0);
+  assert.ok(!events.some(event => event.type === "prompt" || event.type === "run-start"));
+  for (const stream of [events, manager.snapshot(id).events]) {
+    const text = messagesOf(stream, id).join("\n");
+    assert.match(text, /Check the notes/);
+    assert.match(text, /Outcome unknown: read_file/);
+    assert.doesNotMatch(text, /Saved workspace:|Current workspace:|--here|recovery-old-worktree|old worktree/);
+    assert.ok(!text.includes(process.cwd()));
+  }
+  assert.notEqual(agent.recoveryId, saved.id);
+  assert.equal(sessions.loadSession(agent.recoveryId).workspace, previous, "reading the conversation does not accept the new folder");
+
+  await manager.handBackNote(id, "I opened the page");
+  const question = () => events.findLast(event => event.type === "prompt");
+  const cancelled = manager.submit(id, "Check again").done;
+  await until(() => question(), "folder choice on send");
+  assert.equal(question().kind, "choice");
+  assert.ok(question().label.includes(process.cwd()));
+  assert.ok(!question().label.includes(previous));
+  assert.equal(requests.length, 0);
+  manager.answer(id, question().id, null);
+  await cancelled;
+  assert.equal(requests.length, 0);
+  assert.deepEqual(agent.conversation, messages);
+  assert.deepEqual(manager.get(id).heldNotes, ["I opened the page"]);
+  assert.ok(events.some(event => event.type === "restore-input" && event.text === "Check again"));
+  await manager.quitAll();
+
+  const next = await started(listPath, { reply });
+  await next.manager.whenStarted(id);
+  assert.equal(next.events.some(event => event.type === "prompt"), false);
+  const sent = next.manager.submit(id, "Check again").done;
+  await until(() => next.events.some(event => event.type === "prompt"), "the folder still needs confirmation");
+  next.manager.answer(id, next.events.find(event => event.type === "prompt").id, "here");
+  await sent;
+  assert.equal(requests.length, 1);
+  assert.match(requests[0], /Old paths\/results may not apply/);
+  assert.match(requests[0], /never replay them automatically/);
+  assert.equal(sessions.loadSession(next.manager.get(id).agent.recoveryId).workspace, process.cwd());
+  await next.manager.submit(id, "Thank you").done;
+  assert.equal(next.events.filter(event => event.type === "prompt").length, 1);
+});
+
+test("an older chat opens on demand without a known workspace and cancellation keeps files staged", async () => {
+  const { listPath } = setup();
+  const first = "chat-0000000000ac", id = "chat-0000000000ad";
+  const messages = [{ role: "user", content: "Earlier work" }];
+  const saved = sessions.saveSession({ messages, workspace: "" });
+  createChatListStore(listPath).save({ activeChatId: first, chats: [{ id: first }, { id, sessionId: saved.id }] });
+  const { manager, events } = await started(listPath);
+  const chat = manager.get(id);
+  assert.equal(chat.agent.ready, false);
+  manager.activate(id);
+  await manager.whenStarted(id);
+  assert.deepEqual(chat.agent.conversation, messages);
+  assert.equal(events.some(event => event.type === "prompt"), false);
+  assert.doesNotMatch(messagesOf(events, id).join("\n"), /workspace|--here|unknown folder/);
+  manager.keep(id, true);
+  assert.equal(sessions.loadSession(chat.agent.recoveryId).workspace, "");
+  const file = stageAttachmentFromBytes(chat.staged, "brief.txt", Buffer.from("A brief"));
+  const pending = manager.submitDraft(id, "Read this", [file.id]);
+  await until(() => chat.ui.prompting, "confirm the unknown workspace");
+  manager.answer(id, events.find(event => event.type === "prompt").id, "cancel");
+  await assert.rejects(pending, /files are still attached/);
+  assert.equal(chat.staged.get(file.id), file);
+  assert.deepEqual(chat.agent.conversation, messages);
+  assert.ok(!events.some(event => event.type === "restore-input" || event.type === "run-start"));
+
+  await manager.command(id, "/new");
+  const fresh = manager.submit(id, "A new task").done;
+  assert.equal(chat.ui.prompting, false);
+  await fresh;
+  assert.equal(chat.agent.conversation.at(-1).content, "ok");
+});
+
+test("a side question can be the first message after reopening a chat without a task record", async () => {
+  const { listPath } = setup();
+  const id = "chat-0000000000ae";
+  const messages = [{ role: "user", content: "An earlier question" }, { role: "assistant", content: "An earlier reply" }];
+  const saved = sessions.saveSession({ messages, workspace: "" });
+  createChatListStore(listPath).save({ activeChatId: id, chats: [{ id, sessionId: saved.id }] });
+  const { manager, events } = await started(listPath);
+  await manager.whenStarted(id);
+  manager.sideQuestion(id, "What was the question?");
+  assert.equal(manager.get(id).ui.prompting, true);
+  assert.ok(!events.some(event => event.type === "side"));
+  manager.answer(id, events.find(event => event.type === "prompt").id, "here");
+  const result = () => events.find(event => event.type === "side" && ["done", "error"].includes(event.phase));
+  await until(result, "side answer");
+  assert.equal(result().phase, "done", result().text);
+  assert.deepEqual(manager.get(id).agent.conversation, messages);
+});
+
 // createAgent that counts agent.start() and /resume, as a launch would run them.
 function countingAgents() {
   const counts = { starts: 0, resumes: [] };

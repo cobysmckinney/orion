@@ -334,6 +334,14 @@ export function createDesktopUI(send, onClose = () => {}) {
     },
     pickModel(models) { return request('choice', { title: 'Choose a model', items: models.map(value => ({ key: value, label: value })) }); },
     pickSetting(items) { return request('choice', { title: 'Settings', items }); },
+    async confirmWorkspace() {
+      const answer = await request('choice', {
+        title: 'Continue in this folder?',
+        label: `Gizmo will use ${process.cwd()}. Earlier file paths may point to different files here.`,
+        items: [{ key: 'cancel', label: 'Cancel' }, { key: 'here', label: 'Continue here' }],
+      });
+      return answer === 'here';
+    },
     // Resolves true (once), "always" (and remember a rule) or false.
     // The prompt carries the formatted label (which leads with any risk
     // warning), the tool name, a short description, and the command-safety

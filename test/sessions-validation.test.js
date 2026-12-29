@@ -608,7 +608,9 @@ test("resume requires explicit workspace choice, retains model and mode metadata
   const savedConfig = fs.readFileSync(CONFIG_PATH, "utf8");
   await agent.submit(`/resume ${saved.id}`);
   assert.deepEqual(agent.conversation, []); assert.equal(requests, 0);
-  assert(ui.events.some((e) => String(e[2]).includes("--here")));
+  const refusal = ui.events.find((e) => e[1] === "Sessions")?.[2];
+  assert.match(refusal, /another folder.*--here/);
+  assert.ok(!refusal.includes(saved.id) && !refusal.includes(workspace) && !refusal.includes("other-workspace"));
   await agent.submit(`/resume ${saved.id} --here`);
   assert.equal(requests, 0); assert.equal(process.cwd(), workspace);
   assert.equal(process.env.MODEL, "fixture-current"); assert.equal(process.env.TOOL_MODE, "bridge");
@@ -846,7 +848,7 @@ test("missing workspace in legacy sessions requires explicit acknowledgment", as
   const { agent, ui } = await agentWith();
   await agent.submit("/resume legacy-workspace");
   assert.deepEqual(agent.conversation, []);
-  assert(ui.events.some((e) => String(e[2]).includes("Saved workspace: unknown")));
+  assert(ui.events.some((e) => /original folder is unknown.*--here/.test(e[2])));
   await agent.submit("/resume legacy-workspace --here");
   assert.equal(agent.conversation[0].content, "fixture task");
   agent.quit();

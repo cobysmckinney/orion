@@ -35,21 +35,23 @@ export function installRecovery(ctx) {
   // it: the saved conversation's fields with these messages and the current
   // model and approval policy. A pre-switch checkpoint must never revive
   // an old policy from a saved conversation.
-  function savedSessionState(saved, messages) {
+  function savedSessionState(saved, messages, pendingWorkspace) {
     const fields = Object.fromEntries(Object.keys(conversationFields()).map((key) => [key, saved[key]]));
     return { messages, model: ctx.currentModel(), approvalMode: ctx.currentMode(), ...fields, ...pickFeatureSessionFields(saved),
-      ...conversationDetails(saved.customTitle === true ? saved.title : null, saved.kept) };
+      ...conversationDetails(saved.customTitle === true ? saved.title : null, saved.kept, pendingWorkspace) };
   }
 
-  // What the user decided about the conversation: the name they gave it
-  // (null: named after its first message) and whether it is pinned. A
-  // resume restores these choices and /new clears them.
-  function conversationDetails(title, kept) {
-    return { kept: kept === true, ...(title ? { title, customTitle: true } : {}) };
+  // Preserve the old workspace until the user chooses. Pinning the chat,
+  // receiving a bot report or quitting again doesn't accept a new folder.
+  // Otherwise serializeSession records the current workspace as usual.
+  function conversationDetails(title, kept, pendingWorkspace = ctx.pendingWorkspace) {
+    return { kept: kept === true, ...(title ? { title, customTitle: true } : {}),
+      ...(pendingWorkspace !== null ? { workspace: pendingWorkspace } : {}) };
   }
 
-  function restoreTaskState(session) {
+  function restoreTaskState(session, pendingWorkspace = null) {
     const saved = session ?? {};
+    ctx.pendingWorkspace = pendingWorkspace;
     ctx.activeTaskEvidence = saved.taskEvidence ? createTaskEvidence(saved.taskEvidence.taskId, saved.taskEvidence) : null;
     // Per-task feature state (the batch ledger) is kept only for its task.
     restoreFeatureSessionFields(ctx.featureStates, saved, ctx.activeTaskEvidence?.taskId);

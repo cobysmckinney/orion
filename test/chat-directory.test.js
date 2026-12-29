@@ -248,6 +248,24 @@ test("a conversation whose folder is gone continues in the default workspace", a
   assert.ok(events.some((event) => event.chatId === reopened.id && event.type === "message" && /no longer exists/.test(event.entry.text)));
 });
 
+test("a different launch folder leaves a chat's latest working folder in charge", async t => {
+  const store = createChatListStore(join(fixture, "changed-launch.json"));
+  const id = "chat-000000000013";
+  const saved = saveSession({ messages: [{ role: "user", content: "earlier task" }], model: "fixture", toolMode: "native",
+    workspace: join(fixture, "old launch"), directory: join(fixture, "old project") });
+  store.save({ activeChatId: id, chats: [{ id, sessionId: saved.id, directory: folderB }] });
+  const { manager, events } = await managerWith(async messages => readsNote(messages), { store });
+  t.after(() => manager.quitAll());
+  assert.equal(lastMeta(events, id).directory, folderB);
+  const text = events.filter(event => event.type === "message").map(event => event.entry.text).join("\n");
+  assert.match(text, /earlier task/);
+  assert.doesNotMatch(text, /old launch|old project|default workspace|--here/);
+  const sent = manager.submit(id, "read the note").done;
+  assert.equal(manager.get(id).ui.prompting, false);
+  await sent;
+  assert.match(manager.get(id).agent.conversation.at(-1).content, /from project b/);
+});
+
 test("when the latest folder disappeared, a restart cannot silently use an older checkpoint's folder", async t => {
   const store = createChatListStore(join(fixture, "missing-folder.json"));
   const id = "chat-000000000012";
@@ -256,6 +274,7 @@ test("when the latest folder disappeared, a restart cannot silently use an older
   const { manager, events } = await managerWith(async messages => readsNote(messages), { store });
   t.after(() => manager.quitAll());
   assert.ok(events.some(event => event.type === "message" && /default workspace/.test(event.entry.text)));
+  assert.ok(!events.some(event => event.type === "message" && event.entry.text.includes("missing-folder")));
   assert.equal(lastMeta(events, id).directory, null);
   await manager.submit(id, "read the note").done;
   assert.match(manager.get(id).agent.conversation.at(-1).content, /from the default workspace/);
