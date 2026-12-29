@@ -7,7 +7,7 @@
 //   applyCompaction(history, ...)   puts a compaction in place and reports it
 //   summarizeForCompaction(turn, d) the model's summary of dropped turns
 // A subagent brings its own request context (src/agent/subagents.js).
-import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
+import { compactHistory, exceedsStorage, fitRequestHistory, leanResults, measureRequest, requestSizer, summarizeHistory, summaryPrompt, SUMMARY_MAX_TOKENS } from "../context.js";
 import { describeContextBudget } from "../context-window.js";
 import { addRequestExtras, buildRequestMessages, mergeConsecutiveUserMessages } from "../protocol.js";
 import { readOnlyCheck } from "../tool-definitions.js";
@@ -158,15 +158,33 @@ export function installRequestBuilder(ctx) {
     return error;
   }
 
+  async function prepareRequestMemory(turn) {
+    await prepareMemorySearch(turn.userText, turn.signal);
+    ctx.checkTurn(turn);
+  }
+
+  // How much more can the lead put in its turn notes before the first
+  // reply? Probe the real request, including this platform's tools and
+  // attachments. If needed, also try the same deterministic summary as
+  // fitRequestHistory, without changing history or calling a model.
+  async function firstRequestRoom(turn, target) {
+    if (!turn.memoryGeneration) await prepareRequestMemory(turn);
+    const { history, mode, tunables } = turn;
+    const { build } = turn.requestContext();
+    const tools = mode === "native" ? turn.toolset.requestTools().provider : null;
+    const room = items => tunables.maxContextChars - measureRequest(build(items, true), tools).chars;
+    const current = room(history);
+    if (current >= target || history.length === 1) return current;
+    const summary = { role: "user", content: summarizeHistory(history.slice(0, -1)) };
+    return Math.max(current, room([summary, turn.userMessage]));
+  }
+
   // Measure the outgoing layout, including any merged bridge messages. Only
   // the required text notice can affect compaction, never a screenshot or
   // the optional paths for reopening earlier images.
   async function buildTurnRequest(turn) {
     const { history, mode, tunables } = turn;
-    if (turn.depth === 0 && !turn.memoryGeneration) {
-      await prepareMemorySearch(turn.userText, turn.signal);
-      ctx.checkTurn(turn);
-    }
+    if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
     let { build } = turn.requestContext();
     // Loaded tool groups can change between rounds, so this is per request.
     const providerTools = turn.toolset.requestTools().provider;
@@ -271,6 +289,6 @@ export function installRequestBuilder(ctx) {
     return reply.text;
   }
 
-  return { buildTurnRequest, rootRequestContext, compactRootHistory,
+  return { buildTurnRequest, rootRequestContext, firstRequestRoom, compactRootHistory,
     resetBackgroundCompaction: background.reset, cancelBackgroundCompaction: background.cancel };
 }

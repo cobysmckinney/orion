@@ -7,6 +7,8 @@ import { MAX_BOTS } from "../src/bot-tasks.js";
 
 agentFixture("bot-board");
 const { CONFIG_DIR } = await import("../src/constants.js");
+const { saveConfig } = await import("../src/config.js");
+const { measureRequest } = await import("../src/context.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
 const { invitedBots } = await import("../src/desktop/bots-data.js");
@@ -36,6 +38,7 @@ async function setup(t, respond, { approval, ...dependencies } = {}) {
       const text = JSON.stringify(messages);
       const bot = /GIZMO BOT BOARD\\nYou are @(\w+)/.exec(text)?.[1] ?? null;
       const request = { bot, messages, text, signal, tools: options.tools?.map(tool => tool.function.name),
+        chars: measureRequest(messages, options.mode === "native" ? options.tools : null).chars,
         cwd: workspaceDirectory(), conversation: workspaceConversation() };
       requests.push(request);
       return respond(request, requests.length);
@@ -160,7 +163,48 @@ for (const mode of ["native", "bridge"]) {
     assert.equal(events.filter(event => event.type === "step-finish" && event.detail?.length >= 1_600).length, MAX_BOTS);
     assert.equal(agent.conversation.at(-1).content, "Combined.");
   });
+
+  test("@All measures the lead's actual " + mode + " request and makes room for everyone before sending", async t => {
+    process.env.TOOL_MODE = mode;
+    const bots = Array.from({ length: MAX_BOTS }, (_, i) => make("Bot" + i));
+    const text = "@All check the plan.";
+    const board = invitedBots(text, null, bots.map(bot => bot.id));
+    const { agent, requests, events } = await setup(t, ({ bot }) =>
+      answer(bot ? ("From " + bot + ".").padEnd(1_600, "x") : "Combined."));
+    // The tool definitions differ by platform. Leave the same amount of
+    // room for a board above the actual cost of an ordinary request.
+    await agent.submit(text);
+    const base = requests.pop().chars;
+    await agent.submit("/new");
+    saveConfig({ MAX_CONTEXT_CHARS: base + 3_800 });
+    await agent.submit(text, { board });
+    assert.equal(requests.length, MAX_BOTS + 1);
+    const lead = requests.at(-1);
+    assert.ok(lead.chars <= base + 3_800);
+    assert.equal(lead.tools.includes("ask_bot"), false);
+    for (const bot of bots) assert.ok(lead.text.includes("From " + bot.name + "."));
+    assert.equal(agent.conversation.at(-1).content, "Combined.");
+
+    await agent.submit("/new");
+    requests.length = events.length = 0;
+    saveConfig({ MAX_CONTEXT_CHARS: base + 500 });
+    await agent.submit(text, { board });
+    assert.equal(requests.length, 0);
+    assert.equal(events.some(event => event.type === "step-start"), false);
+    assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+  });
 }
+
+test("a guest's oversized private brief stops the whole board before anyone receives the message", async t => {
+  process.env.TOOL_MODE = "bridge";
+  const first = make("Inbox"), last = make("Research");
+  writeNotebook(last.id, '"'.repeat(8_000));
+  const text = "@All review this.".padEnd(14_000, "x");
+  const { agent, requests, events } = await setup(t, () => answer("Unexpected."));
+  await agent.submit(text, { board: invitedBots(text, null, [first.id, last.id]) });
+  assert.equal(requests.length, 0);
+  assert.ok(events.some(event => event.entry?.text.includes("No invitations were sent.")));
+});
 
 test("a busy board keeps each addressed question intact and gives the lead every reply", async t => {
   const bots = Array.from({ length: MAX_BOTS }, (_, index) => make("Bot" + index));

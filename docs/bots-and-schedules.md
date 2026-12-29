@@ -44,6 +44,8 @@ If you have a bot named **All Stars**, Gizmo pauses sending when you type `@All 
 
 Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
 
+For long messages or large groups, Gizmo may share shorter excerpts between bots or skip follow-up questions. The original posts stay visible in the steps. If the model can’t fit a short contribution from everyone, Gizmo tells you before sending any invitations.
+
 **Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
 
 ## Customize a face
