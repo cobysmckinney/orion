@@ -10,6 +10,7 @@ import { fingerprint } from "./outreach-sources.js";
 
 const MAX_REQUESTS = 16;
 const MAX_MESSAGES = 4;
+const INTERRUPTED_RETRY = 5 * MINUTE;
 const parse = jsonObjectParser("Invalid follow-up history.");
 const stamp = value => typeof value === "string" && /^[\w-]{43}$/.test(value);
 const time = value => Number.isSafeInteger(value) && value >= 0;
@@ -19,7 +20,8 @@ function parseHistory(text) {
   const record = parse(text);
   if (!Array.isArray(record.checks) || record.checks.length > 256 || !record.checks.every(item => isRecord(item) &&
       [item.key, item.owner, item.chat, item.context].every(stamp) && time(item.at) && time(item.observed) &&
-      optional(time, item.next) && optional(stamp, item.sent)) ||
+      optional(time, item.next) && optional(stamp, item.sent) &&
+      (item.pending === undefined || (item.pending === true && time(item.next) && !item.sent))) ||
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
         isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
         Array.isArray(folder.seen) && folder.seen.length <= 200 && folder.seen.every(stamp) &&
@@ -58,8 +60,10 @@ export async function saveFolders(store, previous, folders) {
   });
 }
 
-// Claim before the model call. Two windows may see the same change, but
-// only one may spend a request on it. A crash never replays a message.
+// Claim before the model call. The claim outlasts the 30-second request
+// timeout. If foreground work interrupts it or the app closes, a fresh
+// check can resume later. Interrupted requests count toward cost, but do
+// not consume the bot's opportunities to choose a better time.
 export async function claimOpportunity(store, reason, chatId, context, now) {
   let claim;
   await store.updateAsync(current => {
@@ -67,8 +71,9 @@ export async function claimOpportunity(store, reason, chatId, context, now) {
     if (!opportunity(checks, reason, now) || !withinLimits(checks, reason.owner, now)) return;
     const prior = checks.filter(item => item.key === reason.key);
     const entry = { owner: reason.owner, key: reason.key, chat: fingerprint(chatId), context, at: now,
+      pending: true, next: now + INTERRUPTED_RETRY,
       observed: prior.at(-1)?.observed ?? reason.observed };
-    claim = { entry, attempts: prior.length + 1 };
+    claim = { entry, attempts: prior.filter(item => !item.pending).length + 1 };
     return { ...current, checks: [...checks.slice(-255), entry] };
   });
   return claim;
@@ -78,10 +83,12 @@ export async function finishOpportunity(store, { entry, attempts }, decision) {
   let send = false;
   await store.updateAsync(current => {
     const item = current.checks.findLast(row => row.key === entry.key);
-    if (!item || item.at !== entry.at || item.sent || item.next) return;
+    if (!item || item.at !== entry.at || !item.pending) return;
+    delete item.pending;
+    delete item.next;
     if (decision?.decision === "message") {
       const digest = fingerprint(decision.message.toLowerCase().replace(/\s+/g, " "));
-      if (current.checks.some(row => row.sent === digest && row.owner === entry.owner)) return;
+      if (current.checks.some(row => row.sent === digest && row.owner === entry.owner)) return current;
       item.sent = digest;
       send = true;
     } else if (decision?.decision === "later" && attempts < 3 && decision.next <= entry.observed + REVIEW_HORIZON) {
@@ -89,8 +96,21 @@ export async function finishOpportunity(store, { entry, attempts }, decision) {
     } else if (!decision && attempts === 1) {
       // A busy model or a transport failure gets one later chance.
       item.next = entry.at + 30 * MINUTE;
-    } else return;
+    }
     return current;
   });
   return send;
+}
+
+// A task can start while the final history write is waiting for its lock.
+// Undo only our own reservation, and only when no message was posted.
+export async function releaseUnsent(store, { entry }) {
+  await store.updateAsync(current => {
+    const item = current.checks.findLast(row => row.key === entry.key);
+    if (item?.at !== entry.at || !item.sent) return;
+    delete item.sent;
+    item.pending = true;
+    item.next = entry.at + INTERRUPTED_RETRY;
+    return current;
+  });
 }

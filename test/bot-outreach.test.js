@@ -48,18 +48,20 @@ async function desktop(t, decide, overrides = {}) {
   const now = () => time;
   const calls = [], notices = [], events = [];
   const preferences = createPreferences();
-  const store = outreachStore();
+  const store = overrides.store ?? outreachStore();
   const api = async (messages, _stream, signal, options) => {
     if (!messages[0]?.content?.startsWith("GIZMO FOLLOW-UP DECISION")) return final("I’ve drafted an outline.");
     const input = JSON.parse(messages[0].content.split("\n").at(-1));
     calls.push({ input, options, messages });
     return final(JSON.stringify(await decide(input, calls.length, signal)));
   };
+  let service;
   const chats = createChatManager({ createAgent, store: createChatListStore(join(CONFIG_DIR, "chat-list.json")), now,
+    onRun(event) { if (event.type === "start") service?.cancel(); },
     bots: botChatDirectory, send: event => events.push(event), agentDependencies: { executeLlmCall: api, loadCustomTools: async () => [] } });
   const first = chats.start();
   await chats.get(first).startPromise;
-  const service = createBotOutreach({ chats, preferences, store, now, notify: notice => notices.push(notice), ...overrides });
+  service = createBotOutreach({ chats, preferences, store, now, notify: notice => notices.push(notice), ...overrides });
   t.after(async () => { service.close(); await chats.quitAll(); });
   const tick = async (minutes = 0) => { time += minutes * MINUTE; await service.tick(); };
   return { chats, preferences, store, first, events, calls, notices, now, tick, service };
@@ -254,6 +256,74 @@ test("a reply arriving while the side request runs wins, even if the provider ig
   await looking;
   assert.deepEqual(notices, []);
   assert.equal(followUps(chats.get(first)).length, 2);
+});
+
+test("unrelated foreground work delays a promised check without spending the last reconsideration", async t => {
+  const bot = make();
+  const began = Promise.withResolvers(), gate = Promise.withResolvers();
+  const { first, chats, calls, notices, now, store, tick } = await desktop(t, async (_input, count, signal) => {
+    if (count === 1 || count === 3) return later("launch slides", now() + 10 * MINUTE);
+    if (count === 2) {
+      began.resolve(signal);
+      await gate.promise;
+    }
+    return answer();
+  });
+  await tick(6);
+  const pending = tick(11);
+  const signal = await began.promise;
+  await chats.submit(first, "An unrelated question.").done;
+  assert.equal(signal.aborted, true);
+  gate.resolve();
+  await pending;
+  assert.deepEqual(notices, []);
+  await tick(1);
+  assert.equal(calls.length, 2, "the interrupted call backs off");
+  await tick(5);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].input.bot, bot.name);
+  assert.equal(calls[2].input.reconsidering, true);
+  assert.equal(store.read().checks.at(-1).next, now() + 10 * MINUTE);
+  await tick(11);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, bot.name);
+  assert.equal(store.read().checks.length, 4, "the interrupted request still counts against the cost limit");
+  assert.deepEqual(followUps(chats.historyChats(bot.id)[0]), [answer().message]);
+});
+
+test("a late interruption frees the reserved message and a fresh decision precedes delivery", async t => {
+  const actual = outreachStore();
+  let interrupted = false;
+  const store = { ...actual, async updateAsync(change) {
+    const saved = await actual.updateAsync(change);
+    if (!interrupted && saved?.checks.at(-1)?.sent) {
+      interrupted = true;
+      env.service.cancel();
+    }
+    return saved;
+  } };
+  make();
+  const env = await desktop(t, () => answer(), { store });
+  await env.tick(6);
+  assert.equal(interrupted, true);
+  assert.equal(env.notices.length, 0);
+  assert.equal(actual.read().checks.some(item => item.sent), false);
+  await env.tick(6);
+  assert.equal(env.calls.length, 2);
+  assert.equal(env.notices.length, 1);
+  assert.equal(actual.read().checks.filter(item => item.sent).length, 1);
+});
+
+test("closing mid-decision can resume from the same evidence after restarting", async t => {
+  make();
+  const before = await desktop(t, () => { before.service.close(); return answer(); });
+  await before.tick(6);
+  assert.equal(before.notices.length, 0);
+  await before.chats.quitAll();
+  const after = await desktop(t, () => answer());
+  await after.tick(12);
+  assert.equal(after.calls.length, 1);
+  assert.equal(after.notices.length, 1);
 });
 
 test("global pause, bot mute, administrator policy and scheduler pause all prevent requests", async t => {

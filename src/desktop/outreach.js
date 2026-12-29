@@ -12,7 +12,7 @@ import { machinePolicy } from "../machine-policy.js";
 import { intactJobs } from "../schedule.js";
 import { DAY, MINUTE, REVIEW_HORIZON, outreachDecision, outreachPrompt, recentExchange } from "../agent/outreach.js";
 import { assignmentReason, conversationReason, fileKey, fingerprint, inspectFiles, notebookReason, ownerKey, taskKey, unresolvedReason } from "./outreach-sources.js";
-import { claimOpportunity, finishOpportunity, opportunity, outreachStore, saveFolders, withinLimits } from "./outreach-state.js";
+import { claimOpportunity, finishOpportunity, opportunity, outreachStore, releaseUnsent, saveFolders, withinLimits } from "./outreach-state.js";
 
 const idOf = bot => isBotJob(bot) ? bot.id : null;
 // Gizmo can follow up even on an installation that never had a schedule.
@@ -157,8 +157,11 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
     } catch { /* No provider details, model text or user data in diagnostics. */ }
     if (!signal.aborted && await valid()) {
       const send = await finishOpportunity(store, claim, decision);
-      if (send && await valid() && chats.postFollowUp(chat, decision.message)) {
-        notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
+      if (send) {
+        let posted = false;
+        try { posted = await valid() && chats.postFollowUp(chat, decision.message); }
+        finally { if (!posted) await releaseUnsent(store, claim); }
+        if (posted) notify({ title: bot.name, body: "I have a follow-up for you.", chatId: chat.id });
       }
     }
     return true;
