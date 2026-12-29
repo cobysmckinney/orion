@@ -437,6 +437,7 @@ test("a failed automatic reopen in another folder leaves a readable chat until C
   assert.equal(summaryOf(first.manager, id).workspaceMismatch, true);
   assert.equal(first.manager.get(id).agent.conversation.length, 0, "display only until confirmation");
   await assert.rejects(first.manager.submitDraft(id, "do more"), /Continue here/);
+  await assert.rejects(first.manager.submitDraft(id, "/new"), /Continue here/);
   assert.throws(() => first.manager.sideQuestion(id, "what next?"), /Continue here/);
   await assert.rejects(first.manager.handBackNote(id, "save for later"), /Continue here/);
   assert.throws(() => first.manager.setDirectory(id, null), /Continue here/);

@@ -52,7 +52,7 @@ on `orion:<channel>` and the main process rejects requests from any other frame.
 | `activate(chatId)` | `Snapshot` | Marks the chat shown (clears `done`/unseen) and returns its snapshot. |
 | `snapshot(chatId)` | `Snapshot` | Without changing the active chat. |
 | `openSession(sessionId, here = false)` | `ChatSummary` | Opens a saved conversation in a new chat, or activates the chat that already has it open. Asked again while that chat is still opening, it resolves (or rejects) with the first call. `here` resumes a session from another workspace in this one (otherwise rejects with `...different workspace...`). |
-| `submit(chatId, text, attachmentIds = [], invitees?)` | `undefined` | Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order. They get the message text and the board for that request only. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer, or when `maxWorking` chats are already working. |
+| `submit(chatId, text, attachmentIds = [], invitees?)` | `undefined` | Starts a turn or slash command and resolves on acceptance. Watch events for completion. Optional invitees must match the @mentions in a plain message in order. They get the message text and the board for that request only. Plain messages including queued browser notes allow 50,000 characters. Send attachment ids only with messages, `/continue`, `/learn`, `/skills run` or `/author-skill`. A refusal leaves files staged. Rejects when the chat is busy or awaiting an answer. The `maxWorking` limit allows `/new` to start fresh in the same chat. It saves the conversation in History and asks before discarding unsaved messages or queued browser notes. |
 | `cancel(chatId)` | `true` | Stop button: dismisses that chat's prompt and cancels its request only. |
 | `setReasoning(chatId, visible)` | `visible` | "Show reasoning in replies": a boolean (validated in the preload and main). The main process owns the flag, which `/thinking` also toggles; the chat's `reasoning-visible` event reports it. |
 | `pickDirectory(chatId)` | path or `null` | Shows a folder dialog in the main process and makes the chosen folder the chat's working folder: its relative paths, `run_shell`, approvals' workspace, and the model's `Workspace` use it (`src/workspace.js`). The renderer never supplies a path. Resolves the folder now in use; a cancelled dialog changes nothing. Rejects while the chat works or awaits an answer. The folder is `meta.directory`, is saved with the open-chat list and the conversation, and survives `/new`. Changing it ends the chat's shell (and Administrator) session. |
@@ -145,8 +145,9 @@ visit history stay with the profile. Bookmarks are shared.
 Each bot has one chat, the conversation the user has with that bot.
 `orion.bots.chat(botId)` resolves its `ChatSummary` (with `botId` set) and makes
 it the active chat: the chat already open for the bot, else a new chat that
-restores the bot's last conversation. It rejects for an unknown bot. The chat's
-agent is bound to the bot (it answers as the bot, from its mission, notebook
+restores the bot's last conversation. After `/new`, reopening the bot skips
+the cleared conversation even if the user ended the empty session. An unknown
+bot is rejected. The chat's agent is bound to the bot (it answers as the bot, from its mission, notebook
 and run reports; see docs/bots-and-schedules.md). Everything in the table above works
 on it by `chatId`, except `settle`, which rejects (close it instead: the bot
 keeps the conversation). `openSession`/`resume` of a conversation with a bot

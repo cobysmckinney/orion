@@ -275,7 +275,7 @@ function ChatMenu({ profile, bot, summary, busy, usage, showUsage, activityOpen,
 // Keep the bot centered between History and the workspace controls.
 // Stop stays directly available throughout a run.
 function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activityOpen, browserOpen, artifacts, artifactOpen, conversation, detailsOpen, onDetails,
-  onKeep, onSettle, onRename, onDelete, onToggleActivity, onToggleBrowser, onToggleArtifacts, onOpenUsage, onStop, onCloseAdmin, onError }) {
+  onClear, onKeep, onSettle, onRename, onDelete, onToggleActivity, onToggleBrowser, onToggleArtifacts, onOpenUsage, onStop, onCloseAdmin, onError }) {
   const status = chatStatusView(summary);
   const actions = useChatActions();
   const subtitle = presence.tone !== 'idle' ? presence.sub : bot ? bot.profileStatus
@@ -326,6 +326,8 @@ function ChatHeader({ title, summary, bot, profile, presence, busy, usage, activ
           aria-label={artifacts ? `Files (${artifacts})` : 'Files'} title="Files from this bot">
           <Icon name="folder" size={18} />{artifacts > 0 && <span className="artifact-count" aria-hidden="true">{artifacts}</span>}</button>
       </div>
+      <IconButton id="clear-chat" icon="check" size={21} label="Clear chat and start a new task"
+        disabled={!onClear || busy || !summary?.ready || status.status !== 'idle'} onClick={onClear} />
       <ChatMenu profile={profile} bot={bot} summary={summary} busy={busy} usage={usage} showUsage={showUsage} activityOpen={activityOpen} conversation={conversation}
         onKeep={onKeep} onSettle={onSettle} onRename={() => setRenaming(true)} onToggleActivity={onToggleActivity} onOpenUsage={onOpenUsage} onDelete={onDelete} onError={onError} />
       <button id="stop" type="button" className="stop-button inline-row" onClick={onStop} hidden={!busy} title={withShortcut('Stop the task', 'stop', { mac: IS_MAC })}><Icon name="stop" size={14} /> Stop</button>
@@ -448,6 +450,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
   const jumpToLatest = () => { following.current = true; setAtBottom(true); pinToBottom(); };
   const submit = (...args) => { following.current = true; setAtBottom(true); return actions.submit(chat.id, ...args); };
   const empty = !chat.entries.length && !busy && !waiting;
+  const canClear = !workspaceMismatch && (chat.entries.length || chat.side || chat.followUp) && chat.side?.status !== 'answering';
   const start = text => setDraft({ text, starter: true });
   // Up-arrow recall reads the sent messages when it is used (lazily, like
   // conversationText), not on every streamed frame.
@@ -471,6 +474,7 @@ export const ChatView = memo(function ChatView({ chat, summary, bot = null, prof
     <ChatHeader title={title} summary={summary} bot={bot} profile={profile} presence={presence} busy={busy || Boolean(chat.prompt)} usage={chat.sessionUsage} conversation={conversationText}
       activityOpen={activityOpen} browserOpen={browserOpen} detailsOpen={detailsOpen} onDetails={onDetails}
       artifacts={chat.artifacts.length} artifactOpen={artifactOpen} onToggleArtifacts={() => actions.toggleArtifacts?.(chat.id)}
+      onClear={canClear ? () => submit('/new', []).catch(report) : null}
       onKeep={value => actions.keep(chat.id, value)} onSettle={value => actions.settle(chat.id, value)} onRename={value => actions.rename(chat.id, value)}
       onDelete={() => setDeleting(true)} onToggleActivity={actions.toggleActivity} onToggleBrowser={actions.toggleBrowser} onOpenUsage={() => actions.navigate('usage')}
       onStop={() => actions.stop(chat.id)} onCloseAdmin={() => actions.closeAdmin(chat.id)} onError={report} />

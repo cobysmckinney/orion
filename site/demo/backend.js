@@ -188,7 +188,12 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
   // A replayed Activity line happens now, not when it was recorded.
   const emit = (chat, event) => {
     const sent = { ...event, ...(event.type === 'activity' ? { at: now() } : {}), chatId: chat.id, seq: ++chat.seq };
-    if (event.type === 'reset') { chat.events = []; chat.actions = []; }
+    if (event.type === 'reset') {
+      // Snapshots still need the command list and the current model.
+      const meta = chat.events.findLast(item => item.type === 'meta');
+      chat.events = chat.events.filter(item => item.type === 'initialize' || item === meta);
+      chat.actions = [];
+    }
     chat.events.push(sent);
     chat.lastActivity = now();
     deliver(sent);
@@ -290,6 +295,15 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
     if (chat.play) throw new Error('This bot is working. Wait for it to finish or stop it first.');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Type a request first.');
     const request = text.trim();
+    if (/^\/new$/i.test(request)) {
+      if (!chat.botId) { chat.title = null; chat.customTitle = null; }
+      chat.settled = false; chat.settledAt = null;
+      chat.outcome = null; chat.status = 'idle'; chat.unseen = false;
+      chat.sideId = (chat.sideId ?? 0) + 1;
+      emit(chat, { type: 'reset' });
+      deliver({ type: 'focus', chatId, seq: ++chat.seq });
+      return emitStatus();
+    }
     if (/^\/schedule$/i.test(request)) return deliver({ type: 'open-schedule', chatId });
     const help = /^\/(?:help|docs)(?:\s+(.+))?$/i.exec(request);
     if (help) {
