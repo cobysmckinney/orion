@@ -20,7 +20,9 @@ Automatic actions are on by default. You don’t need to write a rule or message
 - **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
 - **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
 
-A specialist waits for two checks to see the same files, sizes and modification times before working on incoming documents. It can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files, each up to 16 MiB. It skips other file types and files already covered by one of its file triggers.
+A specialist checks each file separately. It waits until a document contains data and its size and file times stay the same across two checks. An unfinished download can wait while the bot handles other files. A long pause in a download can look like a finished file.
+
+The bot can read up to 20 new text, Markdown, CSV, TSV, Word, Excel, PowerPoint or PDF files per run, each up to 16 MiB. It skips other file types and files already covered by one of its file triggers. If a filename looks like it contains private information, Gizmo gives the model a label such as **Document 1.xlsx**. The name on your computer stays the same.
 
 The bot can create and check up to five new files in **Work**. It can save text, Word, Excel and PowerPoint files or copy an incoming document. It cannot replace or delete existing files, run commands, use a browser or connected accounts, or send anything to someone else. Your approval rules still apply. Restricted bots can only send follow-ups.
 

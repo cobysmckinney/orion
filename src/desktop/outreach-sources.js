@@ -1,6 +1,6 @@
 // Local evidence a bot can consider without a user-created trigger. The
 // host chooses its scope. No model-supplied paths, searches or accounts.
-import { automaticDocuments, canRunAssignment } from "../automatic-work.js";
+import { automaticDocuments, canRunAssignment, documentNames } from "../automatic-work.js";
 import { botComputer, checkBotFolder } from "../bot-computer.js";
 import { DEFAULT_MISSION, hasTaskThread, isBotJob, ownerOf } from "../bot-tasks.js";
 import { notebookUpdatedAt, readNotebook } from "../bots.js";
@@ -54,20 +54,25 @@ export function notebookReason(bot, now, chat) {
 export const fileKey = (owner, snapshot) => fingerprint(owner, snapshot.directory, snapshot.pending, snapshot.observed,
   ...(snapshot.revision ? [snapshot.revision] : []));
 
-// Labels can collapse whitespace. Never recover a path by looking it up
-// in the rendered text, or pass a redacted name through to the worker.
-function fileBatch(rows, folder, work) {
-  const labels = new Map(rows.map(({ item: { name } }) => [name, excerpt(name, 160)]));
-  if (work) {
-    const names = [...labels.keys()].filter(name => labels.get(name) === name.replace(/\s+/g, " ").trim());
-    const documents = automaticDocuments(folder, names);
-    if (documents.size) {
-      const selected = rows.filter(row => documents.has(row.item.name));
-      return { rows: selected, documents: [...documents.keys()], revision: fingerprint([...documents.values()].sort()),
-        evidence: [...documents.keys()].map(name => labels.get(name)).sort().join("\n") };
-    }
+// The version stamp includes the name and file identity. Only unchanged
+// nonempty documents advance. Other copies stay outside the seen set so
+// the next tick can check them independently of this batch's decision.
+function stableDocuments(rows, folder, prior, snapshot) {
+  const documents = automaticDocuments(folder, rows.map(row => row.item.name));
+  if (!documents.size) return null;
+  const previous = new Set(prior?.copies);
+  const copying = new Set();
+  const ready = [];
+  for (const row of rows) {
+    const revision = documents.get(row.item.name);
+    if (revision === undefined) continue;
+    if (revision && previous.has(revision) && ready.length < 20) ready.push(row);
+    else copying.add(row.stamp);
   }
-  return { rows, documents: [], evidence: [...labels.values()].filter(Boolean).sort().join("\n").slice(0, 1000) };
+  snapshot.copies = [...documents.values()].filter(Boolean).sort();
+  snapshot.seen = snapshot.seen.filter(stamp => !copying.has(stamp));
+  if (ready.length) snapshot.revision = fingerprint(ready.map(row => documents.get(row.item.name)).sort());
+  return ready;
 }
 
 export async function inspectFiles(bot, jobs, previous, now, policy, { force = false, launched, waiting = false, work = false } = {}) {
@@ -75,7 +80,7 @@ export async function inspectFiles(bot, jobs, previous, now, policy, { force = f
   if (!folder) return {};
   const binding = eventFolder(checkBotFolder(folder), policy);
   const prior = previous?.directory === binding.key && now >= previous.at && now - previous.at < DAY ? previous : null;
-  if (!force && prior && (!prior.pending || waiting) && now - prior.at < 10 * MINUTE &&
+  if (!force && prior && !prior.copies && (!prior.pending || waiting) && now - prior.at < 10 * MINUTE &&
       checkFolder(binding, policy) === prior.version) return { snapshot: prior };
   const { rows, version } = await folderSnapshot({ binding, filter: "" }, policy);
   if (rows.length > 200) return {};
@@ -88,27 +93,27 @@ export async function inspectFiles(bot, jobs, previous, now, policy, { force = f
     job.event?.source === "file" && job.event.binding?.key === binding.key);
   const uncovered = rows.filter(row =>
     !manual.some(job => row.item.name.toLowerCase().endsWith(job.event.filter.toLowerCase())));
-  const fresh = uncovered.filter(row => !seen.has(row.stamp));
-  // Keep the other arrivals while a copy finishes. A deferred message
-  // still belongs only to the original batch.
-  const resuming = !fresh.length && prior?.pending;
-  if (resuming || prior?.revision) {
+  // Rechecking one decision must not count as a second observation
+  // of a different file that arrived during the same tick.
+  const fresh = force ? [] : uncovered.filter(row => !seen.has(row.stamp));
+  if (prior?.pending && (!fresh.length || prior.revision)) {
     fresh.push(...uncovered.filter(row => prior.pending.includes(row.stamp)));
-    if (resuming && !prior.revision && fresh.length !== prior.pending.length) return { snapshot };
+    if (!prior.revision && fresh.length !== prior.pending.length) return { snapshot };
   }
   if (!fresh.length) return { snapshot };
-  const batch = fileBatch(fresh, binding.path, work && canRunAssignment(bot, policy));
-  if (!batch.evidence || batch.rows.length > 20) return { snapshot };
-  snapshot.pending = batch.rows.map(row => row.stamp).sort();
-  snapshot.observed = resuming ? prior.observed : now;
-  if (batch.revision) {
-    // Require the same identities, sizes and file times on two separate
-    // idle checks. Rechecking during one decision cannot satisfy the wait.
-    snapshot.revision = batch.revision;
-    if (snapshot.revision !== prior?.revision) return { snapshot, settling: true };
-  }
-  return { snapshot, documents: batch.documents, reason: { source: "new filenames", owner: ownerKey(bot),
-    evidence: batch.evidence, observed: snapshot.observed,
+  const ready = work && canRunAssignment(bot, policy) ? stableDocuments(fresh, binding.path, prior, snapshot) : null;
+  const batch = ready ?? fresh;
+  if (!batch.length) return { snapshot, settling: !prior?.copies || snapshot.copies.length > prior.copies.length };
+  if (batch.length > 20) return { snapshot };
+  const names = batch.map(row => row.item.name);
+  const labels = ready ? [...documentNames(names).values()] : names;
+  const evidence = labels.map(name => excerpt(name, 160)).filter(Boolean).sort().join("\n");
+  if (!evidence) return { snapshot };
+  snapshot.pending = batch.map(row => row.stamp).sort();
+  const same = prior?.pending?.length === batch.length && snapshot.pending.every((stamp, i) => stamp === prior.pending[i]);
+  snapshot.observed = same ? prior.observed : now;
+  return { snapshot, documents: ready ? names : [], reason: { source: "new filenames", owner: ownerKey(bot),
+    evidence: ready ? evidence : evidence.slice(0, 1000), observed: snapshot.observed,
     key: fileKey(ownerKey(bot), snapshot) } };
 }
 

@@ -30,6 +30,7 @@ function parseHistory(text) {
       !isRecord(record.folders) || !Object.entries(record.folders).every(([key, folder]) => stamp(key) &&
         isRecord(folder) && stamp(folder.directory) && time(folder.at) && typeof folder.version === "string" &&
         Array.isArray(folder.seen) && folder.seen.length <= 200 && folder.seen.every(stamp) &&
+        (folder.copies === undefined || (Array.isArray(folder.copies) && folder.copies.length <= 200 && folder.copies.every(stamp))) &&
         (folder.revision === undefined || (stamp(folder.revision) && folder.pending)) &&
         (folder.pending === undefined || (Array.isArray(folder.pending) && folder.pending.length <= 20 &&
           folder.pending.every(stamp) && time(folder.observed))))) {

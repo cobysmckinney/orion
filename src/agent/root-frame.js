@@ -231,6 +231,11 @@ export function installRootFrame(ctx) {
   // The conversation's decision points: task updates, the bridge access
   // clarification, the verification follow-up and the final reply's warnings.
   const rootPolicy = {
+    // Resolve host-provided input names before preflight, evidence and
+    // approval checks, including for a call whose group is still unloaded.
+    prepareCalls(_turn, tools) {
+      ctx.dependencies.inputAliases?.prepareCalls(tools);
+    },
     // Run before another frame can take the prompt. The permission was
     // for one draft, not for a renamed memory or a rewritten notebook.
     onApprovalDecision(turn, tool, approved) {

@@ -9,6 +9,7 @@ import { DEFAULT_MISSION, hasTaskThread, isBotId, isBotJob } from "./bot-tasks.j
 import { readTunables } from "./config.js";
 import { eventFolder, folderSnapshot } from "./event-files.js";
 import { isEventTask } from "./event-task.js";
+import { containsSecret } from "./learning/redact.js";
 import { toolDisabled } from "./machine-policy.js";
 import { resolveAbsPath } from "./paths.js";
 import { messageStamp } from "./reply-watch.js";
@@ -52,10 +53,13 @@ function safeName(name) {
     !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name);
 }
 
-function documentRevision(folder, name) {
+function documentRevision(folder, name, input = false) {
   if (!safeName(name) || !/\.(?:csv|tsv|txt|md|docx|xlsx|pptx|pdf)$/i.test(name)) return null;
   const file = regular(join(folder, name));
   if (!file?.isFile() || file.nlink !== 1n || file.size > MAX_SOURCE_BYTES) return null;
+  // A downloader can reserve its final name long before writing any
+  // bytes. Keep looking for this input, but never authorize the empty file.
+  if (input && file.size === 0n) return false;
   return digest(name, ...[file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].map(String));
 }
 
@@ -64,17 +68,66 @@ function documentRevision(folder, name) {
 export function automaticDocuments(folder, names) {
   const documents = new Map();
   for (const name of names) {
-    const revision = documentRevision(folder, name);
-    if (revision) documents.set(name, revision);
+    const revision = documentRevision(folder, name, true);
+    if (revision !== null) documents.set(name, revision);
   }
   return documents;
+}
+
+// A descriptive filename can look like a long token. Keep redaction
+// intact and give that input a short, unambiguous reference instead.
+export function documentNames(names) {
+  const used = new Set(names.map(name => name.toLowerCase()));
+  const labels = new Map();
+  let next = 1;
+  for (const name of [...names].sort()) {
+    let label = name;
+    if (containsSecret(name)) {
+      do { label = "Document " + next++ + extname(name); } while (used.has(label.toLowerCase()));
+      used.add(label.toLowerCase());
+    }
+    labels.set(name, label);
+  }
+  return labels;
+}
+
+function inputAliases(folder, labels) {
+  const privateNames = [...labels].filter(([name, label]) => name !== label).sort(([a], [b]) => b.length - a.length);
+  if (!privateNames.length) return null;
+  const paths = new Map(privateNames.map(([name, label]) => [join(folder, label), join(folder, name)]));
+  const mask = text => {
+    for (const [name, label] of privateNames) text = text.replaceAll(name, label);
+    return text;
+  };
+  return {
+    // Resolve only a source. In particular, a destination must never be
+    // redirected. Checks and approval rules see the real file every time.
+    prepareCalls(tools) {
+      for (const tool of tools) {
+        const field = tool.name === "copy_path" ? "source" : READERS.includes(tool.name) ? "path" : null;
+        if (!field || tool.invalid || typeof tool.args?.[field] !== "string") continue;
+        const path = paths.get(resolveAbsPath(tool.args[field]));
+        if (path) tool.args = { ...tool.args, [field]: path };
+      }
+    },
+    // Both native results and bridge argument echoes can include paths.
+    // Keep the real names in the local record and out of provider requests.
+    messages(messages) {
+      return messages.map(message => {
+        const { content } = message;
+        if (typeof content === "string") return { ...message, content: mask(content) };
+        if (!Array.isArray(content)) return message;
+        return { ...message, content: content.map(part => typeof part?.text === "string" ? { ...part, text: mask(part.text) } : part) };
+      });
+    },
+  };
 }
 
 export function automaticMission(bot, source, documents, policy) {
   if (!["new assignment", "new filenames"].includes(source) || bot.last_status === "running") return null;
   const task = assignment(bot, policy);
   if (!task) return null;
-  const files = source === "new filenames" ? [...automaticDocuments(task.binding.path, documents).values()] : [];
+  const files = source === "new filenames" ? [...automaticDocuments(task.binding.path, documents).values()].filter(Boolean) : [];
   if (source === "new filenames" && (!files.length || files.length > 20)) return null;
   return { key: task.key, files: files.sort() };
 }
@@ -118,7 +171,7 @@ function workPrompt(job, inputs) {
     "Use make_directory for Work. Create up to five new files directly inside Work/ using edit_file (new .md or .txt), write_document (.docx or .xlsx), create_artifact (.pptx without images), or copy_path (same extension). Never overwrite, delete, send, sign in or run commands.",
     "Check your output with file_info or read_file before reporting. Finish with a short explanation of what prompted this, the result and anything left.",
     "Saved assignment: " + JSON.stringify(job.prompt),
-    "New documents: " + JSON.stringify([...inputs.keys()]),
+    "New documents: " + JSON.stringify([...inputs.values()]),
   ].join("\n");
 }
 
@@ -143,7 +196,7 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
   if (mission.files.length) {
     const { rows } = await folderSnapshot({ binding, filter: "" }, policy);
     for (const { item: { name } } of rows) {
-      const revision = documentRevision(folder, name);
+      const revision = documentRevision(folder, name, true);
       if (revision && mission.files.includes(revision)) inputs.set(name, revision);
     }
     if (inputs.size !== mission.files.length) changed();
@@ -212,9 +265,11 @@ export async function prepareAutomaticWork(job, mission, policy, preferences) {
       if (revision) outputs.set(path, revision);
     } catch { /* Only a confirmed file belongs on the receipt. */ }
   }
+  const labels = documentNames([...inputs.keys()]);
   return {
-    prompt: workPrompt(job, inputs), verify, observe,
-    dependencies: { allowedTools: TOOLS, admitTool, maxToolRounds: 8, disableLearning: true, loadCustomTools: async () => [] },
+    prompt: workPrompt(job, labels), verify, observe,
+    dependencies: { allowedTools: TOOLS, admitTool, inputAliases: inputAliases(folder, labels),
+      maxToolRounds: 8, disableLearning: true, loadCustomTools: async () => [] },
     report() {
       const reason = inputs.size ? "Automatic work on newly arrived documents" : "Automatic work on your new assignment";
       const saved = [];

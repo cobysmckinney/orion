@@ -117,6 +117,8 @@ function connectDiagnostics(ctx) {
 //                           checking the actual effect again at dispatch
 //   admitTool(tool)         optional host limit on calls in every frame
 //   allowedTools            optional set limiting the tools this run sees
+//   inputAliases            host input references resolved before approval,
+//                           with real names masked on the way to the model
 //   maxToolRounds           optional lower ceiling for background work
 //   disableLearning         do not turn an automatic action into a new skill
 //   processHooks: false     do not claim process-wide debug/incident hooks

@@ -689,6 +689,28 @@ test("a refused first post survives restart and mute, with the original file, ti
   assert.equal(after.store.read().checks[0].action, true);
 });
 
+test("a specialist's first draft reaches its chat when the user writes first after restart", async t => {
+  const bot = make();
+  const before = await desktop(t, () => draft());
+  before.chats.postFollowUp = () => false;
+  await before.tick(6);
+  before.service.close();
+  await before.chats.quitAll();
+  const after = await desktop(t, () => quiet);
+  const { id } = after.chats.openBot(bot.id);
+  await after.chats.whenStarted(id);
+  await after.chats.submit(id, "What is ready for the meeting?").done;
+  after.chats.activate(after.first);
+  await after.tick(8);
+  const chat = after.chats.get(id);
+  assert.equal(after.calls.length, 0);
+  assert.deepEqual(after.notices.map(item => item.chatId), [id]);
+  assert.equal(after.store.read().checks[0].draft, undefined);
+  assert.match(followUps(chat).at(-1), /Board meeting agenda/);
+  assert.equal(chat.agent.featureAction("artifacts").length, 1);
+  assert.equal(after.chats.get(after.first).agent.featureAction("artifacts").length, 0);
+});
+
 test("a file changed before an interrupted receipt is never registered or rewritten", async t => {
   const bot = make();
   const { chats, tick, calls, store } = await desktop(t, () => draft());
@@ -880,6 +902,7 @@ test("a document arriving mid-copy joins the stable batch, including names beyon
   add(names[0]);
   await tick(5);
   assert.equal(calls.length, 0, "the new assignment waits for its inputs");
+  writeFileSync(join(bot.workspace, names[0]), "Finished copying the first input");
   names.slice(1).forEach(add);
   add("cover.jpg");
   await tick(1);
@@ -890,6 +913,68 @@ test("a document arriving mid-copy joins the stable batch, including names beyon
   assert.deepEqual(received, automaticMission(bot, "new filenames", names, machinePolicy()));
   assert.equal(received.files.length, names.length);
   assert.doesNotMatch(JSON.stringify(store.read()), /May|\.txt|Private content/);
+});
+
+test("a busy file leaves completed documents and conversation follow-ups available", async t => {
+  const bot = make("Briefing", mission, true);
+  const { chats, tick, calls, store } = await desktop(t, () => quiet, { runMission: async () => false });
+  const { id } = chats.openBot(bot.id);
+  await chats.whenStarted(id);
+  await chats.submit(id, "Registration closes tomorrow.").done;
+  await tick();
+  const append = n => writeFileSync(join(bot.workspace, "activity.csv"), "Event\n" + "row\n".repeat(n));
+  append(1);
+  writeFileSync(join(bot.workspace, "brief.docx"), "Complete");
+  await tick(6);
+  assert.deepEqual(calls.map(call => call.input.source), ["conversation"]);
+  append(2);
+  await tick(1);
+  assert.equal(calls[1].input.evidence, "brief.docx");
+  assert.deepEqual(calls[1].input.actions, ["mission"]);
+  for (const n of [3, 4, 5]) { append(n); await tick(1); }
+  assert.equal(calls.length, 2);
+  await tick(1);
+  assert.deepEqual(calls.slice(1).map(call => call.input.evidence), ["brief.docx", "activity.csv"]);
+  assert.equal(store.read().checks.length, 3);
+  assert.doesNotMatch(JSON.stringify(store.read()), /activity\.csv|brief\.docx/);
+});
+
+test("private filename labels leave both incoming documents eligible for their assignment", async t => {
+  const bot = make("Receiving", mission, true);
+  const names = ["Forecast_2026_Q4_regional_sales_summary_v2.xlsx", "Weekly_status_report_for_leadership_2026.docx"];
+  const { automaticMission } = await import("../src/automatic-work.js");
+  let claimed;
+  const { tick, calls, store } = await desktop(t, () => doMission("Document 1.xlsx"), { runMission: async (_, proposed, reserve) => {
+    if (await reserve()) claimed = proposed;
+    return true;
+  } });
+  await tick();
+  for (const name of names) writeFileSync(join(bot.workspace, name), "Unseen data");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls[0].input.actions, ["mission"]);
+  assert.equal(calls[0].input.evidence, "Document 1.xlsx\nDocument 2.docx");
+  assert.deepEqual(claimed, automaticMission(bot, "new filenames", names, machinePolicy()));
+  assert.equal(claimed.files.length, 2);
+  assert.doesNotMatch(JSON.stringify({ calls, history: store.read() }), /Forecast_2026|Weekly_status|Unseen data/);
+});
+
+test("an empty placeholder is still noticed when the download actually finishes", async t => {
+  const bot = make("Receiving", mission, true);
+  const { tick, calls } = await desktop(t, () => quiet, { runMission: async () => false });
+  const path = join(bot.workspace, "report.pdf");
+  await tick();
+  writeFileSync(path, "");
+  await tick(1);
+  await tick(1);
+  assert.equal(calls.length, 0);
+  writeFileSync(path, "Completed report");
+  await tick(1);
+  assert.equal(calls.length, 0);
+  await tick(1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.evidence, "report.pdf");
+  assert.deepEqual(calls[0].input.actions, ["mission"]);
 });
 
 test("a copy that continues across a restart must settle again before any action", async t => {

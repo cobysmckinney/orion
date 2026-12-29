@@ -78,6 +78,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (!active(bot, prefs)) continue;
       const owner = ownerKey(bot);
       const room = withinLimits(state.checks, owner, time);
+      let deferAssignment = false;
       const add = (reason, snapshot, documents) => {
         if (!room || !reason || !opportunity(state.checks, reason, time)) return;
         const previous = state.checks.findLast(item => item.key === reason.key);
@@ -87,9 +88,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
         try {
           const { snapshot, reason, documents, settling } = await filesFor(bot, schedule, rules, state, time, prefs);
           if (snapshot) folders[owner] = snapshot;
-          // Give the new files priority over starting the same assignment
-          // empty-handed while a copy is still in progress.
-          if (settling) continue;
+          // Give arrivals one check before starting an assignment without
+          // inputs. A long copy must never block the chat or other work.
+          deferAssignment = settling;
           add(reason, snapshot, documents);
         } catch { /* A folder that cannot be verified needs a new baseline. */ }
       }
@@ -106,7 +107,7 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       }
       if (isBotJob(bot)) {
         const notes = notebookReason(bot, time, open[0]);
-        const assignment = assignmentReason(bot, time, open[0]);
+        const assignment = deferAssignment ? null : assignmentReason(bot, time, open[0]);
         // Both include the other as context. Only consider the newer one.
         add(notes && (!assignment || notes.observed >= assignment.observed) ? notes : assignment);
       }
@@ -192,8 +193,9 @@ export function createBotOutreach({ chats, preferences, notify = () => {}, avail
       if (!chat) continue;
       const ready = () => {
         if (!idle() || !chats.outreachReady(chat) || chat.botId !== id) return false;
-        if (messageStamp(chat.agent.conversationId) !== entry.draft.session &&
-            !(id && entry.draft.empty && !chat.agent.conversation.length)) return false;
+        // Before first contact the specialist itself owns the draft. Its
+        // one chat may have received its first message after a restart.
+        if (!(id && entry.draft.empty) && messageStamp(chat.agent.conversationId) !== entry.draft.session) return false;
         const current = id ? jobs()?.find(row => row.id === id) : MAIN_BOT_IDENTITY;
         const settings = preferences.read();
         const managed = policy();

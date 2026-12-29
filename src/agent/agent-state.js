@@ -114,14 +114,16 @@ function createSerialPrompts(ctx, ui) {
 
 function createServices(ctx, ui, dependencies) {
   const usage = createUsageTracker();
+  const call = dependencies.executeLlmCall ?? ((messages, onText, signal, options = {}) =>
+    balancedLlmCall(messages, onText, signal, { selection: ctx.selection, ...options }));
+  const aliases = dependencies.inputAliases;
   return {
     ui,
     dependencies,
     // Spreads requests across every saved provider of the model when
     // balancing is on; otherwise the configured endpoint, as before.
     // A subagent on its own model passes its own selection.
-    callApi: dependencies.executeLlmCall ?? ((messages, onText, signal, options = {}) =>
-      balancedLlmCall(messages, onText, signal, { selection: ctx.selection, ...options })),
+    callApi: aliases ? (messages, ...args) => call(aliases.messages(messages), ...args) : call,
     getModels: dependencies.fetchAvailableModels ?? fetchAvailableModels,
     // An injected model call (tests, embedding hosts) has no real endpoint to
     // list, so the budget uses the configured or assumed window instead.

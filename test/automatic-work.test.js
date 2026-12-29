@@ -142,6 +142,45 @@ test("mixed input keeps the one eligible document and cannot widen the worker's 
   const single = missionFor(bot, [name]);
   assert.equal(single.files.length, 1);
   assert.deepEqual(missionFor(bot, [...others, name, "absent.txt"]), single);
+  writeFileSync(join(bot.workspace, name), "");
+  assert.equal(missionFor(bot, [name]), null, "no empty download placeholders");
+});
+
+for (const mode of ["native", "bridge"]) {
+  test(mode + " uses a private file reference for a long filename, including in read and copy results", async t => {
+    const prior = process.env.TOOL_MODE;
+    t.after(() => { process.env.TOOL_MODE = prior; });
+    process.env.TOOL_MODE = mode;
+    const bot = make();
+    const name = "Weekly_status_report_for_leadership_2026.txt";
+    writeFileSync(join(bot.workspace, name), "Team update for May");
+    writeFileSync(join(bot.workspace, "Document 1.txt"), "Existing named input");
+    const call = (tool, args) => mode === "native" ? callsWith(tool, args) : final("gizmo: " + tool + "(" + JSON.stringify(args) + ")");
+    const provider = recordingProvider(call("read_file", { path: "Document 2.txt" }), call("make_directory", { path: "Work" }),
+      call("copy_path", { source: "Document 2.txt", destination: "Work/Copy.txt" }), final("Copied."));
+    const { scheduler } = runner(t, provider);
+    await scheduler.startMission(bot, missionFor(bot, [name, "Document 1.txt"]), () => true);
+    assert.equal(provider.sent.length, 4, JSON.stringify(lastRun(bot.id)));
+    assert.equal(readFileSync(join(bot.workspace, "Work", "Copy.txt"), "utf8"), "Team update for May");
+    assert.match(JSON.stringify(provider.sent.at(-1).messages), /Team update for May/);
+    assert.match(JSON.stringify(provider.sent[0].messages), /Document 2\.txt/);
+    assert.doesNotMatch(JSON.stringify(provider.sent.map(call => call.messages)), /Weekly_status_report/);
+  });
+}
+
+test("approval rules still check the real source behind a private reference", async t => {
+  const bot = make();
+  const name = "Weekly_status_report_for_leadership_2026.txt";
+  const path = join(bot.workspace, name);
+  writeFileSync(path, "Do not read this test input.");
+  const { canonicalPath } = await import("../src/paths.js");
+  writeFileSync(APPROVALS_PATH, JSON.stringify({ rules: [{ tool: "read_file", path: canonicalPath(path).replaceAll("\\", "/"), decision: "deny" }] }));
+  const provider = recordingProvider(callsWith("read_file", { path: "Document 1.txt" }), final("Stopped."));
+  const { scheduler } = runner(t, provider);
+  await scheduler.startMission(bot, missionFor(bot, [name]), () => true);
+  const sent = JSON.stringify(provider.sent.at(-1).messages);
+  assert.match(sent, /denied/i);
+  assert.doesNotMatch(sent, /Do not read this test input|Weekly_status_report/);
 });
 
 test("a queued manual run or profile change made after the decision supersedes the proposed start", async t => {
