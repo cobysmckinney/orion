@@ -882,12 +882,19 @@ test("a restart keeps each chat's creation and last-activity times, and lists sa
   await older.manager.quitAll({ timeoutMs: 2000 });
 });
 
-test("the chat shown after the shown one is made Done or closed is no longer unseen (#667)", async () => {
-  const gate = Promise.withResolvers();
+test("the chat shown after the shown one is made Done or closed is no longer unseen (#667)", async t => {
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
   const { manager, first } = await managerWith(async (messages) => {
     // A request that does not stop when asked: closing its chat takes a while.
-    if (userSaid(messages, "stubborn task")) await gate.promise;
+    if (userSaid(messages, "stubborn task")) {
+      started.resolve();
+      await gate.promise;
+    }
     return final("done");
+  });
+  t.after(async () => {
+    gate.resolve();
+    await manager.quitAll({ timeoutMs: 2000 });
   });
   const view = (id) => { const { status, unseen, active } = manager.list().chats.find((chat) => chat.id === id); return { status, unseen, active }; };
   await manager.submit(first, "something to settle").done;
@@ -907,17 +914,19 @@ test("the chat shown after the shown one is made Done or closed is no longer uns
   // unseen while the close is still under way is shown when it ends.
   await manager.close(first);
   const stubborn = manager.submit(second, "stubborn task").done;
-  await until(() => manager.get(second).agent.busy, "second busy");
-  const closing = manager.close(second, { timeoutMs: 300 });
+  // Busy can precede the model call. Close only once the request is held,
+  // and release it when the other chat has actually finished.
+  await started.promise;
+  const closing = manager.close(second);
   assert.equal(manager.activeChatId, second, "no other chat to show yet");
   const third = manager.create({ activate: false }).id;
   await manager.whenStarted(third);
   await manager.submit(third, "finishes while the close waits").done;
   assert.equal(view(third).unseen, true);
+  gate.resolve();
+  await stubborn;
   assert.equal((await closing).activeChatId, third);
   assert.deepEqual(view(third), { status: "idle", unseen: false, active: true });
-  gate.resolve(); await stubborn;
-  await manager.quitAll({ timeoutMs: 2000 });
 });
 
 test("/exit asks the app to close and leaves the chat working when the close is cancelled (#668)", async () => {
