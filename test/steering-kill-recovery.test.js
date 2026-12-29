@@ -43,7 +43,8 @@ for (const state of ['queued', 'applied']) {
       assert.equal(resumed.after.status, 'applied');
       assert.equal(resumed.evidence.taskId, update.taskId);
       assert.deepEqual(resumed.evidence.actions.map(action => action.name), ['corrected_action']);
-      assert.match(resumed.events.join('\n'), /Nothing from it was run again/);
+      assert.ok(resumed.events.some(([role, text]) => role === 'HISTORY' && text === 'Use stale destination'));
+      assert.ok(!resumed.events.some(([role]) => role === 'SESSION'));
       assert.equal(existsSync(join(root, 'stale_action-dispatches')), false);
       assert.equal(readFileSync(join(root, 'corrected_action-dispatches'), 'utf8'), 'one\n');
     } finally {

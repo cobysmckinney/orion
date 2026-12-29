@@ -72,6 +72,8 @@ For the data folder, Gizmo accepts only absolute paths in `GIZMO_HOME`, `ORION_H
 | CONTEXT_TOKENS | none | a whole number from 4000 to 2000000 |
 | KEEP_RECENT_MESSAGES | 8 | a whole number from 1 to 100 |
 | OLD_RESULT_CHARS | 3000 | a whole number from 0 to 60000 |
+| BACKGROUND_COMPACTION | 1 | 1 or 0 |
+| AUTO_COMPACT_TOKENS | 275000 | a whole number from 4000 to 2000000 |
 | COMPACTION | model | one of model, deterministic |
 | REQUEST_TIMEOUT_MS | 300000 | a whole number from 1000 to 900000 |
 | REQUEST_RETRIES | 3 | a whole number from 0 to 8 |
@@ -126,9 +128,9 @@ A saved key is only sent to the address it was saved for. If API_URL changes, Gi
 
 ### MODEL
 
-The default model for new sessions, the terminal and scheduled runs. Choosing a model below the message box sets this default.
+The default model for new sessions, the terminal and scheduled runs. To change it, select the bot’s name above the conversation and choose a model.
 
-*Default: none · Values: a model ID without spaces, or an Envision model name · Overridden by the environment variable MODEL · Changed in: the model picker below the message box*
+*Default: none · Values: a model ID without spaces, or an Envision model name · Overridden by the environment variable MODEL · Changed in: the model picker in bot details*
 
 ### TOOL_MODE
 
@@ -227,6 +229,18 @@ Tool results from earlier tasks (pages, documents, command output) are sent shor
 The saved history is never shortened: the model repeats a call when it needs an earlier result in full. Every round re-sends the conversation, so this is the main saving on long tasks and on providers with a daily token quota.
 
 *Default: 3000 · Values: a whole number from 0 to 60000*
+
+### BACKGROUND_COMPACTION
+
+In interactive chats, prepare a shorter view of earlier turns in advance. Model summaries can use an extra paid request. Plain records use no extra requests. Turning this off keeps ordinary compaction at the request and storage limits.
+
+*Default: 1 · Values: 1 or 0 · Changed in: Settings, Model details*
+
+### AUTO_COMPACT_TOKENS
+
+Use a prepared summary around this many estimated input tokens, or earlier for a smaller window. At the default on a large window, preparation starts near 250,000 and a ready summary is used near 275,000. This setting does not change the model's actual context limit.
+
+*Default: 275000 · Values: a whole number from 4000 to 2000000 · Changed in: Settings, Model details*
 
 ### COMPACTION
 

@@ -11,9 +11,8 @@ import { botKnowledge, knowledgeDirectory, withBotKnowledge } from '../bot-knowl
 import { recallFilter } from '../learning/recall.js';
 export { relatedMemories } from '../memory.js';
 import { readJobs, addJobAsync, setJobEnabledAsync, queueJobRunAsync, findJob, isBotJob, updateJobAsync, isWaitingForNetwork, scheduleFileNotice, jobApprovalMode, jobRunMode, isRunNow, oneOffRan } from '../schedule.js';
-import { listRunStems, runStartedOf } from '../run-records.js';
 import { botFromScheduledTaskAsync } from '../bots.js';
-import { reportHistory, seenPath } from './run-summaries.js';
+import { reportHistory, markResultsSeen, taskHistory } from './run-summaries.js';
 import { reportView } from './run-summary-reader.js';
 export { newResultCount } from './run-summaries.js';
 import { schedulerStatus, removeScheduledJobAsync } from '../scheduler.js';
@@ -136,18 +135,7 @@ export async function deleteMemoryFromDesktop(name, sessions, revision) {
   return memoriesView(sessions);
 }
 
-// --- New results of scheduled tasks ------------------------------------------
-// <runs>/<id>/.seen holds the start time of the newest run the user has looked
-// at (expanding the task's row); later runs are new. A task never looked at
-// has its newest run new, as a bot's chat is owed its newest report.
-
-// The user looked at the task's runs: every run so far is seen.
-function markResultsSeen(id) {
-  const newest = listRunStems(id).map(runStartedOf).find(Boolean);
-  if (!newest) return;
-  const path = seenPath(id);
-  writeWholeFile(path, `${newest}\n`);
-}
+// --- Scheduled tasks ---------------------------------------------------------
 
 // Keep legacy task restrictions in snapshots for older clients. The current
 // editor leaves this field alone, including when a task is rescheduled.
@@ -169,7 +157,8 @@ export function jobTimingView(job, policy = machinePolicy()) {
     waitingForNetwork: !paused && isWaitingForNetwork(job), ...(paused ? { runsDisabled: true } : {}) };
 }
 
-function jobView(job, { names, recent, lastSession, newResults }) {
+function jobView(job, history) {
+  const { names, recent, lastSession } = history;
   return {
     id: job.id, name: job.name, schedule: job.schedule, prompt: job.prompt, workspace: job.workspace,
     ...(recurringTask(job) && { notificationMode: notificationMode(job),
@@ -179,7 +168,7 @@ function jobView(job, { names, recent, lastSession, newResults }) {
     ...(job.recovered_paused === true && !job.enabled && { recoveredPaused: true }),
     lastStatus: job.last_status, lastError: typeof job.last_error === 'string' ? job.last_error : null, lastSession, runs: job.runs ?? 0,
     lastReport: (recent.get(names[0])?.report ?? '').slice(0, 1_500), recentRuns: [...recent.values()],
-    newResults, createdAt: job.created_at ?? null,
+    ...taskHistory(history), createdAt: job.created_at ?? null,
     ...jobModeView(job), ...(job.kind ? directJobView(job) : {}),
   };
 }
@@ -278,7 +267,7 @@ export async function jobActionFromDesktop(id, action, payload = null) {
     return scheduleViewAsync();
   }
   if (action === 'make-bot') { await botFromScheduledTaskAsync(id); return { ...await scheduleViewAsync(), bot: id }; }
-  if (action === 'seen') { markResultsSeen(id); return scheduleViewAsync(); }
+  if (action === 'seen') { await markResultsSeen(id, payload); return scheduleViewAsync(); }
   if (action === 'pause') await setJobEnabledAsync(id, false);
   else if (action === 'resume') await setJobEnabledAsync(id, true);
   // A run in progress is stopped with the task.

@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { LoadError } from './LoadError.jsx';
 import { Icon } from './Icons.jsx';
 import { EditorForm, useFields } from './EditorForm.jsx';
-import { Button, Field, Toggle, ConfirmButton, SettingsGroup, useLoader } from './ui.jsx';
+import { SuggestionInput } from './SuggestionInput.jsx';
+import { Button, Field, Toggle, ConfirmButton, SettingsGroup, useLoader, Select } from './ui.jsx';
 
 const api = window.orion;
 
@@ -24,8 +25,8 @@ function knownModels(providers) {
   return [...new Set((providers?.providers ?? []).flatMap(provider => provider.models ?? []))].sort();
 }
 
-function SubagentEditor({ profile, limits, onSave, onDelete, onCancel }) {
-  const { values, setValues, input } = useFields({ model: profile.model, maxRounds: String(profile.maxRounds), maxToolCalls: String(profile.maxToolCalls) });
+function SubagentEditor({ profile, providers, limits, onSave, onDelete, onCancel }) {
+  const { values, setValues, input, change } = useFields({ model: profile.model, maxRounds: String(profile.maxRounds), maxToolCalls: String(profile.maxToolCalls) });
   const submit = () => onSave({ model: values.model.trim() || null, maxRounds: Number(values.maxRounds), maxToolCalls: Number(values.maxToolCalls) });
   const reset = () => setValues({ model: '', maxRounds: String(profile.defaultMaxRounds), maxToolCalls: String(profile.defaultMaxToolCalls) });
   const actions = <>
@@ -35,8 +36,8 @@ function SubagentEditor({ profile, limits, onSave, onDelete, onCancel }) {
   return <EditorForm className="subagent-editor" aria-label={`Customize ${profile.name}`} onSubmit={submit} submitLabel="Save" actions={actions} onCancel={onCancel}>
     <div className="editor-grid">
       <div className="wide"><Field label="Model" hint="Choose a model from an enabled provider or use the bot’s model.">
-        <input {...input('model')} list="subagent-models"
-          placeholder={profile.defaultModel ? `${profile.defaultModel} (from its file)` : 'Same as the bot'} aria-label="Model" />
+        <SuggestionInput id="subagent-models" label="Model" value={values.model} choices={knownModels(providers)}
+          onChange={value => change('model', value)} placeholder={profile.defaultModel ? `${profile.defaultModel} (from its file)` : 'Same as the bot'} />
       </Field></div>
       <Field label="Replies" hint={`At most ${limits.maxRounds}. Default ${profile.defaultMaxRounds}.`}>
         <input type="number" min="1" max={limits.maxRounds} {...input('maxRounds')} required />
@@ -49,7 +50,7 @@ function SubagentEditor({ profile, limits, onSave, onDelete, onCancel }) {
   </EditorForm>;
 }
 
-function SubagentRow({ profile, limits, expanded, onExpand, onToggle, onSave, onDelete }) {
+function SubagentRow({ profile, providers, limits, expanded, onExpand, onToggle, onSave, onDelete }) {
   const model = profile.model || profile.defaultModel || 'Bot’s model';
   return <div className={`subagent-row${profile.enabled ? '' : ' is-off'}`}>
     <div className="subagent-head hstack">
@@ -64,7 +65,7 @@ function SubagentRow({ profile, limits, expanded, onExpand, onToggle, onSave, on
       <Button variant="text" small icon="pencil" aria-expanded={expanded} onClick={onExpand}> Customize</Button>
       <Toggle hideLabel label={`Use ${profile.name}`} checked={profile.enabled} onChange={onToggle} />
     </div>
-    {expanded && <SubagentEditor profile={profile} limits={limits} onSave={onSave} onDelete={onDelete} onCancel={onExpand} />}
+    {expanded && <SubagentEditor profile={profile} providers={providers} limits={limits} onSave={onSave} onDelete={onDelete} onCancel={onExpand} />}
   </div>;
 }
 
@@ -80,20 +81,20 @@ function SubagentCreator({ onCreated, onCancel }) {
         <input {...input('name')} placeholder="inbox-drafter" required maxLength={40} />
       </Field>
       <Field label="Access">
-        <select {...input('access')}>
+        <Select {...input('access')}>
           <option value="read-only">Read-only: changes are refused</option>
           <option value="act">Can make changes, with your approvals</option>
-        </select>
+        </Select>
       </Field>
       <div className="wide"><Field label="Description" hint="Gizmo reads this to decide when to delegate to it.">
         <input {...input('description')} placeholder="Drafts replies to customer emails" required maxLength={300} />
       </Field></div>
       <Field label="Tools">
-        <select {...input('tools')}>
+        <Select {...input('tools')}>
           <option value="read-only">Every read-only tool</option>
           <option value="all">All tools</option>
           <option value="list">Only these tools</option>
-        </select>
+        </Select>
       </Field>
       {values.tools === 'list' ? <Field label="Tool names" hint="Separated by commas.">
         <input {...input('toolList')} placeholder="web_search, web_fetch, read_file" required />
@@ -127,7 +128,7 @@ export function SubagentsSettings({ providers, onError }) {
     <SettingsGroup id="settings-subagents" title="Subagents" action={newButton}
       description="Choose which helpers your bots can use. Your usual approvals apply.">
       {creating && <SubagentCreator onCreated={view => { setData(view); setCreating(false); }} onCancel={() => setCreating(false)} />}
-      {data.profiles.map(profile => <SubagentRow key={profile.name} profile={profile} limits={data.limits}
+      {data.profiles.map(profile => <SubagentRow key={profile.name} profile={profile} providers={providers} limits={data.limits}
         expanded={expanded === profile.name} onExpand={() => toggleRow(profile.name)}
         onToggle={enabled => report(save(settingsFrom(data, profile.name, { enabled })))}
         onSave={change => save(settingsFrom(data, profile.name, change)).then(() => setExpanded(null))}
@@ -137,6 +138,5 @@ export function SubagentsSettings({ providers, onError }) {
     {data.warnings.map(warning => <p key={warning} className="page-warning">{warning}</p>)}
     <p className="page-note">Personal subagents are Markdown files in your subagents folder; edit them there to change their instructions or tools.{' '}
       <button type="button" onClick={() => api.openFolder('subagents').catch(onError)}>Open the folder</button></p>
-    <datalist id="subagent-models">{knownModels(providers).map(model => <option key={model} value={model} />)}</datalist>
   </>;
 }

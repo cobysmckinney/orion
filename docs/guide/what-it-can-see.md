@@ -18,7 +18,7 @@ Gizmo works on this computer with your account. It sees what a task needs, when 
 
 ## When you invite a bot
 
-An **@mention** in a new message invites another bot to a board for that request. Check the names above the message before sending. Invited bots see this message, their own instructions and notebook, and the board posts. Earlier conversations and attachments stay with the lead bot. Invited bots can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
+An **@mention** in a new message invites a bot or a group to a board for that request. Grouping bots in the sidebar alone shares nothing. Check the names above the message before sending. Invited bots see this message, their own instructions and notebook, and the board posts. Earlier conversations and attachments stay with the lead bot. Invited bots can read public pages and connected Microsoft 365 data. They use your configured model service, just as the lead bot does.
 
 ## What leaves this computer
 

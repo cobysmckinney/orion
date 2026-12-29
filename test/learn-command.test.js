@@ -463,5 +463,5 @@ test("the Skills page says where a /learn skill came from", () => {
   assert.equal(skillSourceText(view["customer-refunds"]), `Learned from ${join(sops, "refunds.md")}`);
   assert.equal(view["restart-print-spooler"].learned.source, "");
   assert.equal(skillSourceText(view["restart-print-spooler"]), "");
-  assert.equal(skillSourceText(view["browser-research"]), "");
+  assert.equal(skillSourceText(view.create_bot), "");
 });

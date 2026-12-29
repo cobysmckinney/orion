@@ -36,7 +36,8 @@ For support, close Gizmo and run `gizmo data-folder --revert` to move the folder
 | `run/` | On macOS and Linux, the sockets of the scheduler's leases: one is connectable only while the process holding it runs. On Windows they are named pipes and leave no files. |
 | `bots/<id>.md`, `<id>.previous.md`, `<id>.history` | Each bot's notebook, its previous version and its last 30 versions. |
 | `bots/<id>.chat.json` | What was said in the bot's chat that its notebook has not taken in yet. Removed once it has. |
-| `bots/<id>.reported` | The newest run whose report the bot's chat was given. |
+| `bots/<id>.reported` | The latest on-demand mission report delivered to the bot’s chat. |
+| `schedule-runs/<id>/.seen` | The latest run seen in that task’s history. |
 | `bots/<id>/skills/`, `bots/<id>/memory/`, `bots/<id>/learning/` | The bot’s own skills, memories and learning records. Deleting the bot removes these folders. Saved conversations keep their original owner. |
 | `graph/token.bin`, `graph/account.json` | The Microsoft 365 sign-in, encrypted with DPAPI (Windows), and a summary without secrets; see [Microsoft 365](microsoft-365.md). |
 | `artifacts/` | Documents Gizmo created as artifacts when no other place was given. Gizmo never removes them; delete what you no longer need. |

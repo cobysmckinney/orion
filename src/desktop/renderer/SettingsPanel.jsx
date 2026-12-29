@@ -3,7 +3,8 @@ import { LoadError } from './LoadError.jsx';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { Icon, IconButton } from './Icons.jsx';
 import { EditorForm, useFields } from './EditorForm.jsx';
-import { Button, Toggle, ConfirmButton, useLoader, SettingsGroup, SettingRow, SettingSelect, SearchField, onMenuKeys } from './ui.jsx';
+import { SuggestionInput } from './SuggestionInput.jsx';
+import { Button, Toggle, ConfirmButton, useLoader, SettingsGroup, SettingRow, SettingSelect, SearchField, onMenuKeys, Select } from './ui.jsx';
 import { ContextWindowSettings, ProvidersSettings } from './ProvidersSettings.jsx';
 import { UpdatesSettings } from './UpdatesSettings.jsx';
 import { SubagentsSettings } from './SubagentsSettings.jsx';
@@ -72,11 +73,12 @@ function SettingsTabs({ tab, onTab }) {
         <div role="tablist" aria-orientation="vertical" aria-label="Advanced settings">{tabs('advanced')}</div>
       </details>
     </div>
-    <select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
+    <Select className="settings-compact" hidden={searching} value={tab} aria-label="Settings section" onChange={event => onTab(event.target.value)}>
       {['plain', 'advanced'].map(group => <optgroup key={group} label={group === 'plain' ? 'Settings' : 'Advanced'}>
-        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        {SETTINGS_TABS.filter(entry => entry[3] === group).map(([id, label, icon]) =>
+          <option key={id} value={id}><Icon name={icon} size={16} />{label}</option>)}
       </optgroup>)}
-    </select>
+    </Select>
     {searching && <div className="settings-results">
       <span className="caption" role="status">{results.length ? `${results.length} ${results.length === 1 ? 'match' : 'matches'}` : 'No settings found'}</span>
       {results.map(item => {
@@ -128,7 +130,7 @@ function BehaviorSettings({ values, commit, preferences, onPreferences }) {
     </SettingsGroup>
     <SettingsGroup title="Replies">
       {preferences && onPreferences &&
-        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the bot menu."
+        <Toggle id="show-usage" label="Show usage and cost" description="Show totals under replies and in the conversation menu."
           checked={preferences.showUsage} onChange={value => onPreferences({ showUsage: value })} />
       }
     </SettingsGroup>
@@ -196,7 +198,16 @@ function ContextSettings({ values, commit }) {
         <option value="model">Summarize with the model</option>
         <option value="deterministic">Keep a plain record</option>
       </SettingSelect>
-      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="In tokens, if you know your model's limit. Empty uses a character budget.">
+      <Toggle setting="BACKGROUND_COMPACTION" label="Prepare summaries in the background"
+        description="Keep long chats responsive. A model summary can use an extra paid request. A plain record stays local."
+        checked={values.backgroundCompaction} onChange={backgroundCompaction => commit({ backgroundCompaction })} />
+      <SettingRow setting="AUTO_COMPACT_TOKENS" label="Use a prepared summary at"
+        description="Estimated input tokens. Gizmo starts preparing earlier and adjusts for smaller windows.">
+        <TextSetting inputMode="numeric" className="short-input" value={String(values.autoCompactTokens ?? 275000)}
+          disabled={!values.backgroundCompaction} onCommit={value => commit({ autoCompactTokens: Number(value) })}
+          aria-label="Automatic compaction threshold in tokens" />
+      </SettingRow>
+      <SettingRow setting="CONTEXT_TOKENS" label="Context window" description="The model's actual limit in tokens. Leave empty for automatic selection.">
         <TextSetting inputMode="numeric" className="short-input" value={values.contextTokens}
           onCommit={value => commit({ contextTokens: value })} placeholder="200000" aria-label="Context window" />
       </SettingRow>
@@ -246,18 +257,18 @@ const BLANK_RULE = { tool: '', decision: 'allow', command: '', path: '', operati
 // tools: the tool names Gizmo knows now; a rule for another name is saved
 // but matches nothing until such a tool exists.
 function RuleForm({ tools, onAdded, onCancel }) {
-  const { values: rule, input } = useFields(BLANK_RULE);
+  const { values: rule, input, change } = useFields(BLANK_RULE);
   const name = rule.tool.trim();
-  const unknown = Boolean(name) && name !== '*' && Array.isArray(tools) && tools.length > 0 && !tools.includes(name);
+  const choices = Array.isArray(tools) ? tools : [];
+  const unknown = Boolean(name) && name !== '*' && choices.length > 0 && !choices.includes(name);
   return <EditorForm aria-label="Add a rule" onSubmit={() => api.addPermission(rule).then(onAdded)} onCancel={onCancel} submitLabel="Add rule">
     <h2>Add a rule</h2>
     <div className="rule-form">
-      <input {...input('tool')} placeholder="Tool, e.g. run_shell or *" aria-label="Tool" required
-        list="permission-tools" aria-describedby={unknown ? 'permission-tool-warning' : undefined} />
-      {Array.isArray(tools) && <datalist id="permission-tools">{tools.map(tool => <option key={tool} value={tool} />)}</datalist>}
-      <select {...input('decision')} aria-label="Decision">
+      <SuggestionInput id="permission-tools" label="Tool" choices={choices} value={rule.tool} onChange={value => change('tool', value)}
+        placeholder="Tool, e.g. run_shell or *" required aria-describedby={unknown ? 'permission-tool-warning' : undefined} />
+      <Select {...input('decision')} aria-label="Decision">
         {DECISIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
+      </Select>
       <input className="wide" {...input('path')} placeholder="Path, e.g. ~/Work/** (optional)" aria-label="Path pattern" />
       <input className="wide" {...input('command')} placeholder="Command pattern, e.g. ^git status$ (optional)" aria-label="Command pattern" />
       <input className="wide" {...input('operation')} placeholder="Browser operation, e.g. click (optional)" aria-label="Browser operation" />

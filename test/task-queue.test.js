@@ -85,6 +85,9 @@ test("a busy chat can queue, edit, reorder and cancel independent tasks with the
   assert.equal(view().paused, "user");
   assert.throws(() => manager.setDirectory(id, null), /queued/);
   assert.throws(() => manager.settle(id, true), /queued/);
+  await assert.rejects(manager.submitDraft(id, "/new"), /queued/);
+  assert.equal(chat.agent.conversationId, owner);
+  assert.equal(view().items.length, 2);
   await edit("resume");
   await until(() => !chat.pending && !manager.busy(id));
   const submitted = chat.agent.conversation.filter(item => item.role === "user");

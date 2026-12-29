@@ -2,24 +2,24 @@
 // Only display data goes back to the renderer. No model, browser, document
 // bodies or second index are needed for a desktop history search.
 import { parentPort, workerData } from 'node:worker_threads';
+import { serveJobs } from '../worker-queue.js';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { isBotId, isBotJob, ownerOf } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { SCHEDULE_RUNS_DIR } from '../constants.js';
-import { savedAttachmentPath, messageBeforeAttachments } from '../attachment-path.js';
+import { savedAttachmentPath } from '../attachment-path.js';
 import { fileRevision } from '../file-writes.js';
 import { intactJobs, oneOffRan } from '../schedule.js';
 import { isReplyWatch } from '../outlook-watch.js';
 import { headerText } from '../reply-watch.js';
 import { groupSessionsByConversation, loadSession, recallCandidates, sessionFileBytes, sessionTitle } from '../sessions.js';
-import { historyEntries } from '../agent/history-view.js';
+import { attachmentName, historyEntries } from '../agent/history-view.js';
 import { listArtifacts } from '../artifacts/store.js';
 import { listRunStems, readRunAsync, runStartedOf, RUNS_KEPT_PER_JOB } from '../run-records.js';
 import { reportPage, REPORT_PAGE_CHARS } from '../run-report-text.js';
 import { libraryCandidates, libraryRecord } from './history-library.js';
 
-const COLD_READS = 160;
 const MAX_RECORDS = 120;
 const MAX_BYTES_PER_BATCH = 32_000_000;
 const PAGE_SIZE = 32;
@@ -72,16 +72,7 @@ function savedSession(id, owner, jobs) {
   return session;
 }
 
-const attachmentName = file => plain(file.name).split(/[\\/]/).at(-1).slice(0, 200);
 const attachmentId = (session, file) => 'h' + fileRevision(session.id + '\n' + file.path);
-
-// Stored messages include an appendix for the model with paths and inline
-// file contents. Keep the filenames people originally saw in the chat.
-function visibleMessage(message) {
-  if (message.role !== 'user' || !message.attachments?.length) return message;
-  const text = messageBeforeAttachments(message);
-  return { role: 'user', content: [text, ...message.attachments.map(file => '📎 ' + attachmentName(file))].join('\n') };
-}
 
 function* attachments(session) {
   let left = 100;
@@ -108,7 +99,7 @@ function savedFile(session, id) {
 // Use the same prose as a restored chat. Never index a tool result,
 // reasoning, a hidden host note or a bridge command as conversation text.
 function conversationEntries(session, name) {
-  return historyEntries(session.messages.map(visibleMessage), { bridge: session.toolMode === 'bridge' })
+  return historyEntries(session.messages, { bridge: session.toolMode === 'bridge' })
     .filter(entry => !['TOOL HISTORY', 'SYSTEM'].includes(entry.role))
     .map(({ role, text }) => ({ speaker: role === 'HISTORY' ? 'You' : role === 'ORION' ? name : role, user: role === 'HISTORY', text }));
 }
@@ -239,21 +230,15 @@ async function jobMatch({ job, type, stem, at }, owner, words) {
   return found;
 }
 
-async function candidates(request, selected) {
-  const { filter } = request;
+function candidates(request, selected, check) {
+  const { filter, live } = request;
   const chats = CHAT_FILTERS.includes(filter) || FILE_FILTERS.includes(filter);
-  let live = request.live, sessions = [], incomplete = false;
-  if (chats) {
-    if (!live) {
-      parentPort.postMessage({ liveOwners: [...selected.keys()] });
-      live = await new Promise(resolve => parentPort.once('message', resolve));
-    }
-    // One cold-read allowance across all owners. Group only after
-    // checking ownership; different bots can have the same conversation id.
-    ({ sessions, incomplete } = recallCandidates(COLD_READS));
-  }
+  // Scan once across owners before assigning page offsets. Group only
+  // after checking ownership, even when conversation ids coincide.
+  let { sessions, incomplete } = chats ? recallCandidates(Infinity, check) : { sessions: [], incomplete: false };
   const rows = [];
   for (const [owner, jobs] of selected) {
+    check?.();
     const library = libraryCandidates(owner, filter);
     incomplete ||= library.incomplete;
     const owned = [...taskCandidates(jobs, filter), ...library.rows];
@@ -284,14 +269,15 @@ function scanBytes(row) {
   return bytes;
 }
 
-async function search(request, selected) {
+async function search(request, selected, check) {
   const { query, offset } = request;
   const words = [...new Set(folded(query).split(/\s+/).filter(Boolean))];
-  const { rows, incomplete } = await candidates(request, selected);
+  const { rows, incomplete } = candidates(request, selected, check);
   const start = Math.floor(offset / CURSOR_STRIDE);
   let bytes = 0, index = start, skip = offset % CURSOR_STRIDE, unavailable = false;
   const items = [];
   for (; index < rows.length && index - start < MAX_RECORDS && items.length < PAGE_SIZE; index++, skip = 0) {
+    check?.();
     const row = rows[index], { owner } = row;
     const jobs = selected.get(owner);
     try {
@@ -324,10 +310,11 @@ async function search(request, selected) {
   return { items: items.sort((a, b) => b.at - a.at), next, incomplete: incomplete || unavailable };
 }
 
-async function history(request) {
+async function history(request, check) {
   const { owner, sessionId, id, page } = request;
   const selected = directory(owner, request.scope);
-  if (request.kind === 'search') return search(request, selected);
+  if (request.kind === 'owners') return [...selected.keys()];
+  if (request.kind === 'search') return search(request, selected, check);
   const jobs = selected.get(owner);
   const session = savedSession(sessionId, owner, jobs);
   if (request.kind === 'detail') {
@@ -342,7 +329,8 @@ async function history(request) {
   return { path: savedFile(session, id) };
 }
 
-if (parentPort) {
+if (parentPort && workerData === undefined) serveJobs(history);
+else if (parentPort) {
   try { parentPort.postMessage({ value: await history(workerData) }); }
   catch { parentPort.postMessage({ unavailable: true }); }
 }

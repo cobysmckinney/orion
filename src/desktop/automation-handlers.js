@@ -7,7 +7,7 @@ import { gmailPicker } from '../apps/gmail-watch.js';
 import { resetTaskHistory, taskHistory } from '../task-continuity.js';
 import { createBriefDecisions } from '../brief-decisions.js';
 
-export function installAutomationHandlers({ handle, chats, clearBotProfile, openWorkingFolder, withBackground }) {
+export function installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile, openWorkingFolder, withBackground }) {
   const outlook = outlookPicker();
   const gmail = gmailPicker();
   const decisions = createBriefDecisions();
@@ -48,6 +48,7 @@ export function installAutomationHandlers({ handle, chats, clearBotProfile, open
     const controls = action === 'remove' ? { closeBot: chats.closeBot, clearBotProfile }
       : action === 'computer' ? chats.computerChange(id) : undefined;
     const view = await bots.botActionFromDesktop(id, action, payload, controls);
+    if (action === 'remove') await onBotDeleted(id);
     return withBackground(view);
   });
   // Shows the chat with a bot (its last conversation, or a new one).

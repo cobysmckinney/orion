@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Button, ConfirmButton } from './ui.jsx';
+import { Button, Select, ConfirmButton } from './ui.jsx';
 
 const labels = {
   make_directory: 'Create folders', edit_file: 'Edit files', copy_path: 'Copy',
@@ -49,10 +49,10 @@ export function ScopedPermissions({ scopes: { bots, grants, warnings }, request,
   return <section className="scoped-permissions" aria-label="Permissions by bot">
     <div className="scoped-toolbar">
       <h3 className="rule-section-head">Task and bot permissions</h3>
-      <select aria-label="Filter permissions by bot" ref={selector} value={owner} onChange={event => { setSelected(event.target.value); setNotice(''); }}>
+      <Select aria-label="Filter permissions by bot" ref={selector} value={owner} onChange={event => { setSelected(event.target.value); setNotice(''); }}>
         <option value="">All bots</option>
         {[...available].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-      </select>
+      </Select>
       <Button small disabled={pending} onClick={() => { setNotice(''); request.reload(); }}>Refresh</Button>
     </div>
     <p className="settings-empty">Choose these when Gizmo asks. Task permissions last only in the open chat. Bot permissions stay until revoked.</p>

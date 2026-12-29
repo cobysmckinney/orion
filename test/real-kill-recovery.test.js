@@ -36,7 +36,7 @@ test('SIGKILL after durable pre-dispatch checkpoint preserves unknown effect and
     const completed = await second.exit();
     assert.equal(completed.code, 0, completed.errors);
     assert.equal(resumed.event, 'restored');
-    assert.match(resumed.events.join('\n'), /Nothing from it was run again/);
+    assert.ok(resumed.events.some(([role, text]) => role === 'SESSION' && text.startsWith('Outcome unknown: fixture_hang was still running')));
     const { evidence } = resumed;
     assert.equal(evidence.actions[0].state, 'outcome_unknown');
     assert.deepEqual(evidence.actions.map(item => item.id), [`${evidence.taskId}:1`, `${evidence.taskId}:2`], JSON.stringify(resumed));

@@ -10,7 +10,7 @@ To stop a task that is under way, press **Stop** in the bot's header. Stopping d
 
 ## Undo a file change
 
-1. Open the chat where Gizmo changed the file. Choose **Action history** under the reply that changed it or in the bot's **⋯** menu.
+1. Open the chat where Gizmo changed the file. Choose **Action history** under the reply that changed it or open the bot’s details and choose **Activity → Action history**.
 2. Under **File changes in this chat**, check the path and the time. If Gizmo changed the same file several times, start with the latest change.
 3. Choose **Undo edit** or **Undo move** and confirm. Gizmo checks the current file, the original location for a move, and your current rules. If another program changed the file, review the new version before deciding what to do.
 
@@ -32,4 +32,4 @@ Gizmo keeps plain local copies of previous file contents for up to seven days, w
 - Changes made on websites: what a site did after a click is up to the site.
 - A command that already ran on this computer. Some effects require a separate repair or a backup.
 
-When you are unsure what a step did, ask Gizmo to check, or look in **Activity and diagnostics** in the bot's ⋯ menu.
+When you are unsure what a step did, ask Gizmo to check or open **⋯ → Activity and diagnostics** in the chat header.

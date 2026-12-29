@@ -13,7 +13,8 @@ process.env.HOME = process.env.USERPROFILE = home;
 process.env.ORION_HOME = join(home, "data");
 const { MEMORY_DIR } = await import("../src/constants.js");
 assert.equal(MEMORY_DIR, join(home, "data", "memory"));
-const { saveMemory, deleteMemory, memorySearchTool, rankMemories, listMemories, relatedMemories, memoryRevision } = await import("../src/memory.js");
+const { saveMemory, deleteMemory, memorySearchTool, rankMemories, listMemories, relatedMemories, memoryRevision,
+  prepareMemorySearch } = await import("../src/memory.js");
 const { embed, similarity, loadEmbeddings } = await import("../src/memory-embedding.js");
 const { recallTerms } = await import("../src/memory-recall.js");
 const { recalledMemoriesNote: recall } = await import("../src/learning/memory-note.js");
@@ -25,6 +26,32 @@ after(() => removeTreeSync(home, { maxRetries: 5 }));
 const record = (name, content, fields = {}) => ({ name, description: name, type: "fact", content, ...fields });
 const save = (...args) => saveMemory(record(...args));
 const search = (query, options) => memorySearchTool({ query, ...options }).memories.map(m => m.name);
+
+test("a complete scoped word match avoids loading embeddings, while a match outside the scope does not", async t => {
+  save("flowers", "The orchid retreat opens tomorrow.", { project: "north" });
+  save("weekly", "The team meets every week.");
+  const asyncRead = t.mock.method(fs.promises, "readFile");
+  const syncRead = t.mock.method(fs, "readFileSync");
+  syncBuiltinESMExports();
+  const weights = spy => spy.mock.calls.filter(({ arguments: [file] }) => String(file).endsWith("/embeddings.bin")).length;
+  try {
+    const signal = new AbortController().signal;
+    const query = "orchid retreat";
+    const found = await memorySearchTool({ query, project: "north" }, { signal });
+    assert.equal(found.memories[0].name, "flowers");
+    await prepareMemorySearch("team meets", signal);
+    assert.equal(weights(asyncRead) + weights(syncRead), 0);
+    await prepareMemorySearch(query, signal);
+    assert.equal(weights(asyncRead), 1, "the scoped note cannot cover an unsolicited recall");
+    assert.equal(weights(syncRead), 0);
+    await relatedMemories(query);
+    assert.equal(weights(asyncRead), 1, "the page shares the prepared model");
+  } finally {
+    asyncRead.mock.restore();
+    syncRead.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("one edited or deleted memory does not reread unchanged notes and their backups", t => {
   const kept = save("kept", "Weekly report.");

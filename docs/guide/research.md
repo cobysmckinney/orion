@@ -29,10 +29,10 @@ Some networks limit the default search service. When that happens Gizmo says the
 
 ## A report you can check and refresh
 
-For research you will rely on or repeat, ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
+For a reusable report, turn on [Compare sources](../skills-and-subagents.md#optional-skills) for this bot in **Apps & skills → Skills** and ask for a structured report. Gizmo then keeps a list of claims, each with a number, its status, a link, the date the source was published or updated, and the date Gizmo read it. It marks claims as current, aging or stale, shows where sources disagree, and lists what it could not confirm. A claim with no source it read is marked unavailable, and a page with no date is marked undated.
 
 ```
-Research the current plans and prices of our three project-tracking tools. Make it a
+/skills run evidence-brief Compare the plans and prices of our three project trackers. Make a
 structured report with a claim list, source dates, conflicts and open questions. Save it
 as an HTML page at C:\Users\me\Documents\research\trackers.html.
 ```
@@ -54,7 +54,7 @@ structured report and tell me only what changed since the last verified run.
 
 A scheduled run skips any step that needs your approval. If saving the file is one of them, the run puts the report in its own report and says it was not saved. See [Do a task regularly](do-a-task-regularly.md).
 
-The same works for a mailbox. Ask the bot to keep its inbox report in a fixed file and list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. The bot reads and summarizes; replies still need your approval. See [Check my inbox every morning](inbox-every-morning.md).
+For a mailbox, turn on **Inbox catch-up** for the bot and ask it to keep its inbox report in a fixed file and list what is new, changed or resolved since the last one, citing each thread by sender, subject and date. Tell it what to leave out of the file, since it is saved on this computer. Scheduled digests keep the mailbox read-only. Replies still need your approval. See [Check my inbox every morning](inbox-every-morning.md).
 
 ## Keep the result
 

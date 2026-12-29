@@ -16,7 +16,7 @@ import * as learning from './learning-data.js';
 import { createDesktopTransfers } from './data-move.js';
 import { createPstackImporter, pstackCatalog } from './pstack.js';
 import * as bots from './bots-data.js';
-import { ownerOf } from '../bot-tasks.js';
+import { hasTaskThread, ownerOf } from '../bot-tasks.js';
 import * as subagents from './subagents-data.js';
 import { createSignInStart } from './autostart.js';
 import { stageAttachmentsFromPaths, stageAttachmentFromBytes, unstageAttachment, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from '../attachments.js';
@@ -48,6 +48,7 @@ import { pruneRetiredCuaFolders } from '../image-store.js';
 import { readProviders } from '../providers.js';
 import { routingView } from '../load-balancer.js';
 import { createChatManager, createChatListStore } from './chats.js';
+import { createDesktopUI } from './ui.js';
 import { windowInFront } from './chats/model-done.js';
 import { SESSION_ID_PATTERN } from './ids.js';
 import { activityFields } from './activity-event.js';
@@ -201,7 +202,7 @@ async function withBackground(view) {
 // kind of notification is shown instead, without the click: also on Windows
 // while no Start Menu shortcut carries Gizmo's ID (nativeNotifications).
 const shownNotices = new Set();
-async function notifyRun({ title, message, job, result }) {
+async function notifyRun({ title, message, job }) {
   if (!nativeNotifications || !Notification.isSupported()) return sendRunNotification({ title, message });
   const notice = new Notification({ title, body: message });
   shownNotices.add(notice);
@@ -210,7 +211,7 @@ async function notifyRun({ title, message, job, result }) {
     forget();
     if (!bringWindowForward()) return;
     const botId = bots.validBotId(ownerOf(job)) ? ownerOf(job) : null;
-    sendEvent({ type: 'open-run', jobId: job?.id ?? null, botId, sessionId: botId ? null : result?.sessionId ?? null });
+    sendEvent({ type: 'open-run', jobId: job.id, botId, thread: hasTaskThread(job) });
   });
   notice.on('close', forget);
   notice.on('failed', () => { forget(); sendRunNotification({ title, message }).catch(() => {}); });
@@ -399,6 +400,15 @@ const attention = createAttentionNotifier({
 // The window's own preferences (./preferences.js): automatic Done and
 // whether usage figures show.
 const preferences = createPreferences();
+const writePreferences = orderedSettingsWriter(write => write());
+// The bot has already been deleted. A settings failure must not report
+// that the deletion failed, or remove any other bot from its group.
+async function onBotDeleted(id) {
+  try { await writePreferences(() => preferences.forgetBot(id)); }
+  catch { globalActivity('The bot was deleted, but its group, pin and appearance settings could not be updated.', 'warning'); }
+  sendEvent({ type: 'schedule-changed' });
+}
+
 // How often idle chats are checked for automatic Done (Settings, Behavior).
 const AUTO_DONE_CHECK_MS = 60 * 60 * 1000;
 let autoDoneTimer = null;
@@ -415,9 +425,19 @@ function runAutoDone() {
 function createChats() {
   const manager = createChatManager({
     createAgent, send: sendEvent,
+    createUI: (send, close) => createDesktopUI(send, close, onBotDeleted),
     store: createChatListStore(OPEN_CHATS_PATH),
     background: createBackgroundRegistry(),
     maxWorking: configuredMaxWorking,
+    async confirmClear({ unsaved, queued }) {
+      const detail = [
+        unsaved && "Gizmo couldn’t save the latest messages. Clearing will discard any unsaved messages.",
+        queued && "Clearing will discard the browser notes waiting for your next message.",
+      ].filter(Boolean).join("\n\n");
+      const answer = await dialog.showMessageBox(window, { type: 'warning', message: 'Clear this chat?', detail,
+        buttons: ['Cancel', 'Clear chat'], defaultId: 0, cancelId: 0 });
+      return answer.response === 1;
+    },
     onExitRequest: () => { if (!closing && window && !window.isDestroyed()) window.close(); },
     // Save and Delete find their conversations here (History's grouping).
     conversations: { history: () => sessionList() },
@@ -532,7 +552,7 @@ function installChatHandlers() {
   handle('chats:delete', chatId => chats.deleteChat(chatId));
   // The window's own preferences; a shorter automatic Done applies at once.
   handle('preferences:get', () => preferences.read());
-  handle('preferences:set', orderedSettingsWriter(async changes => {
+  handle('preferences:set', changes => writePreferences(async () => {
     const view = await preferences.set(changes);
     if (changes?.autoDoneDays !== undefined) runAutoDone();
     if (changes?.theme !== undefined) showTheme(view.theme);
@@ -986,7 +1006,7 @@ function installDataHandlers(scheduler) {
   handle('memory-recall', data.forBot(data.recallFromDesktop));
   handle('memory-delete', data.forBot((name, revision) => data.deleteMemoryFromDesktop(name, undefined, revision)));
   handle('memory-undo', data.forBot(data.undoLearnedMemoryFromDesktop));
-  installAutomationHandlers({ handle, chats, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
+  installAutomationHandlers({ handle, chats, onBotDeleted, clearBotProfile: id => browser.clearBotProfile(id), openWorkingFolder, withBackground });
   handle('skills', data.forBot(data.skillsView));
   handle('optional-skills', data.forBot(data.optionalSkills));
   handle('optional-skill-set', data.forBot(data.changeOptionalSkill));
@@ -1366,12 +1386,10 @@ app.whenReady().then(async () => {
   function scheduleEvent({ type, job, result, removed }) {
     globalActivity(type === 'started' ? `Scheduled task started: ${job.name}` : `Scheduled task ${job.name}: ${result.outcome}`);
     sendEvent({ type: 'schedule-changed' });
-    // A bot's run reports back in the chat with that bot: now when the chat
-    // is open, otherwise when it next opens (the bot's row shows it waiting).
-    // A bot deleted while it ran has no chat left to report to.
-    const botId = ownerOf(job);
-    if (type === 'finished' && !removed && !result.quiet && bots.validBotId(botId)) {
-      chats.botRunFinished(botId, { taskName: job.ownerBotId ? job.name : undefined,
+    // Scheduled output lives with its task. Never inject it into an idle
+    // or busy chat, including when the scheduler failed to save the file.
+    if (type === 'finished' && !removed && !result.quiet && !hasTaskThread(job)) {
+      chats.botRunFinished(job.id, {
         outcome: result.outcome, report: result.reply || result.error, recorded: Boolean(result.runRecord) });
     }
   }

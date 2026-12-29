@@ -21,7 +21,7 @@ const DONE_NOTICE_MS = 10_000;
 
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
-export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders }) {
+export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
@@ -57,8 +57,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return () => clearTimeout(timer);
   }, [doneNotice]);
   // Done (settled true) saves the conversation and Gizmo shows a new
-  // chat, which the main process picks; false brings it back. From the
-  // sidebar's menu and the chat's header.
+  // chat, which the main process picks; false brings it back.
   const settle = useCallback((chatId, settled) => {
     const summary = storeRef.current.list.find(item => item.id === chatId);
     api.chats.settle(chatId, settled)
@@ -85,7 +84,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const deleteChat = useCallback(chatId => {
     return api.chats.delete(chatId).catch(error => report(error, chatId));
   }, []);
-  // From the sidebar and from a bot's chat.
+  // End a specialist's session without deleting its messages.
   const closeChat = useCallback(chatId => {
     api.chats.close(chatId).catch(error => report(error, chatId));
   }, []);
@@ -150,7 +149,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
 
   // Gizmo reuses its current work. Only a specialist has a job id to
-  // send to the bot service. Selecting it also delivers any new reports.
+  // send to the bot service.
   const openBot = useCallback(async (botId, { blank = false } = {}) => {
     closeSidebarIfNarrow();
     const current = botId === MAIN_BOT && (blank
@@ -194,9 +193,9 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const { chatId } = await api.review.continue(item.id, ticket, edit);
     if (stillHere()) openWork(chatId);
   }, [savedDraft]);
-  const composeForBot = useCallback(async (botId, text) => {
+  const composeForBot = useCallback(async (botId, text, { invite = false } = {}) => {
     const chatId = await openBot(botId);
-    if (chatId) compose(text, { chatId, append: true });
+    if (chatId) compose(text, { chatId, append: true, invite });
   }, []);
   // Gizmo can start a separate conversation. A specialist has just one,
   // which may still be restoring its previous task when openBot resolves.
@@ -222,11 +221,24 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     if (problem) setToast(problem);
     else compose(text, { chatId });
   }, [pendingReview, store, savedDraft, layout.page]);
-  const manageBot = useCallback((botId, section) => showBots(botId, section), []);
+  // Review deletion over the current chat or editor, keeping its drafts on Cancel.
+  const [removingBot, setRemovingBot] = useState(null);
+  const cancelBotRemoval = useCallback(() => setRemovingBot(null), []);
+  const manageBot = useCallback((botId, section) => {
+    if (section !== 'delete') return showBots(botId, section);
+    if (botId === MAIN_BOT) return;
+    setRemovingBot(botId);
+    reloadBots();
+  }, []);
   const newBot = useCallback(() => showBots('new'), []);
   const runBot = useCallback(botId => { api.bots.action(botId, 'run').then(reloadBots, report); }, []);
-  // A run on the welcome brief or a clicked notification: the bot's chat, or
-  // the task's report, or the task in Gizmo's schedule.
+  // A source stays beside the conversation that asked about the result.
+  // A notification brings up the task in its owner's own chat.
+  const openResult = useCallback(({ taskId, owner, started }, opener, chatId = storeRef.current.selectedChatId) => {
+    if (storeRef.current.drawerOpen) dispatch({ type: 'drawer', open: false });
+    layout.hidePanel();
+    showResult({ chatId, taskId, owner, started, opener });
+  }, []);
   const openRun = useCallback(({ bot, jobId, session }) => {
     if (bot) return openBot(jobId);
     if (session) return resume(session);
@@ -234,11 +246,16 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     return navigate('schedule');
   }, []);
   useEffect(() => api.chats.onEvent(event => {
-    if (event?.type === 'open-run') openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
+    if (event?.type !== 'open-run') return;
+    if (event.thread) {
+      const owner = event.botId ?? MAIN_BOT;
+      openBot(owner).then(chatId => { if (chatId) openResult({ owner, taskId: event.jobId }, null, chatId); });
+    } else openRun({ bot: event.botId, jobId: event.botId || event.jobId, session: event.sessionId });
   }), []);
   // The shown chat's controls (ChatView), through ChatActionsContext.
   const chatActions = useMemo(() => ({
     submit: (...args) => api.chats.submit(...args),
+    resumeHere: sessionId => resume(sessionId, true),
     sendFailed: (chatId, payload) => dispatch({ type: 'send-failed', chatId, payload }),
     async resolveSend(chatId, id, action, perform) {
       const item = storeRef.current.chats[chatId]?.failedSends.find(entry => entry.id === id);
@@ -285,7 +302,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, restoreUnsent, useModel: switchModel, openRun,
+    navigate, report, restoreUnsent, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot, newConversation,
     specialistDraft: draft => showBots('new', 'profile', null, null, draft),
@@ -368,6 +385,6 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     savedDraft, savedScroll: chatId => scrolls.current.get(chatId),
     resume, openSession, openHistoryChat,
     workspacePrompt, cancelWorkspacePrompt, switchModel, finishSetup, setReasoningVisible,
-    openBot, composeForBot, reviewRun, continueReview, manageBot, newBot, openWork, openRun,
+    openBot, composeForBot, reviewRun, continueReview, manageBot, removingBot, cancelBotRemoval, newBot, openWork, openRun,
   };
 }

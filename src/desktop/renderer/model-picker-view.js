@@ -1,4 +1,4 @@
-// Whether the composer shows its model picker (board M4, #749). It hides only
+// Whether bot details show the chat's model picker (#749). It hides only
 // when there is one provider whose full model list really has one model: its
 // catalog was listed and offers nothing else. A provider whose catalog was
 // never listed keeps the picker, so "Show all models" and typing a model ID

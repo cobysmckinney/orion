@@ -3,9 +3,16 @@
 import { INTERVAL, ONE_TIME } from '../../schedule-spec.js';
 import { previewSlot, runTimeText } from './schedule-preview-view.js';
 import { isFailure } from '../../outcomes.js';
+import { executionPhase } from '../../run-outcome.js';
 import { toneTagClass } from './outcome-tags.js';
 import { formatDate } from './date-format.js';
 import { readStoredText, writeStoredText } from './stored-flag.js';
+
+// The same one-off run can be requested from Tasks or the specialist's chat.
+export function runNowUnavailable(item) {
+  const phase = executionPhase(item);
+  return item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
+}
 
 // --- A schedule's text and the When fields (the Bots page's editor) -------------
 

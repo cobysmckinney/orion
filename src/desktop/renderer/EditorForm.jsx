@@ -3,7 +3,7 @@ import { Button, FormError } from './ui.jsx';
 
 // Each draft owns a dialog. A late native close event from the previous
 // editor must never discard a draft that just opened.
-export function EditorDialog({ label, className, initialFocus, onCancel, children }) {
+export function EditorDialog({ label, className, initialFocus, onCancel, dismissOnBackdrop = false, children }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -18,7 +18,7 @@ export function EditorDialog({ label, className, initialFocus, onCancel, childre
     window.addEventListener('keydown', guard, true);
     return () => { window.removeEventListener('keydown', guard, true); dialog.close(); };
   }, []);
-  return <dialog ref={ref} aria-label={label} className={className} onCancel={event => {
+  return <dialog ref={ref} aria-label={label} className={className} closedby={dismissOnBackdrop ? 'any' : undefined} onCancel={event => {
     event.preventDefault();
     event.stopPropagation();
     if (!ref.current.querySelector('form[aria-busy=true]')) onCancel();

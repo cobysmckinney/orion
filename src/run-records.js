@@ -16,9 +16,9 @@ import { SCHEDULE_RUNS_DIR } from "./constants.js";
 import { JOB_APPROVAL_MODES, refusedStepsLine } from "./approval-wording.js";
 import { archiveIssue, forgetIssues } from "./run-issues.js";
 import { executionFacts, needsReview } from "./run-outcome.js";
-import { reportExcerpt, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
+import { isRunStart, reportExcerpt, runStem, RUNS_KEPT_PER_JOB } from "./run-report-text.js";
 
-export { RUNS_KEPT_PER_JOB };
+export { isRunStart, runStem, RUNS_KEPT_PER_JOB };
 const RECORD_FORMAT = 1;
 const MAX_ERRORS = 20;
 const ERROR_CHARS = 1_000;
@@ -30,18 +30,6 @@ const STARTED_STEM = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
 
 const validJobId = (id) => typeof id === "string" && JOB_ID.test(id);
 const runsDirectory = (id) => join(SCHEDULE_RUNS_DIR, id);
-
-// The file name (without extension) of the run that started at `started`
-// (an ISO time).
-export const runStem = (started) => String(started).replace(/[:.]/g, "-");
-
-// A run's name orders both retention and delivery. Date.parse alone
-// normalizes impossible dates such as February 30 into the next month.
-export function isRunStart(value) {
-  if (typeof value !== "string" || value.length !== 24) return false;
-  const time = Date.parse(value);
-  return Number.isFinite(time) && new Date(time).toISOString() === value;
-}
 
 // The ISO start time a record's name stands for, or null for a name that is
 // not one (a record written by hand).

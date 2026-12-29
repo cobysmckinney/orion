@@ -68,7 +68,7 @@ export function continuityResponse(messages, lastText, response, { say, toolCall
 
 // Run axe in a separate world in the disposable app, without access to
 // its bridge and without changing the app's content security policy.
-export async function checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, contents }) {
+export async function checkContinuity({ fixture, js, fill, idle, shotAcross, until, waitFor, selectedChat, botOptions, contents }) {
   const isolated = code => contents.executeJavaScriptInIsolatedWorld(303, [{ code }]);
   const axe = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
   await isolated(axe + '\n;true');
@@ -264,7 +264,7 @@ export async function checkContinuity({ fixture, js, fill, idle, shotAcross, unt
   assert.equal(attempts, 1);
   assert.equal(await js('document.getElementById("messages").textContent.includes(' + quoted(lastRequest) + ')'), false);
   await checkRefusal({ js, has, click, until, idle, send, press });
-  await checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab });
+  await checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab, botOptions });
   report = null;
 }
 
@@ -290,7 +290,7 @@ async function checkRefusal({ js, has, click, until, idle, send, press }) {
   assert.ok(!listMemories().some(item => item.name === 'order-units'));
 }
 
-async function checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab }) {
+async function checkReview({ fixture, js, has, click, until, idle, fill, capture, send, tab, botOptions }) {
   const { spawnJobProcess } = await import('../../src/scheduler.js');
   const { addJob, removeJob } = await import('../../src/schedule.js');
   const { childEnv } = await import('../../src/env-names.js');
@@ -373,8 +373,7 @@ async function checkReview({ fixture, js, has, click, until, idle, fill, capture
     await has('.scoped-permissions', 'Permission revoked.');
     assert.equal(await js('!!document.querySelector(".scoped-list button")'), false);
     await click('#place-back');
-    await click('#chat-menu-toggle');
-    await click('#bot-tasks');
+    await botOptions('main', 'Scheduled tasks');
     const row = '.row[data-task-id="' + job.id + '"]';
     await click(row + ' .row-head');
     await click(row + ' .task-history summary');

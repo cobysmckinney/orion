@@ -6,10 +6,24 @@ import { Briefing } from './Briefing.jsx';
 import { BRAND } from './brand.js';
 import { isReplyRole } from '../../ui-roles.js';
 import { BotAvatar, SpeakingBot } from './BotAvatar.jsx';
+import { MAIN_BOT } from './bot-appearance.js';
+import { resultTime } from './task-thread.js';
 import { Button, CopyButton, MenuItem, onMenuKeys, useMenu } from './ui.jsx';
 import { Icon, IconButton } from './Icons.jsx';
 import { useChatActions } from './chat-actions.js';
 import { repeatDraft, skillDraft } from './bot-editor.js';
+
+export function TaskSources({ sources }) {
+  const owner = useContext(SpeakingBot) ?? MAIN_BOT;
+  const actions = useChatActions();
+  return sources.filter(source => source.owner === owner).map(source =>
+    <button type="button" key={source.taskId + source.started} className="task-source hstack"
+      aria-label={`View result from ${source.task}, ${resultTime(source.started)}`}
+      onClick={event => actions.openResult(source, event.currentTarget)}>
+      <Icon name="clock" size={15} /><span className="truncate" title={source.task}>{source.task}</span>
+      <time dateTime={source.started}>· {resultTime(source.started, { short: true })}</time><Icon name="chevron" size={15} />
+    </button>);
+}
 
 function ReplyMenu({ request, receipt }) {
   const chatId = useContext(ReplyChat);
@@ -44,7 +58,7 @@ export function MessageActions({ text, request, receipt, label = 'Copy', title =
 
 export function Author({ label, error = false, state, children }) {
   return <div className="message-author wrap-row subtext">
-    <span className={`avatar${error ? ' avatar-error' : ''}`} aria-hidden="true">{error ? '!' : <BotAvatar size={30} state={state} />}</span>
+    <span className={`avatar${error ? ' avatar-error' : ''}`} aria-hidden="true">{error ? '!' : <BotAvatar size={30} state={state} reply />}</span>
     <span className="author-name">{label}</span>
     {children}
   </div>;
@@ -114,6 +128,7 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
   return <Container className={`message ${reply ? 'message-reply' : 'message-notice'}${error ? ' message-error' : ''}`} role={error ? 'alert' : undefined}>
     <Author error={error} label={reply ? author || BRAND : ROLE_LABELS[entry.role] || entry.role} />
     {reply || entry.role === 'RUN REPORT' ? <Briefing text={entry.text} entry={entry} /> : <Markdown text={entry.text} />}
+    {reply && entry.sources?.length > 0 && <TaskSources sources={entry.sources} />}
     {error && <ProblemActions entry={entry} onRetry={onRetry} onHelp={onHelp} />}
     {entry.receipt && <ReplyDetails receipt={entry.receipt} />}
     {(reply || entry.role === 'RUN REPORT') && <MessageActions text={entry.text} request={reply && request} receipt={entry.receipt} />}

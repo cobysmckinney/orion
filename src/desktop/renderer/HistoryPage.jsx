@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MAIN_BOT } from './bot-appearance.js';
 import { formatDate } from './date-format.js';
-import { Button, Empty, Field, FormError, SearchField, useLoader } from './ui.jsx';
+import { Button, Select, Empty, Field, FormError, SearchField, useLoader } from './ui.jsx';
 import { CloseButton, Icon, IconButton } from './Icons.jsx';
 import { LoadError } from './LoadError.jsx';
 import { RunReport } from './RunReport.jsx';
@@ -173,12 +173,12 @@ export function HistoryPage({ chatId, owner, profiles, list, handlers, onManage,
     </div>
     <div className="history-range">
       <Field label="Bot">
-        <select id="history-scope" value={scope} onChange={event => change(setScope, event.target.value)}>
+        <Select id="history-scope" value={scope} onChange={event => change(setScope, event.target.value)}>
           <option value="current">{profileName(owner)} (this bot)</option>
           <option value="all">All bots</option>
           {profiles.filter(bot => bot.id !== owner.id).map(bot => <option key={bot.id} value={bot.id}>{profileName(bot)}</option>)}
           {!selected && scope !== 'all' && <option value={scope}>Bot unavailable</option>}
-        </select>
+        </Select>
       </Field>
       <Button className="history-date-toggle" aria-expanded={showDates} aria-controls="history-dates"
         onClick={() => setShowDates(open => !open)}>

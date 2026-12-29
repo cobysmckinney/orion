@@ -388,3 +388,43 @@ test('a cold multi-bot search pages beyond a batch, yields to other work and can
   } while (offset !== null);
   assert.equal(expected.size, 0);
 });
+
+test('older records remain reachable past the cold listing limit even when no owner can be cached', async () => {
+  const { saveRecovery, sessionPath, deleteSession } = await import('../src/sessions.js');
+  const { LISTING_PATH } = await import('../src/session-listing-store.js');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const record = index => 'recovery-continuation-' + index;
+  let written = 0;
+  for (const count of [159, 160, 161, 200]) {
+    while (written < count) {
+      saveRecovery({ messages: [message(written ? 'Other report ' + written : 'Oldest bluebell')] }, record(written), 'active-owner');
+      written++;
+    }
+    const { search } = host();
+    const first = await search('bluebell', 'chats');
+    assert.deepEqual(first.items, []);
+    assert.ok(first.next > 0);
+    const last = await search('bluebell', 'chats', first.next);
+    assert.deepEqual(last.items.map(row => row.sessionId), [record(0)]);
+    assert.equal(last.next, null);
+    assert.equal(last.incomplete, false);
+  }
+  const { search } = host();
+  const rewrite = (index, owner) => {
+    const path = sessionPath(record(index));
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...saved, owner }));
+  };
+  rewrite(0, { token: 'unknown-owner' });
+  rewrite(1, { pid: process.pid, startedAt: 1, token: 'expired-owner' });
+  const first = await search('bluebell', 'chats');
+  const firstListing = existsSync(LISTING_PATH) ? readFileSync(LISTING_PATH, 'utf8') : '';
+  assert.match(firstListing, /recovery-continuation-1\.json/);
+  assert.doesNotMatch(firstListing, /active-owner|unknown-owner|expired-owner|recovery-continuation-0\.json/);
+  const last = await search('bluebell', 'chats', first.next);
+  assert.equal(last.items[0].sessionId, record(0));
+  assert.throws(() => deleteSession(record(0)), /unknown ownership/);
+  assert.throws(() => deleteSession(record(2)), /running Gizmo/);
+  deleteSession(record(1));
+  assert.doesNotMatch(readFileSync(LISTING_PATH, 'utf8'), /recovery-continuation-1\.json/);
+});

@@ -93,27 +93,24 @@ function location(item) {
 
 const SOFT_HYPHEN = "\u00ad";
 
-// Whether text may hold the query's probe. Folding drops soft hyphens, so
-// they are dropped here too: "instal(soft hyphen)lation" holds "installation".
-function mayHold(text, probe) {
-  const lowered = text.toLowerCase();
-  return (lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered).includes(probe);
-}
-
 // Only the first occurrence needs its original-text bounds for the snippet.
 function occurrences(text, query) {
-  // A single word in ASCII needs no offset map. Lowercasing cannot
-  // change its length, and runs of whitespace cannot cross the word.
-  // The full fold still handles phrases, soft hyphens and Unicode.
-  const direct = query.probe === query.folded && !/[^\x00-\x7f]/.test(text);
-  if (!direct && query.probe && !mayHold(text, query.probe)) return null;
-  const { text: folded, map } = direct ? { text: text.toLowerCase() } : foldText(text);
+  const lowered = text.toLowerCase();
+  // Folding drops soft hyphens: "instal(soft hyphen)lation" holds "installation".
+  if (query.probe) {
+    const haystack = lowered.includes(SOFT_HYPHEN) ? lowered.replaceAll(SOFT_HYPHEN, "") : lowered;
+    if (!haystack.includes(query.probe)) return null;
+  }
+  // In plain ASCII with single spaces or line breaks, folding preserves
+  // offsets. Avoid building a character map for each page of a long PDF.
+  const simple = !/[^\x00-\x7f]/.test(text) && (query.probe === query.folded || !/\s\s/.test(text));
+  const { text: folded, map } = simple ? { text: lowered.replace(/[\t-\r]/g, " ") } : foldText(text);
   const first = folded.indexOf(query.folded);
   if (first < 0) return null;
   const end = first + query.folded.length;
   let count = 1;
   for (let at = folded.indexOf(query.folded, end); at >= 0; at = folded.indexOf(query.folded, at + query.folded.length)) count++;
-  return { count, start: direct ? first : map[first], end: direct ? end : map[end] ?? text.length };
+  return map ? { count, start: map[first], end: map[end] ?? text.length } : { count, start: first, end };
 }
 
 function snippet(text, { start, end }) {

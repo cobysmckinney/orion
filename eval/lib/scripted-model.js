@@ -41,14 +41,17 @@ function streamReply(response, round, { id, usage }) {
   response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
   const send = (delta, extra = {}) => response.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", model: SCRIPTED_MODEL,
     choices: [{ index: 0, delta, finish_reason: null }], ...extra })}\n\n`);
-  if (round.tool) {
-    send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${id}`, type: "function",
-      function: { name: round.tool.name, arguments: JSON.stringify(round.tool.args ?? {}) } }] });
+  const calls = round.tool ? [round.tool] : round.tools;
+  if (calls) {
+    send({ role: "assistant", tool_calls: calls.map(({ name, args }, index) => ({
+      index, id: index ? `call_${id}_${index}` : `call_${id}`, type: "function",
+      function: { name, arguments: JSON.stringify(args ?? {}) },
+    })) });
   } else {
     for (const piece of round.content.match(/[\s\S]{1,40}/g) ?? [""]) send({ content: piece });
   }
   response.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", model: SCRIPTED_MODEL,
-    choices: [{ index: 0, delta: {}, finish_reason: round.tool ? "tool_calls" : "stop" }], usage })}\n\n`);
+    choices: [{ index: 0, delta: {}, finish_reason: calls ? "tool_calls" : "stop" }], usage })}\n\n`);
   response.end("data: [DONE]\n\n");
 }
 

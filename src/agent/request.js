@@ -6,6 +6,7 @@ import { PlanPaused } from "./plan-controls.js";
 import { finishReplyRecord } from "./reply-record.js";
 import { taskOutcome } from "../task-evidence.js";
 import { reportIncident } from "../incidents.js";
+import { recordDiagnostic } from "../diagnostics.js";
 import { partialOutcome, isSuccess } from "../outcomes.js";
 
 // How long a step may still run once the deadline has passed before the
@@ -161,9 +162,14 @@ export function installRequests(ctx) {
   }
 
   // A checkpoint failure must never prevent the operation from ending.
-  function checkpointAfter(current) {
-    try { ctx.checkpoint(); }
+  async function checkpointAfter(current) {
+    current.finishing = true;
+    const start = Date.now();
+    try { await ctx.checkpointAsync(ctx.conversation, { complete: true }); }
     catch (err) { ui.activity(`Request ${current.id}: recovery checkpoint not saved: ${err.message}`, "warning"); }
+    // Keep the common fast save free of additional logging.
+    const duration = Date.now() - start;
+    if (duration >= 16) recordDiagnostic("checkpoint_wait", { request: current.id, duration_ms: duration });
   }
 
   // request: { kind, state, run(current), taskTurn, checkpointAfter, userMessage, linkedTaskId }
@@ -181,6 +187,7 @@ export function installRequests(ctx) {
     const { controller } = current;
     ui.beginRun?.();
     let outcome = "Finished";
+    let receipt;
     let failure;
     telemetry.requestStarted(current.id, ctx.toolMode, request.kind);
     usage.startTurn();
@@ -219,10 +226,12 @@ export function installRequests(ctx) {
         // A host with a follow-up composer hands unread text back when the
         // run ends. Other hosts keep it for /continue, as after a crash.
         if (outcome !== "Paused" && typeof ui.followUp === "function") ctx.cancelUnreadFollowUp(request.linkedTaskId);
-        let receipt;
         try { receipt = finishReplyRecord(ctx, current, outcome); }
         catch { ui.activity("Some reply details could not be saved.", "warning"); }
-        if (request.checkpointAfter || returned) checkpointAfter(current);
+        if (request.checkpointAfter || returned) await checkpointAfter(current);
+      }
+      // A quit or /new during the final save owns the new UI state.
+      if (isCurrent(current)) {
         ctx.operation = null;
         ui.setState("Ready");
         // done: the model marked the work finished and the request ended as a
@@ -237,7 +246,9 @@ export function installRequests(ctx) {
         ui.focusInput();
       }
       // Background work after the request (the learning loop); never awaited.
-      try { ctx.requestFinished(request, current, outcome); } catch { /* best effort */ }
+      if (!ctx.closed && current.generation === ctx.generation) {
+        try { ctx.requestFinished(request, current, outcome); } catch { /* best effort */ }
+      }
     }
   }
 

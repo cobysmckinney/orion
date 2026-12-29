@@ -7,6 +7,7 @@ import { readTunables } from "../config.js";
 import { notifyRequestFinished } from "../features/index.js";
 import { isRoutineReply, looksLikeCorrection } from "../learning/digest.js";
 import { cappedTuning } from "./output-cap.js";
+import { backgroundRoute, withBackgroundModel } from "./background-model.js";
 
 const MAX_TOOL_LOG = 200;
 
@@ -117,7 +118,10 @@ export function installLearningHook(ctx) {
       if (notice.status === "applied") changeReply(ctx, info.replyId, { learned: notice });
       notify(notice);
     };
-    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info });
+    notifyRequestFinished(ctx.featureStates, ctx.agentId, { ...event, watchReview, canLearn, notify: recordNotice, kind: request.kind, outcome, info,
+      // A manual curator pass and all foreground requests bypass this slot.
+      callModel: (prompt, signal, options) => withBackgroundModel(ctx, backgroundRoute(ctx), signal,
+        () => callModel(prompt, signal, options)) });
   }
 
   return { requestFinished, recordToolCall, learningEvent: baseEvent };

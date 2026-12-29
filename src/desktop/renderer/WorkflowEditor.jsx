@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { api, useChatActions } from './chat-actions.js';
-import { Button, useLoader } from './ui.jsx';
+import { Button, Select, useLoader } from './ui.jsx';
 import { EditorDialog, useFields, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 
@@ -60,9 +60,9 @@ function WorkflowForm({ chatId, id, data, close }) {
       </section> : <fieldset disabled={saving}>
       <p className="subtext">Review the steps from this task. Fill in the details and remove anything private.</p>
       <label className="field"><span>Save as</span>
-        <select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
+        <Select ref={first} value={destination} onChange={event => setDestination(event.target.value)}>
           {destinations.map(([value, label]) => <option key={value} value={value} disabled={value === 'skill' && !data.canLearn}>{label}</option>)}
-        </select>
+        </Select>
       </label>
       {!data.canLearn && <p className="caption">Skill saving is unavailable while learning is off.</p>}
       {destination === 'schedule' && <p className="caption">Choose and confirm the actual schedule on the next screen. No task starts here.</p>}

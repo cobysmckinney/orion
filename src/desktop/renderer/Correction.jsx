@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button, useLoader } from './ui.jsx';
+import { Button, Select, useLoader } from './ui.jsx';
 import { EditorDialog, EditorForm, useSubmission } from './EditorForm.jsx';
 import { LoadError } from './LoadError.jsx';
 
@@ -20,9 +20,9 @@ function EditCorrection({ proposal, kind, save, close }) {
       <h2>{title}</h2>
       {proposal.goal && <p className="subtext">For “{proposal.goal}”</p>}
       {isSkill && proposal.skills.length > 1 && <label className="field"><span>Skill used on this task</span>
-        <select value={selected} onChange={event => setSelected(Number(event.target.value))}>
+        <Select value={selected} onChange={event => setSelected(Number(event.target.value))}>
           {proposal.skills.map((item, index) => <option key={item.name} value={index}>{item.name}</option>)}
-        </select>
+        </Select>
       </label>}
       <label className="field">
         <span>{isSkill ? skill.name + ' · editing version ' + skill.version : 'Preference for future tasks'}</span>

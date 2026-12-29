@@ -5,6 +5,7 @@ import { isBotId } from '../bot-tasks.js';
 import { MAIN_BOT_IDENTITY } from '../bot-mentions.js';
 import { updateSavedConversation, historyStorage, SESSION_ID_PATTERN } from '../sessions.js';
 import { workerStop } from '../worker-stop.js';
+import { createWorkerQueue } from '../worker-queue.js';
 import { requireArtifactFile } from './artifact-files.js';
 import { HISTORY_FILE_ID } from './ipc/contract.js';
 import { fileRevision } from '../file-writes.js';
@@ -113,6 +114,8 @@ function historyReferences() {
 // or a storage exception in an IPC error.
 function historyReader(chats) {
   const running = new Map();
+  const search = createWorkerQueue(new URL('./history-worker.js', import.meta.url),
+    { label: 'History', timeoutMs: 10_000, idleMs: 30_000, cooperative: true });
   const references = historyReferences();
   function cancelAll(chatId) {
     references.clear(chatId);
@@ -130,6 +133,34 @@ function historyReader(chats) {
     if (kind === 'search') cancelAll();
     else running.get(kind)?.cancel(true);
     const unavailable = kind === 'search' ? 'History could not be read. Try again.' : 'This saved item is no longer available. Refresh history.';
+    if (kind === 'search') {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      running.set(kind, { chatId, cancel });
+      async function find() {
+        const live = [];
+        if (['all', 'chats', 'pinned', 'files', 'documents', 'attachments'].includes(request.filter)) {
+          // Let the worker validate the roster before copying live work.
+          // Ordinary single-owner searches need no directory round-trip.
+          const owners = request.scope === 'current' ? [owner]
+            : await search({ kind: 'owners', scope: request.scope, owner }, controller.signal);
+          controller.signal.throwIfAborted();
+          if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+          const files = ['all', 'files', 'documents'].includes(request.filter);
+          for (const id of owners) for (const chat of chats.historyChats(id)) live.push(liveWork(chat, files));
+        }
+        return search({ ...request, owner, live }, controller.signal);
+      }
+      return find().then(value => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        if (historyOwner(chats, chatId) !== active) throw new Error(unavailable);
+        references.grant(chatId, active, value.items);
+        return value;
+      }, () => {
+        if (controller.signal.aborted) return { items: [], next: null, incomplete: true };
+        throw new Error(unavailable);
+      }).finally(() => { if (running.get(kind)?.cancel === cancel) running.delete(kind); });
+    }
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('./history-worker.js', import.meta.url), { workerData: { ...request, owner } });
       const stop = workerStop(worker);
@@ -139,30 +170,16 @@ function historyReader(chats) {
         clearTimeout(timer);
         try {
           if (check(chatId, request) !== owner || !result?.value) throw new Error(unavailable);
-          if (kind === 'search') references.grant(chatId, active, result.value.items);
           resolve(result.value);
         } catch (error) { reject(error); }
       }
-      const cancel = superseded => {
+      const cancel = () => {
         stop();
-        // Normal typing can supersede a slow search. The renderer already
-        // discarded it. Do not log this as a failed IPC request.
-        finish(superseded && kind === 'search' ? { value: { items: [], next: null, incomplete: true } } : null);
+        finish(null);
       };
       const timer = setTimeout(cancel, 10_000);
       running.set(kind, { chatId, cancel });
-      worker.on('message', result => {
-        if (running.get(kind)?.cancel !== cancel) return;
-        if (!result?.liveOwners) return finish(result);
-        // The worker checked the directory. Don't build a roster on the
-        // main thread (it would read waiting chats' pin metadata).
-        try {
-          if (historyOwner(chats, chatId) !== active) return cancel(false);
-          const files = ['all', 'files', 'documents'].includes(request.filter);
-          const live = result.liveOwners.flatMap(id => chats.historyChats(id).map(chat => liveWork(chat, files)));
-          worker.postMessage(live);
-        } catch { cancel(false); }
-      });
+      worker.once('message', finish);
       worker.once('error', () => finish(null));
       worker.once('exit', () => finish(null));
     });

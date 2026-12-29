@@ -1,0 +1,1 @@
+Choose **New group** in the sidebar, name it and drag in up to four bots. You can also pick members with checkboxes. Type **@** in a message and select a group such as **Admin Team** to invite its members. Check who will receive the message before sending. The bot you started with combines their findings into one answer.

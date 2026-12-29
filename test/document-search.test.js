@@ -17,6 +17,13 @@ const root = temporaryFolder('orion-document-search-');
 function source(name, content) { const path = join(root, name); writeFileSync(path, content); return path; }
 const { extract_document: extract, read_document_excerpt: excerpt } = TOOL_REGISTRY;
 
+test('plain text searches keep the original offsets and case across single tabs and line breaks', () => {
+  const text = ' ' + 'a'.repeat(100) + 'Due\nDate' + 'b'.repeat(100) + 'DUE\tDATE';
+  const result = searchItems({ items: [{ page: 4, text }] }, searchQuery('due date'), { pageChars: 1000, check() {} });
+  assert.deepEqual(result.matches, [{ start: 1, location: { page: 4 }, occurrences: 2,
+    snippet: '…' + 'a'.repeat(80) + 'Due Date' + 'b'.repeat(80) + '…' }]);
+});
+
 test('a phrase on page 37 of a PDF is found in one call, and its start reads that page', async () => {
   const pages = Array.from({ length: 40 }, (_, index) => `Page ${index + 1} covers routine matters.`);
   pages[36] = 'Page 37: The Termination Clause allows either party to end it.';

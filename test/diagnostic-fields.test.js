@@ -118,7 +118,8 @@ test("model_reply and request_finished carry token and cache counts, never conte
   const { diagnosticEvents } = await import("../src/diagnostics.js");
   const telemetry = createTelemetry();
   telemetry.requestStarted(9101, "native");
-  telemetry.replyReceived({ round: 0, durationMs: 5, chars: 10, toolCalls: 1, usage: {
+  telemetry.replyReceived({ round: 0, durationMs: 5, chars: 10, toolCalls: 1,
+    timing: { buildMs: 7, startToModelMs: 12, firstTextMs: 3, text: "private" }, usage: {
     prompt_tokens: 1000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 900 } } });
   telemetry.toolFinished({ name: "read_file", args: { path: "secret-notes.txt" } }, { content: "private text ".repeat(40) }, 3);
   telemetry.toolFinished({ name: "read_file", args: { path: "b.txt" } }, { content: "short" }, 3);
@@ -129,6 +130,8 @@ test("model_reply and request_finished carry token and cache counts, never conte
   const events = diagnosticEvents();
   const reply = events.findLast((event) => event.event === "model_reply" && event.round === 0);
   assert.equal(reply.cache_write_tokens, 900);
+  assert.deepEqual([reply.build_ms, reply.start_to_model_ms, reply.first_text_ms], [7, 12, 3]);
+  assert.ok(!Object.hasOwn(reply, "text"));
   const finished = events.findLast((event) => event.event === "request_finished");
   const counts = { prompt_tokens: 2100, cached_tokens: 900, cache_write_tokens: 950, completion_tokens: 50 };
   for (const [field, value] of Object.entries(counts)) assert.equal(finished[field], value, field);

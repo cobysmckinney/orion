@@ -1,4 +1,4 @@
-import { listMemories, memoryRevision, rankMemories, scopeLabel } from "../memory.js";
+import { automaticRecallCandidates, listMemories, memoryRevision, rankMemories, scopeLabel } from "../memory.js";
 import { matchesOnlyScope, memoryDate, memoryPassage, recallQuery } from "../memory-recall.js";
 import { redactText } from "./redact.js";
 import { oneLine } from "../plain-text.js";
@@ -8,14 +8,6 @@ import { oneLine } from "../plain-text.js";
 const RECALL_COUNT = 3;
 const RECALL_CHARS = 1_500;
 const RECALL_ITEM_CHARS = 600;
-
-// A search can explore all scopes. Don't volunteer a scoped body unless
-// the message names its scope, including both parts of a combined scope.
-function recallCandidates(userText, memories) {
-  const message = " " + String(userText).normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ") + " ";
-  const named = slug => !slug || message.includes(" " + slug.replaceAll("-", " ") + " ");
-  return memories.filter(memory => memory.status === "active" && memory.auto_recall !== "off" && named(memory.project) && named(memory.application));
-}
 
 function chooseMemories(userText, memories, needed) {
   const chosen = new Map();
@@ -45,7 +37,7 @@ export function recalledMemoriesNote(userText, saved, onRecall) {
   const { terms, direction } = recallQuery(userText);
   if (!terms.length) return "";
   let memories;
-  try { memories = recallCandidates(userText, saved ?? listMemories()); } catch { return ""; }
+  try { memories = automaticRecallCandidates(userText, saved ?? listMemories()); } catch { return ""; }
   const chosen = chooseMemories(userText, memories, Math.min(2, terms.length));
   if (!chosen.length) return "";
   const lines = [];

@@ -4,15 +4,15 @@ import React, { useState } from 'react';
 import { Briefing } from './Briefing.jsx';
 import { RunReport } from './RunReport.jsx';
 import { MAIN_BOT } from './bot-appearance.js';
-import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink } from './ui.jsx';
+import { Button, ConfirmButton, Field, Toggle, useLoader, useMinute, whenLabel, LineDiff, SettingsLink, Select } from './ui.jsx';
 import { IconButton } from './Icons.jsx';
 import { MAX_INTERVAL_DAYS, MIN_INTERVAL_MINUTES, MINUTES_PER_UNIT } from '../../schedule-spec.js';
-import { schedulerNotice, DAYS,
+import { schedulerNotice, DAYS, runNowUnavailable,
   scheduleFileNoticeText, scheduleFileNoticeDismissed, dismissScheduleFileNotice } from './schedule-view.js';
 import { outcomeTagClass } from './outcome-tags.js';
 import { SchedulePreview } from './SchedulePreview.jsx';
 import { refusedStepsLine } from '../../approval-wording.js';
-import { executionLine, executionPhase } from '../../run-outcome.js';
+import { executionLine } from '../../run-outcome.js';
 
 const api = window.orion;
 
@@ -25,7 +25,7 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
   return <>
     <div className="when-fields">
       <Field label="When to run">
-        <select {...input('kind')}>
+        <Select {...input('kind')}>
           {allowManual && <option value="manual">On demand</option>}
           <option value="weekdays">Weekdays</option>
           <option value="daily">Every day</option>
@@ -33,19 +33,19 @@ export function WhenFields({ form, input, allowManual, schedule, item, preview =
           <option value="interval">Repeat at an interval</option>
           <option value="once">Once</option>
           <option value="cron">Custom (cron)</option>
-        </select>
+        </Select>
       </Field>
       {needsTime && <Field label="Time">
         <input type="time" {...input('time')} required />
       </Field>}
       {kind === 'weekly' && <Field label="Day">
-        <select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</select>
+        <Select {...input('day')}>{DAYS.map((day, index) => <option key={day} value={index}>{day}</option>)}</Select>
       </Field>}
       {kind === 'interval' && <Field label="Every">
         <div className="model-row">
           <input type="number" min={unit === 'm' ? MIN_INTERVAL_MINUTES : 1}
             max={MAX_INTERVAL_DAYS * MINUTES_PER_UNIT.d / MINUTES_PER_UNIT[unit]} required {...input('every')} />
-          <select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></select>
+          <Select aria-label="Interval unit" {...input('unit')}><option value="m">minutes</option><option value="h">hours</option><option value="d">days</option></Select>
         </div>
       </Field>}
       {kind === 'once' && <Field label="Date and time">
@@ -102,16 +102,20 @@ export function NotebookDiff({ diff, label }) {
   return <LineDiff diff={diff} label={label} />;
 }
 
-export function useNotebookVersions(bot) {
-  return useLoader(() => api.bots.notebookHistory(bot.id), null, `${bot.id}:${bot.notebookRevision}`);
+export function useNotebookVersions({ id, notebookRevision }) {
+  // Refresh in place so open comparisons stay mounted. Keep the revision
+  // with the list so an older list can't restore over a newer notebook.
+  return useLoader(async () => ({
+    versions: await api.bots.notebookHistory(id), revision: notebookRevision,
+  }), notebookRevision, id);
 }
 
 // What one run changed in the notebook: the diff of the version it wrote.
 function RunNotebookChange({ bot, version }) {
   const { data, error } = useNotebookVersions(bot);
   if (error) return <p className="load-error">{error}</p>;
-  if (!data) return <p className="page-note">Loading…</p>;
-  const entry = data.find(item => item.version === version);
+  if (!data || data.revision !== bot.notebookRevision) return <p className="page-note">Loading…</p>;
+  const entry = data.versions.find(item => item.version === version);
   if (!entry) return <p className="page-note">That version of the notebook is no longer kept.</p>;
   return <NotebookDiff diff={entry.diff} label={`What this run changed in the notebook (version ${version})`} />;
 }
@@ -133,8 +137,7 @@ export function ScheduleSwitch({ item, onAction, disabled = false }) {
 // machine policy. A paused item can still run once without being resumed.
 export function RunControls({ item, onAction, onEdit }) {
   const { id, runsDisabled } = item;
-  const phase = executionPhase(item);
-  const unavailable = item.runNowDisabled || (phase === 'running' ? 'Already running.' : phase === 'queued' ? 'Already queued.' : '');
+  const unavailable = runNowUnavailable(item);
   return <>
     <ScheduleSwitch item={item} onAction={onAction} />
     {!runsDisabled && !item.watch && <Button variant="text" small icon="play" onClick={() => onAction(id, 'run')} disabled={Boolean(unavailable)}

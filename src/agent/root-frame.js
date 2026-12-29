@@ -224,9 +224,8 @@ export function installRootFrame(ctx) {
   // per turn rather than once per model round. Provider tool definitions can
   // (load_tools), so buildTurnRequest asks the toolset on every request.
   async function refreshTurnContext(turn) {
-    await ctx.refreshExtensions(turn.current);
+    await Promise.all([ctx.refreshExtensions(turn.current), ctx.refreshContextBudget(turn)]);
     ctx.checkCurrent(turn.current);
-    await ctx.refreshContextBudget(turn);
   }
 
   // The conversation's decision points: task updates, the bridge access
@@ -352,7 +351,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     const prior = ctx.latestTaskUpdate;
     current.pendingUpdate = null;
     ctx.latestTaskUpdate = { taskId: update.taskId, text: update.text, status: 'applied' };
-    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString() });
+    turn.history.push({ role: 'user', content: update.text, sent_at: new Date().toISOString(), follow_up: true });
     // Commit any protection with the user's words, before the next
     // provider request. Keep a new hold even if storage becomes unavailable.
     const priorDirection = turn.reviewedDirection;

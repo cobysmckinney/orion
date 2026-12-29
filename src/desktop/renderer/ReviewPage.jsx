@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
-import { Button, Empty, useLoader, useMinute, useOfferedFilter } from './ui.jsx';
+import { Button, Empty, useLoader, useMinute, useOfferedFilter, Select } from './ui.jsx';
 import { BotAvatar } from './BotAvatar.jsx';
+import { Icon } from './Icons.jsx';
 import { RunReport } from './RunReport.jsx';
 import { Confirmation } from './Dialogs.jsx';
 import { LoadError } from './LoadError.jsx';
@@ -195,10 +196,10 @@ export function ReviewPage({ review, handlers }) {
     </section>}
     <div className="page-toolbar">
       {count > 0 && <h2>{waiting.length ? 'Scheduled issues' : `${count} ${count === 1 ? 'run' : 'runs'}`}</h2>}
-      {owners.size > 1 && <select aria-label="Filter by bot" value={owner} onChange={event => setOwner(event.target.value)}>
-        <option value="">All bots</option>
-        {[...owners].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-      </select>}
+      {owners.size > 1 && <Select aria-label="Filter by bot" value={owner} onChange={event => setOwner(event.target.value)}>
+        <option value=""><Icon name="agents" size={18} />All bots</option>
+        {[...owners].map(([id, name]) => <option key={id} value={id}><BotAvatar id={id} size={24} />{name}</option>)}
+      </Select>}
       <Button small icon="reload" onClick={review.reload}>Refresh</Button>
     </div>
     {visible.length > 0 && <p className="subtext">

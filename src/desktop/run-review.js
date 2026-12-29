@@ -83,7 +83,8 @@ export async function reviewDetail(id, page = 0) {
   const current = lookup(id).job;
   const session = matchingRunSession(current, run.session, loadSession);
   const continuation = run.review?.skipped ? proposalView(current, stem) : null;
-  return { ...reportPage(run.report, page), errors: run.errors, ...executionFacts(run),
+  return { ...reportPage(run.report, page), errors: run.errors, outcome: knownOutcome(run.outcome),
+    ...(run.approval && { approval: run.approval }), ...executionFacts(run),
     ...(continuation && { continuation }),
     actions: session ? actionRows(session.taskEvidence) : [], sessionId: session?.id ?? null };
 }

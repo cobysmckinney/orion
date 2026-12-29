@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { latestOnly } from './latest-only.js';
 import { checkFailed, checkPassed, KEY_STORAGE_HINT } from './first-run-view.js';
 import { EditorForm, inputsFor, useFields, useSubmission } from './EditorForm.jsx';
-import { Button, FormError, Field, ConfirmButton, Toggle, SettingsGroup, SettingRow, MODE_LABEL, providerOff, offUntilLabel, savedWindow } from './ui.jsx';
+import { Button, FormError, Field, ConfirmButton, Toggle, SettingsGroup, SettingRow, MODE_LABEL, providerOff, offUntilLabel, savedWindow, Select } from './ui.jsx';
 import { PALANTIR_HINT, presetConnection, ENVISION_TIMEOUT_SECONDS, ENVISION_ADDED_MODELS, isEnvisionModelName, OFFERED_PRESETS, OTHER_PRESET, DEFAULT_TOOL_MODE, formKey, presetModel, findPreset, presetForProvider, hasResource, presetAddress, resourceOf, needsModelCheck,
   serviceMenu, serviceMenuValue, isOtherService, otherService, canQueryModels, sameAddress, editConnection, compatibleBackup } from '../../provider-presets.js';
 import { profileView } from '../../model-profiles.js';
@@ -49,9 +49,9 @@ function EnvisionModels({ preset, values, provider, checking, onChange, onCheck 
   };
   const remove = model => onChange({ envisionModels: added.filter(entry => entry !== model), ...(values.model === model ? { model: preset.models[0] } : {}) });
   return <>
-    <select id="provider-model" value={values.model} onChange={event => onChange({ model: event.target.value, contextTokens: windowOf(provider, event.target.value) })}>
+    <Select id="provider-model" value={values.model} onChange={event => onChange({ model: event.target.value, contextTokens: windowOf(provider, event.target.value) })}>
       {[...preset.models, ...added].map(model => <option key={model}>{model}</option>)}
-    </select>
+    </Select>
     <div className="model-row">
       <input value={name} onChange={event => setName(event.target.value)} placeholder="Another model's exact name" aria-label="Model to add" autoComplete="off" spellCheck={false}
         onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); add(); } }} />
@@ -151,12 +151,12 @@ export function ModelPicker({ id, models, value, querying, placeholder, required
   const listed = models?.length ? models : null;
   const typed = value.trim();
   if (listed && !manual && (!typed || listed.includes(typed))) {
-    return <select id={id} value={typed} required={required}
+    return <Select id={id} value={typed} required={required}
       onChange={event => event.target.value === MANUAL_MODEL ? setManual(true) : onPick(event.target.value)}>
       <option value="">Choose a model ({listed.length} listed)</option>
       {listed.map(model => <option key={model} value={model}>{model}</option>)}
       <option value={MANUAL_MODEL}>Enter a model ID…</option>
-    </select>;
+    </Select>;
   }
   return <div className="model-row">
     <input id={id} value={value} onChange={event => onChange(event.target.value)} placeholder={querying ? 'Listing the models…' : placeholder}
@@ -171,15 +171,15 @@ export function ModelPicker({ id, models, value, querying, placeholder, required
 export function ServiceChoice({ id, label, hint, current, service, onChoose }) {
   return <>
     <Field label={label} hint={hint}>
-      <select id={id} value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
+      <Select id={id} value={serviceMenuValue(service)} onChange={event => onChoose(event.target.value)}>
         {serviceMenu(current).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select>
+      </Select>
     </Field>
     {isOtherService(service) && <Field label="API format">
-      <select id={`${id}-format`} value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
+      <Select id={`${id}-format`} value={service === OTHER_PRESET ? 'openai' : 'google'} onChange={event => onChoose(otherService(event.target.value))}>
         <option value="openai">OpenAI-compatible (chat completions)</option>
         <option value="google">Google-compatible (Gemini API)</option>
-      </select>
+      </Select>
     </Field>}
   </>;
 }
@@ -315,9 +315,9 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
     <h2>{provider ? `Edit ${provider.name}` : 'Add a provider'}</h2>
     <div className="editor-grid">
       <Field label="Connection">
-        <select id="provider-kind" value={values.kind} onChange={event => chooseKind(event.target.value)}>
+        <Select id="provider-kind" value={values.kind} onChange={event => chooseKind(event.target.value)}>
           <option value="api">API endpoint and key</option><option value="codex">Codex — local ChatGPT sign-in</option><option value="claude">Claude Code — local sign-in</option>
-        </select>
+        </Select>
       </Field>
       {values.kind === 'api' && <ServiceChoice id="provider-service" label="Service" hint={preset ? preset.keyHint : 'Any OpenAI-compatible server: enter its address and key.'}
         current={savedService} service={values.service} onChoose={chooseService} />}
@@ -363,18 +363,18 @@ function ProviderEditor({ provider, onSaved, onCancel, useAfterSave, claudeCode 
       {envision ? <Field label="Query timeout (seconds)" hint="Allow 1 to 300 seconds for a complete reply. A shorter global request timeout still applies.">
         <input type="number" min="1" max="300" required {...connection('timeoutSeconds')} />
       </Field> : <Field label="Tool mode" hint={nativeNote || 'Text bridge works through any gateway; native function calling is faster where it gets through.'}>
-        <select value={values.toolMode} onChange={event => { change('toolMode', event.target.value); setModeChosen(true); }}>
+        <Select value={values.toolMode} onChange={event => { change('toolMode', event.target.value); setModeChosen(true); }}>
           <option value="native">Native function calling</option><option value="bridge">Text bridge</option>
-        </select>
+        </Select>
       </Field>}
       <Field label="Context window" hint={envision ? 'Tokens this model takes. Blank: Envision’s 256 KiB request limit decides.' : 'Tokens this model takes. Blank: what the server reports, else 32,000 assumed.'}>
         <input inputMode="numeric" {...input('contextTokens')} placeholder="Detected" aria-label="Context window in tokens" />
       </Field>
       {!envision && <Field label="Model profile" hint={`${profiles.description} It decides how Gizmo lays out requests for this provider.`}>
-        <select id="provider-profile" {...input('profile')}>
+        <Select id="provider-profile" {...input('profile')}>
           <option value="">Detected: {profiles.detectedLabel}</option>
           {profiles.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-        </select>
+        </Select>
       </Field>}
       </>}
     </div>
@@ -393,12 +393,12 @@ function QuotaFallback({ provider, view, onChanged, onError }) {
   return <>
     <div className="provider-fallback wrap-row">
       <label htmlFor={id}>When quota runs out<span className="sr-only"> for {provider.name}</span></label>
-      <select id={id} value={selected ?? ''} disabled={saving} onChange={event => run(event.target.value)}>
+      <Select id={id} value={selected ?? ''} disabled={saving} onChange={event => run(event.target.value)}>
         <option value="">Only use this provider</option>
         {selected && !backups.some(other => other.id === selected) && <option value={selected} disabled>Backup unavailable</option>}
         {backups.map(other => <option key={other.id} value={other.id}>Use {other.name}
           {view.providers.some(entry => entry.id !== other.id && entry.name === other.name) ? ` · ${other.apiUrl}` : ''}</option>)}
-      </select>
+      </Select>
     </div>
     {selected && provider.quotaFallbackReady === false && <div className="row-sub" role="status">
       No backup available for {view.model}. Check the backup’s key, usage limit and model list.

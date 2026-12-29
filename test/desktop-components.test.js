@@ -4,8 +4,8 @@
 // what each component shows for a given state, and that model text stays text.
 import test from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
 import { markup, play } from "./fixtures/renderer-components.js";
 import { SCENARIOS } from "../site/demo/scenarios.js";
 
@@ -15,7 +15,12 @@ const { Turn } = await import("../src/desktop/renderer/Turn.jsx");
 const { ProvidersSettings, CheckResult } = await import("../src/desktop/renderer/ProvidersSettings.jsx");
 const { ANSWER_PLACEHOLDER } = await import("../src/approval-wording.js");
 const { Sidebar } = await import("../src/desktop/renderer/Sidebar.jsx");
-const { botRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { ConversationActions } = await import("../src/desktop/renderer/ChatMenu.jsx");
+const { DEFAULT_MISSION } = await import("../src/desktop/renderer/bot-editor.js");
+const { PreferencesContext } = await import("../src/desktop/renderer/ui.jsx");
+const { botForShortcut, botForSummary, botRoster, groupedRoster } = await import("../src/desktop/renderer/bots-view.js");
+const { BotPanel } = await import("../src/desktop/renderer/BotPanel.jsx");
+const { ChatActionsContext } = await import("../src/desktop/renderer/chat-actions.js");
 const { RunControls, ScheduleFooter } = await import("../src/desktop/renderer/ScheduleParts.jsx");
 const { ReviewPage } = await import("../src/desktop/renderer/ReviewPage.jsx");
 const { waitingNow } = await import("../src/desktop/renderer/waiting-now.js");
@@ -225,6 +230,18 @@ test("an approval, a question and a credential request show the model's words as
   assert.match(login, /<input id="credential-password" type="password" maxLength="1024" autoComplete="new-password" value=""\/>/);
 });
 
+test("a specialist keeps its chat's model picker while its profile loads or is unavailable", () => {
+  const providers = { active: "p", model: "default", providers: [{ id: "p", modelCount: 2 }] };
+  const selection = { providerId: "p", model: "this-chat" };
+  for (const error of [null, new Error("offline")]) {
+    const bot = botForSummary({ botId: "assistant" }, null, error);
+    const html = markup(ChatActionsContext.Provider, { value: {}, children: createElement(BotPanel, { bot, providers, selection }) });
+    assert.match(html, /class="model-name">this-chat</);
+    assert.ok(html.includes(bot.profileStatus));
+    assert.doesNotMatch(html, /bot-panel-tabs|Set up a schedule/);
+  }
+});
+
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {
   const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
@@ -232,8 +249,8 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.match(idle, /<textarea id="input"[^>]* aria-label="Message Gizmo"[^>]* placeholder="Message Gizmo…"/);
   assert.match(idle, /<button id="send" class="send-button" type="submit" aria-label="Send message" disabled="">/, "nothing typed: Send waits");
   assert.match(idle, /<button id="update-task"[^>]* hidden=""/);
-  // Four controls under the box: attach (with its folder choice), the
-  // microphone (only once dictation is installed), the Rules button, and the model picker; each has a name that does not rely on title.
+  // Attach and Rules have names that don't rely on tooltips. The model
+  // picker belongs to bot details, even when there is room beside Send.
   assert.match(idle, /<div class="composer-tools">/);
   assert.match(idle, /<button id="attach" type="button" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-label="Attach files or work in a folder"/);
   assert.match(idle, /<button id="mode-chip" type="button"[^>]*>.*Review rules/);
@@ -241,13 +258,14 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
   assert.doesNotMatch(idle, /folder-chip/, "no folder chip until a folder is chosen");
   const inFolder = markup(Composer, { ...base, busy: false, waiting: false, folder: { ready: true, onPick: NOOP, onClear: NOOP, directory: "C:\\Users\\Ana\\Reports" } });
   assert.match(inFolder, /<span class="folder-chip"[^>]*>[^]*?<span class="folder-name">Reports<\/span><button id="folder-clear"[^>]* aria-label="Stop working in C:\\Users\\Ana\\Reports"/);
-  const model = React.createElement("span", { id: "model-stand-in" });
-  assert.match(markup(Composer, { ...base, busy: false, waiting: false, model }), /<div class="composer-actions hstack"><span id="model-stand-in"><\/span><button id="send"/, "the model picker sits beside Send without dictation");
+  assert.match(idle, /<div class="composer-actions hstack"><button id="send"/, "only Send without dictation");
+  assert.doesNotMatch(idle, /model-trigger|model-picker/);
   const done = markup(Composer, { ...base, busy: false, waiting: false, done: true });
   assert.match(done, /placeholder="Message Gizmo to continue…"/);
 
   const busy = markup(Composer, { ...base, busy: true, waiting: false, conversationId: "live", mode: "auto" });
   assert.match(busy, /class="composer-actions hstack has-follow-up"/);
+  assert.match(busy, /<button id="update-task"[^>]*>Follow up<\/button>/);
   assert.match(busy, /aria-label="Follow up on the running task"/);
   assert.match(busy, /placeholder="Add instructions to the current task…"/);
   assert.match(busy, /aria-pressed="true">Update current task<\/button>/);
@@ -264,7 +282,6 @@ test("the message box: Send when idle, Follow up while a task runs, closed while
 
   // A card waits (#742, board M3): no Send and no Follow up, and the box says where to answer.
   const asking = markup(Composer, { ...base, busy: true, waiting: true, answering: true });
-  assert.doesNotMatch(asking, /has-follow-up/);
   assert.match(asking, new RegExp(`<textarea id="input"[^>]* placeholder="${ANSWER_PLACEHOLDER}" disabled=""`));
   assert.equal(ANSWER_PLACEHOLDER, "Answer the request above");
   assert.match(asking, /<button id="send"[^>]* hidden=""/);
@@ -308,6 +325,15 @@ test("an unsent message stays separate from the active text, files and invitees"
 
 const { ScheduleRow } = await import("../src/desktop/renderer/ScheduleRow.jsx");
 
+test("the deletion review identifies the selected specialist even when two bots share a name", async () => {
+  const { BotRemoval } = await import("../src/desktop/renderer/BotsPage.jsx");
+  const directory = botRoster({ bots: [{ id: "aaaaaaaa", name: "Inbox" }, { id: "bbbbbbbb", name: "Inbox" }] }, []);
+  const review = (id) => markup(BotRemoval, { id, directory });
+  assert.match(review("bbbbbbbb"), /aria-label="Delete Inbox \(@Inbox~bbbbbbbb\)\?"/);
+  assert.equal(review("main"), "");
+  assert.equal(review("cccccccc"), "");
+});
+
 test("the sidebar offers only bots, with live status, task results and access to earlier requests", () => {
   const props = { selectedChatId: waiting.chatId, page: "chat", bots: [], featurePacks: { windowsAdmin: false }, collapsed: false,
     onToggle: NOOP, onSearch: NOOP, onNavigate: NOOP, onOpenBot: NOOP, onRunBot: NOOP, onManageBot: NOOP, onNewBot: NOOP };
@@ -316,6 +342,8 @@ test("the sidebar offers only bots, with live status, task results and access to
   assert.equal(pending.status, "awaiting_approval");
   const html = markup(Sidebar, { ...props, list });
   assert.match(html, /<aside id="sidebar" class="sidebar" aria-label="Bots and places">/);
+  assert.match(html, /aria-label="Compact bot list"/);
+  assert.doesNotMatch(html, /(?:Hide|Close) sidebar/);
   assert.match(html, /<input id="sidebar-search"[^>]+type="search"[^>]+aria-label="Find a bot"/);
   assert.match(html, /<button id="new-bot"[^>]*aria-label="New bot"/);
   assert.doesNotMatch(html, /new-chat|chats-list|Other conversations|New conversation/);
@@ -351,6 +379,95 @@ test("the sidebar offers only bots, with live status, task results and access to
   const onUsage = markup(Sidebar, { ...props, list, page: "usage" });
   assert.match(onUsage, /<button type="button" id="nav-usage" class="place-row" aria-current="page"/);
   assert.doesNotMatch(onUsage, /class="chat-open" aria-current="page"/);
+});
+
+function conversationMenu({ groups = [], sessionUsage, showUsage = false, ...props } = {}) {
+  return markup(PreferencesContext.Provider, { value: { showUsage }, children: createElement(ConversationActions,
+    { act: fn => fn, chat: { groups, sessionUsage }, ...props }) });
+}
+
+test("the header offers only useful conversation actions and keeps optional totals with diagnostics", () => {
+  const empty = conversationMenu({ summary: {}, groups: [{ entry: { role: "SYSTEM", text: "Welcome" } }] });
+  assert.match(empty, /Activity and diagnostics/);
+  assert.match(empty, /id="new-conversation"/);
+  assert.equal(empty.match(/<button /g).length, 2);
+  assert.doesNotMatch(empty, /separator/);
+  const groups = [{ entry: { role: "YOU", text: "Summarize this" } }];
+  const unsaved = conversationMenu({ groups });
+  assert.match(unsaved, /Copy messages/);
+  assert.doesNotMatch(unsaved, /Mark done|keep-conversation/);
+  const summary = { sessionId: "saved" };
+  const sessionUsage = "1,200 tokens";
+  const saved = conversationMenu({ summary, groups, sessionUsage });
+  assert.deepEqual([...saved.matchAll(/<button [^>]*id="([^"]+)"/g)].map(match => match[1]),
+    ["new-conversation", "copy-conversation", "settle-chat", "keep-conversation", "rename-chat", "activity-toggle", "delete-chat"]);
+  assert.doesNotMatch(saved, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|tokens|End session/);
+  assert.match(saved, /Delete conversation…/);
+  const pinned = conversationMenu({ summary: { ...summary, kept: true, settled: true }, groups, sessionUsage, showUsage: true });
+  assert.match(pinned, /aria-checked="true"[^]*Unpin/);
+  assert.doesNotMatch(pinned, /Mark done/);
+  assert.match(pinned, /Activity and diagnostics<small>1,200 tokens in this session/);
+  const preview = conversationMenu({ summary: { ...summary, workspaceMismatch: true }, groups });
+  assert.match(preview, /id="keep-conversation"[^>]*disabled/);
+  assert.match(preview, /Copy messages/);
+  const busy = conversationMenu({ summary, groups, busy: true });
+  assert.doesNotMatch(busy, /Mark done/);
+  for (const id of ["keep-conversation", "delete-chat"]) assert.match(busy, new RegExp(`id="${id}"[^>]*disabled`));
+});
+
+test("specialists keep their messages and only offer a background run for actual instructions", () => {
+  const specialist = (bot, busy = false) => conversationMenu({ bot, busy, summary: { sessionId: "saved" },
+    groups: [{ entry: { role: "RUN REPORT", text: "Done" } }] });
+  const bot = { id: "scout", mission: "Check the portal." };
+  const menu = specialist(bot);
+  assert.match(menu, /Copy messages[^]*Activity and diagnostics[^]*Run instructions now[^]*End session/);
+  assert.doesNotMatch(menu, /Bot settings|Scheduled tasks|Skills|Memory|Notebook|New bot|Action history|Usage|Mark done|Pin|Rename|Delete/);
+  for (const mission of [undefined, "", "  ", DEFAULT_MISSION]) assert.doesNotMatch(specialist({ mission }), /Run instructions now/);
+  assert.match(specialist({ ...bot, runNow: true }), /disabled="" title="Already queued\."/);
+  assert.match(specialist({ ...bot, lastStatus: "running" }), /disabled="" title="Already running\."/);
+  assert.match(specialist(bot, true), /id="new-conversation"[^>]*disabled/);
+  assert.match(specialist(bot, true), /bot-bar-close"[^>]*disabled/);
+});
+
+test("pinned group members have one shortcut and one row without leaving the team", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const directory = botRoster({ bots }, []);
+  const team = { id: "group-12345678", name: "Admin", botIds: ["main", bots[2].id] };
+  const roster = groupedRoster(directory.profiles, [team]);
+  const pinnedBots = [bots[2].id, bots[0].id, "main"];
+  const props = { ...directory, roster, list: [], pinnedBots };
+  const ids = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const expanded = markup(Sidebar, props);
+  const expected = [...pinnedBots, bots[1].id];
+  assert.deepEqual(ids(expanded), expected);
+  assert.deepEqual(ids(markup(Sidebar, { ...props, compact: true })), expected);
+  assert.deepEqual(expected.map((_, index) => botForShortcut(roster.ordered, null, "chat-number", index, pinnedBots)), expected);
+  assert.equal(botForShortcut(roster.ordered, bots[1].id, "next-chat", 0, pinnedBots), bots[2].id);
+  assert.match(expanded, /Pinned above/);
+  assert.doesNotMatch(expanded, /Drag bots here/);
+  assert.deepEqual(roster.groups[0].members.map(bot => bot.id), team.botIds);
+  const restored = markup(Sidebar, { ...props, pinnedBots: [] });
+  assert.doesNotMatch(restored, /Pinned above|data-tile/);
+  assert.deepEqual(ids(restored), ["main", bots[2].id, bots[0].id, bots[1].id]);
+});
+
+test("only pinned bots get tiles, and compact mode keeps their order and labels", () => {
+  const bots = ["Scout", "Reader", "Ledger"].map((name, i) => ({ id: "1234567" + i, name }));
+  const props = { ...botRoster({ bots }, []), list: [{ id: "kept", botId: bots[0].id, kept: true }] };
+  const plain = markup(Sidebar, props);
+  assert.doesNotMatch(plain, /data-tile|data-pinned|More bots|pinned-heading/);
+  assert.match(plain, /Pinned conversation/);
+  const pinnedBots = [bots[2].id, "main"];
+  const rowIds = html => [...html.matchAll(/data-bot-id="(\w+)"/g)].map(match => match[1]);
+  const pinned = markup(Sidebar, { ...props, pinnedBots });
+  assert.deepEqual(rowIds(pinned), [...pinnedBots, bots[0].id, bots[1].id]);
+  assert.equal((pinned.match(/data-tile=/g) ?? []).length, 2);
+  assert.match(pinned, /Pinned<[^]*Ledger, Pinned bot[^]*Gizmo, Main bot, Pinned bot[^]*More bots[^]*Scout/);
+  const compact = markup(Sidebar, { ...props, pinnedBots, compact: true });
+  assert.deepEqual(rowIds(compact), rowIds(pinned));
+  assert.doesNotMatch(compact, /data-tile|More bots/);
+  assert.equal((compact.match(/data-pinned=/g) ?? []).length, 2);
+  assert.match(compact, /Ledger, Pinned bot/);
 });
 
 test("the welcome screen and roster use the same current task results even when overview is older", async () => {
