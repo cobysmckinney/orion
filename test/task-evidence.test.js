@@ -352,6 +352,72 @@ test('the task keeps its latest subagent records; older finished ones are counte
   assert.notEqual(validTaskEvidence(ledger.snapshot()), null);
 });
 
+test('a closed helper keeps its timed-out call through helper 21 until the handler returns', async () => {
+  const ledger = createTaskEvidence('task-late-helper');
+  const first = ledger.startChild();
+  const args = { body: 'same' };
+  const action = first.begin('post_update', args);
+  const { promise, resolve } = Promise.withResolvers();
+  assert.equal(first.untilReturned(action.id, promise), true);
+  first.record('post_update', args, { timed_out: true }, 'mutating', action.id);
+  first.close();
+  for (let i = 2; i <= 20; i++) ledger.startChild().close();
+  assert.equal(ledger.runningFor('post_update', args)?.id, action.id);
+
+  const latest = ledger.startChild();
+  assert.equal(latest.taskId, 'task-late-helper-s21');
+  assert.equal(ledger.runningFor('post_update', args)?.id, action.id);
+  assert.equal(latest.runningFor('post_update', args)?.id, action.id);
+  assert.equal(latest.stillReturning(action.id), true);
+  assert.equal(ledger.unknownFor('post_update', args), null);
+  assert.equal(ledger.droppedUnresolved(), 0);
+  assert.equal(taskOutcome(ledger), 'Unknown');
+  latest.record('list_files', {}, { files: [] }, 'read-only');
+  assert.equal(action.inspectedAt, undefined);
+  const saved = validTaskEvidence(structuredClone(ledger.snapshot()));
+  assert.equal(saved.subrecords.length, 20);
+  const restored = createTaskEvidence(ledger.taskId, saved);
+  assert.equal(restored.runningFor('post_update', args), null);
+  assert.equal(restored.unknownFor('post_update', args)?.id, action.id);
+  assert.equal(taskOutcome(restored), 'Unknown');
+
+  resolve({ ok: true });
+  await promise;
+  assert.equal(ledger.runningFor('post_update', args), null);
+  assert.equal(latest.unknownFor('post_update', args)?.id, action.id);
+  latest.record('list_files', {}, { files: [] }, 'read-only');
+  assert.equal(ledger.unknownFor('post_update', args), null);
+  latest.close();
+  ledger.startChild().close();
+  assert.equal(ledger.records().includes(first), false);
+  assert.equal(ledger.droppedUnresolved(), 1);
+});
+
+test('closed helpers awaiting a result stay within the saved record limit even when none can retire', () => {
+  const ledger = createTaskEvidence('task-full-helpers');
+  const pending = Array.from({ length: 64 }, (_, n) => {
+    const child = ledger.startChild();
+    const action = child.begin('post_update', { n });
+    child.close();
+    return { child, action };
+  });
+  assert.equal(ledger.runningFor('post_update', { n: 0 })?.id, pending[0].action.id);
+  assert.throws(() => ledger.startChild(), /capacity reached/);
+  const saved = validTaskEvidence(ledger.snapshot());
+  assert.equal(saved.nextChild, 64);
+  assert.equal(saved.subrecords.length, 64);
+  assert.equal(ledger.droppedUnresolved(), 0);
+  pending[1].child.discard(pending[1].action.id);
+  const next = ledger.startChild();
+  assert.equal(next.taskId, 'task-full-helpers-s65');
+  assert.equal(next.runningFor('post_update', { n: 0 })?.id, pending[0].action.id);
+  assert.equal(validTaskEvidence(ledger.snapshot()).subrecords.length, 64);
+  next.close();
+  for (const { child, action } of pending) child.discard(action.id);
+  ledger.startChild().close();
+  assert.equal(validTaskEvidence(ledger.snapshot()).subrecords.length, 20);
+});
+
 test('scope exclusions round-trip without erasing historical unknown effects', () => {
   const ledger = createTaskEvidence('task-scoped', null, 'submit one item');
   const unknown = ledger.begin('custom', {});
