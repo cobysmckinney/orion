@@ -7,8 +7,11 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createQuitTeardown } from "../src/desktop/quit-teardown.js";
+import { crashLoop } from "../src/desktop/renderer-errors.js";
 import { createDesktopUI } from "../src/desktop/ui.js";
 import { combineFollowUps, validateTaskCorrection } from "../src/desktop/task-update.js";
+import { beginLaunch, closeLaunch, HEALTHY_AFTER_MS, markLaunchHealthy, readLaunchRecord, UNHEALTHY_STARTS } from "../src/update/boot-guard.js";
+import { temporaryFolder } from "./helpers/fixture-home.js";
 
 const mainSource = readFileSync(new URL("../src/desktop/main.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -94,6 +97,103 @@ test("a crashed renderer's replacement does not inherit the native panels (#500)
   const handler = mainSource.slice(mainSource.indexOf("'render-process-gone'"));
   assert.ok(handler.indexOf("hideNativePanels();") < handler.indexOf("window.loadURL(page)"));
   assert.match(mainSource, /function hideNativePanels\(\) \{\n.*browser\?\.user\.setBounds\(null\).*\n.*artifacts\?\.user\.setBounds\(null\); artifacts\?\.user\.clear\(\)/);
+});
+
+// Run main's ready, crash and quit handlers with an isolated launch record.
+// Each start gets a new host and window, sharing only the boot records.
+function rendererLaunches(t) {
+  const dataDir = temporaryFolder("gizmo-renderer-health-", t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const record = () => readLaunchRecord("desktop", { dataDir });
+  let pid = 100;
+  function start() {
+    const release = { install: dataDir, commit: "bbbbbbbbbbbb", dataDir, pid: ++pid };
+    beginLaunch("desktop", { ...release, parentPid: 1, isAlive: () => false });
+    const app = new EventEmitter(), webContents = new EventEmitter(), loaded = [];
+    let ready;
+    const host = {
+      app, window: { webContents, isDestroyed: () => false, loadURL: async url => { loaded.push(url); } },
+      LAUNCHED_RELEASE: release, HEALTHY_AFTER_MS, markLaunchHealthy, setTimeout, clearTimeout,
+      closeLaunchRecord: () => closeLaunch("desktop", release),
+      handle(name, handler) { if (name === "ready") ready = handler; },
+      markLaunch() {}, chats: { start() {} }, autoDoneTimer: true, restoreAfterRestart: () => null,
+      page: "desktop", crashPage: "crash", crashLoop, closing: false, hideNativePanels() {},
+      reportIncident() {}, pruneDumpsSoon() {}, recordDiagnostic() {}, listDebugPacks: () => [],
+    };
+    const part = (from, to) => {
+      const start = mainSource.indexOf(from), end = mainSource.indexOf(to, start);
+      assert.ok(start >= 0 && end > start, from);
+      return mainSource.slice(start, end);
+    };
+    runInNewContext([
+      part("markLaunch('main_started');", "const shownNotifications ="),
+      part("handle('ready',", "handle('chats:list',"),
+      part("const recentCrashes =", "window.webContents.on('will-navigate'"),
+    ].join("\n"), host);
+    return { ready, loaded,
+      gone(reason = "crashed", closing = false) { host.closing = closing; webContents.emit("render-process-gone", {}, { reason }); },
+      quit() { app.emit("will-quit"); app.emit("quit"); } };
+  }
+  return { start, record };
+}
+
+test("the 30-second health check starts again when a replacement renderer mounts", t => {
+  const { start, record } = rendererLaunches(t);
+  const window = start();
+  window.ready();
+  t.mock.timers.tick(28_000);
+  window.gone();
+  t.mock.timers.tick(1_000);
+  window.ready();
+  t.mock.timers.tick(1_000);
+  assert.equal(record().healthy, false, "the crashed renderer's deadline has passed");
+  window.ready(); // A duplicate ready does not start the clock again.
+  t.mock.timers.tick(28_999);
+  assert.equal(record().healthyAt, null);
+  t.mock.timers.tick(1);
+  assert.equal(record().healthy, true);
+  assert.equal(record().healthyAt, new Date().toISOString());
+});
+
+test("neither waiting on the crash page nor quitting it clears the failed start", t => {
+  const { start, record } = rendererLaunches(t);
+  const failed = start();
+  for (let crash = 0; crash < 3; crash++) {
+    failed.ready();
+    t.mock.timers.tick(1_000);
+    failed.gone();
+  }
+  assert.deepEqual(failed.loaded, ["desktop", "desktop", "crash"]);
+  t.mock.timers.tick(HEALTHY_AFTER_MS);
+  assert.equal(record().healthy, false);
+  failed.quit();
+  assert.ok(record().closedAt);
+  assert.equal(record().healthyAt, null);
+  const recovered = start();
+  assert.equal(record().attempts, UNHEALTHY_STARTS);
+  recovered.ready();
+  t.mock.timers.tick(HEALTHY_AFTER_MS);
+  assert.equal(record().healthy, true);
+  recovered.quit();
+  start();
+  assert.equal(record().attempts, 1);
+});
+
+test("a renderer crash during close cancels health, while a clean quit after mounting still counts", t => {
+  const { start, record } = rendererLaunches(t);
+  const failed = start();
+  failed.ready();
+  failed.gone("killed", true);
+  assert.deepEqual(failed.loaded, []);
+  failed.quit();
+  assert.equal(record().healthy, false);
+  t.mock.timers.tick(HEALTHY_AFTER_MS);
+  assert.equal(record().healthyAt, null);
+  const clean = start();
+  clean.ready();
+  clean.gone("clean-exit", true);
+  clean.quit();
+  assert.equal(record().healthy, true);
 });
 
 test("the page starts loading before the chats, scheduler and handlers are set up (#537)", () => {
