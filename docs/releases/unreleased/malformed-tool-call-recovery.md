@@ -1,0 +1,1 @@
+When Gemini or a Google-compatible provider such as Envision rejects a malformed tool call before showing a reply, Gizmo can ask for a correction automatically. It keeps completed work and runs nothing from the rejected reply. If the model still gets stuck, Gizmo explains how to continue in your current tool mode or switch to the text bridge.

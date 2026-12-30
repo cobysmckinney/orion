@@ -32,7 +32,11 @@ Type **@** in any bot’s message box and choose **Admin Team**. Try “@Admin-T
 
 ## Invite bots to a message
 
-Try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.” You can start with Gizmo or any specialist, including a bot with its own schedule.
+Keep the bots you talk to most at the top of the sidebar. Right-click a bot and choose **Pin bot**. You can pin up to three, including Gizmo. You can still message any specialist directly.
+
+Start with Gizmo or any specialist and ask for what you need. You don’t have to name a bot. For example, ask “When is the supplier invoice due?” If you have a bot that checks invoices, the lead bot can ask it first. Gizmo compares your message with bot names and instructions on this computer to suggest a match. The lead can work on its own if no one fits. You can also ask it to work alone.
+
+To pick the guests yourself, try “@Inbox find the latest quote. @Research check the warranty. Write a recommendation.”
 
 To ask everyone, type `@All` or pick **All** from the **@** menu. This built-in group always includes every other bot, even if you have more than four. In a specialist’s chat, that includes Gizmo. You don’t need to set up a sidebar group. If a bot or saved group already uses the name All, it keeps its handle. Choose **All** with the handle `@All~everyone` to reach everyone.
 
@@ -42,11 +46,29 @@ If you type the start of a name like **All Sales & Ops**, Gizmo pauses sending a
 2. Check the names above the message. Unless you choose **All**, you can invite up to four other bots in total. The current bot leads the discussion. Mentioning a group member separately still invites that bot only once. Use **×** to remove a mention. To write a handle as plain text, put a backslash before it, as in `\@Inbox`.
 3. Send the message. The invited bots can read connected sources, post findings and ask each other for a follow-up. The bot you started with combines their work into one answer and handles any changes under your usual approval rules. Open the steps beside the reply to read the board.
 
-Only this message and the board posts are shared automatically. Files, browser hand-backs and earlier messages stay with the lead bot. Each invited bot uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file, send mail or invite more bots. The board runs inside Gizmo and uses your configured model service. Each bot can contribute once and reply once, so asking several bots can take more time and use more model requests.
+The lead bot and guests in their first post can ask a specialist to help with a part of the task. For example, Inbox might ask “@Calendar, is Tuesday at noon free?” Only the first handle at the start of a bot’s post can invite someone. You choose groups yourself.
 
-For long messages or large groups, Gizmo may share shorter excerpts between bots or skip follow-up questions. The original posts stay visible in the steps. If the model can’t fit a short contribution from everyone, Gizmo tells you before sending any invitations.
+By default, Gizmo shows you who would join and the question. Choose **Allow once** for this request or **Don’t allow** to continue without that guest. To skip future prompts, choose **Always allow… → Always allow for all bots**. After the guest replies successfully, lead bots and guests can invite other bots automatically in any desktop chat, including bots you create later. To ask again, open **Settings → Rules** and remove **Bot invitations**. Blocks and required reviews still apply.
 
-**Stop** cancels the whole request. A follow-up you type while the bot is working closes outstanding invitations. Invite the bots again in a new message if needed. Slash commands, bot replies and scheduled tasks cannot start a board.
+Guests see your message and the board posts. Each guest uses its own instructions and notebook. It can use read-only web search, public pages and Microsoft 365 where connected. It cannot use your browser, change a file or send mail. The board runs inside Gizmo and uses your configured model service. Except when you choose **All**, the four-guest limit includes bots added along the way. Each bot can contribute once and reply once. For example, Writing can ask Calendar for a date and use the answer to finish the email. Asking several bots can take more time and use more model requests.
+
+## Revise work with the same bot
+
+Ask your usual bot to draft an email, and let Writing help. Once the reply arrives, try “Make it warmer” or “Change the date to Friday.” Look for **With Writing** above your message. Send to have Writing revise its draft and your usual bot bring back the result. You can keep making changes there.
+
+- Select the name above the message to choose a different contributor or the team. Use **×** to send to your current bot alone. If Gizmo suggests working alone based on your wording, choose **Allow suggestions** to use your usual invitation rules again.
+- If no name appears, use **Continue with a bot** beside the message box. You can also choose a contribution from another open chat or give a specialist its last direct reply to revise. You choose when to move work between chats.
+- For less obvious edits your lead can propose bringing back the previous contributor. The usual invitation rules apply.
+
+Gizmo remembers who contributed to the latest work. A quick “Thank you” keeps the draft available, even in a direct chat. If the writer can’t finish a revision, type “Try again” or choose **Continue** in the same chat. Gizmo checks invitation permissions again. A retry goes to the bots you asked for that change. If they were revising a draft together, they start from the last version they completed together.
+
+After a broadcast to more than four contributors, Gizmo can suggest the author of a draft used in the reply. Choose **All** again to share another message with everyone.
+
+A returning bot gets its own work and the original request you shared with it, when available. Other history, files and browser notes stay in their chat. A new topic replaces the previous work. **New conversation** and `/task new` clear the selection.
+
+When you use **All**, Gizmo may share shorter excerpts between bots or skip follow-up questions to fit the request. The original posts stay visible in the steps. If the model can’t fit a short contribution from everyone, Gizmo tells you before sending any invitations.
+
+**Stop** cancels the whole request. An update while the bot is working closes outstanding invitations. When you choose to work with the current bot alone, its reply stays in that chat. Slash commands and scheduled tasks cannot start a new board. A manual `/continue` without extra text or files can resume a failed revision with the same contributors.
 
 ## Customize a face
 

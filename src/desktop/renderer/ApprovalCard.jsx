@@ -174,6 +174,7 @@ function ApprovalCard({ prompt, onAnswer }) {
 function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
   const cardRef = useRef(null);
   const backRef = useRef(null);
+  const inviting = view.effect?.kind === 'invite_bot';
   const armed = usePromptFocus(`${prompt.id}:always`, cardRef, backRef, false);
   const choice = (id, value, label, consequence) => <div className="approval-choice">
     <Button id={id} aria-disabled={!armed} aria-describedby={`always-scope ${id}-effect`} onClick={() => { if (armed) onAnswer(value); }}>{label}</Button>
@@ -181,9 +182,10 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
   </div>;
   return <section id="prompt" ref={cardRef} tabIndex={-1} className="prompt-card approval always-step" data-kind="confirm"
     role="alertdialog" aria-modal="false" aria-labelledby="prompt-title" aria-describedby="always-scope" onKeyDown={dismissOnEscape(onBack)}>
-    <PromptHeading icon="!" title="Who can do this without asking?"
+    <PromptHeading icon="!" title={inviting ? 'Allow automatic bot invitations?' : 'Who can do this without asking?'}
       action={<Button id="always-back" ref={backRef} onClick={onBack}>Back</Button>}>
-      <p>{view.effect ? view.effect.what : view.description || view.tool}</p>
+      <p>{inviting ? 'Any bot, including a guest or a new bot, can invite other bots to read your current message and the board posts.'
+        : view.effect ? view.effect.what : view.description || view.tool}</p>
     </PromptHeading>
     <p id="always-scope" className="always-scope subtext">If this succeeds, skip future prompts for <strong>{view.alwaysScope || 'this action'}</strong>.</p>
     {view.tool === 'run_shell' && view.details && <pre className="prompt-details" tabIndex={0}
@@ -193,8 +195,9 @@ function AlwaysAllowStep({ prompt, view, onAnswer, onBack }) {
         'Only while this task is open in this chat. Closing the chat or restarting clears it.')}
       {view.allowBot && choice('allow-bot', 'bot', 'Always allow for this bot',
         <>Only <strong>{view.approvalOwner}</strong>, including its future chats and scheduled work.</>)}
-      {choice('always-confirm', 'always', 'Always allow for all bots',
-        'Every bot, including new bots and scheduled work. Saves a global rule.')}
+      {choice('always-confirm', 'always', 'Always allow for all bots', inviting
+        ? 'Guests can only read. A returning bot can reuse its own work and original assignment. Other messages, attachments and browser notes stay with the lead bot.'
+        : 'Every bot, including new bots and scheduled work. Saves a global rule.')}
     </div>
     <p className="subtext">Blocks still apply. Revoke in <SettingsLink tab="permissions" />.</p>
   </section>;

@@ -1,0 +1,812 @@
+// A real chat manager, engine and recovery files. Only the provider is
+// scripted. This fixture cannot read the user's chats or mail.
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { agentFixture, removeTree } from "./helpers/fixture-home.js";
+import { followUpChoices, followUpIntent, followUpTarget, mentionedFollowUp } from "../src/desktop/renderer/bot-follow-up.js";
+import { botMentions, botRosterHandles } from "../src/bot-mentions.js";
+import { sessionText } from "../src/session-encoding.js";
+
+agentFixture("bot-handoff");
+const { CONFIG_DIR } = await import("../src/constants.js");
+const { createAgent } = await import("../src/agent.js");
+const { completedHandoff } = await import("../src/bot-handoff.js");
+const { createBot, updateBot, writeNotebook, pendingChat } = await import("../src/bots.js");
+const { createChatManager } = await import("../src/desktop/chats.js");
+const { botChatDirectory } = await import("../src/desktop/bots-data.js");
+const { loadSession, serializeSession, saveSession } = await import("../src/sessions.js");
+const { final, callsWith } = await import("./helpers/model-replies.js");
+const { addApprovalRule } = await import("../src/approvals.js");
+const { checkArguments } = await import("../src/desktop/ipc/contract.js");
+const { default: chatMethods } = await import("../src/desktop/ipc/chats.js");
+
+beforeEach(() => {
+  removeTree(CONFIG_DIR);
+  process.env.TOOL_MODE = "native";
+});
+
+const make = name => createBot({ name, mission: name + " private role" });
+const submit = chatMethods.find(method => method.channel === "chats:submit");
+async function until(done) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    if (Date.now() > deadline) assert.fail("chat did not settle");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+async function setup(t, profiles, respond, options = {}) {
+  const requests = [], events = [];
+  const manager = createChatManager({
+    createAgent, bots: botChatDirectory, send: event => events.push(event),
+    agentDependencies: {
+      loadCustomTools: async () => [], ...options,
+      executeLlmCall: async (messages, stream, signal, opts) => {
+        const text = JSON.stringify(messages);
+        const bot = /GIZMO BOT BOARD\\nYou are @([\w~-]+)/.exec(text)?.[1] ?? null;
+        requests.push({ text, bot, signal, tools: opts.tools?.map(tool => tool.function.name) });
+        const reply = await respond(bot, text, requests.length);
+        return typeof reply === "string" ? final(reply) : reply;
+      },
+    },
+  });
+  t.after(() => manager.quitAll({ timeoutMs: 2000 }));
+  const main = manager.start();
+  await until(() => manager.configured && manager.get(main).agent.ready);
+  const summaries = () => manager.list().chats;
+  const summary = id => summaries().find(chat => chat.id === id);
+  const choices = id => followUpChoices(summaries(), botRosterHandles(profiles), id, summary(id).botId);
+  const target = (id, text, pick) => followUpTarget(choices(id), pick, text, 0);
+  const open = async bot => {
+    const { id } = manager.openBot(bot.id);
+    await manager.whenStarted(id);
+    return id;
+  };
+  const send = async (id, text, invitees, pick) => {
+    const selected = invitees ? undefined : target(id, text, pick).handoff;
+    await manager.submitDraft(...checkArguments(submit, [id, text, [], invitees, selected]));
+    await until(() => ["idle", "done", "error"].includes(summary(id).status));
+  };
+  return { manager, main, requests, events, send, open, target, choices, summary };
+}
+
+for (const mode of ["native", "bridge"]) {
+  test("a writer revises their own work twice through the same lead in " + mode, async t => {
+    process.env.TOOL_MODE = mode;
+    const writer = make("Writing"), lead = make("Planner");
+    writeNotebook(lead.id, "Planner private note");
+    writeNotebook(writer.id, "Writing private note");
+    const replies = [
+      "Private reply from Planner.", "Dear Kay, join us on Monday. Regards, Jin", "The invitation is ready.",
+      "Hi Kay! Join us on Monday. Cheers, Jin", "I revised the invitation.",
+      "Hi Kay! Join us on Friday. Cheers, Jin", "The event is now Friday.",
+      "Something unrelated.",
+    ];
+    const { manager, requests, send, open, target, summary } = await setup(t, [writer, lead], () => replies.shift());
+    const chat = await open(lead);
+    await send(chat, "Private question to the lead.");
+    await manager.handBackNote(chat, "Private browser hand-back.");
+    await send(chat, "@Writing draft an email to Kay inviting her to our event. Sign Jin.", [writer.id]);
+    const first = summary(chat).handoff;
+    assert.equal(first.authorId, writer.id);
+    assert.doesNotMatch(JSON.stringify(first), /Kay|Jin|Monday|private/);
+    assert.deepEqual(target(chat, "Make it warmer.").handoff.botIds, [writer.id]);
+    await send(chat, "Make it warmer.");
+    assert.notEqual(summary(chat).handoff.replyId, first.replyId);
+    await send(chat, "Actually, change Monday to Friday.");
+    assert.deepEqual(requests.map(r => r.bot), [null, "Writing", null, "Writing", null, "Writing", null]);
+    assert.match(requests[3].text, /Dear Kay, join us on Monday/);
+    assert.match(requests[3].text, /Make it warmer/);
+    assert.match(requests[5].text, /Hi Kay! Join us on Monday/);
+    assert.doesNotMatch(requests[5].text, /Dear Kay/);
+    assert.match(requests[6].text, /Hi Kay! Join us on Friday/);
+    for (const req of requests.filter(r => r.bot)) {
+      assert.match(req.text, /Sign Jin/);
+      assert.match(req.text, /Writing private note/);
+      assert.doesNotMatch(req.text, /Private (?:question|browser|reply)|Planner private|The invitation is ready|I revised the invitation/);
+      assert.ok(!req.tools?.includes("ask_bot"));
+    }
+    assert.equal(pendingChat(writer.id).length, 0);
+    const agent = manager.get(chat).agent;
+    assert.doesNotMatch(JSON.stringify(agent.conversation), /Hi Kay|Dear Kay/);
+    assert.equal(loadSession(agent.recoveryId).botHandoff.members[0].work, "Hi Kay! Join us on Friday. Cheers, Jin");
+    assert.equal(target(chat, "What is 17 times 24?").handoff, undefined);
+    await send(chat, "What is 17 times 24?");
+    assert.equal(requests.length, 8);
+    assert.doesNotMatch(requests.at(-1).text, /Hi Kay!|Dear Kay|Your earlier work/);
+    assert.ok(!target(chat, "Make it shorter").handoff);
+  });
+}
+
+test("a guest invited by the lead can return after approval, without repeating a one-time grant", async t => {
+  const writer = make("Writer");
+  const { manager, main, requests, events, send, summary } = await setup(t, [writer], (_bot, _text, i) =>
+    ["@Writer, draft the email.", "Draft 1.", "Here it is.", "Draft 2.", "Updated."][i - 1]);
+  await manager.submitDraft(main, "Write an email about the event.");
+  await until(() => summary(main).status === "awaiting_approval");
+  const prompt = events.find(e => e.type === "prompt");
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  await send(main, "Shorter please.");
+  assert.deepEqual(requests.map(r => r.bot), [null, "Writer", null, "Writer", null]);
+  assert.match(requests[3].text, /Draft 1/);
+  assert.equal(events.filter(e => e.type === "prompt").length, 1);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a writer stays responsible after consulting Calendar, even if the lead reformats the draft", async t => {
+  const writer = make("Writer"), calendar = make("Calendar");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, requests, send, target, choices } = await setup(t, [writer, calendar], (_bot, _text, i) => [
+    "@Writer, draft the invite.", "@Calendar, what day is the workshop?", "It is Friday.",
+    "Hi Cass, our workshop is on Friday. Lee", "Your invitation for Cass is ready for Friday.",
+    "Dear Cass, please join us on Friday. Lee", "Updated.",
+  ][i - 1]);
+  await send(main, "Write an invitation to Cass for the workshop.");
+  assert.equal(choices(main).length, 3);
+  const edit = "Make it more formal, but don't use the word mandatory.";
+  assert.deepEqual(target(main, edit).handoff.botIds, [writer.id]);
+  await send(main, edit);
+  assert.deepEqual(requests.map(r => r.bot), [null, "Writer", "Calendar", "Writer", null, "Writer", null]);
+  assert.match(requests[3].text, /It is Friday/);
+  assert.match(requests[5].text, /Hi Cass, our workshop is on Friday/);
+  assert.doesNotMatch(requests[5].text, /It is Friday|what day is the workshop/);
+});
+
+test("a guest supplying one fact for a lead-written email is available without inheriting the email", async t => {
+  const calendar = make("Calendar");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, requests, send, target, choices, summary } = await setup(t, [calendar], (_bot, _text, i) => [
+    "@Calendar, which day is the visit?", "Friday.", "Here's the email:\nDear Ivo, we're looking forward to your visit on Friday. Lee",
+    "Hi Ivo, we can't wait to see you on Friday! Lee",
+  ][i - 1]);
+  await send(main, "Email Ivo about the visit.");
+  assert.equal(summary(main).handoff.authorId, undefined);
+  assert.equal(choices(main)[0].label, "Calendar");
+  assert.equal(target(main, "Make it warmer.").handoff, undefined);
+  await send(main, "Make it warmer.");
+  assert.deepEqual(requests.map(r => r.bot), [null, "Calendar", null, null]);
+  assert.doesNotMatch(requests.at(-1).text, /Previous contributors|@Calendar, continue:/);
+});
+
+test("two drafts too long to keep together prefer the most recent revision, even when it is shorter", () => {
+  const id = "12345678";
+  const earlier = "Earlier text. ".repeat(300), latest = "Recent text. ".repeat(200);
+  const board = { lead: { id: "main" }, work: new Map([[id, { id, posts: [earlier, latest] }]]),
+    assigned: new Set([id]) };
+  const handoff = completedHandoff(board, "id", "Updated the email as requested.");
+  assert.equal(handoff.members[0].work, latest);
+  assert.equal(completedHandoff(board, "id", earlier).members[0].work, earlier);
+});
+
+test("a usable draft with an unresolved date keeps its author and its Partial outcome through recovery", async t => {
+  const writer = make("Writer");
+  const { main, requests, manager, send, target } = await setup(t, [writer], (_bot, _text, i) => [
+    callsWith("submit_report", { status: "complete", summary: "Hi Mara, join us on Tuesday at noon. Jules",
+      gaps: ["Which Tuesday still needs confirmation."] }),
+    "Drafted. Which Tuesday?", "Hi Mara, join us Friday at noon. Jules", "The invitation is ready for Friday.",
+  ][i - 1]);
+  await send(main, "@Writer draft an invitation for Tuesday.", [writer.id]);
+  const session = loadSession(manager.get(main).agent.recoveryId);
+  assert.equal(session.openTask.outcome, "Partial");
+  assert.equal(session.botHandoff.members[0].partial, true);
+  const edit = "Actually, change Tuesday to Friday.";
+  assert.deepEqual(target(main, edit).handoff.botIds, [writer.id]);
+  await send(main, edit);
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Writer", null]);
+  assert.match(requests[2].text, /earlier work had outstanding questions/);
+  assert.match(requests[2].text, /Which Tuesday still needs confirmation/);
+  assert.match(requests[2].text, /Hi Mara, join us on Tuesday at noon/);
+  assert.match(requests[3].text, /Hi Mara, join us Friday at noon/);
+  const updated = loadSession(manager.get(main).agent.recoveryId);
+  assert.equal(updated.botHandoff.members[0].partial, undefined);
+  assert.equal(updated.openTask, undefined);
+});
+
+test("the lead can recognize an indirect follow-up and invite the previous author with fresh permission", async t => {
+  const writer = make("Writer"), inbox = make("Inbox");
+  const { manager, main, requests, events, send, target, summary } = await setup(t, [writer, inbox], (_bot, _text, i) =>
+    ["Dear Lee, please join us.", "I have a draft.", "@Writer, continue: make it more welcoming.",
+      "Hi Lee, we'd love to see you!", "Here is the updated draft."][i - 1]);
+  await send(main, "@Writer write a note.", [writer.id]);
+  const text = "Suena un poco distante, ¿no crees?";
+  assert.equal(target(main, text).handoff, undefined);
+  await manager.submitDraft(main, text);
+  await until(() => summary(main).status === "awaiting_approval");
+  assert.equal(requests.length, 3);
+  assert.match(requests[2].text, /Previous contributors in this chat: @Writer/);
+  assert.doesNotMatch(requests[2].text, /Dear Lee/);
+  const prompt = events.find(e => e.type === "prompt");
+  assert.match(JSON.stringify(prompt), /its own previous work/);
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, null, "Writer", null]);
+  assert.match(requests[3].text, /Dear Lee/);
+  assert.match(requests[3].text, /Suena un poco distante/);
+  assert.match(requests[4].text, /Hi Lee/);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a normal invitation on a new topic never supplies the previous work, even with automatic invitations", async t => {
+  const writer = make("Writer");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, requests, send } = await setup(t, [writer], (_bot, _text, i) =>
+    ["Private old work.", "Here is one.", "@Writer, draft a new notice.", "Replacement.", "Here is another."][i - 1]);
+  await send(main, "@Writer write a note.", [writer.id]);
+  await send(main, "Write a new notice for a different customer.");
+  assert.equal(requests[3].bot, "Writer");
+  assert.doesNotMatch(requests[3].text, /Private old work|Your earlier work|Previous contributors|write a note/);
+});
+
+test("an explicit re-mention uses the named author's work only, with fresh guests starting empty", async t => {
+  const writer = make("Writer"), desk = make("Desk"), profiles = [writer, desk];
+  const { main, manager, requests, send, choices, summary } = await setup(t, profiles, (_bot, _text, i) =>
+    ["Original private letter.", "Ready.", "Updated version.", "New detail.", "Both contributed."][i - 1]);
+  await send(main, "@Writer write a note.", [writer.id]);
+  const text = "@Writer, revise the opening. @Desk check the result.";
+  const mentions = botMentions(text, botRosterHandles(profiles));
+  const target = mentionedFollowUp(choices(main), mentions, text);
+  assert.deepEqual(target.handoff.botIds, [writer.id]);
+  assert.equal(target.returning, "Writer");
+  const other = "@Writer, draft a new quote.";
+  assert.deepEqual(mentionedFollowUp(choices(main), botMentions(other, botRosterHandles(profiles)), other), {});
+  await manager.submitDraft(main, text, [], [writer.id, desk.id], target.handoff);
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Writer", "Desk", null]);
+  assert.match(requests[2].text, /Original private letter/);
+  assert.match(requests[3].text, /Updated version/);
+  assert.doesNotMatch(requests[3].text, /Original private letter|Your earlier work/);
+});
+
+test("a second lead can deliberately pick up a writer’s last contribution, without taking the source chat", async t => {
+  const writer = make("Writer"), lead = make("Office");
+  const { manager, main, requests, send, open, choices, target } = await setup(t, [writer, lead], (_bot, _text, i) =>
+    ["Short letter from Writer.", "Only the first lead knows this.", "Updated letter.", "Only the second lead knows this."][i - 1]);
+  await send(main, "@Writer draft a letter.", [writer.id]);
+  const source = manager.get(main).agent;
+  const prior = structuredClone(source.conversation);
+  const other = await open(lead);
+  const text = "Revise the greeting.";
+  assert.equal(target(other, text).handoff, undefined, "another chat is never automatic");
+  const [option] = choices(other);
+  assert.equal(option.selection.chatId, main);
+  await send(other, text, undefined, option.key);
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Writer", null]);
+  assert.match(requests[2].text, /Short letter from Writer/);
+  assert.match(requests[3].text, /Updated letter/);
+  for (const req of requests.slice(2)) assert.doesNotMatch(req.text, /Only the first lead knows this/);
+  assert.deepEqual(source.conversation, prior);
+  assert.ok(target(other, "Make it shorter.").selected.local);
+});
+
+test("a direct conversation needs an explicit choice and sends only the last visible answer back to its author", async t => {
+  const writer = make("Writer");
+  const { manager, main, requests, send, open, choices } = await setup(t, [writer], (_bot, _text, i) =>
+    ["Unrelated first answer.", "Letter for Jay.", "Dear Jay, hello!", "Here is the revised letter."][i - 1]);
+  const direct = await open(writer);
+  await send(direct, "Older private prompt");
+  await send(direct, "Private instructions from this chat.");
+  assert.equal(choices(direct).length, 0);
+  const [option] = choices(main);
+  assert.ok(option.direct);
+  assert.doesNotMatch(JSON.stringify(manager.get(direct).agent.botHandoff), /Jay|private/i);
+  await send(main, "Change the greeting.", undefined, option.key);
+  assert.match(requests[2].text, /Letter for Jay/);
+  assert.doesNotMatch(requests[2].text, /Older private prompt|Private instructions from this chat|Unrelated first answer/);
+  assert.doesNotMatch(requests[3].text, /Letter for Jay|Private instructions from this chat/);
+});
+
+test("a specialist's direct draft survives acknowledgements and a failed revision without copying private chat", async t => {
+  const writer = make("Writer");
+  const { main, open, send, requests, choices, manager, summary } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Provider unavailable.");
+    return ["Dear Tess, welcome to our workshop.", "You're welcome!", "Glad you like it!", "",
+      "Hi Tess, we can't wait to see you.", "Updated.", "Dear Tess, welcome to the session!"][i - 1];
+  });
+  const direct = await open(writer);
+  await send(direct, "Draft my private invitation.");
+  const original = summary(direct).handoff.replyId;
+  await send(direct, "Thanks!");
+  await send(direct, "Thanks, that looks great.");
+  const saved = () => loadSession(manager.get(direct).agent.recoveryId);
+  assert.equal(saved().botHandoff.replyId, original);
+  assert.doesNotMatch(JSON.stringify(saved().botHandoff), /Tess|private|welcome/);
+  await send(direct, "Revise this for my private meeting.");
+  assert.equal(saved().botHandoff.replyId, original);
+  assert.ok(saved().botHandoff.retryAfter);
+  const pick = choices(main).find(item => item.direct);
+  await send(main, "Make it friendlier.", undefined, pick.key);
+  assert.match(requests[4].text, /Dear Tess, welcome to our workshop/);
+  assert.doesNotMatch(requests[4].text, /private invitation|private meeting|You're welcome|Glad you like/);
+  await send(direct, "/continue");
+  assert.equal(summary(direct).handoff.direct, true);
+  assert.notEqual(summary(direct).handoff.replyId, original);
+  assert.doesNotMatch(requests.at(-1).text, /Available to invite/);
+});
+
+test("only the author of a shared draft is selected, and switching to another contributor uses just their work", async t => {
+  const writer = make("Writer"), research = make("Research");
+  const draft = "Dear Sam, I'm writing about the two new community center plans. Would you have time for a call?";
+  const { main, requests, send, choices, target } = await setup(t, [writer, research], (_bot, _text, i) =>
+    [draft, "Supporting source 71.", "My suggestion is below.\n" + draft, "Source 72.", "Another fact."][i - 1]);
+  await send(main, "@Writer draft a letter. @Research check the date.", [writer.id, research.id]);
+  assert.deepEqual(target(main, "Make it friendlier.").handoff.botIds, [writer.id]);
+  const other = choices(main).find(item => item.label === "Research");
+  await send(main, "Check Friday as well.", undefined, other.key);
+  assert.match(requests[3].text, /Supporting source 71/);
+  assert.doesNotMatch(requests[3].text, /Dear Sam/);
+});
+
+test("retrying a failed edit uses the chosen contributor even when another bot wrote the draft", async t => {
+  const writer = make("Writer"), research = make("Research");
+  const draft = "Dear Sam, can we discuss the new plans for our community center on Thursday afternoon?";
+  const { main, requests, send, choices, target } = await setup(t, [writer, research], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Research unavailable.");
+    return [draft, "Supporting source 71.", draft, "", "Research couldn't finish.", "Source 72.", "Updated."][i - 1];
+  });
+  await send(main, "@Writer draft a letter. @Research check the date.", [writer.id, research.id]);
+  const other = choices(main).find(item => item.label === "Research");
+  await send(main, "Check Friday as well.", undefined, other.key);
+  assert.deepEqual(target(main, "Make it friendlier.").handoff.botIds, [writer.id]);
+  assert.deepEqual(target(main, "Could you try again?").handoff.botIds, [research.id]);
+  await send(main, "Could you try again?");
+  assert.equal(requests[5].bot, "Research");
+  assert.match(requests[5].text, /Supporting source 71/);
+  assert.match(requests[5].text, /Check Friday as well/);
+  assert.doesNotMatch(requests[5].text, /Dear Sam/);
+});
+
+test("a shared assignment remains a team choice, with separate earlier contributions", async t => {
+  const writer = make("Writer"), editor = make("Editor");
+  const { main, manager, send, target, requests } = await setup(t, [writer, editor], (_bot, _text, i) =>
+    ["Opening from Writer.", "Closing from Editor.", "Here is the combined version.",
+      "Short opening.", "Short closing.", "Short combined version."][i - 1]);
+  const ids = [writer.id, editor.id];
+  await send(main, "@Writer and @Editor draft this together.", ids);
+  assert.equal(loadSession(manager.get(main).agent.recoveryId).botHandoff.team, true);
+  assert.deepEqual(target(main, "Shorten it.").handoff.botIds, ids);
+  await send(main, "Shorten it.");
+  assert.match(requests[3].text, /Opening from Writer/);
+  assert.doesNotMatch(requests[3].text, /Closing from Editor/);
+  assert.match(requests[4].text, /Closing from Editor/);
+  assert.doesNotMatch(requests[4].text, /Opening from Writer/);
+  assert.match(requests[4].text, /Short opening/);
+});
+
+test("a failed team revision retries the whole assignment from its last complete version", async t => {
+  const writer = make("Writer"), editor = make("Editor");
+  const ids = [writer.id, editor.id];
+  const { main, requests, send, target } = await setup(t, [writer, editor], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Writer unavailable.");
+    return ["Writer's complete opening.", "Editor's complete closing.", "Both sections ready.",
+      "", "One tentative change.", "Opening unavailable.", "Short intro.", "Short sign-off.", "Updated."][i - 1];
+  });
+  await send(main, "@Writer and @Editor draft this together.", ids);
+  await send(main, "Shorten it.");
+  assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
+  await send(main, "Try again.");
+  assert.match(requests[6].text, /Writer's complete opening/);
+  assert.match(requests[7].text, /Editor's complete closing/);
+  for (const request of requests.slice(6, 8)) {
+    assert.match(request.text, /Shorten it/);
+    assert.doesNotMatch(request.text, /One tentative change|Opening unavailable/);
+  }
+});
+
+test("no retry or unattended reuse of a stale, replaced, ineligible or explicitly dismissed handoff", async t => {
+  const writer = make("Writer"), other = make("Other");
+  const { main, requests, send, target, manager, summary } = await setup(t, [writer, other], bot => bot ? "Private draft." : "Ready.");
+  const start = () => send(main, "@Writer draft a note.", [writer.id]);
+  await start();
+  const selection = target(main, "Make it shorter.").handoff;
+  const attempt = (value, text = "Edit it.", ids) => manager.submitDraft(main, text, [], ids, value);
+  for (const diff of [{ botIds: [other.id] }, { botIds: [writer.id, writer.id] }, { botIds: [] },
+    { botIds: ["main"] }, { replyId: "not-a-reply" }, { chatId: "missing" }]) {
+    await assert.rejects(attempt({ ...selection, ...diff }), /work is no longer/);
+  }
+  await assert.rejects(attempt(selection, "/continue"), /Check the bot/);
+  await assert.rejects(attempt(selection, "@Other", [other.id]), /Check the bot/);
+  await send(main, "Edit it.", undefined, "solo");
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(requests.at(-1).text, /Private draft|Available to invite/);
+  assert.equal(summary(main).handoff, undefined);
+  await start();
+  await assert.rejects(attempt(selection), /work is no longer/);
+  const later = target(main, "Make it shorter.").handoff;
+  updateBot(writer.id, { name: "Renamed" });
+  make("Writer");
+  await assert.rejects(attempt(later), /bot list changed/);
+  assert.equal(requests.length, 5);
+});
+
+test("a simple thank-you keeps the writer available without sending them another message", async t => {
+  const writer = make("Writer");
+  const { main, manager, send, target, requests } = await setup(t, [writer], (_bot, _text, i) =>
+    ["First draft.", "Ready.", "You're welcome.", "Short draft.", "Revised.", "New subject."][i - 1]);
+  await send(main, "@Writer draft an email.", [writer.id]);
+  await send(main, "Thank you!");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, null]);
+  assert.doesNotMatch(requests[2].text, /Previous contributors|Available to invite/);
+  const saved = loadSession(manager.get(main).agent.recoveryId);
+  assert.equal(saved.botHandoff.members[0].work, "First draft.");
+  assert.deepEqual(target(main, "Shorter.").handoff.botIds, [writer.id]);
+  await send(main, "Shorter.");
+  assert.equal(requests[3].bot, "Writer");
+  assert.match(requests[3].text, /First draft/);
+  await send(main, "Thanks! Now what time is it?");
+  assert.equal(target(main, "Shorter.").handoff, undefined);
+});
+
+test("a failed same-chat revision keeps only the delivered draft through recovery", async t => {
+  const writer = make("Writer");
+  const { main, manager, requests, send, target } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Simulated provider failure.");
+    return ["Delivered draft.", "Ready.", "Undelivered revision.", "", "New revision.", "Updated."][i - 1];
+  });
+  await send(main, "@Writer draft an invitation.", [writer.id]);
+  await send(main, "Make it warmer.");
+  const agent = manager.get(main).agent;
+  const saved = loadSession(agent.recoveryId);
+  assert.equal(saved.replyRecords.at(-1).outcome, "Needs attention");
+  assert.equal(saved.botHandoff?.members[0].work, "Delivered draft.");
+  assert.equal(saved.botHandoff.retryAfter, saved.replyRecords.at(-1).id);
+  assert.equal(serializeSession({ ...saved, botHandoff: { ...saved.botHandoff, retryAfter: "unrelated" } }).botHandoff, undefined);
+  const copy = saveSession(saved);
+  await send(main, "/new");
+  await send(main, "/resume " + copy.id);
+  assert.deepEqual(target(main, "Try again.").handoff.botIds, [writer.id]);
+  await send(main, "Try again.");
+  assert.equal(requests[4].bot, "Writer");
+  assert.match(requests[4].text, /Delivered draft/);
+  assert.match(requests[4].text, /Make it warmer/);
+  assert.doesNotMatch(requests[4].text, /Undelivered revision/);
+  const completed = loadSession(agent.recoveryId).botHandoff;
+  assert.equal(completed.retryAfter, undefined);
+  assert.equal(completed.members[0].retryRequest, undefined);
+});
+
+for (const explicit of [false, true]) {
+  test("retry keeps the last complete draft when the returning writer " + (explicit ? "is truncated" : "fails"), async t => {
+    const writer = make("Writer");
+    const { main, manager, send, requests, choices, summary, target } = await setup(t, [writer], (_bot, _text, i) => {
+      if (i === 3) {
+        if (explicit) return "Unfinished excerpt. " + "x".repeat(6500);
+        throw new Error("Writer's provider is unavailable.");
+      }
+      return ["Invitation for Friday.", "Ready.", "", "Writer couldn't finish.", "Warmer draft for Friday.", "Revised."][i - 1];
+    });
+    await send(main, "@Writer draft an invitation.", [writer.id]);
+    const source = summary(main).handoff.replyId;
+    if (explicit) {
+      const text = "@Writer, make it warmer.";
+      const { handoff } = mentionedFollowUp(choices(main), botMentions(text, botRosterHandles([writer])), text);
+      await manager.submitDraft(main, text, [], [writer.id], handoff);
+      await until(() => summary(main).status === "idle");
+    } else await send(main, "Make it warmer.");
+    const agent = manager.get(main).agent;
+    const saved = loadSession(agent.recoveryId);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(summary(main).handoff?.replyId, source);
+    assert.equal(saved.botHandoff?.replyId, source);
+    assert.equal(saved.botHandoff.retryAfter, saved.replyRecords.at(-1).id);
+    assert.equal(saved.botHandoff.members[0].work, "Invitation for Friday.");
+    assert.match(saved.botHandoff.members[0].retryRequest, /make it warmer/i);
+    const copy = saveSession(saved);
+    await send(main, "/new");
+    await send(main, "/resume " + copy.id);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, [writer.id]);
+    await send(main, "Try again.");
+    assert.deepEqual(requests.map(item => item.bot), ["Writer", null, "Writer", null, "Writer", null]);
+    assert.match(requests[4].text, /Invitation for Friday/);
+    assert.match(requests[4].text, /make it warmer/i);
+    assert.doesNotMatch(requests[4].text, /Unfinished excerpt|couldn't finish/);
+    const updated = loadSession(agent.recoveryId).botHandoff;
+    assert.equal(updated.members[0].work, "Warmer draft for Friday.");
+    assert.equal(updated.retryAfter, undefined);
+  });
+}
+
+for (const team of [false, true]) {
+  test("a guest reaching its reply limit keeps the " + (team ? "team" : "writer") + " available for retry", async t => {
+    const profiles = team ? [make("Writer"), make("Editor")] : [make("Writer")];
+    const ids = profiles.map(bot => bot.id);
+    let phase = "first", attempts = 0;
+    const { main, manager, requests, send, summary, target } = await setup(t, profiles, bot => {
+      if (!bot) return phase === "limit" ? "Writer couldn't finish." : "Here is the result.";
+      // The guest spends its replies on invalid calls. No network access.
+      if (phase === "limit" && bot === "Writer") return callsWith("web_fetch", { url: "about:invalid-" + ++attempts });
+      return bot + " contribution " + phase;
+    });
+    await send(main, team ? "@Writer and @Editor draft this together." : "@Writer draft an invitation.", ids);
+    const source = summary(main).handoff.replyId;
+    phase = "limit";
+    await send(main, "Make it warmer.");
+    const saved = loadSession(manager.get(main).agent.recoveryId);
+    assert.equal(attempts, 4);
+    assert.equal(saved.replyRecords.at(-1).outcome, "Partial");
+    assert.equal(saved.botHandoff?.replyId, source);
+    assert.deepEqual(target(main, "Try again.").handoff.botIds, ids);
+    phase = "retry";
+    const start = requests.length;
+    await send(main, "Try again.");
+    const guests = requests.slice(start).filter(request => request.bot);
+    assert.deepEqual(guests.map(request => request.bot), profiles.map(bot => bot.name));
+    for (const guest of guests) {
+      assert.ok(guest.text.includes(guest.bot + " contribution first"));
+      assert.match(guest.text, /Make it warmer/);
+      assert.doesNotMatch(guest.text, /about:invalid|contribution limit/);
+    }
+    assert.equal(loadSession(manager.get(main).agent.recoveryId).botHandoff.retryAfter, undefined);
+  });
+}
+
+test("an error before an indirect invitation keeps the draft but never shares the unanswered message", async t => {
+  const writer = make("Writer");
+  const { main, send, requests, target, manager } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 3) throw new Error("Provider unavailable.");
+    return ["My complete original draft.", "Ready.", "", "Revised draft.", "Revised."][i - 1];
+  });
+  await send(main, "@Writer draft a reply.", [writer.id]);
+  await send(main, "Could the ending feel less abrupt?");
+  const handoff = loadSession(manager.get(main).agent.recoveryId).botHandoff;
+  assert.equal(handoff.authorId, writer.id);
+  assert.equal(handoff.members[0].retryRequest, undefined);
+  assert.ok(target(main, "Make it warmer.").handoff);
+  await send(main, "Make it warmer.");
+  assert.match(requests[3].text, /My complete original draft/);
+  assert.doesNotMatch(requests[3].text, /less abrupt/);
+});
+
+test("manual Continue retries only the failed shared edit, checks permission and reuses the original task", async t => {
+  const writer = make("Writer"), other = make("Other");
+  const { main, send, requests, events, manager, summary } = await setup(t, [writer, other], (_bot, _text, i) => {
+    if (i === 4) throw new Error("Provider unavailable.");
+    return ["Invitation for Friday.", "Ready.", "Unpublished draft.", "", "A warmer invitation.", "Revised."][i - 1];
+  });
+  await send(main, "@Writer draft an invitation.", [writer.id]);
+  await send(main, "Make it warmer.");
+  const agent = manager.get(main).agent;
+  const task = agent.sessionSnapshot().openTask.taskId;
+  await manager.submitDraft(main, "/continue");
+  await until(() => summary(main).status === "awaiting_approval" || requests.length > 4);
+  assert.equal(requests.length, 4);
+  const prompt = events.find(e => e.type === "prompt");
+  assert.match(prompt.effect.what, /@Writer/);
+  assert.match(prompt.effect.where, /retry can include the requested edit/);
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  assert.equal(agent.sessionSnapshot().replyRecords.at(-1).taskId, task);
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Writer", null, "Writer", null]);
+  assert.match(requests[4].text, /Invitation for Friday/);
+  assert.match(requests[4].text, /Make it warmer/);
+  assert.doesNotMatch(requests[4].text, /Unpublished draft|Available to invite|@Other/);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a second guest error preserves the edit for manual Continue with fresh approval", async t => {
+  const writer = make("Writer");
+  const { main, manager, send, requests, events, summary } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 3 || i === 5) throw new Error("No connection to Writer.");
+    return ["Invitation for Friday.", "Ready.", "", "No draft yet.", "", "Still unavailable.", "Short invitation.", "Revised."][i - 1];
+  });
+  await send(main, "@Writer draft an invitation.", [writer.id]);
+  await send(main, "Make it shorter.");
+  await send(main, "Try again.");
+  const saved = loadSession(manager.get(main).agent.recoveryId);
+  assert.equal(saved.botHandoff?.members[0].retryRequest, "Make it shorter.");
+  assert.equal(saved.botHandoff.members[0].work, "Invitation for Friday.");
+  await manager.submitDraft(main, "/continue");
+  await until(() => summary(main).status === "awaiting_approval" || requests.length > 6);
+  assert.equal(requests.length, 6);
+  const prompt = events.find(event => event.type === "prompt");
+  assert.match(prompt.effect.what, /@Writer/);
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  assert.equal(requests[6].bot, "Writer");
+  assert.match(requests[6].text, /Make it shorter/);
+  assert.match(requests[6].text, /Invitation for Friday/);
+  assert.doesNotMatch(requests[6].text, /Still unavailable|No draft yet/);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a failed cross-chat revision neither imports work nor passes along a retry direction", async t => {
+  const writer = make("Writer"), other = make("Other");
+  const { main, requests, send, open, choices, summary } = await setup(t, [writer, other], (_bot, _text, i) => {
+    if (i === 4 || i === 6) throw new Error("Simulated provider failure.");
+    return ["Original note.", "Ready.", "Earlier revision.", "", "Another revision."][i - 1];
+  });
+  await send(main, "@Writer write a note.", [writer.id]);
+  await send(main, "Make it warmer for Kai.");
+  const next = await open(other);
+  const option = choices(next).find(item => item.selection.chatId === main);
+  await send(next, "Try again.", undefined, option.key);
+  assert.match(requests[4].text, /Original note/);
+  assert.doesNotMatch(requests[4].text, /warmer for Kai|Earlier revision/);
+  assert.equal(summary(next).handoff, undefined);
+  assert.equal(summary(main).handoff.authorId, writer.id);
+});
+
+test("a failed new assignment cannot turn a familiar guest's old draft into the retry target", async t => {
+  const writer = make("Writer");
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "allow" });
+  const { main, send, requests, summary } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 5) throw new Error("Provider unavailable.");
+    return ["First customer's draft.", "Ready.", "@Writer, draft a new letter.", "New letter."][i - 1];
+  });
+  await send(main, "@Writer write a note.", [writer.id]);
+  await send(main, "Write a new notice for a different customer.");
+  assert.doesNotMatch(requests[3].text, /First customer/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+test("manual Continue never overrides a new block or passes a new command argument to a guest", async t => {
+  const writer = make("Writer");
+  const { main, send, requests, summary } = await setup(t, [writer], (_bot, _text, i) => {
+    if (i === 4 || i === 9) throw new Error("Provider unavailable.");
+    return "Complete text.";
+  });
+  const failRevision = async () => {
+    await send(main, "@Writer draft a note.", [writer.id]);
+    await send(main, "Make it warmer.");
+    assert.ok(summary(main).handoff);
+  };
+  await failRevision();
+  await send(main, "/continue My private note.");
+  assert.equal(requests[4].bot, null);
+  assert.doesNotMatch(requests[4].text, /Previous contributors|Available to invite/);
+  await failRevision();
+  addApprovalRule({ tool: "ask_bot", decision: "deny" });
+  await send(main, "/continue");
+  assert.equal(requests.length, 10);
+  assert.equal(requests.at(-1).bot, null);
+  assert.match(requests.at(-1).text, /Collaboration was not approved/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+test("the handoff survives restore, but a task reset, a report or /new retires it", async t => {
+  const writer = make("Writer");
+  const { main, requests, manager, send, summary, target } = await setup(t, [writer], bot => bot ? "One draft." : "Ready.");
+  const start = () => send(main, "@Writer draft a note.", [writer.id]);
+  await start();
+  const agent = manager.get(main).agent;
+  const saved = saveSession(agent.sessionSnapshot());
+  await send(main, "/new");
+  assert.equal(summary(main).handoff, undefined);
+  await send(main, "/resume " + saved.id);
+  assert.ok(target(main, "Change the opening.").handoff);
+  await send(main, "Change the opening.");
+  assert.match(requests[2].text, /One draft/);
+  await send(main, "/task new");
+  assert.equal(summary(main).handoff, undefined);
+  assert.equal(loadSession(agent.recoveryId).botHandoff, undefined);
+  await start();
+  assert.equal(agent.postMessage({ label: "RUN REPORT", text: "New report" }), true);
+  assert.equal(summary(main).handoff, undefined);
+  assert.equal(loadSession(agent.recoveryId).botHandoff, undefined);
+});
+
+test("the host drops malformed or unrelated optional session metadata without losing history", async t => {
+  const writer = make("Writer");
+  const { main, send, manager } = await setup(t, [writer], bot => bot ? "Earlier work." : "Done.");
+  await send(main, "@Writer draft a note.", [writer.id]);
+  const state = manager.get(main).agent.sessionSnapshot();
+  const handoff = state.botHandoff, [member] = handoff.members;
+  for (const diff of [{ replyId: "different" }, { leadId: writer.id }, { direct: true }, { members: [null] }, { authorId: "main" },
+    { members: [member, member] }, { members: [{ ...member, work: "x".repeat(6001) }] },
+    { members: [{ ...member, work: "password=private-value-72" }] }]) {
+    const saved = serializeSession({ ...state, botHandoff: { ...handoff, ...diff } });
+    assert.equal(saved.botHandoff, undefined);
+    assert.equal(saved.messages.at(-1).content, "Done.");
+  }
+  const messages = [...state.messages, { role: "user", content: "A different task." }, { role: "assistant", content: "Different answer." }];
+  assert.equal(serializeSession({ ...state, messages }).botHandoff, undefined);
+  assert.equal(serializeSession({ ...state, messages: state.messages.slice(0, -1) }).botHandoff, undefined);
+});
+
+test("the last draft is expendable at the session byte limit but history never is", () => {
+  const chat = { messages: [{ role: "assistant", content: "Résumé" }] };
+  const size = Buffer.byteLength(JSON.stringify(chat));
+  const withWork = { ...chat, botHandoff: { work: "some extra text" } };
+  assert.deepEqual(JSON.parse(sessionText(withWork, size)), chat);
+  assert.deepEqual(JSON.parse(sessionText(withWork, 1024)), withWork);
+  assert.throws(() => sessionText(withWork, size - 1), /byte limit/);
+});
+
+test("stopping an author return doesn't reuse the old work or publish a half answer", async t => {
+  const writer = make("Writer");
+  const pending = Promise.withResolvers();
+  const { main, manager, requests, send, target, summary } = await setup(t, [writer], (bot, _text, i) =>
+    i === 3 ? pending.promise : bot ? "Original draft." : "Done.");
+  await send(main, "@Writer draft a note.", [writer.id]);
+  const text = "Make it shorter.";
+  await manager.submitDraft(main, text, [], undefined, target(main, text).handoff);
+  await until(() => requests.length === 3);
+  assert.equal(manager.cancel(main), true);
+  pending.resolve("Late draft.");
+  await until(() => ["idle", "error"].includes(summary(main).status));
+  assert.ok(requests[2].signal.aborted);
+  const agent = manager.get(main).agent;
+  assert.equal(summary(main).handoff, undefined);
+  assert.equal(loadSession(agent.recoveryId).botHandoff, undefined);
+  assert.doesNotMatch(JSON.stringify(agent.conversation), /Late draft/);
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, "Writer"]);
+});
+
+test("a saved denial applies again before returning a guest", async t => {
+  const writer = make("Writer");
+  const { main, send, requests, summary } = await setup(t, [writer], bot => bot ? "Earlier work." : "Done.");
+  await send(main, "@Writer draft a note.", [writer.id]);
+  addApprovalRule({ tool: "ask_bot", decision: "deny" });
+  await send(main, "Make it warmer.");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, null]);
+  assert.match(requests.at(-1).text, /Collaboration was not approved/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+test("an explicit Ask rule for invitations pauses an author return and a profile change during that wait blocks it", async t => {
+  const writer = make("Writer");
+  const { main, manager, send, requests, events, target, summary } = await setup(t, [writer], bot => bot ? "Earlier work." : "Done.");
+  await send(main, "@Writer draft a note.", [writer.id]);
+  addApprovalRule({ tool: "ask_bot", operation: "invite", decision: "ask" });
+  const text = "Make it warmer.";
+  await manager.submitDraft(main, text, [], undefined, target(main, text).handoff);
+  await until(() => summary(main).status === "awaiting_approval");
+  assert.equal(requests.length, 2);
+  const prompt = events.find(e => e.type === "prompt");
+  assert.match(prompt.effect.where, /own previous work and the original shared request/);
+  updateBot(writer.id, { name: "Renamed" });
+  manager.answer(main, prompt.id, "approve");
+  await until(() => summary(main).status === "idle");
+  assert.deepEqual(requests.map(r => r.bot), ["Writer", null, null]);
+  assert.match(requests.at(-1).text, /no longer available/);
+  assert.equal(summary(main).handoff, undefined);
+});
+
+test("an explicit recipient wins over wording inside the draft, even if the earlier work is now stale", () => {
+  const choice = { key: "writer", selection: { botIds: ["12345678"] }, preferred: true };
+  const body = "Add a line: please don't invite anyone else.";
+  for (const text of [body, "No other bots.", "Don't invite anyone else."]) {
+    assert.equal(followUpTarget([choice], choice.key, text).handoff, choice.selection);
+    assert.deepEqual(followUpTarget([], choice.key, text), { stale: true });
+  }
+  assert.deepEqual(followUpTarget([], null, "Work alone."), { handoff: "solo" });
+  assert.deepEqual(followUpTarget([], "normal", "Work alone."), {});
+  assert.deepEqual(followUpTarget([choice], "solo", "Make it shorter."), { handoff: "solo" });
+});
+
+test("handoff IPC accepts only bounded identifiers and a solo choice", () => {
+  const id = "chat-0123456789ab", replyId = "12345678-1234-1234-1234-123456789abc";
+  const args = value => checkArguments(submit, [id, "text", [], undefined, value]);
+  const valid = { chatId: id, replyId, botIds: ["main", "aabbccdd"] };
+  assert.deepEqual(args(valid).at(-1), valid);
+  assert.equal(args("solo").at(-1), "solo");
+  for (const bad of [null, "auto", false, {}, { ...valid, answer: "untrusted" }, { ...valid, botIds: [] },
+    { ...valid, chatId: "x" }, { ...valid, botIds: ["main", "main"] }, { ...valid, botIds: ["main", "1234"] },
+    { ...valid, botIds: ["main", "11111111", "22222222", "33333333", "44444444"] }]) assert.throws(() => args(bad));
+});
+
+test("the composer suggests revisions, keeps explicit work-alone requests private and skips other topics", () => {
+  for (const text of ["Make it warmer.", "Please make the second paragraph shorter.", "Can we change Monday to Friday?",
+    "Actually, try again.", "More concise", "Now please revise the email.", "Use the first one instead.", "Keep going.",
+    "Change the date to Thursday.", "Less stiff", "Please change the greeting to Hello.", "Change that address to team@example.org instead.",
+    "Make it warmer without using a greeting.", "Make it shorter. Don't use the word urgent.",
+    "Make this a bit more personal.", "Make it sound like me.", "Keep it brief.", "Fix the greeting."]) {
+    assert.equal(followUpIntent(text), "continue", text);
+  }
+  for (const text of ["Do it yourself.", "Make it shorter, but work alone.", "No other bots.",
+    "Shorten it yourself.", "Make it shorter yourself.", "Shorten it. No specialists needed.",
+    "Make it shorter without inviting anyone.", "Don't ask any other bots.", "Make it warmer but do not use another specialist."]) {
+    assert.equal(followUpIntent(text), "solo", text);
+  }
+  for (const text of ["New task: make it shorter.", "What time is it?", "Write a new email.", "Thanks!", "/continue", "@Research edit this.",
+    "Change my password to something new.", "Move my meeting to Monday.", "How about a flight to Miami?",
+    "Draft a flyer that says no specialists needed.", "Add that to my calendar.", "Remove that meeting.",
+    "Add that to my Google Calendar.", "Add this to the shared calendar.", "Add that as a reminder.",
+    "Turn this into a calendar event.", "Can you add that in Outlook?", "Move it to Friday.",
+    "Tell them we deliver without using agents.", "Make this a recurring reminder.", "Make it happen.",
+    "Keep this in mind for the future.", "Fix this bug in my script.", "Make this a calendar event instead.",
+    "Please put this on the calendar.", "Move those files to my documents.", "Delete that contact.",
+    "Update my calendar for this week.", "Continue reading my inbox.", "Make it shorter. password=private-example-72"]) {
+    assert.equal(followUpIntent(text), null, text);
+  }
+});

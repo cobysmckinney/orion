@@ -109,6 +109,7 @@ const say = (response, text) => sse(response, { choices: [{ index: 0, delta: { c
 // The model's side of the browser checks: each step follows the result of
 // the one before (the tab id from open, a ref from the snapshot).
 let screenshotSeen = false;
+let cancellationPending = false;
 // A tab of the user's that the scheduled run must not see.
 let smokeOtherTab = 't1';
 // The tab the user takes over while Gizmo reads it ("Pause check", #848).
@@ -294,6 +295,22 @@ function fakeProvider(request, response, body, models) {
     return say(response, everyone.every(name => body.includes(name + ' checked in.'))
       ? 'Everyone checked in.' : 'Missing a check-in.');
   }
+  const quoteDraft = 'The quote dates from Monday. Please confirm the price before placing your order.';
+  if (lastText.includes('Make it warmer for the buyer.')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.') && lastText.includes(quoteDraft)) {
+      return say(response, 'Thanks for checking! The quote is from Monday.');
+    }
+    return say(response, lastText.includes('Thanks for checking!') ? 'The original author revised the quote.' : 'Missing the author’s revision.');
+  }
+  if (lastText.includes('Check the vendor quote date')) {
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) {
+      return say(response, lastText.includes('The vendor posted it on Monday.') ? quoteDraft : '@Supplier-portal-bot, when was the quote posted?');
+    }
+    if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'The vendor posted it on Monday.');
+    if (lastText.includes(quoteDraft)) return say(response, quoteDraft);
+    const specialist = /Likely specialists[^:]*: (@[\w-]+)/.exec(lastText)?.[1];
+    return say(response, specialist ? specialist + ', can you check the quote date?' : 'No specialist suggested.');
+  }
   if (lastText.includes('Check orders with @Admin-Team')) {
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Supplier-portal-bot.')) return say(response, 'Three orders arrived.');
     if (lastText.includes('GIZMO BOT BOARD\nYou are @Price-watch-bot.')) return say(response, 'Each order costs $4.');
@@ -306,6 +323,7 @@ function fakeProvider(request, response, body, models) {
       return say(response, text.includes('when was it updated?') ? 'The quote was updated today.' : 'The <b>quoted</b> price is $4.');
     }
     if (text.includes('GIZMO BOT BOARD\nYou are @Gizmo.')) {
+      if (text.includes('The quote was updated today.')) return say(response, 'I confirmed the quote is current.');
       return say(response, text.includes('price is $4') ? '@Price-watch-bot when was it updated?' : 'Missing the price.');
     }
     return say(response, text.includes('The quote was updated today.') ? 'The quote is current.' : 'Missing an update.');
@@ -347,6 +365,8 @@ function fakeProvider(request, response, body, models) {
   if (lastText.includes('Wait for cancellation') && !answeredTool) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.write(': waiting\n\n');
+    cancellationPending = true;
+    response.once('close', () => { cancellationPending = false; });
     return;
   }
   if (lastText.includes('Run the risky command') && !answeredTool) {
@@ -672,12 +692,21 @@ try {
     await js(`${node}.click()`);
   };
 
-  // A specialist invites another specialist and the main bot. Only
-  // explicit composer invitations cross the bridge. Their contributions
+  // A specialist invites another specialist and the main bot. Their contributions
   // fold into one reply and the optional board stays plain text.
   async function checkBotBoard() {
     const input = "document.getElementById('input')";
     await js(input + ".focus()");
+    // Even before there is a contributor, the user can see and undo a
+    // work-alone instruction. Quoting text for an assignment is different.
+    await fill('#input', 'Draft a flyer that says no specialists needed.');
+    assert.equal(await js("!!document.querySelector('.follow-up-bar')"), false);
+    await fill('#input', 'Work alone.');
+    await until("document.getElementById('continue-with')?.textContent === 'Updated form bot only'");
+    await clickBot('#continue-with');
+    await clickBot('.follow-up-menu [role=menuitem]');
+    await until("!document.querySelector('.follow-up-bar') && " + input + ".value === 'Work alone.'");
+    await fill('#input', '');
     await fill('#input', 'Draft @Price-watch-bot actual plan and @Price-watch-bot later.');
     await js(input + ".setSelectionRange(23, 29, 'backward')");
     await clickBot('.invited-bots button');
@@ -708,11 +737,114 @@ try {
     assert.equal(await js("document.querySelectorAll('.work-summary .board-team .bot-avatar').length"), 2);
     assert.ok(await js("[...document.querySelectorAll('#messages .answer')].at(-1).textContent.includes('The quote is current.')"));
     await clickBot('.work-summary:has(.board-team)');
-    await until("document.querySelectorAll('.step .step-icon .bot-avatar').length === 3");
-    assert.equal(await js("document.querySelectorAll('.board-post').length"), 3);
+    await until("document.querySelectorAll('.step .step-icon .bot-avatar').length === 4");
+    assert.equal(await js("document.querySelectorAll('.board-post').length"), 4);
     assert.ok(await js("document.querySelector('.board-post')?.textContent.includes('<b>quoted</b>')"));
     assert.equal(await js("!!document.querySelector('.board-post b')"), false);
     await shot('bot-board');
+
+    // No composer guests. The lead picks the suggested specialist, then
+    // that guest asks for another. Check both questions before approval.
+    await send('Check the vendor quote date for the widget price');
+    for (const [sender, target, question] of [
+      ['Updated-form-bot', 'Price-watch-bot', 'can you check the quote date?'],
+      ['Price-watch-bot', 'Supplier-portal-bot', 'when was the quote posted?'],
+    ]) {
+      await until(`document.getElementById('prompt-label')?.textContent.includes(${JSON.stringify(question)}) && document.getElementById('confirm')?.ariaDisabled !== 'true'`);
+      assert.equal(await js("document.getElementById('prompt-title').textContent"), 'Invite another bot?');
+      const effect = await js("document.getElementById('approval-effect').textContent");
+      assert.ok(effect.includes(`@${sender} wants to invite @${target}`), effect);
+      assert.equal(await js("document.getElementById('always').textContent"), 'Always allow…');
+      assert.equal(await js("document.getElementById('prompt').getAttribute('aria-details')"), 'prompt-label');
+      await shot('bot-invites-' + target);
+      if (target === 'Price-watch-bot') await clickBot('#confirm');
+      else {
+        await clickBot('#always');
+        await until("document.getElementById('always-confirm')?.getAttribute('aria-disabled') === 'false'");
+        assert.match(await js("document.getElementById('always-scope').textContent"), /bot invitations in every desktop chat/);
+        assert.match(await js("document.getElementById('always-confirm-effect').textContent"), /its own work.*Other messages, attachments and browser notes/);
+        assert.doesNotMatch(await js("document.getElementById('prompt').textContent"), /scheduled work/);
+        await clickBot('#always-confirm');
+      }
+    }
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The quote dates from Monday.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+
+    // A guest's successful invitation authorizes future leads and guests.
+    // Both must join without a second prompt. Remove the saved rule in Settings.
+    const count = "[...document.querySelectorAll('#messages .answer')].filter(node => node.textContent.includes('The quote dates from Monday.')).length";
+    const before = await js(count);
+    await send('Check the vendor quote date for the widget price again');
+    await until(`${count} > ${before} && ${idle}`);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 2);
+    await clickBot('#settings');
+    await clickBot('#settings-tab-permissions');
+    const row = "[...document.querySelectorAll('#settings-permissions .rule-row')].find(node => node.querySelector('strong')?.textContent === 'Bot invitations')";
+    await until(`!!${row}`);
+    await js(`${row}.querySelector('.text-button').click()`);
+    await until(`!!${row}.querySelector('.armed')`);
+    await js(`${row}.querySelector('.armed').click()`);
+    await until(`!${row}`);
+    await clickBot('#place-back');
+    await until("!!document.getElementById('input') && " + idle);
+
+    // The author got the answer back from Supplier. Review the private
+    // follow-up in the composer, send it solo or keep the author.
+    await fill('#input', 'Make it warmer for the buyer.');
+    const choice = "document.getElementById('continue-with')";
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await shot('edit-with-author');
+    await clickBot('.follow-up-chip .icon-button');
+    await until(choice + "?.textContent === 'Updated form bot only'");
+    await clickBot('#continue-with');
+    await until("document.activeElement?.matches('.follow-up-menu [role=menuitemradio]')");
+    await shotAcross('choose-author', null, async () => {
+      assert.ok(await js(`(() => {
+        const box = document.querySelector('.follow-up-menu [role=menu]')?.getBoundingClientRect();
+        return box && box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+      })()`), 'the contributor menu fits the window');
+    });
+    await key({ key: 'Escape' }, 'document.activeElement');
+    await until("document.activeElement === " + choice + " && !document.querySelector('.follow-up-menu [role=menu]')");
+    await clickBot('#continue-with');
+    await clickBot('.follow-up-menu [role=menuitemradio]');
+    await until(choice + "?.textContent === 'With Price watch bot' && document.activeElement === " + input);
+    await clickBot('#send');
+    await until("[...document.querySelectorAll('#messages .answer')].at(-1)?.textContent.includes('The original author revised the quote.') && " + idle);
+    assert.equal(await js("[...document.querySelectorAll('.board-team')].at(-1).querySelectorAll('.bot-avatar').length"), 1);
+    assert.equal(await js("!!document.querySelector('.follow-up-bar')"), false);
+
+    // Another primary chat can deliberately use the author's latest
+    // contribution. The selection stays with its draft while switching.
+    const lead = await js("document.querySelector('#bots-list .selected').dataset.botId");
+    const returnToLead = async () => {
+      await clickBot(`#bots-list [data-bot-id="${lead}"] .chat-open`);
+      await until("document.getElementById('chat-title')?.textContent === 'Updated form bot' && " + idle);
+    };
+    const openMain = async () => {
+      await clickBot('#bots-list [data-bot-id=main] .chat-open');
+      await until("document.getElementById('chat-title')?.textContent === 'Gizmo' && " + idle);
+    };
+    await openMain();
+    const savedInput = await js(input + '.value');
+    await fill('#input', 'Make it shorter.');
+    await until(choice + "?.textContent === 'Continue from another chat'");
+    await clickBot('#continue-with');
+    const pick = "[...document.querySelectorAll('.follow-up-menu [role=menuitemradio]')].find(item => item.textContent.includes('Price watch bot') && item.textContent.includes('From Updated form bot'))";
+    await until('!!' + pick);
+    await js(pick + '.click()');
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', "Add a line: please don't invite anyone else.");
+    await until(choice + "?.textContent === 'With Price watch bot'");
+    await fill('#input', 'Make it shorter.');
+    await returnToLead();
+    assert.equal(await js(input + '.value'), '');
+    await openMain();
+    await until(choice + "?.textContent === 'With Price watch bot' && " + input + ".value === 'Make it shorter.'");
+    await fill('#input', '');
+    await until("!document.querySelector('.follow-up-bar')");
+    if (savedInput) await fill('#input', savedInput);
+    await returnToLead();
   }
 
   // Save an empty group, fill it by dropping two bots, and send an
@@ -3378,6 +3510,9 @@ try {
   await fill('#input', 'Wait for cancellation'); await js("document.getElementById('composer').requestSubmit()");
   await until("!document.getElementById('stop').hidden && !!document.querySelector('.turn-active .live-status')");
   await until("document.getElementById('input')?.getAttribute('aria-label') === 'Follow up on the running task'");
+  // The composer is ready while the board is still preparing. A correction
+  // then applies immediately. Test the queued case with a request in flight.
+  await waitFor(() => cancellationPending);
   await fill('#input', 'Change destination while running');
   await js("document.getElementById('input').form.requestSubmit()");
   await until("document.querySelector('.message-queued')?.textContent.includes('Change destination while running')");

@@ -79,6 +79,9 @@ export function installRequestBuilder(ctx) {
     }
     const notes = { ...turn.notes, ...turn.memoryNotes };
     if (turn.boardNote) notes["Bot board"] = turn.boardNote();
+    if (turn.invitationHint && !turn.omitInvitations && !turn.finalRound && !turn.verificationFollowUp) {
+      notes["Bot invitations"] = turn.invitationHint;
+    }
     // A /learn task (and a /continue of it) carries its standards here, where
     // compaction of a long run cannot drop them.
     const learningSource = ctx.learningSource();
@@ -187,6 +190,8 @@ export function installRequestBuilder(ctx) {
   async function buildTurnRequest(turn) {
     const { history, mode, tunables } = turn;
     if (turn.depth === 0 && !turn.memoryGeneration) await prepareRequestMemory(turn);
+    // An earlier round may have run out of space for the guest list.
+    if (turn.invitationHint) turn.omitInvitations = false;
     let { build } = turn.requestContext();
     // Loaded tool groups can change between rounds, so this is per request.
     const providerTools = turn.toolset.requestTools().provider;
@@ -209,15 +214,39 @@ export function installRequestBuilder(ctx) {
       }
       return measure(withExtras(messages, [note]), true);
     }
+    // The guest list is optional. Try each new layout with it, including
+    // after compaction, but drop it before shortening history or omitting
+    // an image. Actual posts and decisions stay in every layout.
+    function fitInvitations(items, refresh = false) {
+      if (refresh || turn.omitInvitations) {
+        turn.omitInvitations = false;
+        build = turn.requestContext().build;
+      }
+      const request = outgoing(items);
+      const fits = request.chars <= tunables.maxContextChars;
+      if (!turn.invitationHint || (fits && !request.omitted)) return request;
+      const withGuests = build;
+      turn.omitInvitations = true;
+      build = turn.requestContext().build;
+      const smaller = outgoing(items);
+      // If neither layout can carry the image, the omission notice
+      // already fits beside the list. Dropping the list gains nothing.
+      if (fits && smaller.omitted) {
+        turn.omitInvitations = false;
+        build = withGuests;
+        return request;
+      }
+      return smaller;
+    }
     const storagePressure = turn.storage && exceedsStorage(history, turn.storage);
     const active = storagePressure ? null : background.open(turn);
     let items = active?.view ?? history;
-    let request = outgoing(items);
+    let request = fitInvitations(items);
     if (active && request.chars >= active.limits.apply) {
       const next = background.adopt(turn, active.limits, request.chars, candidate => outgoing(candidate, true).chars);
       if (next) {
         items = next;
-        request = outgoing(next);
+        request = fitInvitations(next);
       }
     }
     // A frame whose history is saved (turn.storage) also compacts before the
@@ -227,8 +256,7 @@ export function installRequestBuilder(ctx) {
       await turn.compact(requiredText, measuredTools);
       // A summary may have waited on the model while the user forgot or
       // changed a memory. Rebuild the index and excerpts before sending.
-      if (turn.depth === 0) build = turn.requestContext().build;
-      request = outgoing();
+      request = fitInvitations(history, turn.depth === 0);
       // If the new context grew, fit it synchronously so there is no second
       // wait on the model between reading the memories and building the request.
       if (turn.depth === 0 && request.chars > tunables.maxContextChars) {
@@ -240,7 +268,7 @@ export function installRequestBuilder(ctx) {
           throw explainBudget(error, tunables.contextBudget);
         }
         if (fitted) applyCompaction(history, { ...fitted, mode: "deterministic" });
-        request = outgoing();
+        request = fitInvitations(history);
       }
     } else if (active && request.chars >= active.limits.prepare && !background.pending) {
       // Start only after a successful foreground reply. A rejected request,

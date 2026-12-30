@@ -1,11 +1,19 @@
-// Only an ordinary message from the composer can invite bots. Both sides
-// of the desktop bridge resolve exactly the same words before sharing it.
+// Both sides of the desktop bridge agree on the bots chosen in a draft.
+// A bot's own @handle proposal uses the same parser and needs approval.
 import { MAX_BOTS } from "./bot-tasks.js";
 
 export const MAIN_BOT_IDENTITY = Object.freeze({ id: "main", name: "Gizmo", enabled: true });
 export const MAX_INVITES = 4;
 const ALL_GROUP_ID = "group-all";
 export const invitationLimit = inviteAll => inviteAll ? MAX_BOTS : MAX_INVITES;
+
+// Use the same narrow retry wording to choose a recipient in the
+// composer and to restore that recipient's last shared direction.
+export function isBotRetry(text) {
+  if (text.length > 160) return false;
+  const request = text.trim().replace(/^@[\p{L}\p{M}\p{N}_~-]+[ ,:]+/u, "");
+  return /^(?:(?:can|could|would|will) you )?(?:please[ ,]+)?(?:try (?:that |it )?again|retry)(?:[ ,]+please)?[.!? ]*$/i.test(request);
+}
 
 const keyOf = text => text.normalize("NFKC").toLowerCase();
 export const handleOf = name => Array.from(name.normalize("NFKC").replace(/[^\p{L}\p{N}\p{M}_]+/gu, "-"))
