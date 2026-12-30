@@ -2358,7 +2358,7 @@ async function checkCreation(kind, botId) {
       if (await js(`${saves}.length !== ${attempt}`)) throw new Error('Repeated submission added a duplicate.');
       if (kind === 'task' && await js(`${saves}.last.botId`) !== botId) throw new Error('A task was sent to the wrong bot.');
       if (kind === 'memory' && await js(`${saves}.last`) !== botId) throw new Error('A memory was sent to the wrong bot.');
-      if (kind === 'bot' && !await js(`${saves}.last.schedule === null && ${saves}.last.firstTask === null &&
+      if (kind === 'bot' && !await js(`${saves}.last.schedule === null && ${saves}.last.firstTask === null && ${saves}.last.workMode === 'manual' &&
         ${saves}.last.computer.ownFolder && ${saves}.last.computer.ownBrowser && ${saves}.last.mission.startsWith('Help with requests')`)) {
         throw new Error('A custom bot should start on demand, with default instructions only when left blank.');
       }
@@ -2715,13 +2715,10 @@ async function checkBotProfiles() {
     assert.equal(await js("window.sampleReads"), 0, 'no account status read during preview');
   } finally { await js("restoreSampleAccounts()"); }
   await until("document.querySelector('.bot-editor input')?.value === 'Draft bot'", 'return to the blank draft');
-  assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters,textarea,#bot-own-folder,#bot-own-browser,.custom-color)')"));
-  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.add-instructions', 'input[name=specialty]', '.preview-button', '.avatar-shapes button',
-    '.custom-shape', '.avatar-colors button', '.bot-editor [type=submit]'] });
-  await js("document.querySelector('.creation-dialog .avatar-shapes button').focus()");
-  await press('ArrowDown', 40);
-  await until("document.activeElement.matches('.avatar-shapes [aria-label=Sail][aria-pressed=true]')", 'arrow keys follow the compact shape grid');
-  await js("document.querySelector('.preview-button').focus()");
+  assert.ok(await js("!document.querySelector('.creation-dialog :is(.avatar-shapes,.avatar-colors,.custom-shape,#bot-own-folder,#bot-own-browser)')"));
+  await check('new bot', { from: 'place-back', required: ['.bot-editor input', '.bot-starters button', '.bot-editor textarea', '#bot-work',
+    'input[name=specialty]', '.change-appearance', '.bot-editor [type=submit]'] });
+  await js("document.querySelector('.change-appearance').focus()");
   await press(' ', 32);
   await until("!!document.querySelector('dialog[open] .avatar-editor')", 'the avatar preview');
   await check('avatar preview', { keys: false });
@@ -2749,12 +2746,12 @@ async function checkBotProfiles() {
   await until("document.activeElement.matches('.avatar-colors [aria-label=Black][aria-pressed=true]')", 'End selects the last preset');
   assert.equal(await js("document.querySelectorAll('.avatar-dialog .avatar-colors button').length"), 12);
   await press('Escape', 27);
-  await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .preview-button')", 'Escape returns to the profile');
+  await until("!document.querySelector('.avatar-dialog[open]') && document.activeElement.matches('.creation-dialog:modal .change-appearance')", 'Escape returns to Change appearance');
   await checkCreation('bot');
-  await js("document.querySelector('.add-instructions').focus()");
-  await press(' ', 32);
-  await until("document.activeElement.matches('.bot-editor textarea')", 'adding instructions focuses the new field');
+  await js("document.querySelector('.bot-editor textarea').focus()");
   await window.webContents.insertText('Track shipments for me.');
+  await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === ''", 'no model request for an on-demand draft');
+  await selectOption('bot-work', 'messages');
   await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'", 'explain when AI suggests a specialty');
   await check('new bot with instructions', { from: 'place-back', required: ['.bot-editor textarea', 'input[name=specialty]', '.bot-editor [type=submit]'] });
   await click('#place-back');
@@ -3230,11 +3227,13 @@ async function run() {
   await click('#new-bot');
   await until("document.activeElement.matches('.creation-dialog input')", 'create a bot while a request waits');
   await window.webContents.insertText('Draft bot');
-  await click('.creation-dialog [aria-label=Yellow]');
+  await click('.creation-dialog .change-appearance');
+  await click('.avatar-dialog [aria-label=Yellow]');
+  await click('.avatar-dialog .primary-button');
   await click('.creation-dialog .browser-waiting-bar button');
   await until("document.activeElement.id === 'prompt'", 'View request focuses the approval without answering it');
   await click('#new-bot');
-  await until("document.querySelector('.creation-dialog input')?.value === 'Draft bot' && !!document.querySelector('.creation-dialog [aria-label=Yellow][aria-pressed=true]')",
+  await until("document.querySelector('.creation-dialog input')?.value === 'Draft bot' && !!document.querySelector('.creation-dialog .setup-face [aria-label^=Yellow]')",
     'viewing the request preserves the unfinished name and color');
   await click('.creation-dialog .editor-actions .text-button');
   await click('#nav-apps');

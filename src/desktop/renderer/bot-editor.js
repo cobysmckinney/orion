@@ -1,8 +1,8 @@
 import { JOB_APPROVAL_MODES } from '../../approval-wording.js';
 import { containsSecret } from '../../learning/redact.js';
 import { MAX_NAME_CHARS } from '../../schedule-spec.js';
-import { BOT_TEMPLATES, templateSpecialty } from '../../bot-profile.js';
-export { DEFAULT_MISSION } from '../../bot-profile.js';
+import { BOT_TEMPLATES, DEFAULT_MISSION, templateSpecialty } from '../../bot-profile.js';
+export { DEFAULT_MISSION };
 import { BOT_PALETTE, SHAPES, colorHex } from './bot-appearance.js';
 import { scheduleFrom, whenFromSchedule } from './schedule-view.js';
 import { BRIEF_REQUEST, MORNING_BRIEFING, briefFields } from '../../daily-brief.js';
@@ -102,9 +102,30 @@ function suggestedFace(profiles, lookFor) {
 }
 
 export function briefingTask(form) {
-  if (form.label !== 'Briefing' || form.daily === false) return null;
+  if (form.label !== 'Briefing' || form.daily !== true) return null;
   return { name: 'Daily brief', schedule: scheduleFrom({ kind: 'daily', time: form.time }),
     prompt: BRIEF_REQUEST, ...briefFields(form.briefSource) };
+}
+
+// Templates change instructions only. Each draft belongs to that template,
+// including an intentionally blank one. Keep the chosen identity and mode.
+export function chooseTemplate(form, selected, starter) {
+  if (selected === starter.label) return form;
+  const templates = { ...form.templates, [selected]: form.instructions };
+  return { ...form, label: starter.label, instructions: templates[starter.label] ?? starter.instructions, templates };
+}
+
+// Send only the visible profile fields. Drafts of other templates, looks,
+// timing controls and previous conversations never enter this request.
+export function saveBotProfile(api, target, section, form) {
+  const fields = { name: form.name.trim(), specialty: form.specialty.trim(), mission: form.instructions.trim() || DEFAULT_MISSION };
+  const duplicate = section === 'duplicate';
+  if (target !== 'new' && !duplicate) return api.bots.action(target, 'profile', { ...fields, approvalMode: form.approvalMode });
+  const firstTask = duplicate ? null : morningTask(form);
+  const options = duplicate ? { quiet: true } : firstTask ? { starter: form.starter, enabled: false }
+    : { workMode: form.workMode ?? 'manual' };
+  return api.bots.create({ ...fields, ...options, approvalMode: options.workMode === 'automatic' ? 'auto' : 'ask',
+    schedule: null, firstTask, computer: form.computer });
 }
 
 // A complete starter is separate from the on-demand Briefing instruction
@@ -129,7 +150,8 @@ export function morningTask(form) {
 export function editorForm(entry, lookFor, duplicate = false, profiles = []) {
   const item = entry?.item;
   const base = { ...whenFromSchedule(null), learns: true, approvalMode: 'auto', computer: { ownFolder: true, ownBrowser: true } };
-  if (!item) return { ...base, name: '', specialty: '', instructions: '', look: suggestedFace(profiles, lookFor) };
+  if (!item) return { ...base, name: '', specialty: '', instructions: '', workMode: 'manual', approvalMode: 'ask',
+    look: suggestedFace(profiles, lookFor) };
   const look = lookFor(item.id);
   const specialty = item.specialty ?? '';
   if (duplicate) return { ...base, look, specialty, name: item.name.slice(0, MAX_NAME_CHARS - ' copy'.length).toWellFormed() + ' copy',

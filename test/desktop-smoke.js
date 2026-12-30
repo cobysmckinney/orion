@@ -753,17 +753,57 @@ try {
     assert.deepEqual(await js(original), before);
   }
 
-  // The creator opens on the name and face. A draft can be resumed,
+  async function checkBriefingTemplate() {
+    await clickBot('#new-bot');
+    await fill('.creation-dialog .bot-editor input', 'On-demand briefing');
+    await fill('.creation-dialog textarea', 'My custom draft');
+    await clickBot('.change-appearance');
+    await clickBot('.avatar-dialog .custom-shape');
+    await fill('.look-controls select', '8');
+    await fill('.look-controls input[aria-label=Tilt]', '-17');
+    await clickBot('.look-dialog .primary-button');
+    await clickBot('.avatar-dialog .primary-button');
+    await until("!document.querySelector('.avatar-dialog')");
+    const path = "document.querySelector('.setup-face .bot-avatar path').getAttribute('d')";
+    const silhouette = await js(path);
+    await clickBot('.bot-starters button:nth-child(4)');
+    await until("document.querySelector('.bot-editor textarea')?.value.startsWith('Give me a short daily brief')");
+    await fill('.bot-editor textarea', 'Brief me on the latest team meeting.');
+    await clickBot('.bot-starters button:last-child');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'My custom draft');
+    assert.equal(await js(path), silhouette);
+    await clickBot('.bot-starters button:nth-child(4)');
+    assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Brief me on the latest team meeting.');
+    assert.equal(await js("document.getElementById('bot-work').value"), 'manual');
+    await shot('on-demand-briefing');
+    await clickBot('.creation-dialog [type=submit]');
+    await until("document.getElementById('chat-title')?.textContent === 'On-demand briefing' && document.getElementById('input')?.isContentEditable");
+    const bot = await js("window.orion.bots.view().then(view => view.bots.find(bot => bot.name === 'On-demand briefing'))");
+    assert.deepEqual([bot.schedule, bot.enabled, bot.approvalMode, bot.quiet, bot.starter], [null, false, 'ask', true, undefined]);
+    assert.equal(bot.mission, 'Brief me on the latest team meeting.');
+    assert.ok(await js(`window.orion.schedule().then(view => !view.jobs.some(task => task.botId === '${bot.id}'))`));
+    await until(`JSON.parse(localStorage.getItem('orion.botLooks'))['${bot.id}']?.shape.tilt === -17`);
+    assert.equal(await js(`document.querySelector('[data-bot-id="${bot.id}"] .bot-avatar path').getAttribute('d')`), silhouette);
+    await closeBotConversation();
+    await botOptions(bot.id, 'Delete');
+    await clickBot('.delete-bot [type=submit]');
+    await until(`!document.querySelector('.delete-bot, [data-bot-id="${bot.id}"]')`);
+  }
+
+  // The creator opens on the job and suggested face. A draft can be resumed,
   // and previewing expressions never changes an existing profile.
   async function chooseAvatar() {
     assert.equal(await js("document.querySelector('.creation-dialog:modal .bot-editor input').value"), '');
     assert.ok(await js("document.querySelector('.bot-editor button[type=submit]').disabled"));
-    assert.ok(await js("!document.querySelector('.creation-dialog :is(.bot-starters, textarea, .bot-computer-options, .custom-color)')"));
+    assert.ok(await js("!!document.querySelector('.creation-dialog .bot-starters') && !!document.querySelector('.bot-editor textarea')"));
+    assert.ok(await js("!document.querySelector('.creation-dialog :is(.avatar-shapes,.avatar-colors,.avatar-expressions,.custom-shape,.bot-computer-options)')"));
+    assert.equal(await js("document.querySelectorAll('.creation-dialog .change-appearance').length"), 1);
+    assert.equal(await js("document.getElementById('bot-work').value"), 'manual');
+    await shot('new-bot-job');
     await fill('.bot-editor input', 'My planner');
     assert.ok(await js("document.querySelector('.bot-editor').checkValidity()"), 'a name is enough for a bot');
-    await clickBot('.bot-editor .add-instructions');
-    await until("document.activeElement.matches('.bot-editor textarea')");
     await fill('.bot-editor textarea', 'Manage my calendar and schedule meetings.');
+    await fill('#bot-work', 'automatic');
     await until("document.querySelector('.bot-editor input[name=specialty]').placeholder === 'AI suggests on save'");
     await fill('.bot-editor input[name=specialty]', 'Weekly planning');
     await clickBot('#place-back');
@@ -774,8 +814,9 @@ try {
     assert.equal(await js("document.querySelector('.bot-editor input[name=specialty]').value"), 'Weekly planning');
     assert.equal(await js("document.querySelector('.bot-editor textarea').value"), 'Manage my calendar and schedule meetings.');
     await fill('.bot-editor input[name=specialty]', '');
-    assert.ok(await js("document.querySelector('.creation-dialog:modal .avatar-shapes')?.clientHeight > 0"), 'the creator offers a visible shape picker');
-    await clickBot('.preview-button');
+    assert.equal(await js("document.getElementById('bot-work').value"), 'automatic');
+    assert.ok(await js("document.querySelector('.creation-dialog:modal .setup-face .bot-avatar')?.clientHeight > 0"));
+    await clickBot('.change-appearance');
     await key({ key: 'n', ctrlKey: true });
     await key({ key: '1', code: 'Digit1', ctrlKey: true });
     assert.ok(await js("!!document.querySelector('.avatar-dialog[open] .avatar-shapes')"), 'a shortcut cannot discard the preview or the draft profile');
@@ -800,11 +841,12 @@ try {
         animations().some(animation => !first.includes(animation) && animation.playState === 'running');
     })()`), 'selecting Done again plays a different short finish on both previews unless motion is reduced');
     await clickBot('.avatar-dialog[open] .primary-button');
-    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-shapes [aria-label=Kite][aria-pressed=true]')");
-    await clickBot('.preview-button');
+    await until("!document.querySelector('.avatar-dialog[open]') && document.querySelector('.setup-face [role=img]')?.ariaLabel === 'Green · Kite'");
+    await clickBot('.change-appearance');
+    assert.ok(await js("!!document.querySelector('.avatar-dialog [aria-label=Kite][aria-pressed=true]')"));
     await clickBot('.avatar-dialog[open] .avatar-colors [aria-label=Pink]');
     await clickBot('.avatar-dialog[open] .text-button');
-    await until("!document.querySelector('.avatar-dialog[open]') && !!document.querySelector('.avatar-colors [aria-label=Green][aria-pressed=true]')");
+    await until("!document.querySelector('.avatar-dialog[open]') && document.querySelector('.setup-face [role=img]')?.ariaLabel === 'Green · Kite'");
     assert.equal(await js("document.querySelector('.bot-editor input').value"), 'My planner');
     await shot('bot-new');
   }
@@ -1482,12 +1524,14 @@ try {
     assert.equal(await js("document.querySelector('.creation-dialog .bot-editor textarea').value"), 'Check the smoke fixture.');
     assert.equal((await js(saved)).mission, 'Check the smoke fixture.');
     assert.equal(await js("!!document.getElementById('bot-approval-mode')"), false);
+    await clickBot('.creation-dialog .change-appearance');
     assert.ok(await js("!!document.querySelector('.custom-shape[aria-pressed=true]') && !!document.querySelector('.avatar-colors [aria-label=Pink][aria-pressed=true]')"));
     await clickBot('.custom-shape');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '-19'");
     await clickBot('.look-dialog .editor-actions button:first-child');
     await until("document.querySelector('.look-controls input[aria-label=Tilt]')?.value === '5'");
     await clickBot('.look-dialog .primary-button');
+    await clickBot('.avatar-dialog .primary-button');
     assert.equal(await js(`${profile}.shape.tilt`), -19, 'a copy edits only its own shape');
     await clickBot('#place-back');
     await until("document.getElementById('input')?.value === 'Keep this draft with this bot'");
@@ -4588,6 +4632,7 @@ try {
   await clickBot('#place-back');
   await checkMorningBriefing();
   await checkQuietTemplate('f1f1f1f1');
+  await checkBriefingTemplate();
   // A new bot opens in its own chat, with no schedule required.
   await clickBot('#new-bot');
   await until(`!!document.querySelector('${botsPage} .bot-editor input') && !document.querySelector('.when-fields')`);

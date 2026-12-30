@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { botAccent, botAccentStyle, botLook, BOT_PALETTE, COLORS, SHAPES, MAIN_BOT, colorHex, facePaint } from "../src/desktop/renderer/bot-appearance.js";
 import { contrast, themeTokens } from "../scripts/check-contrast.js";
 import { shapeSettings, faceShape, SHAPE_CONTROLS } from "../src/desktop/renderer/bot-shape.js";
-import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, editorForm, randomLook, specialtyPreview } from "../src/desktop/renderer/bot-editor.js";
+import { BOT_STARTERS, DEFAULT_MISSION, briefingTask, chooseTemplate, editorForm, randomLook, saveBotProfile, specialtyPreview } from "../src/desktop/renderer/bot-editor.js";
 import { botChatStarters, botForShortcut, botForSummary, botPresence, botRoster, findBots, libraryOwnerProps, mainConversation, orion, sidebarRoster, welcomeSchedule } from "../src/desktop/renderer/bots-view.js";
 import { scheduleFrom } from "../src/desktop/renderer/schedule-view.js";
 import { toggleBotPin } from "../src/desktop/renderer/bot-pins.js";
@@ -364,10 +364,12 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.equal(briefingTask(fresh), null);
   assert.equal(scheduleFrom(fresh), null);
   assert.equal(fresh.learns, true);
-  assert.equal(fresh.approvalMode, "auto");
+  assert.equal(fresh.workMode, "manual");
+  assert.equal(fresh.approvalMode, "ask");
   assert.deepEqual(BOT_STARTERS.map(s => s.label), ["Inbox", "Writing", "Research", "Briefing", "Custom"]);
   assert.ok(BOT_STARTERS.every(item => !("look" in item) && !("name" in item)), "templates change only instructions");
-  const briefing = { ...fresh, ...BOT_STARTERS[3] };
+  assert.equal(briefingTask({ ...fresh, ...BOT_STARTERS[3] }), null);
+  const briefing = { ...fresh, ...BOT_STARTERS[3], daily: true };
   assert.equal(briefingTask(briefing).schedule, "0 8 * * *");
   assert.equal(briefingTask(briefing).approvalMode, "ask");
   assert.equal(briefingTask(briefing).scope, "daily-brief-read-only");
@@ -399,4 +401,31 @@ test("starter profiles are on demand and a duplicate copies only its source's pr
   assert.equal(task.instructions, "Repeat");
   assert.equal(task.approvalMode, "ask");
   assert.equal(scheduleFrom(task), item.schedule);
+});
+
+test("saving a fresh Briefing template has no task, and editing a scheduled profile sends only the profile", async () => {
+  const calls = [];
+  const api = { bots: { create: fields => calls.push(["create", fields]), action: (...args) => calls.push(args) } };
+  const look = { shape: { ...shapeSettings(4), tilt: -17 }, color: "#e8346a" };
+  let form = { ...editorForm(null, botLook), name: "Daybreak", look, instructions: "My custom draft" };
+  const choose = label => { form = chooseTemplate(form, form.label ?? "Custom", BOT_STARTERS.find(item => item.label === label)); };
+  choose("Briefing");
+  assert.equal(form.instructions, BOT_STARTERS[3].instructions);
+  form = { ...form, instructions: "Lead with deadlines." };
+  choose("Custom");
+  assert.equal(form.instructions, "My custom draft");
+  assert.deepEqual(form.look, look);
+  choose("Briefing");
+  assert.equal(form.instructions, "Lead with deadlines.");
+  assert.deepEqual(form.look, look);
+  await saveBotProfile(api, "new", "profile", form);
+  assert.deepEqual(calls, [["create", { name: "Daybreak", mission: form.instructions, specialty: "", approvalMode: "ask",
+    workMode: "manual", schedule: null, firstTask: null, computer: { ownFolder: true, ownBrowser: true } }]]);
+  for (const mode of ["ask", "auto"]) {
+    const item = { ...scout, schedule: "10 9 * * 1-5", approvalMode: mode };
+    const existing = editorForm({ type: "bot", item }, botLook);
+    calls.length = 0;
+    await saveBotProfile(api, item.id, "profile", { ...existing, label: "Briefing", instructions: "Check it.", daily: true });
+    assert.deepEqual(calls, [[item.id, "profile", { name: item.name, mission: "Check it.", specialty: "", approvalMode: mode }]]);
+  }
 });

@@ -1,0 +1,1 @@
+**New bot** starts with a name, editable instructions and a choice of when the bot may work. Specialists start on demand unless you allow follow-ups or automatic actions. Try different instruction templates without losing your edits or adding a schedule. **Change appearance** opens all the face controls.

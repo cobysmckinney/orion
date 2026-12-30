@@ -79,7 +79,8 @@ test('a restored multi-step answer can repeat the right request without crossing
 test('daily briefs keep source links, check times, updated meeting times and gaps with the right items', () => {
   const starter = BOT_STARTERS.find(item => item.label === 'Briefing');
   assert.equal(starter.starter.text, BRIEF_REQUEST);
-  assert.equal(briefingTask({ ...starter, time: '08:00' }).prompt, BRIEF_REQUEST);
+  assert.equal(briefingTask({ ...starter, time: '08:00' }), null);
+  assert.equal(briefingTask({ ...starter, time: '08:00', daily: true }).prompt, BRIEF_REQUEST);
   assert.match(BRIEF_REQUEST, /sent replies.*latest time.*omit cancellations and resolved commitments/);
   const text = [
     'Run report · 08:09', '## Decide today', '- None', '## Meeting prep',

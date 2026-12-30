@@ -140,8 +140,8 @@ export async function createBotAsync(fields) {
   return addJobAsync(newBotJob(fields));
 }
 
-function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter, quiet }) {
-  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter, quiet };
+function newBotJob({ name, mission, specialty, schedule, workspace = workspaceDirectory(), approvalMode, computer, firstTask, enabled, starter, workMode }) {
+  return { kind: "bot", name, schedule, prompt: mission, specialty, workspace, approvalMode, computer, firstTask, enabled, starter, workMode };
 }
 
 // A scheduled task becomes a bot ("Make this a bot"): the same job, so its

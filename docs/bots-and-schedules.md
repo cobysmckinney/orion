@@ -4,7 +4,7 @@
 
 ## When a bot messages you first
 
-Automatic follow-ups are on by default. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
+The global switch for follow-ups starts on. Specialists created in **New bot** wait for you to allow them. No trigger or schedule is needed. For example, if a venue is holding a date until Friday, a bot can decide to check back on Thursday. If you tell it the booking is settled in the meantime, the old check is dropped. A specialist with a new assignment can also start its first conversation by asking for a missing decision.
 
 While the desktop app is running, including in the tray, an idle bot can use a short model request to decide whether to do some work, speak up, wait for a better time or stay quiet. A later check looks at the situation again. The bot posts in its own chat. Reply there to continue. Your current chat and unsent draft stay where they are.
 
@@ -15,7 +15,7 @@ While the desktop app is running, including in the tray, an idle bot can use a s
 
 ## When a bot takes action on its own
 
-Automatic actions are on by default. You don’t need to write a rule or message the bot first.
+The global switch for actions starts on. Choose whether each new specialist can take automatic actions in **New bot** or its **Activity** panel. You don’t need to write a rule or message the bot first.
 
 - **Drafts and checklists** use information the bot already has. For example, after you discuss a launch, Gizmo can put together a meeting agenda. Choose **Open in Files** in its chat to read it. A draft stays private until you share it.
 - **Specialists** can start an on-demand assignment when you save new instructions or a relevant document arrives in their separate working folder. For example, a bot responsible for meeting notes can read newly arrived notes, create minutes in Word and keep a copy of the original. Choose **Open bot folder** under the report, then open **Work** to find the files. A scheduled mission keeps its own timing.
@@ -38,9 +38,10 @@ For messages only, turn off **Activity → Automatic actions** for one bot or **
 
 ## Create a specialist
 
-1. Choose **New bot** (Ctrl+N) and enter a name. To give it a job now, choose **Add instructions**. As you type, the empty **Specialty** field previews what other bots will see. Gizmo suggests a face that’s easy to tell apart from your other bots. Choose a shape and color, or select the face to preview expressions.
-2. Select **Create bot** to start messaging. A new specialist works on demand with a separate working folder and browser profile. To change either, open **Bot settings → Computer**.
-3. In **Bot settings → Profile**, write instructions or choose **Inbox**, **Writing**, **Research** or **Briefing**. Try different templates without changing the name or face. Each keeps your edits until you leave settings. Choose **Custom** to return to your own instructions, then **Save changes**. Settings stay open so you can finish drafts on the other tabs. Save each draft before you leave.
+1. Choose **New bot** (Ctrl+N) and enter a name. Describe the job or start with **Inbox**, **Writing**, **Research** or **Briefing**. Each template keeps its own edits in the draft. **Custom** returns to your own instructions.
+2. Under **When can this bot work?**, leave **Only when I ask** selected for a quiet specialist. You can also allow follow-up messages or both follow-ups and automatic actions. None of these choices adds a schedule.
+3. Enter an optional **Specialty** for other bots to see. Gizmo suggests a face that stands out from the others. **Change appearance** opens shapes, colors, custom controls and expression previews. Switching templates keeps your chosen face.
+4. Select **Create bot** to start messaging. The bot gets a separate working folder and browser profile. To change either, open **Bot settings → Computer**. To edit its instructions or identity later, use **Bot settings → Profile** and select **Save changes**. This leaves schedules and permissions alone.
 
 Closing the creation dialog with **×** or Escape keeps the draft in this window. If a bot needs your approval, choose **View request** to check it without losing your draft. Reopen **New bot** to resume. **Start over** clears the draft. **Cancel** clears it and closes the dialog.
 
@@ -68,7 +69,7 @@ Specialists also have **Notebook**, **Use as a template** and **Delete**. A temp
 
 Gizmo and every specialist read the same roster at the start of each message and scheduled run. When you add, rename or delete a bot, even an open chat gets the change on the next message. Try asking “Who can compare these quotes?” or type `@quotes` and choose a bot from the suggestions.
 
-Leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away.
+When AI suggestions are on, leave **Specialty** blank and save a bot with custom instructions. Gizmo asks your AI provider for a short description of its role. For instance, a bot that identifies birds by their calls and checks observations against migration dates might get **Birdsong identification**. The label appears in the roster when it’s ready. You can start chatting right away. Quiet bots and the Morning briefing starter skip the request.
 
 When Gizmo opens, it fills in missing specialties for existing bots one at a time. Each suggestion uses a model request and may count toward your provider’s usage or cost. Only the saved instructions go into that request. Gizmo keeps the result until the instructions change. Built-in templates have ready-made labels and the default bot offers **General help**. Neither needs a request.
 

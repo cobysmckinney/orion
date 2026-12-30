@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
 import { BotNotebook } from './BotNotebook.jsx';
-import { briefingTask } from './bot-editor.js';
+import { briefingTask, saveBotProfile } from './bot-editor.js';
 import { MORNING_BRIEFING } from '../../daily-brief.js';
 import { MorningSetup } from './MorningBriefing.jsx';
 import { Button, Empty } from './ui.jsx';
@@ -116,14 +116,13 @@ export const BotsPage = memo(function BotsPage({ bots, tasks, focus, onEdit,
   const entry = entries.find(item => item.id === target);
   const profile = profiles.find(bot => bot.id === target);
   const startBrief = () => {
-    const { name, prompt } = briefingTask({ label: 'Briefing', time: DEFAULT_WHEN.time });
+    const { name, prompt } = briefingTask({ label: 'Briefing', daily: true, time: DEFAULT_WHEN.time });
     setDraft({ initial: { brief: true, name, instructions: prompt } });
   };
-  const save = async ({ name, specialty, instructions, approvalMode, look, computer, quiet, starter, enabled, firstTask = null }) => {
-    const fields = { name, specialty, mission: instructions, approvalMode };
+  const save = async form => {
+    const { look, starter } = form;
     const creating = target === 'new' || section === 'duplicate';
-    const next = creating ? await api.bots.create({ ...fields, schedule: null, computer, firstTask,
-      ...(quiet && { quiet }), ...(starter && { starter, enabled }) }) : await api.bots.action(target, 'profile', fields);
+    const next = await saveBotProfile(api, target, section, form);
     bots.setData(next);
     if (!creating) {
       // Keep the other tabs' drafts in place. The profile and its look

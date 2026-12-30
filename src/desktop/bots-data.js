@@ -258,20 +258,28 @@ function checkFields(fields) {
   }
 }
 
+function creationOptions(fields, firstTask) {
+  if (fields.quiet !== undefined && typeof fields.quiet !== 'boolean') throw new Error('Invalid work preference.');
+  if (fields.quiet && fields.workMode !== undefined) throw new Error('Choose one work preference.');
+  const workMode = fields.quiet ? 'manual' : fields.workMode;
+  if (workMode === undefined) {
+    // Existing callers and saved scheduled work keep their mode.
+    return fields.starter === undefined ? { approvalMode: 'auto', computer: fields.computer } : briefingOptions(fields, firstTask);
+  }
+  if (!['manual', 'messages', 'automatic'].includes(workMode)) throw new Error('Invalid work preference.');
+  if (fields.starter !== undefined || firstTask || fields.schedule !== null) throw new Error('Start a quiet or on-demand bot without a schedule or starter task.');
+  return { workMode, approvalMode: workMode === 'automatic' ? 'auto' : 'ask', enabled: workMode !== 'manual',
+    computer: { ownFolder: true, ownBrowser: true } };
+}
+
 // The schedule file is changed with the *Async writers: waiting for its
 // lock (a run, the scheduler) never holds up the window (#915).
 export async function createBotFromDesktop(fields, workspace) {
   checkFields(fields);
   const firstTask = fields.firstTask == null ? null : desktopTask(fields.firstTask);
   if (firstTask && (fields.firstTask.botId != null || fields.schedule !== null)) throw new Error('Invalid starter task.');
-  if (fields.quiet !== undefined && typeof fields.quiet !== 'boolean') throw new Error('Invalid work preference.');
-  if (fields.quiet && (fields.starter !== undefined || firstTask || fields.schedule !== null)) {
-    throw new Error('A quiet bot must start without a schedule or starter task.');
-  }
-  const options = fields.quiet ? { quiet: true, approvalMode: 'ask', enabled: false, computer: { ownFolder: true, ownBrowser: true } }
-    : fields.starter === undefined ? {} : briefingOptions(fields, firstTask);
   const bot = await createBotAsync({ name: fields.name, mission: fields.mission, specialty: fields.specialty, schedule: fields.schedule, workspace,
-    computer: fields.computer, approvalMode: 'auto', firstTask, ...options });
+    firstTask, ...creationOptions(fields, firstTask) });
   if (bot.starter === MORNING_BRIEFING) {
     try { await addBriefingSkill(bot); }
     catch { /* Show the saved profile with a retry in Tasks, including after a restart. */ }

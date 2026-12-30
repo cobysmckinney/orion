@@ -14,7 +14,7 @@ const { createBot, deleteBot, updateBot, writeNotebook } = await import("../src/
 const { DEFAULT_MISSION } = await import("../src/bot-tasks.js");
 const { createChatManager, createChatListStore } = await import("../src/desktop/chats.js");
 const { botChatDirectory, createBotFromDesktop, botActionFromDesktop } = await import("../src/desktop/bots-data.js");
-const { editorForm } = await import("../src/desktop/renderer/bot-editor.js");
+const { editorForm, saveBotProfile } = await import("../src/desktop/renderer/bot-editor.js");
 const { actionsEnabled } = await import("../src/automatic-work.js");
 const { needsSpecialty } = await import("../src/bot-specialty.js");
 const { createPreferences } = await import("../src/desktop/preferences.js");
@@ -534,6 +534,33 @@ for (const source of ["restricted", "muted", "ordinary", "scheduled"]) {
     assert.deepEqual(preferences.read(), prefs);
   });
 }
+
+test("a new bot’s work choice is enforced on the first desktop save, independently from its instruction template", async t => {
+  const { tick, calls, preferences } = await desktop(t, () => quiet, { runMission: () => assert.fail("quiet decision") });
+  const api = { bots: { create: fields => createBotFromDesktop(fields, workspace) } };
+  const base = { ...editorForm(null, () => ({})), instructions: mission, label: "Briefing" };
+  const save = workMode => saveBotProfile(api, "new", "profile", { ...base, name: workMode, workMode });
+  await assert.rejects(save("unexpected"), /preference/);
+  await assert.rejects(createBotFromDesktop({ name: "Both", mission, schedule: null, quiet: true, workMode: "automatic" }, workspace), /preference/);
+  assert.deepEqual(readJobs(), []);
+  const manual = (await save(base.workMode)).created;
+  const messages = (await save("messages")).created;
+  const automatic = (await save("automatic")).created;
+  const jobs = readJobs();
+  assert.deepEqual(jobs.map(job => [job.id, job.schedule, job.next_run_at, job.enabled, job.approval_mode, actionsEnabled(job, preferences.read())]), [
+    [manual, null, null, false, "ask", false], [messages, null, null, true, "ask", false], [automatic, null, null, true, "auto", true],
+  ]);
+  assert.equal(needsSpecialty(jobs[0]), false);
+  await tick(6);
+  assert.deepEqual(calls.map(({ input }) => input.source), ["new assignment"]);
+  assert.ok(calls[0].input.actions.includes("mission"));
+  for (const job of jobs.slice(0, 2)) writeFileSync(join(job.workspace, job.name + ".pdf"), "Fixture");
+  await tick(1);
+  await tick(1);
+  assert.deepEqual(calls.slice(1).map(({ input }) => [input.evidence, input.actions]), [["messages.pdf", []]]);
+  await botActionFromDesktop(messages, "allow-actions");
+  assert.ok(actionsEnabled(readJobs().find(job => job.id === messages), preferences.read()));
+});
 
 test("running quiet instructions once and changing a schedule never grant follow-ups or actions", async t => {
   const draft = { name: "Copy", mission, schedule: null, quiet: true, enabled: true, approvalMode: "auto",

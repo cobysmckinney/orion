@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
 import { Button, Select, FormError, Field, Toggle, SettingRow, SettingsGroup, useMinute } from './ui.jsx';
 import { EditorDialog, EditorForm, useFields, useSubmission } from './EditorForm.jsx';
-import { MAIN_BOT } from './bot-appearance.js';
+import { BOT_PALETTE, colorHex, MAIN_BOT, SHAPES } from './bot-appearance.js';
 import { taskCountText } from './bots-view.js';
 import { BotAvatar, useBotProfiles } from './BotAvatar.jsx';
 import { AvatarEditor, AvatarPicker } from './AvatarPicker.jsx';
@@ -14,20 +14,37 @@ import { NOTIFICATION_MODES } from '../../task-notifications.js';
 import { MAX_NAME_CHARS, MAX_PROMPT_CHARS } from '../../schedule-spec.js';
 import { templateSpecialty, MAX_SPECIALTY_CHARS } from '../../bot-profile.js';
 import { DEFAULT_WHEN, canBecomeBot, describeSchedule, isHealthJob, scheduleFrom } from './schedule-view.js';
-import { BOT_STARTERS, DEFAULT_MISSION, editorForm, morningTask, specialtyPreview } from './bot-editor.js';
+import { BOT_STARTERS, chooseTemplate, DEFAULT_MISSION, editorForm, specialtyPreview } from './bot-editor.js';
 
 // Templates are instruction drafts. Switching presets must keep the
 // identity the user chose and restore any edits when they switch back.
 function Starters({ form, selected, onChoose }) {
-  const choose = starter => {
-    if (selected === starter.label) return;
-    const templates = { ...form.templates, [selected]: form.instructions };
-    onChoose({ label: starter.label, instructions: templates[starter.label] ?? starter.instructions, templates });
-  };
   return <div className="bot-starters" role="group" aria-label="Instruction template">
     {BOT_STARTERS.map(starter =>
       <Button key={starter.label} small icon={starter.starter?.icon ?? 'sliders'} aria-pressed={selected === starter.label}
-        onClick={() => choose(starter)}>{starter.label}</Button>)}
+        onClick={() => onChoose(chooseTemplate(form, selected, starter))}>{starter.label}</Button>)}
+  </div>;
+}
+
+function WorkPreference({ input, mode }) {
+  const hint = mode === 'automatic' ? 'Auto · Can message you first, save private drafts and work on new documents. Your rules still apply.'
+    : mode === 'messages' ? 'Ask · Can message you first about new work. Automatic actions stay off.'
+      : 'Ask · No automatic follow-ups or actions. You can change this in Activity.';
+  return <Field label="When can this bot work?" hint={hint}>
+    <Select id="bot-work" {...input('workMode')}>
+      <option value="manual">Only when I ask</option>
+      <option value="messages">Also allow follow-up messages</option>
+      <option value="automatic">Allow follow-ups and automatic actions</option>
+    </Select>
+  </Field>;
+}
+
+function FaceChoice({ look, onChange }) {
+  const color = Object.entries(BOT_PALETTE).find(([, value]) => colorHex(value) === colorHex(look.color))?.[0] ?? 'Custom color';
+  const shape = SHAPES[look.shape.base ?? look.shape]?.name ?? 'Custom shape';
+  return <div className="setup-face hstack">
+    <span role="img" aria-label={`${color} · ${shape}`}><BotAvatar size={50} look={look} /></span>
+    <Button small className="change-appearance" onClick={onChange}>Change appearance</Button>
   </div>;
 }
 
@@ -46,7 +63,6 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
     if (draft) draft.current = form === initial ? null : { form };
   }, [draft, form]);
   const [expanded, setExpanded] = useState(false);
-  const [addingInstructions, setAddingInstructions] = useState(false);
   const creating = !entry || duplicate;
   const morning = !entry && !specialist && Boolean(form.starter);
   const template = form.label ?? BOT_STARTERS.find(item => item.instructions === initial.instructions)?.label ?? 'Custom';
@@ -54,7 +70,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
   const closePreview = () => setExpanded(false);
   const cancel = () => { if (draft) draft.current = null; onCancel(); };
   const mission = form.instructions.trim() || DEFAULT_MISSION;
-  const noSuggestion = duplicate || entry?.item?.quiet || entry?.item?.starter;
+  const noSuggestion = duplicate || entry?.item?.quiet || entry?.item?.starter || form.workMode === 'manual';
   const automatic = noSuggestion ? templateSpecialty(mission) || '' : specialtyPreview(mission, creating ? null : entry.item);
   const specialtyHint = noSuggestion ? 'All bots see this label. AI suggestions are off.' : form.specialty.trim()
     ? 'All bots see this label. Clear it for automatic suggestions.'
@@ -69,31 +85,22 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       placeholder={automatic} />
     <span className="sr-only" aria-live="polite">{!form.specialty.trim() && automatic}</span>
   </Field>;
-  const instructionsField = <Field label={morning || duplicate ? 'Instructions' : 'Instructions (optional)'}>
-    <textarea rows={morning || duplicate ? 3 : creating ? 2 : 5} {...input('instructions')} required={morning} autoFocus={addingInstructions} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
+  const instructionsField = <Field label={specialist ? 'Workflow instructions' : morning || duplicate ? 'Instructions' : 'Instructions (optional)'}>
+    <textarea rows={specialist ? 8 : creating ? 3 : 5} {...input('instructions')} required={Boolean(morning || specialist)} maxLength={limits?.mission ?? MAX_PROMPT_CHARS}
       placeholder={creating ? 'e.g. Compare supplier quotes and flag price changes.' : DEFAULT_MISSION} />
   </Field>;
-  const picker = <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })}
-    compact={creating} onExpand={() => setExpanded(true)}>
-    {creating && <>
-      {nameField}
-      {duplicate && instructionsField}
-      {!specialist && !duplicate && (addingInstructions || restored?.instructions ? instructionsField :
-        <Button className="add-instructions" small variant="text" icon="plus" onClick={() => setAddingInstructions(true)}>Add instructions</Button>)}
-      {specialtyField}
-    </>}
-  </AvatarPicker>;
+  const templates = <div className="profile-templates vstack">
+    <span>Instruction template</span>
+    <Starters form={form} selected={template} onChoose={setForm} />
+  </div>;
   const submit = async () => {
     setSaved(null);
     // A new visit starts fresh while Create is pending. Only restore a
     // refused submission if another editor hasn't since claimed the slot.
     const pending = {};
     if (draft) draft.current = pending;
-    const { name, specialty, look, approvalMode, computer } = form;
     try {
-      await onSave({ name: name.trim(), specialty: specialty.trim(), instructions: mission, look, approvalMode, computer,
-        ...(duplicate && { quiet: form.quiet }),
-        ...(morning && { starter: form.starter, enabled: false, firstTask: morningTask(form) }) });
+      await onSave(form);
       setRestored(null);
       if (!creating) setSaved(form);
     } catch (error) {
@@ -110,7 +117,7 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
       </>}>
       {restored && <div className="page-note spread">
         <span role="status">Draft restored</span>
-        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); setAddingInstructions(false); }}>Start over</Button>
+        <Button small variant="text" onClick={() => { setForm(initial); setRestored(null); }}>Start over</Button>
       </div>}
       {duplicate && <div className="template-note">
         <p><strong>On demand · Ask</strong> · Automatic follow-ups and actions start off. You can turn them on separately in this bot’s Activity.</p>
@@ -120,31 +127,23 @@ export function BotEditor({ entry, draft, specialist, duplicate, profiles, limit
         <div className="bot-fields">
           {creating ? <>
             {!entry && !specialist && <StarterChoice form={form} setForm={setForm} profiles={profiles} onOpen={onOpen} />}
-            {morning ? <>
-              {nameField}
-              {instructionsField}
-              <MorningPreview form={form} input={input} />
-              <div className="hstack">
-                <BotAvatar size={46} look={form.look} />
-                <Button small onClick={() => setExpanded(true)}>Change appearance</Button>
-              </div>
-            </> : picker}
-            {specialist && <>
-              <Field label="Workflow instructions">
-                <textarea rows={8} {...input('instructions')} required maxLength={limits?.mission ?? 8000} />
-              </Field>
-              <p className="page-note">Check the steps and remove anything private. This bot starts with its own memory and skills. Existing rules for all bots apply.</p>
+            {nameField}
+            {!morning && !duplicate && !specialist && templates}
+            {instructionsField}
+            {specialist && <p className="page-note">Check the steps and remove anything private. This bot starts with its own memory and skills. Existing rules for all bots apply.</p>}
+            {morning ? <MorningPreview form={form} input={input} /> : <>
+              {!duplicate && template === 'Briefing' && <p className="page-note">This template adds instructions only. You can add a schedule later in Tasks.</p>}
+              {!duplicate && <WorkPreference input={input} mode={form.workMode} />}
+              {specialtyField}
             </>}
+            <FaceChoice look={form.look} onChange={() => setExpanded(true)} />
           </> : <>
             <section className="bot-appearance">
               <h3>Appearance</h3>
-              {picker}
+              <AvatarPicker name={form.name} look={form.look} onChange={look => change({ look })} onExpand={() => setExpanded(true)} />
             </section>
             <div className="bot-identity-fields">{nameField}{specialtyField}</div>
-            <div className="profile-templates vstack">
-              <span>Instruction template</span>
-              <Starters form={form} selected={template} onChoose={change} />
-            </div>
+            {templates}
             {instructionsField}
             {onBrief && template === 'Briefing' && <div>
               <Button className="profile-brief" small icon="clock" onClick={onBrief}>Set up a daily brief</Button>
