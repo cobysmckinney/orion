@@ -39,7 +39,7 @@ export function savedBotHandoff(value, reply, leadId) {
     seen.add(id);
   }
   if (value.authorId && (!seen.has(value.authorId) || direct)) return null;
-  return { replyId, leadId: value.leadId, members: checked, ...(direct && { direct: true }),
+  return { replyId, leadId: value.leadId, members: checked, ...(direct && { direct: true, sentAt: reply.updates.at(-1) ?? reply.sentAt }),
     ...(value.team === true && !value.authorId && checked.length > 1 && { team: true }),
     ...(value.authorId && { authorId: value.authorId }) };
 }
@@ -78,19 +78,12 @@ export function recordContribution(board, member, post) {
     ...(post.status === "partial" && { partial: true }) });
 }
 
-// A single guest might have supplied a date for an email the lead wrote.
-// Keep them in the picker, but don't give them authorship of the email.
-// Use the actual assignment from the lead, never a bot name or mission.
-const drafting = /\b(?:write|draft|compose|rewrite|revise|rephrase|polish|edit|craft|prepare|create)\s+\S/i;
-const letter = /^(?:subject:|dear |hi |hello |hey )/i;
-
+// A short answer to a supporting question ("Friday") doesn't establish
+// authorship of a much longer reply. Prefer an explicit return or a
+// substantial contribution, regardless of the request's language.
 function assignedAuthor(board, member, answer) {
-  const assignment = board.assigned.get(member.id);
-  if (!assignment) return false;
-  if (board.previous?.some(prior => prior.id === member.id)) return true;
-  if (!drafting.test(board.text) && !letter.test(answer)) return true;
-  const work = normalize(member.work);
-  return letter.test(work) || (work.length * 2 >= answer.length && (work.length >= 60 || drafting.test(assignment)));
+  return board.assigned.has(member.id) && (board.previous?.some(prior => prior.id === member.id) ||
+    normalize(member.work).length * 2 >= answer.length);
 }
 
 export function completedHandoff(board, replyId, answer) {
@@ -120,16 +113,32 @@ export function retryDirection(board, member) {
   }
 }
 
+// Only a standalone acknowledgement may be skipped when looking back
+// for the last actual work. A new request after "thanks" starts a turn.
+export function acknowledgesWork(text) {
+  if (typeof text !== "string" || text.length > 100) return false;
+  const words = text.trim().toLowerCase().replace(/[,.! ]+/g, " ").trim();
+  return /^(?:(?:great|perfect|awesome|lovely) )?(?:thanks(?: a lot| so much)?|thank you(?: so much)?)(?: (?:that(?:'s|’s| is| looks| sounds)? )?(?:great|perfect|good|awesome|lovely))?$/.test(words);
+}
+
+export function acknowledgedHandoff(last, replyId) {
+  const { retryAfter, ...prior } = last;
+  return { ...prior, acknowledgedBy: replyId };
+}
+
 export function failedHandoff(board, replyId) {
-  const last = board.retryHandoff;
-  if (!last) return null;
+  const last = board.retryHandoff ?? board.lastContributors;
+  // A new assignment to a familiar bot must never turn into an edit
+  // of its old draft just because the lead failed to answer.
+  if (!last || (board.members.length && !board.previous?.length)) return null;
+  const { acknowledgedBy, ...source } = last;
   const members = last.members.map(member => {
-    if (!board.work.has(member.id)) return member;
-    const request = retryDirection(board, member) ?? board.text;
     const { retryRequest, ...prior } = member;
+    if (!board.work.has(member.id)) return prior;
+    const request = retryDirection(board, member) ?? board.text;
     return safeText(request, MAX_BRIEF) ? { ...prior, retryRequest: request } : prior;
   });
-  return { ...last, members, retryAfter: replyId };
+  return { ...source, members, retryAfter: replyId };
 }
 
 // A direct answer can be used only through a deliberate choice in a

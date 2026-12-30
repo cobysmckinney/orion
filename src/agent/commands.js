@@ -485,6 +485,12 @@ export function installCommands(ctx) {
     if (!ctx.ready) return;
     if (!isCommand) return submitText(input, raw, { ...offered, board: options.board, independent: options.independent === true });
     if (!handler) return display("Error", `Unknown command: ${command}. Type /help.`);
+    // Only a manual retry of this exact failed task can resume an
+    // existing collaboration. Other commands never carry invitations.
+    if (input === "/continue" && !offered.automatic && !attachments.length && ctx.continuableTaskId() &&
+        options.board?.resume && ctx.botHandoff?.retryAfter && options.board.retryHandoff === ctx.botHandoff) {
+      offered.board = options.board;
+    }
     return handler(argument, request);
   }
 

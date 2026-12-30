@@ -116,7 +116,7 @@ function FollowUpMenu({ choices, target, recipient, onChoose, compact }) {
       {choices.map((option, index) => <MenuItem key={option.key} autoFocus={index === 0} role="menuitemradio"
         aria-checked={selected === option} onClick={act(() => onChoose(option.key))}>
         {option.bots.length === 1 ? <BotAvatar id={option.bots[0].id} size={21} /> : <Icon name="agents" size={20} />}
-        <span>{option.label}<small>{option.direct ? 'Use this bot’s last reply' : option.local ? 'Last contribution here' : 'From ' + option.from}</small></span>
+        <span>{option.label}<small>{option.direct ? 'Continue this bot’s work' : option.local ? 'Last contribution here' : 'From ' + option.from}</small></span>
       </MenuItem>)}
       <MenuItem role="menuitemradio" autoFocus={!choices.length} aria-checked={handoff === 'solo'} onClick={act(() => onChoose('solo'))}>
         <Icon name="chat" size={17} /><span>{recipient} only<small>Don’t invite other bots for this message</small></span>
@@ -137,7 +137,7 @@ function FollowUpBar({ choices, target, recipient, attached, onChoose }) {
     </div>
     <p className="caption" id="follow-up-scope" role="status" data-warning={stale || undefined}>
       {stale ? 'That reply changed. Choose who should help before sending.' :
-        selected?.direct ? 'This bot will use its last reply from your chat together.' :
+        selected?.direct ? 'This bot will use its last work from your chat together.' :
         selected ? (selected.local ? '' : `From ${selected.from}. `) + 'Each bot gets this message and its own previous work.' :
         handoff === 'solo' ? 'No other bots will be invited.' : 'Choose a previous reply if you want to use it here.'}
       {attached && selected && ' Attachments stay with ' + recipient + '.'}

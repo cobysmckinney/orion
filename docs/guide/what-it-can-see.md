@@ -26,7 +26,7 @@ Each guest sees your message, its own instructions and notebook, and posts on th
 
 For an edit, check the name above the message. Use **×** to work with your current bot alone. Gizmo can keep a contributor’s work and original shared request with the conversation. A returning bot gets its own part. If a revision fails, “Try again” in that chat can give the same bot the edit it was asked to make.
 
-To continue from another open chat, choose the reply yourself. For a direct chat, only the specialist’s last answer goes back to that specialist. Other chat history, browser hand-backs and attachments stay in their original chat.
+To continue from another open chat, choose the reply yourself. For a direct chat, only the specialist’s last piece of work goes back to that specialist. Gizmo skips a brief exchange of thanks or an unanswered request. Other chat history, browser hand-backs and attachments stay in their original chat.
 
 ## What leaves this computer
 

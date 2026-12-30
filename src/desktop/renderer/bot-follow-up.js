@@ -6,13 +6,17 @@ import { containsSecret } from '../../learning/redact.js';
 
 // Match an instruction to the lead, not words the user is asking it to
 // put in a draft (for example, “a flyer that says no specialists needed”).
-const solo = /^(?:work (?:on (?:this|it) )?alone|(?:do|handle|write|edit|answer|revise) (?:this |it )?(?:yourself|on your own)|no (?:other )?(?:bots|helpers|specialists)|keep (?:it|this) (?:private|between us))(?: please| this time)?$/i;
-const noGuests = /(?:^(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|\bwithout (?:asking|using|involving|inviting|consulting)) (?:(?:anyone|anybody)(?: else)?|others|(?:any |the |another |a )?(?:other )?(?:bots?|helpers?|specialists?|agents?))(?: please| this time)?$/i;
+const solo = /^(?:work (?:on (?:this|it) )?alone|no (?:other )?(?:bots|helpers|specialists)(?: needed)?|keep (?:it|this) (?:private|between us))(?: please| this time)?$/i;
+const noGuests = /^(?:(?:don['’]t|do not) (?:ask|use|involve|invite|consult)|without (?:asking|using|involving|inviting|consulting)) (?:(?:anyone|anybody)(?: else)?|others|(?:any |the |another |a )?(?:other )?(?:bots?|helpers?|specialists?|agents?))(?: please| this time)?$/i;
 
 function workAlone(text) {
   return text.split(/[,;.!?\n]|\b(?:but|and)\b/i).some(part => {
     const clause = part.trim().replace(/^(?:(?:please|can you|could you|just)\s+)+/i, '');
-    return solo.test(clause) || noGuests.test(clause);
+    if (solo.test(clause) || noGuests.test(clause)) return true;
+    if (!edit.test(clause) && !/^(?:do|handle|write|answer)\b/i.test(clause)) return false;
+    if (/\b(?:yourself|on your own)(?: please| this time)?$/i.test(clause)) return true;
+    const without = clause.search(/\bwithout\b/i);
+    return without > 0 && noGuests.test(clause.slice(without));
   });
 }
 
@@ -23,7 +27,10 @@ const reference = /\b(?:in (?:it|that|this)|instead|again|original|previous|earl
 const style = /^(?:a (?:bit|little) |even )?(?:(?:more|less) (?:formal|casual|concise|friendly|direct|professional|personal|detail|specific|stiff|salesy|wordy)|shorter|longer|warmer|friendlier|clearer|simpler|punchier|softer|stronger|briefer|too (?:long|short|formal|casual))\b/i;
 const continuation = /^(?:keep going|continue|go on|another (?:take|version)|one more (?:pass|version)|try (?:that |it )?again|retry|same (?:thing|idea|one))(?=$|[,.!?]|\s+(?:please|but|with|and|from)\b)/i;
 const newSubject = /^(?:change|update|add|move|remove|replace|switch|use|fix) (?:my|your|our|a new|the default) |^make it to\b/i;
-const newAction = /^(?:add|put|move|remove|delete|change|edit|update|drop) (?:it|that|this|those|these) (?:(?:to|on|from|in|into) (?:my |our |the )?)?(?:calendars?|meetings?|events?|appointments?|tasks?|contacts?|reminders?|files?|folders?|to-do list)\b/i;
+// "It" alone isn't evidence of an edit for verbs like add, move or
+// remove. They need a writing reference, such as "the second paragraph".
+const editPronoun = /^(?:revise|rewrite|rework|redo|edit|tweak|adjust|improve|fix|polish|rephrase|shorten|expand|trim|simplify|tighten|translate|make|keep|reword) (?:it|this|that|those|them|these)\b/i;
+const newAction = /^(?:add|put|move|remove|change|edit|update|drop|turn) (?:it|that|this|those|these)\b[^.!?\n]{0,60}\b(?:calendars?|meetings?|events?|appointments?|tasks?|contacts?|reminders?|files?|folders?|outlook|to-do list)\b/i;
 
 export function followUpIntent(text) {
   const value = text.trim();
@@ -33,9 +40,9 @@ export function followUpIntent(text) {
   const request = value.replace(opening, '');
   if (style.test(request) || continuation.test(request)) return 'continue';
   if (!edit.test(request) || newSubject.test(request) || newAction.test(request)) return null;
-  if (reference.test(request) || /^\S+ (?:it|this|that|those|them|these)\b/i.test(request)) return 'continue';
+  if (reference.test(request) || editPronoun.test(request)) return 'continue';
   if (/^(?:change|replace|swap) (?:the (?:date|time|name|subject|title)|\S+|["“][^"”]+["”]) (?:to|with|for) \S/i.test(request) ||
-      /^(?:add|mention|include) (?:a note |something |a little more |more )?(?:about|that)\b/i.test(request) ||
+      /^(?:add|mention|include) (?:a note |something |a little more |more )?(?:about|that(?! (?:to|as|in|on|into|from)\b))\b/i.test(request) ||
       /^(?:adjust|revise|rewrite|edit|tweak|polish|rework|shorten|expand) (?:the |your )?(?:email|message|reply|response|text)\b/i.test(request) ||
       /^make (?:an? |one )?(?:small |quick |minor )?(?:adjustment|change|edit)\b/i.test(request)) return 'continue';
   return null;

@@ -8,7 +8,7 @@ Consult relevant specialists even when unnamed. Respect requests to work alone.
 
 ## Before starting
 
-Read this turn’s board. Desktop users can choose guests. The lead or a guest in its first post can propose another bot. Gizmo checks permission. Up to four guests. No boards on commands or schedules.
+Read this turn’s board. Users can choose guests. The lead or a guest in its first post can propose another bot. Gizmo checks permission. Four guests at most. Manual retries can resume a board.
 
 ## Procedure
 

@@ -20,7 +20,8 @@ import {
 import { isInternalUserMessage, isRealUserMessage } from "./context.js";
 import { savedKnowledgeHolds, validTaskEvidence } from './task-evidence.js';
 import { validOpenTask } from './agent/continuation.js';
-import { savedBotHandoff } from './bot-handoff.js';
+import { acknowledgesWork, savedBotHandoff } from './bot-handoff.js';
+import { isSuccess } from './outcomes.js';
 import { endsWithPost, validPostId } from './agent/host-posts.js';
 // Per-task feature state (the batch ledger's taskBatch, for example).
 import { stepNote, stepActivity } from "./plan-details.js";
@@ -234,21 +235,27 @@ function validTaskWorkspace(value, evidence) {
   return { taskId: value.taskId, plan: validPlan(value.plan), methods };
 }
 
-// Tie the optional draft to a real exchange. An unanswered revision can
-// leave it in place only if the marked failures account for every later
-// message. A tool, cancellation, report or unrelated task ends the chain.
+// Tie the optional draft to a real exchange. Only an unanswered request
+// or a plain exchange of thanks can follow it. Verify every later message
+// against its record, so a tool, cancellation or report ends the chain.
 function conversationHandoff(value, replies, messages, taskId, leadId) {
   const latest = replies.at(-1);
   if (!value || !latest || latest.taskId !== taskId) return null;
   let index = replies.length - 1;
   let end = messages.length;
-  if (value.retryAfter !== undefined) {
-    if (value.direct || value.retryAfter !== latest.id || latest.id === value.replyId) return null;
+  const carried = value.retryAfter ?? value.acknowledgedBy;
+  if (carried !== undefined) {
+    if (carried !== latest.id || latest.id === value.replyId ||
+        (value.retryAfter !== undefined) !== (latest.outcome === "Needs attention")) return null;
     while (index >= 0 && replies[index].id !== value.replyId) {
       const reply = replies[index--];
+      if (reply.updates.length) return null;
+      if (isSuccess(reply.outcome)) {
+        const answer = messages[--end];
+        if (answer?.role !== "assistant" || answer.tool_calls?.length || !acknowledgesWork(messages[end - 1]?.content)) return null;
+      } else if (reply.outcome !== "Needs attention") return null;
       const message = messages[--end];
-      if (reply.outcome !== "Needs attention" || reply.updates.length ||
-          !message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
+      if (!message || !isRealUserMessage(message) || message.sent_at !== reply.sentAt) return null;
     }
   }
   const reply = replies[index];
@@ -257,7 +264,8 @@ function conversationHandoff(value, replies, messages, taskId, leadId) {
   if (!reply || last?.role !== "assistant" || last.tool_calls?.length || endsWithPost(history) ||
       history.findLast(isRealUserMessage)?.sent_at !== (reply.updates.at(-1) ?? reply.sentAt)) return null;
   const handoff = savedBotHandoff(value, reply, leadId);
-  return handoff && value.retryAfter ? { ...handoff, retryAfter: latest.id } : handoff;
+  if (!handoff || !carried) return handoff;
+  return value.retryAfter ? { ...handoff, retryAfter: latest.id } : { ...handoff, acknowledgedBy: latest.id };
 }
 
 export function serializeSession({ messages, summary = "", model = "", toolMode = "bridge", workspace = process.cwd(), conversationId = "", plan = [], activeSkills = [], taskEvidence = null, taskUpdate = null, taskWorkspace = null, openTask = null, toolGroups = [], approvalMode = null, taskNotes = [], directory = null, title, customTitle = false, kept, ...rest }) {

@@ -3,6 +3,7 @@
 import { MAIN_BOT_IDENTITY, MAX_INVITES } from "../../bot-mentions.js";
 import { directContribution } from "../../bot-handoff.js";
 import { replyProse } from "../../agent/history-view.js";
+import { isRealUserMessage } from "../../context.js";
 
 function available(chat) {
   if (!chat?.agent?.ready || chat.closing || chat.starting || chat.submitting || chat.agent.busy ||
@@ -19,19 +20,48 @@ export function handoffSummary(chat) {
     members: members.map(({ id, name, handle }) => ({ id, name, handle })) } };
 }
 
+// A direct chat holds the answer once, in its history. Resolve the end
+// of that exact exchange, even after an acknowledgement or failed turn.
+function directAnswer(messages, sentAt) {
+  if (!sentAt) return null;
+  const start = messages.findLastIndex(item => item.sent_at === sentAt && isRealUserMessage(item));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < messages.length && !isRealUserMessage(messages[end])) end++;
+  return messages[end - 1];
+}
+
+// The desktop Retry button sends bare /continue. A previously shared
+// edit can go back to its recipients, with fresh permission. If sharing
+// never happened, the lead can still consult the earlier contributors.
+// Never make the rest of the roster available through a command.
+function retryBoard(chat, bots) {
+  const last = available(chat);
+  if (!last?.retryAfter) return null;
+  const previous = last.members.filter(member => member.retryRequest);
+  const text = "Try again.";
+  const board = previous.length ? bots.continuingBots(text, chat.botId, previous) : bots.invitationOptions(text, chat.botId);
+  if (!board) return null;
+  const candidates = previous.length ? [] : board.candidates.filter(bot => last.members.some(member =>
+    member.id === bot.id && member.name === bot.name && member.handle === bot.handle));
+  if (!last.direct && !previous.length && !candidates.length) return null;
+  return { ...board, candidates, retryHandoff: last, resume: true, ...(!previous.length && { lastContributors: last }) };
+}
+
 // Only opaque ids can cross the bridge. Resolve them here, before
 // accepting the draft or consuming its files. A stale selection cannot
 // silently switch to the latest reply, a namesake or the lead alone.
-export function draftBoard(chats, bots, chat, text, invitees, selection) {
+export function draftBoard(chats, bots, chat, text, invitees, selection, attached = false) {
   const ids = invitees ?? [];
   if (selection === undefined) {
     if (ids.length) return bots.invitedBots(text, chat.botId, ids);
+    if (!attached && text.trim() === "/continue") return retryBoard(chat, bots);
     const board = bots?.invitationOptions?.(text, chat.botId);
     const last = board && available(chat);
     // A lead can recognize a subtler follow-up in context, in any
     // language. Only this chat's contributors are eligible, and the
     // lead must still use a normal, permission-checked invitation.
-    if (last && !last.direct) board.lastContributors = last;
+    if (last) board.lastContributors = last;
     return board;
   }
   if (selection === "solo" && !ids.length && !text.trimStart().startsWith("/")) return null;
@@ -56,7 +86,7 @@ export function draftBoard(chats, bots, chat, text, invitees, selection) {
     return { ...board, previous, retryHandoff: handoff };
   }
   if (handoff.direct) {
-    const answer = source.agent.conversation.at(-1);
+    const answer = directAnswer(source.agent.conversation, handoff.sentAt);
     if (source === chat || answer?.role !== "assistant" || answer.tool_calls?.length) throw changed();
     previous[0] = directContribution(previous[0], replyProse(answer.content, source.agent.toolMode === "bridge"));
     if (!previous[0]) throw changed();

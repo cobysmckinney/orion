@@ -1,7 +1,10 @@
 // Each message gets fresh seats, approvals and reply limits. Only a
 // returning author sees their own work from a previous exchange.
 import { botMentions, MAIN_BOT_IDENTITY, MAX_INVITES } from "../bot-mentions.js";
-import { completedHandoff, failedHandoff, MAX_BOT_POST, recordContribution, retryDirection, savedBotHandoff } from "../bot-handoff.js";
+import {
+  acknowledgedHandoff, acknowledgesWork, completedHandoff, failedHandoff, MAX_BOT_POST,
+  recordContribution, retryDirection, savedBotHandoff,
+} from "../bot-handoff.js";
 import { replyProse } from "./history-view.js";
 import { ownToolArgs } from "../features/index.js";
 import { toolDefinition } from "../features/tool-definition.js";
@@ -139,7 +142,7 @@ function postOf(report) {
 
 const requiresReview = policy => BOARD_TOOLS.some(name => policy.requireApproval.includes(name));
 
-async function allowed(ctx, turn, { members, previous }) {
+async function allowed(ctx, turn, { members, previous, resume }) {
   const policy = ctx.dependencies.machinePolicy ?? machinePolicy();
   const excluded = new Set(ctx.dependencies.excludeTools);
   if (ctx.isHeadless() || BOARD_TOOLS.some(name => toolDisabled(name, policy) || excluded.has(name))) return false;
@@ -148,7 +151,7 @@ async function allowed(ctx, turn, { members, previous }) {
   // this draft. Honor explicit Ask and Block rules on every return.
   const permission = previous && invitationPermission(ctx);
   if (permission?.decision === "deny") return false;
-  if (!requiresReview(policy) && !(permission?.decision === "ask" && permission.source !== "default")) return true;
+  if (!requiresReview(policy) && !(permission?.decision === "ask" && (resume || permission.source !== "default"))) return true;
   const agent = members.map(tag).join(", ");
   const task = "Share this message and replies with the invited bots for this request. Read-only access.";
   const effect = previous && {
@@ -289,8 +292,9 @@ export async function startBotBoard(ctx, turn, offered) {
   const { lead, members } = board;
   // Remember whom the user or lead asked to do the work. A specialist
   // brought in by a guest may finish first and only supply one fact.
-  board.assigned = new Map(members.map(member => [member.id, board.text]));
-  if (turn.depth || members.length > MAX_INVITES || (!members.length && !board.candidates?.length)) {
+  board.assigned = new Set(members.map(member => member.id));
+  const directRetry = board.resume && board.retryHandoff?.direct;
+  if (turn.depth || members.length > MAX_INVITES || (!directRetry && !members.length && !board.candidates?.length)) {
     throw new Error("Check your bot invitations.");
   }
   const posts = [];
@@ -315,19 +319,20 @@ export async function startBotBoard(ctx, turn, offered) {
   }
   // A quick thank-you is not a new assignment. Keep the last shared
   // draft without inviting anyone or carrying a second copy of it.
-  if (board.lastContributors && turn.userMessage.content.trim() === board.text &&
-      /^(?:thanks(?: a lot| so much)?|thank you(?: so much)?|great,? thanks|perfect,? thanks)[.! ]*$/i.test(board.text)) {
-    turn.finishBoard = reply => ready() && !turn.ranTools && !turn.current.cutShort && !turn.signal.aborted
-      ? savedBotHandoff({ ...board.lastContributors, replyId: reply.id, retryAfter: undefined }, reply, lead.id) : null;
+  if (board.lastContributors && turn.userMessage.content.trim() === board.text && acknowledgesWork(board.text)) {
+    turn.finishBoard = (reply, failed) => {
+      if (!ready() || turn.ranTools || turn.current.cutShort || turn.signal.aborted) return null;
+      return failed ? failedHandoff(board, reply.id) : acknowledgedHandoff(board.lastContributors, reply.id);
+    };
     return;
   }
   const invitations = newInvitations(ctx, turn, board, ready);
   const candidates = invitations.available();
-  if (!members.length && !candidates.length) return;
-  const matches = !board.previous && hasSpecialist(candidates) && board.specialists ? await board.specialists(turn.signal) : [];
+  if (!directRetry && !members.length && !candidates.length) return;
+  const matches = !board.resume && !board.previous && hasSpecialist(candidates) && board.specialists ? await board.specialists(turn.signal) : [];
   ctx.checkTurn(turn);
   if (!ready()) return interrupted();
-  const hint = (forLead = false) => invitationHint(invitations, matches, board.previous,
+  const hint = (forLead = false) => invitationHint(invitations, matches, board.previous || board.resume,
     forLead && !posts.length && !invitations.notices.length ? board.lastContributors : null);
 
   turn.finishBoard = (reply, failed) => {
@@ -396,7 +401,7 @@ export async function startBotBoard(ctx, turn, offered) {
       if (!admitted || !ready()) continue;
       const { member, remember } = admitted;
       if (item.sender === lead) {
-        board.assigned.set(member.id, item.message);
+        board.assigned.add(member.id);
         posts.push({ from: tag(lead), to: tag(member), message: item.message });
       }
       const { post, target } = await visit(member, item.followUp);
