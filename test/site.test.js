@@ -832,6 +832,30 @@ test(`the elevated checksum check accepts only the pinned installer (${host.imag
   assert.equal(result.stdout.trim(), "correct.mjs");
   assert.match(readFileSync(join(root, "errors.txt"), "utf8"), /did not match its pinned SHA-256/);
 });
+
+test(`the Windows wrapper shows the installer's recovery message even with a numeric failure code (${host.image})`, windowsOnly, t => {
+  // Only the lines that read the result, using temporary stand-ins for the
+  // administrator's output. No elevated process or runtime is started.
+  const start = installPs1.indexOf('$code = "$(Get-Content -LiteralPath $files.Code ');
+  const end = installPs1.indexOf("    } finally {", start);
+  assert.ok(start > 0 && end > start);
+  const root = folder(t);
+  writeFileSync(join(root, "code"), "1");
+  writeFileSync(join(root, "errors"), "This copy will still start Beta. Install Stable in a new empty folder.");
+  const result = runPowerShellText(host, [
+    "$ErrorActionPreference = 'Stop'",
+    `$root = ${psLiteral(root)}`,
+    "$files = @{ Code = (Join-Path $root 'code'); Errors = (Join-Path $root 'errors'); Detection = (Join-Path $root 'detection') }",
+    "function Read-SetupResult {",
+    installPs1.slice(start, end),
+    "}",
+    "$status = Read-SetupResult",
+    "Write-Output \"status=$status\"",
+  ].join("\r\n"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /still start Beta.*new empty folder/);
+  assert.match(result.stdout, /status=1/);
+});
 }
 
 // Installed under Program Files, install.mjs runs as an administrator with
