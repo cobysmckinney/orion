@@ -736,6 +736,25 @@ test("named exclusions cover continuation wording while the quoted words still b
   }
 });
 
+test("lists and everyday wording leave the named bots out", () => {
+  const bots = ["Writer", "Editor", "Research or Writing"].map(name => ({ name, handle: name.replaceAll(" ", "-") }));
+  const choices = [{ local: true, bots }];
+  for (const text of ["Edit it without involving Writer or Editor.", "Make it shorter. Don't ask Writer or Editor.",
+    "Make it shorter, but don't ask Editor or Writer for help.", "Shorten it without the other editor or Writer.",
+    "Edit it without involving Research or Writing.", "Leave Writer or Editor out of it and make it shorter.",
+    "Edit it without Writer's help.", "Edit it without Writer’s input please.", "Edit it without help from Writer.",
+    "Edit it without any help from Writer or Editor.", "Make it shorter, but not Writer.", "Make it shorter but skip Writer.",
+    "Make it shorter. No Writer this time.", "Make it shorter. Writer shouldn't be involved.",
+    "Make it shorter, Editor doesn’t need to help this time."]) {
+    assert.equal(followUpIntent(text, choices), "solo", text);
+  }
+  for (const text of ["Edit it without using Writer's example.", "Make it shorter or warmer.",
+    "Edit it to say: no Writer this time.", "Edit it to say “Writer shouldn’t be involved.”",
+    "Edit it. No writer jargon please.", "Make it shorter, not writer-focused.", "Edit it and skip writer credits."]) {
+    assert.equal(followUpIntent(text, choices), "continue", text);
+  }
+});
+
 test("references to other work need a choice while clear style edits keep their writer", async t => {
   const writer = make("Writer");
   const { main, requests, send, target, choices } = await setup(t, [writer], bot => bot ? "Private draft." : "Ready.");

@@ -1,6 +1,6 @@
 // File rules and automatic assignments observe a regular file twice,
 // then recheck the chosen revision just before handing it to the agent.
-import { lstatSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { checkBotFolder, isManagedFolder } from "./bot-computer.js";
 import { messageStamp } from "./reply-watch.js";
 
@@ -19,10 +19,21 @@ export const stableInput = (revision, previous) => Boolean(revision && previous?
 // An explicit workspace must exist. Automatic work may create its Work
 // subfolder, but never follow a link or switch folders during startup.
 export function destinationIdentity(path, { canCreate = false } = {}) {
+  return folderIdentity(path, lstatSync, canCreate);
+}
+
+// A working folder the user chose may be a link. It is identified by the
+// folder it leads to, so pointing it elsewhere during startup still shows.
+// A folder Gizmo made for a bot is never one.
+export function workspaceIdentity(path) {
+  return folderIdentity(path, isManagedFolder(path) ? lstatSync : statSync);
+}
+
+function folderIdentity(path, stat, canCreate = false) {
   try {
     if (isManagedFolder(path)) checkBotFolder(path);
-    const folder = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+    const folder = stat(path, { throwIfNoEntry: false, bigint: true });
     if (!folder && canCreate) return "new";
-    return folder?.isDirectory() && !folder.isSymbolicLink() ? `${folder.dev}:${folder.ino}` : null;
+    return folder?.isDirectory() ? `${folder.dev}:${folder.ino}` : null;
   } catch { return null; }
 }

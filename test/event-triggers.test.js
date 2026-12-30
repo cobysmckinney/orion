@@ -2,7 +2,7 @@
 // temporary folders, the normal run process and a scripted agent backend.
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentFixture, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 import { recordingUi } from "./helpers/agent-ui.js";
@@ -1090,6 +1090,24 @@ test("an empty placeholder waits through other deliveries and cooldown until two
   assert.equal((await poll(action, 300_000)).quiet, true);
   assert.equal((await poll(ping)).quiet, true);
   assert.doesNotMatch(readFileSync(SCHEDULE_PATH, "utf8"), /ready\.pdf|report\.pdf|existing\.pdf/);
+});
+
+test("a file task runs in a working folder that is a link, and stops if the link moves during startup", async () => {
+  const [target, other] = ["real-desk", "other-desk"].map(name => join(workspace, name));
+  for (const path of [target, other]) mkdirSync(path);
+  const link = join(workspace, "linked-desk");
+  const point = path => { if (lstatSync(link, { throwIfNoEntry: false })) unlinkSync(link); symlinkSync(path, link, "junction"); };
+  point(target);
+  const owner = createBot({ name: "Linked desk", mission: "Record deliveries.", workspace: link });
+  const job = await trigger({ action: "run", prompt: "Record the delivery." }, { botId: owner.id }, "auto");
+  assert.equal(job.workspace, link);
+  write("linked.pdf");
+  assert.equal((await checkEventTask(job)).quiet, true);
+  const batch = await checkEventTask(findJob(job.id));
+  assert.match(batch.context, /linked\.pdf/);
+  assert.equal(batch.beforeSubmit(), true);
+  point(other);
+  assert.equal(batch.beforeSubmit(), false, "the files wait when the folder changes");
 });
 
 test("a file the bot created cannot retrigger it, and concurrent arrivals still count after the cooldown", async () => {
