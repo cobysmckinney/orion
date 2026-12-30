@@ -191,6 +191,8 @@ test("the tray menu is Open, Pause scheduling and Quit; Quit counts chats and th
   assert.equal(tray.quitPromptOptions(1, true).message, "2 tasks are still in progress.");
   assert.match(tray.quitPromptOptions(0, true).message, /scheduled task/);
   assert.match(tray.quitPromptOptions(0, true).detail, /won’t retry this run automatically/);
+  assert.equal(tray.quitPromptOptions(0, 2).message, "2 tasks are still in progress.");
+  assert.match(tray.quitPromptOptions(0, 2).detail, /both scheduled tasks/);
 });
 
 test("the close question says where Gizmo waits where it has a tray, and that a waiting chat waits", () => {
@@ -204,6 +206,9 @@ test("the close question says where Gizmo waits where it has a tray, and that a 
   const mixed = closePromptOptions(tasks, { runInFlight: true });
   assert.equal(mixed.message, "3 tasks are still in progress.");
   assert.match(mixed.detail, /stops the scheduled task/);
+  const both = closePromptOptions(tasks, { runInFlight: 2 });
+  assert.equal(both.message, "4 tasks are still in progress.");
+  assert.match(both.detail, /stops both scheduled tasks/);
 });
 
 test("the first close to the tray is explained once, and the record is a file of its own", () => {

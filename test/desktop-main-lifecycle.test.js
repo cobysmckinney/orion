@@ -121,7 +121,9 @@ test("the tray host restarts into an update only by Restart to update's own path
   // Until then a resize or a tray quit must not overwrite the deferred maximized state.
   assert.match(mainSource, /window\.once\('show', \(\) => \{\s+windowState\.track\(window\);\s+window\.on\('close', \(\) => windowState\.saveNow\(window\)\);/);
   // Closing decides with closeOutcome before anything is torn down.
-  assert.match(mainSource, /const outcome = closeOutcome\([\s\S]*?\n\s+if \(outcome === 'tray'\) \{ enterTray\(\{ explain: true \}\); return; \}\n\s+closing = true;/);
+  const order = ["const outcome = closeOutcome(", "if (outcome === 'tray')", "enterTray({ explain: true });",
+    "return;", "chats.prepareQuit()", "closing = true;"].map(step => closeWindowSource.indexOf(step));
+  assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `in order: ${order}`);
 });
 
 test("Quit from the tray stops the run in progress and waits for the scheduler lock and gives up the background scheduler's place before the window closes", () => {
@@ -132,7 +134,7 @@ test("Quit from the tray stops the run in progress and waits for the scheduler l
 // this one has let go of what they would share, and never also starts the
 // background scheduler; a close while hidden in the tray takes the tray icon
 // and the background scheduler's place with it.
-const closeWindowSource = mainSource.slice(mainSource.indexOf("const closeWindow = choice => {"), mainSource.indexOf("app.on('window-all-closed'"));
+const closeWindowSource = mainSource.slice(mainSource.indexOf("const closeWindow = async choice => {"), mainSource.indexOf("app.on('window-all-closed'"));
 const continueSource = mainSource.slice(mainSource.indexOf("const continueInBackground = "), mainSource.indexOf("let choosing = false"));
 
 test("dictation ends on a forced exit and before background work or a restart, but stays available in the tray", () => {
@@ -158,7 +160,7 @@ function closeListener(options) {
   const window = new EventEmitter();
   window.isDestroyed = () => false;
   const end = mainSource.indexOf("const closeWindow =", start);
-  runInNewContext(mainSource.slice(start, end), { window, closing: false, stopEverything: false, transfers: {}, ...options });
+  runInNewContext(mainSource.slice(start, end), { window, closing: false, stopEverything: false, savingRestartDraft: false, transfers: {}, ...options });
   return window;
 }
 

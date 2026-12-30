@@ -348,6 +348,11 @@ test("the desktop running in place of the active release says so once and offers
   assert.deepEqual(controller().view().fallback, { from: { version: "27.2.0", commit: BAD }, notice: false });
   // Try again forgets the decision and the failed starts, and restarts.
   beginLaunch("desktop", { install: root, commit: BAD, dataDir, pid: DEAD, parentPid: 1, isAlive: () => false });
+  const refused = controller({ restart: () => { throw new Error("save failed"); } });
+  assert.throws(() => refused.retryRelease(), /save failed/);
+  assert.equal(refused.view().fallback.from.commit, BAD);
+  assert.ok(readFallback({ dataDir }));
+  assert.ok(readLaunchRecord("desktop", { dataDir }));
   const view = controller().retryRelease();
   assert.deepEqual([restarts.length, view.fallback, readFallback({ dataDir }), readLaunchRecord("desktop", { dataDir })], [1, null, null, null]);
   assert.throws(() => controller().retryRelease(), /No release is waiting/);
