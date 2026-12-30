@@ -272,8 +272,10 @@ export async function runUpdateTask(args, { root = installRoot(PACKAGE_ROOT), wr
     return 0;
   }
   if (action === "off" && !rest.length) {
+    if (platform !== "win32") { write("The update task is only for Windows."); return 1; }
     const removed = removeUpdateTask(common);
-    write(removed ? "Automatic updates are off: the Gizmo Update task was removed." : "Windows did not remove the Gizmo Update task. Run this as an administrator.");
+    write(removed ? "Automatic updates are off. There is no Gizmo Update task." :
+      "Gizmo could not confirm removal of the update task. Check Windows Task Scheduler and try again as an administrator.");
     return removed ? 0 : 1;
   }
   if (action !== "on") { write(UPDATE_TASK_USAGE); return 2; }
