@@ -15,21 +15,27 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
     pending.delete(id);
   }
 
-  function enqueue(bot) {
+  function enqueue(bot, { automatic = false } = {}) {
     if (closed || !bot || !isBotId(bot.id)) return;
     const { id, prompt, created_at: createdAt } = bot;
-    if (!needsSpecialty(bot)) return cancel(id);
     const previous = pending.get(id);
-    if (previous?.prompt === prompt && previous.createdAt === createdAt) return;
+    const same = previous && previous.prompt === prompt && previous.createdAt === createdAt;
+    // If startup and a save overlap, the explicit retry wins in either order.
+    if (same) automatic = automatic && previous.automatic;
+    if (!needsSpecialty(bot, { automatic })) return cancel(id);
+    if (same) {
+      previous.automatic = automatic;
+      return;
+    }
     cancel(id);
-    const job = { prompt, createdAt, controller: new AbortController() };
+    const job = { prompt, createdAt, automatic, controller: new AbortController() };
     pending.set(id, job);
     tail = tail.then(async () => {
       if (pending.get(id) !== job) return;
       // A different window or chat may have changed this bot while it waited.
       const current = findBot(id);
       if (current?.prompt === prompt && current.created_at === createdAt) {
-        await suggestSpecialty(current, callModel, job.controller.signal);
+        await suggestSpecialty(current, callModel, job.controller.signal, { automatic: job.automatic });
       }
     }).finally(() => {
       if (pending.get(id) !== job) return;
@@ -41,7 +47,8 @@ export function createSpecialtyQueue({ callModel = sideRequest, changed = () => 
   function start() {
     if (started || closed) return;
     started = true;
-    try { listBots().forEach(enqueue); } catch { /* The directory reports schedule errors. */ }
+    try { for (const bot of listBots()) enqueue(bot, { automatic: true }); }
+    catch { /* The directory reports schedule errors. */ }
     if (pending.size) changed();
   }
 

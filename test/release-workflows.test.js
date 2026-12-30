@@ -278,7 +278,10 @@ test("release.yml: nightly beta from next, stable from master by hand, and the s
   assert.match(all.publish, /needs: \[plan, draft, candidate-linux, candidate-windows, upgrade-e2e\]/);
   assert.match(all.publish, /needs\.upgrade-e2e\.result == 'success'/);
   // The manifest is always last (#725): published and checked assets, then release-state.
-  const steps = ["release-github.js publish", "release-github.js check", "release-state.js publish", "git push origin HEAD:release-state"].map((needle) => all.publish.indexOf(needle));
+  assert.ok(all.plan.includes("publication_base: ${{ steps.plan.outputs.publication_base }}"));
+  assert.ok(all.publish.includes("EXPECTED_BASE: ${{ needs.plan.outputs.publication_base }}"));
+  assert.equal((all.publish.match(/--expected-base "\$EXPECTED_BASE"/g) ?? []).length, 2);
+  const steps = ["release-state.js check-publish", "release-github.js publish", "release-github.js check", "release-state.js publish", "git push origin HEAD:release-state"].map((needle) => all.publish.indexOf(needle));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   assert.ok(!steps.includes(-1));
   assert.match(all.publish, /git diff --cached --quiet \|\| git commit -m "Publish \$TAG to \$CHANNEL"\n/, "a re-run after the push goes on");
