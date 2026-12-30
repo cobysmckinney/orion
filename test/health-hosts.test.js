@@ -317,6 +317,120 @@ test("skips and collection errors keep a host's last measurements, even on a par
   assert.deepEqual(next.results[0].baseline.changes.map(change => [change.check, change.type]), [["disk_space", "worsened"]]);
 });
 
+function seedBaseline(path, computer) {
+  health.saveBaseline({ at: "2026-11-01T00:00:00Z", computer, results: [{ name: "cpu", status: "warn", message: "high load" }] }, path);
+  return readFileSync(path);
+}
+
+test("stopping a baseline discards late results and skips queued hosts (#1119)", async () => {
+  const baselineDir = join(root, "cancelled-baselines");
+  const targets = ["web01", "web02", "web03", "web04", "web05"].map(target);
+  const path = health.baselinePathFor("web01", { directory: baselineDir });
+  const original = seedBaseline(path, "web01");
+  const controller = new AbortController();
+  const pending = Promise.withResolvers();
+  const mixed = fakeRun(() => ({ cpu: "ok", event_errors: "error" }));
+  const runChecks = async options => {
+    const completed = await mixed.run(options);
+    await pending.promise;
+    return completed;
+  };
+  const work = healthModule.hostBaselines(targets, {}, { signal: controller.signal, runChecks, baselineDir });
+  assert.equal(mixed.calls.length, 4);
+  controller.abort();
+  pending.resolve();
+  const result = await work;
+  assert.equal(result.saved, 0);
+  assert.deepEqual(mixed.calls, ["web01", "web02", "web03", "web04"]);
+  assert.equal(result.cancelled, true);
+  assert.equal(result.succeeded, 0);
+  assert.match(result.error, /cancelled/);
+  assert.equal(result.action, "baselines_not_saved");
+  assert.deepEqual(result.results.map(row => row.host), targets.map(entry => entry.name));
+  assert.ok(result.results.every(row => row.cancelled && row.error));
+  assert.equal(result.results.at(-1).not_executed, true);
+  assert.deepEqual(health.hostBaselineNames(baselineDir), ["web01"]);
+  assert.deepEqual(readFileSync(path), original);
+});
+
+test("a stop keeps and counts only baselines saved before cancellation (#1119)", async () => {
+  const baselineDir = join(root, "partly-saved");
+  const targets = ["web01", "web02", "web03", "web04", "web05", "web06"].map(target);
+  const controller = new AbortController();
+  const held = Promise.withResolvers();
+  const mixed = fakeRun(() => ({ cpu: "ok", event_errors: "error" }));
+  const runChecks = async options => {
+    const run = await mixed.run(options);
+    if (options.remote.name === "web01") return run;
+    // Only the worker that finished web01 can take the fifth host.
+    if (options.remote.name === "web05") {
+      controller.abort();
+      held.resolve();
+    }
+    await held.promise;
+    return run;
+  };
+  const result = await healthModule.hostBaselines(targets, {}, { signal: controller.signal, runChecks, baselineDir });
+  assert.equal(result.saved, 1);
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.partial, true);
+  assert.equal(result.cancelled, true);
+  assert.match(result.error, /cancelled/);
+  assert.equal(result.results[0].action, "baseline_saved");
+  assert.deepEqual(result.results[0].checks, ["cpu: ok"]);
+  assert.ok(result.results.slice(1).every(row => row.cancelled));
+  assert.equal(mixed.calls.length, 5);
+  assert.deepEqual(health.hostBaselineNames(baselineDir), ["web01"]);
+});
+
+test("a stop during the local approval recheck prevents collection (#1119)", async () => {
+  const controller = new AbortController();
+  const checks = fakeRun({});
+  const work = feature.handlers.health_baseline({}, { signal: controller.signal, runChecks: checks.run });
+  controller.abort();
+  const result = await work;
+  assert.equal(result.not_executed, true);
+  assert.equal(result.cancelled, true);
+  assert.deepEqual(checks.calls, []);
+});
+
+for (const host of [undefined, "localhost"]) {
+  test(`a cancelled ${host ?? "default"} baseline ignores a completed check group (#1119)`, async () => {
+    const original = seedBaseline(health.BASELINE_PATH, "localhost");
+    const controller = new AbortController();
+    const args = { checks: ["cpu", "event_errors"], ...(host && { host }) };
+    // Let the real collector combine a completed batch with an interrupted
+    // event query. Only the PowerShell processes are stand-ins.
+    const run = async loader => {
+      const path = Buffer.from(/FromBase64String\('([^']+)'\)/.exec(loader)[1], "base64").toString("utf8");
+      if (readFileSync(path, "utf8").includes("$results['cpu']")) {
+        writeFileSync(join(path, "..", "result.json"), JSON.stringify({ checks: { cpu: { data: { samples: [5] } } } }));
+        return { stdout: "done" };
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+      return { error: "Event collection stopped." };
+    };
+    const collections = [];
+    const runChecks = async options => {
+      const report = await health.runHealthChecks({ ...options, customChecks: [], run });
+      collections.push(report.results.map(check => check.status));
+      return report;
+    };
+    const context = { signal: controller.signal, runChecks };
+    const result = await feature.handlers.health_baseline(args, context);
+    assert.deepEqual(collections, [["ok", "error"]]);
+    assert.equal(result.action, undefined);
+    assert.equal(result.cancelled, true);
+    assert.ok(result.error);
+    assert.deepEqual(readFileSync(health.BASELINE_PATH), original);
+    const skipped = await feature.handlers.health_baseline(args, context);
+    assert.equal(skipped.not_executed, true);
+    assert.equal(collections.length, 1, "an already stopped request starts no checks");
+    assert.deepEqual(readFileSync(health.BASELINE_PATH), original);
+  });
+}
+
 test("health_check_list names the hosts that have a baseline", () => {
   health.saveBaseline({ at: "2026-11-02T00:00:00Z", computer: "web01", results: [{ name: "uptime_reboot", status: "ok", message: "ok" }] }, health.baselinePathFor("web01"));
   assert.deepEqual(feature.handlers.health_check_list().host_baselines, ["web01"]);

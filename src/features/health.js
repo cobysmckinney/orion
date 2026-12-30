@@ -117,20 +117,39 @@ function checkedResult(run, pathFor, args) {
   return { ...run, baseline: { created_at: baseline.created_at, ...(note ? { note } : {}), changes } };
 }
 
+const cancelled = () => ({ error: "Health checks were cancelled.", cancelled: true });
+
+// Check inside each worker, including the single local run. One group of
+// checks can finish before another is stopped, so a cancelled collection
+// can still return usable data. Never pass it on to the baseline writer.
+async function collectResult(args, { signal, runChecks = runHealthChecks, remote }, resultFor, pathFor) {
+  if (signal?.aborted) return { ...cancelled(), not_executed: true };
+  try {
+    const run = await runChecks({ checks: args.checks, thresholds: args.thresholds, signal, ...(remote ? { remote } : {}) });
+    if (signal?.aborted) return cancelled();
+    return resultFor(run, pathFor, args);
+  } catch (error) { return signal?.aborted ? cancelled() : { error: error.message }; }
+}
+
+// Keep a cancellation visible even if another host finished before Stop.
+function healthReport(results, succeeded, error) {
+  const report = hostCollectionResult(results, succeeded, error);
+  return results.some(row => row.cancelled) ? { ...report, ...cancelled() } : report;
+}
+
 // Each inventory host has its own baseline. A failed host contributes a
 // row without preventing the remaining checks or changing their order.
-function runOnHosts(targets, args, { signal, runChecks = runHealthChecks, baselineDir } = {}, resultFor) {
+function runOnHosts(targets, args, { signal, runChecks, baselineDir } = {}, resultFor) {
   return collectOnHosts(targets, async target => {
-    const run = await runChecks({ checks: args.checks, thresholds: args.thresholds, signal, ...(target.remote ? { remote: target.remote } : {}) });
     const pathFor = () => baselinePathFor(target.remote ? target.name : LOCAL_HOST, baselineDir ? { directory: baselineDir } : {});
-    return resultFor(run, pathFor, args);
+    return collectResult(args, { signal, runChecks, remote: target.remote }, resultFor, pathFor);
   });
 }
 
 export async function healthOnHosts(targets, args, options) {
   const results = await runOnHosts(targets, args, options, checkedResult);
   const measured = results.filter(row => row.results?.some(isMeasurement)).length;
-  return hostCollectionResult(results, measured, "No host returned a health measurement. See the results for each host.");
+  return healthReport(results, measured, "No host returned a health measurement. See the results for each host.");
 }
 
 const refusal = (error) => ({ blocked: { error, not_executed: true } });
@@ -174,17 +193,17 @@ export function assessHealthRun(args = {}, options = {}, executing = false) {
 }
 
 function healthAction(onHosts, resultFor) {
-  return async (args = {}, { signal, headless } = {}) => {
+  return async (args = {}, { signal, headless, runChecks } = {}) => {
+    if (signal?.aborted) return { ...cancelled(), not_executed: true };
     // Recheck the inventory and approvals when executing either action.
     const assessment = await assessHealthRun(args, { headless: headless?.() === true, signal }, true);
     if (assessment?.blocked) return assessment.blocked;
     try {
       if (args.host !== undefined) {
         const targets = remoteTargets(args.host, assessment?.hosts);
-        if (targets.length !== 1 || targets[0].remote || targets[0].error) return onHosts(targets, args, { signal });
+        if (targets.length !== 1 || targets[0].remote || targets[0].error) return onHosts(targets, args, { signal, runChecks });
       }
-      const run = await runHealthChecks({ checks: args.checks, thresholds: args.thresholds, signal });
-      return resultFor(run, undefined, args);
+      return collectResult(args, { signal, runChecks }, resultFor);
     } catch (error) { return { error: error.message }; }
   };
 }
@@ -205,7 +224,7 @@ export async function hostBaselines(targets, args, options) {
   const results = await runOnHosts(targets, args, options, savedBaselineResult);
   const saved = results.filter((result) => result.action === "baseline_saved").length;
   return { action: saved ? "baselines_saved" : "baselines_not_saved", saved,
-    ...hostCollectionResult(results, saved, "No host baseline was saved. See the results for each host.") };
+    ...healthReport(results, saved, "No host baseline was saved. See the results for each host.") };
 }
 
 const healthCheckRun = healthAction(healthOnHosts, checkedResult);
