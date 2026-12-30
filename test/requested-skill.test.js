@@ -14,6 +14,7 @@ const { createAgent } = await import("../src/agent.js");
 const { finishReply } = await import("../src/api.js");
 const { saveSkillTool } = await import("../src/tools.js");
 const { requestsNewSkill, userRequestedToolSave, correctionSignal } = await import("../src/learning/corrections.js");
+const { followSkillRequest } = await import("../src/learning/skill-request.js");
 const { readSkillFile, undoSkillChange, canAutoUpdateSkill } = await import("../src/learning/skill-store.js");
 const { qualifyTurn } = await import("../src/learning/digest.js");
 
@@ -42,7 +43,8 @@ async function scripted(t, script, { approve = true, ...dependencies } = {}) {
   const reviews = [];
   const agent = createAgent(ui, { loadCustomTools: async () => [], ...dependencies, executeLlmCall: async (messages) => {
     if (String(messages[0]?.content).startsWith("GIZMO LEARNING REVIEW")) { reviews.push(messages); return final('{"action":"none"}'); }
-    return script.shift() ?? final();
+    const next = script.shift() ?? final();
+    return typeof next === "function" ? next() : next;
   } });
   t.after(() => agent.quit());
   await agent.start();
@@ -165,4 +167,105 @@ test("work saved as a skill is not reviewed for another one", () => {
   assert.equal(qualifyTurn(info, { minToolCalls: 5 }).qualifies, true);
   assert.equal(qualifyTurn({ ...info, toolLog: [...work, { name: "save_skill", failed: true }] }, { minToolCalls: 5 }).qualifies, true);
   assert.deepEqual(qualifyTurn({ ...info, toolLog: [...work, { name: "save_skill", failed: false }] }, { minToolCalls: 5 }), { qualifies: false, reason: "skill_saved" });
+});
+
+// A request stays open while the user answers questions about it, in any words.
+for (const reply of ["No, the shift lead approves by email.", "Actually, the shift lead approves by email.", "No.", "Use my address this time only."]) {
+  test(`answering a question with "${reply}" keeps the skill request open`, async (t) => {
+    const { agent, approvals, results } = await scripted(t, [final("Who approves refunds?"), save("invoice-check"), final("Saved.")]);
+    await agent.submit("Make a skill for this.");
+    await agent.submit(reply);
+    assert.equal(approvals.length, 1, results().at(-1));
+    assert.equal(exists("invoice-check"), true);
+  });
+}
+
+for (const request of ["Make a skill for this task.", "Make a skill for this conversation", "Create a skill for one-off invoices."]) {
+  test(`"${request}" leaves no hold on what the bot may save later`, async (t) => {
+    const { agent, approvals } = await scripted(t, [save("invoice-check"), final("Saved."), save("invoice-tax"), final("Saved.")]);
+    await agent.submit(request);
+    assert.deepEqual(agent.sessionSnapshot().knowledgeHolds, []);
+    await agent.submit("Yes, save that one too.");
+    assert.equal(approvals.length, 2);
+    assert.equal(exists("invoice-tax"), true);
+  });
+}
+
+test("a one-time instruction beside a skill request still holds other knowledge", async (t) => {
+  const { agent, approvals } = await scripted(t, [save("invoice-check"), final("Saved.")]);
+  await agent.submit("Just this time, use a short summary. Then make a skill for this.");
+  assert.equal(approvals.length, 1);
+  assert.equal(agent.sessionSnapshot().knowledgeHolds.length, 1);
+});
+
+test("an answer that mentions a skill does not end an /author-skill interview", async (t) => {
+  const { agent, approvals } = await scripted(t, [final("Short."), final("What is step one?"), final("Save it?"), save("check-invoices"), final("Saved.")]);
+  await agent.submit("Just this time, use a short summary.");
+  await agent.submit("/author-skill check-invoices");
+  await agent.submit("Create a new skill record in Workday, that is step one.");
+  await agent.submit("Yes, save.");
+  assert.equal(approvals.length, 1);
+  assert.equal(exists("check-invoices"), true);
+});
+
+test("an /update asking for another skill during an interview is followed", async (t) => {
+  const { agent, approvals } = await scripted(t, [() => { void agent.submit("/update Make a new skill for refunds instead"); return final("Interviewing."); },
+    save("refunds"), final("Saved.")]);
+  await agent.submit("/author-skill check-invoices");
+  assert.equal(approvals.length, 1);
+  assert.equal(exists("refunds"), true);
+});
+
+for (const change of ["Step 1 should check the date.", "Add the refund limit to step 2 and save it.", "No, compare the tax too."]) {
+  test(`after a declined draft, "${change}" brings up the revised one`, async (t) => {
+    const answers = [false, true];
+    const { agent, approvals } = await scripted(t, [save("invoice-check"), final("What should change?"),
+      save("invoice-check"), save("invoice-check", text("The revised step.")), final("Saved.")], { approve: () => answers.shift() });
+    await agent.submit("Make a skill for this.");
+    await agent.submit(change);
+    // The declined draft itself is not shown again.
+    assert.equal(approvals.length, 2);
+    assert.match(readSkillFile("invoice-check").body, /The revised step/);
+  });
+}
+
+test("a declined skill does not come back once the user has moved on", async (t) => {
+  const { agent, approvals } = await scripted(t, [save("invoice-check"), final("Skipped."), final("Tidied."), save("invoice-check-2", text("Other.")), final("Done.")], { approve: false });
+  await agent.submit("Make a skill for this.");
+  await agent.submit("Tidy the downloads folder.");
+  await agent.submit("Now the desktop folder.");
+  assert.equal(approvals.length, 1);
+});
+
+for (const [request, reply] of [["Make a skill for this, but don't save it yet.", null], ["Make a skill for this.", "Never mind, forget the skill."], ["Make a skill for this.", "Don't save it."]]) {
+  test(`"${reply ?? request}" withholds the save`, async (t) => {
+    const { agent, approvals } = await scripted(t, [...(reply ? [final("Who approves?")] : []), save("invoice-check"), final("Not saved.")]);
+    await agent.submit(request);
+    if (reply) await agent.submit(reply);
+    assert.equal(approvals.length, 0);
+    assert.equal(exists("invoice-check"), false);
+  });
+}
+
+test("wording about skills on a page is not a request to save one", () => {
+  for (const message of ["No, I want a skills section at the top instead", "Actually, add a skills table to the report", "Create a new skill record in Workday",
+    "Write a skill summary", "Make a skills report", "Create skills training slides"]) assert.equal(requestsNewSkill(message), false, message);
+  for (const message of ["Make a skill for this task", "Create a skill called invoice-check", "Build a skill checking invoices", "Make a skill, please", "Make me a skill: check invoices"]) {
+    assert.equal(requestsNewSkill(message), true, message);
+  }
+  assert.ok(correctionSignal("No, always put the totals in a skills section at the top instead", { prior: true })?.direction);
+});
+
+test("an open request survives answers and ends when it is taken back", () => {
+  for (const answer of ["No.", "Actually, use the second sheet", "Skip the weekends", "Never approve over 500", "Don't save the attachments to Downloads",
+    "I don't want the skill to send emails", "No, always email ap@contoso.com", "Yes, save it"]) assert.ok(followSkillRequest({}, answer), answer);
+  for (const answer of ["Never mind", "Don't save it yet", "Forget the skill", "I don't want a skill anymore", "Don't create the skill yet", "Don't save any skills",
+    "Don't learn anything from this chat", "Keep this between us", "I changed my mind"]) assert.equal(followSkillRequest({}, answer), null, answer);
+  // What the skill is about is not an instruction about saving it.
+  for (const request of ["Create a skill that never stores passwords", "Make a skill for one-off invoices and temporary staff"]) assert.ok(followSkillRequest(null, request), request);
+  for (const request of ["Make a skill for this but don't save it", "Make a skill for this and don't save it yet"]) assert.equal(followSkillRequest(null, request), null, request);
+  // After a declined draft, the next message can say what to change.
+  const revising = followSkillRequest({ declined: true }, "Step 1 should check the date");
+  assert.ok(revising && !revising.declined);
+  assert.equal(followSkillRequest(revising, "Tidy the desktop folder"), null);
 });

@@ -51,6 +51,7 @@ const withoutRecallQuestions = text => text.replace(
 // Use the same scope for the current proposal and later turns. A user
 // shouldn't have to repeat "for this run" after a follow-up question.
 function temporaryDirection(text, update) {
+  text = withoutSkillRequest(text);
   const words = withoutRecallQuestions(privacyWords(reminder(text)));
   const question = /^(?:what|which|where|how|when|who|why)\b[^.!?\n]+\?$/i.test(words.trim());
   return (!question && temporary.test(words)) || noLearning(words) || /\bfor this (?:run|time|task|conversation)\b/i.test(text) ||
@@ -136,14 +137,17 @@ function requestsSkillEdit(text) {
 
 // "Make a skill for this", "turn that into a reusable skill". Like an edit,
 // recognizing it never saves anything: the user still reviews the draft.
-// "Skills matrix" and "add a step to a skill" ask for something else.
-const oneSkill = "(?:an?|another|(?:an? |another )?new)\\s+(?:(?:new|reusable|personal|custom)\\s+){0,2}skills?";
+// "A skills section", "a skill record" and "a step to a skill" ask for
+// something else, so what follows the word must continue the request.
+const oneSkill = "(?:an?|another|(?:an? |another )?new)\\s+(?:(?:new|reusable|personal|custom)\\s+){0,2}skill";
+const afterSkill = "(?![\\w-])(?=\\s*$|\\s*[^\\w\\s]|\\s+(?:(?:to|in)(?!\\s+(?:my|the|an?|your|our|his|her|their)\\b)|for|that|which|called|named|out|from|so|about|on|of|with|using|based|" +
+  "instead|please|now|right|today|too|again|next|when(?:ever)?|where|while|once|after|before|covering|as|here|if|like|i|we|you|it|(?!(?:training|building|mapping|rating)\\b)\\w+ing)\\b)";
 const newSkill = new RegExp("^(?:" + [
   "(?:create|make|write|build|draft|add|set up|generate)\\b.{0,60}?(?<!\\b(?:to|in|into|from|of|with|using|about)\\s)\\b" + oneSkill,
   "(?:create|make|write|build)\\s+(?:some\\s+)?(?:new\\s+)?skills",
   "(?:turn|convert|make|save|learn|capture|record|package)\\b.{0,120}\\b(?:into|as|to)\\s+" + oneSkill,
   "i(?:['’]d like| would like| want| need)\\s+" + oneSkill,
-].join("|") + ")(?![\\w-]|\\s+(?:matrix|matrices|gaps?|assessments?|inventory|test|level|set)\\b)", "i");
+].join("|") + ")" + afterSkill, "i");
 const draftedSkill = /^save (?:it|this|that|(?:the|this|that|my) (?:(?:new|revised|updated) )?skill)$/i;
 const politeOpening = /^(?:(?:ok(?:ay)?|yes|great|now|please|just|gizmo|(?:could|can|would|will) you|i (?:need|want) you to|let['’]?s)\s+)*/i;
 function asksForSkill(text, pattern) {
@@ -152,6 +156,19 @@ function asksForSkill(text, pattern) {
     words.split(clauseBoundary).some(part => pattern.test(part.trim().replace(politeOpening, "")));
 }
 export const requestsNewSkill = text => asksForSkill(text, newSkill);
+// The message without the words that ask for a skill. "This task" and
+// "one-off invoices" in them say what the skill is about, not how long
+// anything else applies.
+export function withoutSkillRequest(text) {
+  if (!requestsNewSkill(text)) return text;
+  let asking = false;
+  return text.split(new RegExp(`(${clauseBoundary.source})`, "i")).reduce((kept, part, index, parts) => {
+    if (index % 2) return kept + (asking ? " " : part);
+    asking = newSkill.test(part.trim().replace(politeOpening, "")) ||
+      asking && /^(?:and|,)$/i.test(parts[index - 1]) && !/\b(?:do not|don['’]?t|never|without|not?|just|only|use)\b/i.test(part);
+    return kept + (asking ? " " : part);
+  }, "");
+}
 const requestsSkillSave = text => requestsNewSkill(text) || asksForSkill(text, draftedSkill);
 
 // A negative can govern a list of verbs or objects. An independent

@@ -24,6 +24,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
+import { authoredSkillName } from "../learning/skill-request.js";
 import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
@@ -291,7 +292,7 @@ export function installToolDispatch(ctx) {
       actionId: actionIds.get(tool) ?? null, replyId: turn.replyRecord?.id,
       ...(current.review && { singleDirectory: true }),
       scheduled: Boolean(ctx.dependencies?.scheduledJob),
-      authorizedSkillName: ctx.skillAuthoringName, conversationId: ctx.conversationId,
+      authorizedSkillName: authoredSkillName(ctx, tool.args), conversationId: ctx.conversationId,
       // What a running /learn task learns from ("" otherwise): save_skill
       // then takes the skills the model names.
       learningSource: ctx.learningSource() ?? "",
@@ -599,7 +600,10 @@ export function installToolDispatch(ctx) {
           return call;
         } catch (error) { finished(); throw error; }
       }), context.signal);
-      if (tool.name === "save_skill" && result?.action === "skill_saved") ctx.skillAuthoringName = "";
+      if (tool.name === "save_skill" && result?.action === "skill_saved") {
+        ctx.skillAuthoringName = "";
+        ctx.skillRequest = null;
+      }
       return result;
     }
   }

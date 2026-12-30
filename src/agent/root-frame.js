@@ -10,9 +10,10 @@
 // final reply's warnings.
 import { randomUUID } from "node:crypto";
 import { isReadOnlyTool } from "../tool-definitions.js";
-import { noteDirection, requestsNewSkill, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
+import { noteDirection, userRequestedToolSave, userStatedDraft } from "../learning/corrections.js";
 import { readNotebook } from "../bots.js";
 import { mayMean, quotesRequest, takesBack, takeSaveRequest } from "../learning/save-request.js";
+import { authoredSkillName, followSkillRequest } from "../learning/skill-request.js";
 import { learningGuard, readLearningConfig } from "../learning/state.js";
 import { followUpDirections } from "../message-input.js";
 import { readMemory } from "../memory.js";
@@ -220,6 +221,7 @@ export function installRootFrame(ctx) {
     // Asking for another skill ends an unfinished /author-skill interview,
     // whose one name would otherwise be the only one this chat can save.
     if (!authoring && requestsNewSkill(text)) ctx.skillAuthoringName = "";
+    if (!authoring) ctx.skillRequest = followSkillRequest(ctx.skillRequest, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
     if (quote) turn.history.push(quoteNote(quote));
@@ -280,7 +282,8 @@ export function installRootFrame(ctx) {
   //   ""         the model's own idea.
   function standing(turn, tool) {
     // /learn and /author-skill are requests of their own.
-    if (ctx.isHeadless() || tool.name === "save_skill" && (ctx.learningSource() || ctx.skillAuthoringName)) return "";
+    if (ctx.isHeadless() || tool.name === "save_skill" && (ctx.learningSource() || authoredSkillName(ctx, tool.args))) return "";
+    if (tool.name === "save_skill" && ctx.skillRequest) return "asked";
     const messages = typedMessages(turn), last = messages.at(-1) ?? "";
     // A message in one bot's chat is about that bot. The model chose any other.
     const elsewhere = tool.name === "bot_notebook" && tool.args?.id !== ctx.featureStates?.bots?.botId;
@@ -334,7 +337,7 @@ export function installRootFrame(ctx) {
         // New skill drafts have their own name check and always ask
         // outside /learn. A rejected name must not block the authorized
         // one. Track those saves only when resolving an earlier refusal.
-        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key) || turn.reviewedDirection?.requestedTool === "save_skill") {
+        if (tool.name !== "save_skill" || ctx.knowledgeHolds.includes(key) || turn.current.knowledgeDeclined || turn.reviewedDirection?.requestedTool === "save_skill") {
           (turn.reviewedSaves ??= new WeakSet()).add(tool);
         }
         return;
@@ -342,6 +345,7 @@ export function installRootFrame(ctx) {
       releaseKnowledge(ctx, reviewKey(turn.replyRecord.id));
       holdKnowledge(ctx, key);
       turn.current.knowledgeDeclined = true;
+      if (tool.name === "save_skill" && ctx.skillRequest) ctx.skillRequest = { declined: true };
       if (!ctx.learningSource()) {
         turn.reviewedDirection = { wrong: !!turn.reviewedDirection?.wrong, direction: "", declined: true };
       }
@@ -356,6 +360,10 @@ export function installRootFrame(ctx) {
         return { error: "The user took back their request to save this. Leave it unsaved and say so.", not_executed: true, blocked_by_update: true };
       }
       if (!direction && !ctx.knowledgeHolds.length) return null;
+      // An open request for a skill covers any draft but one the user turned
+      // down, whatever their later answers sound like. They still review it.
+      if (tool.name === "save_skill" && ctx.skillRequest && !ctx.skillRequest.declined && standing(turn, tool) === "asked" &&
+          !ctx.knowledgeHolds.includes(denialKey(tool.name, tool.args))) return null;
       // An explicit authoring command can request a new skill. It cannot
       // authorize a memory or notebook save, or retry a rejected draft.
       if (tool.name === "save_skill" && !direction && !turn.taskEvidence.knowledgeHeld &&
@@ -463,13 +471,16 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     // provider request. Keep a new hold even if storage becomes unavailable.
     const priorDirection = turn.reviewedDirection;
     const priorReview = current.reconsider;
+    const priorRequest = ctx.skillRequest;
     current.reconsider = reconsideration(ctx.activeTaskEvidence, update.text);
     noteDirection(ctx, turn, update.text, message.sent_at, true);
+    ctx.skillRequest = followSkillRequest(priorRequest, followUpDirections(update.text));
     loadMessageTools(turn, message, update.text);
     if (!ctx.checkpoint()) {
       for (const id of message.tool_groups ?? []) turn.toolset.groups.delete(id);
       turn.reviewedDirection = priorDirection;
       current.reconsider = priorReview;
+      ctx.skillRequest = priorRequest;
       turn.history.splice(update.quote ? -2 : -1);
       ctx.latestTaskUpdate = prior;
       current.pendingUpdate = update;

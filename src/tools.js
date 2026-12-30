@@ -292,7 +292,8 @@ export function saveSkillTool(args = {}, context = {}) {
   // During a /learn task the model names the skills and may update them.
   if (context.learningSource) return saveSourceSkill(args, { source: context.learningSource, conversationId: context.conversationId });
   if (!context.authorizedSkillName) return saveRequestedSkill(args, context);
-  // The interview is about one skill. Asking for another ends it (root-frame.js).
+  // The interview is about one skill, unless the user asked for another
+  // (authoredSkillName in src/learning/skill-request.js).
   if (typeof args.name !== "string" || !LEARNED_NAME.test(args.name) || args.name !== context.authorizedSkillName) {
     return { error: `Start /author-skill for this name before saving it. The user is teaching ${context.authorizedSkillName}, the only skill that can be saved now.` };
   }
