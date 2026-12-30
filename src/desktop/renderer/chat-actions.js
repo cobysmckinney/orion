@@ -9,6 +9,7 @@ import { reusableChat, reviewDraft, reviewDraftProblem } from './workspace-view.
 import { prepareFileDraft } from './file-draft.js';
 import { historyArtifact } from './search-view.js';
 import { chatTitle, undoShowsChat } from './chat-store.js';
+import { hasDraftFiles } from './composer-input.js';
 
 export const api = window.orion;
 
@@ -19,7 +20,7 @@ export const useChatActions = () => useContext(ChatActionsContext);
 // How long the completed conversation notice offers Undo.
 const DONE_NOTICE_MS = 10_000;
 
-const hasUnsent = draft => draft?.text || draft?.attachments?.length || draft?.failedCount;
+const hasUnsent = draft => draft?.text || hasDraftFiles(draft) || draft?.failedCount;
 
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
@@ -27,16 +28,17 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   const { beginVisit, showChat, openPage, closeSidebarIfNarrow } = layout;
   const { navigate, compose, showBots, showMemory } = pages;
   const drafts = useRef(new Map());
+  const [fileRevision, setFileRevision] = useState(0);
   const scrolls = useRef(new Map());
   const recovering = useRef(new Set());
   const savedDraft = useCallback(chatId => {
     const draft = drafts.current.get(chatId);
     const chat = storeRef.current.chats[chatId];
-    const current = draft?.text || draft?.attachments?.length ? draft : chat?.restoreInput ?? draft;
+    const current = draft?.text || hasDraftFiles(draft) ? draft : chat?.restoreInput ?? draft;
     // The roster can surface an unsent message without ever handing its
     // contents to another composer or the restart draft.
     return chat?.failedSends.length ? { ...current, failedCount: chat.failedSends.length } : current;
-  }, [store.draftRevision]);
+  }, [store.draftRevision, fileRevision]);
   const [workspacePrompt, setWorkspacePrompt] = useState(null); // { sessionId }: resuming it asks first
   // Discard only after a confirmed close, including a removed specialist.
   useEffect(() => {
@@ -45,7 +47,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     }
   }, [store.list]);
 
-  // Deliver a draft after restart or files staged while away to the right chat.
+  // Deliver a draft after restart to the right chat.
   const restoreUnsent = useCallback((chatId, text, attachments = []) => {
     dispatch({ type: 'restore-unsent', chatId, text, attachments, nonce: Date.now() });
   }, []);
@@ -308,7 +310,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     keep: (chatId, kept) => api.chats.keep(chatId, kept).catch(error => report(error, chatId)),
     forceQuit: () => api.forceQuit().catch(report),
     attach: pages.requestAttach,
-    navigate, report, restoreUnsent, useModel: switchModel, openRun, openResult,
+    navigate, report, useModel: switchModel, openRun, openResult,
     // The chat with a bot: run the bot unattended, open its page, close the chat.
     runBot, manageBot, closeChat, newBot, newConversation,
     specialistDraft: draft => showBots('new', 'profile', null, null, draft),
@@ -348,7 +350,21 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     },
     // The header's Files button (toggleArtifacts in workspace-layout.js).
     toggleArtifacts: layout.toggleArtifacts,
-    saveDraft: (chatId, value) => drafts.current.set(chatId, value),
+    saveDraft(chatId, value) {
+      const previous = drafts.current.get(chatId);
+      drafts.current.set(chatId, value);
+      // A cancelled picker or a failed copy can finish with no composer
+      // mounted. Release only its own marker so the roster and End session
+      // see the current draft. A successful batch still needs its composer.
+      const { staging } = value;
+      if (!staging?.ready || staging === previous?.staging) return;
+      staging.ready.then(added => {
+        const current = drafts.current.get(chatId);
+        if (added.length || current?.staging !== staging) return;
+        drafts.current.set(chatId, { ...current, staging: null });
+        setFileRevision(revision => revision + 1);
+      });
+    },
     saveSelection(chatId, field) {
       const draft = drafts.current.get(chatId);
       if (!draft?.text || draft.text !== field?.value) return;

@@ -479,7 +479,6 @@ export const ChatView = memo(function ChatView({ chat, summary, chats, bot = nul
           failedSends={chat.failedSends} conversationId={summary?.conversationId} hasQueue={!!summary?.pending} turn={chat.currentTurn} conversation={chat.conversation}
           onFailed={payload => actions.sendFailed(chat.id, payload)} onResolve={(...args) => actions.resolveSend(chat.id, ...args)}
           onRules={() => actions.navigate('settings', 'permissions')}
-          onUnsent={(text, attached) => actions.restoreUnsent(chat.id, text, attached)}
           onDraft={value => actions.saveDraft(chat.id, value)} onSubmit={submit} onUpdate={(text, turn) => actions.updateTask(chat.id, text, turn)}
           onSide={question => actions.sideQuestion(chat.id, question)} sideOpen={sideId !== null} onCloseSide={closeSide}
           onStop={() => actions.stop(chat.id)} onError={report} draft={draft} attachRequest={attachRequest} inputRef={input}

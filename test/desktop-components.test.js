@@ -243,7 +243,7 @@ test("a specialist keeps its chat's model picker while its profile loads or is u
 });
 
 test("the message box: Send when idle, Follow up while a task runs, closed while a question waits (#749)", () => {
-  const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onUnsent: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
+  const base = { chatId: waiting.chatId, commands: [], onDraft: NOOP, onSubmit: NOOP, onUpdate: NOOP, onSide: NOOP, onStop: NOOP, onError: NOOP,
     mode: "ask", onMode: NOOP };
   const idle = markup(Composer, { ...base, busy: false, waiting: false });
   assert.match(idle, /<message-input id="input" role="textbox" aria-multiline="true" contentEditable="plaintext-only"[^>]* aria-label="Message Gizmo"[^>]* aria-placeholder="Message Gizmo…"/);
@@ -339,6 +339,7 @@ test("an unsent message stays separate from the active text, files and invitees"
   assert.doesNotMatch(newer, /<message-input[^>]* data-empty|<button id="send"[^>]* disabled/);
   assert.match(newer, />Retry<.*disabled="">Restore<.*>Discard</);
   assert.match(show({ attachments: [{ id: "g", name: "notes.txt" }] }), /disabled="">Restore</);
+  assert.match(show({ staging: { mode: "update" } }), /disabled="">Restore</, "a pending file already occupies the draft");
   assert.match(show(), />Restore</);
   assert.doesNotMatch(show(), /disabled="">Restore</);
 });

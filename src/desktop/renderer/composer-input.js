@@ -37,6 +37,17 @@ export const BUSY_ATTACH_MESSAGE = 'Wait for this conversation to be ready befor
 // Shown with attachments that were staged before the task started.
 export const STAGED_ATTACHMENTS_NOTE = 'Only a new task can include these files. They’ll stay here until you send one.';
 
+// An unfinished copy occupies its draft even before it has an attachment id.
+export const hasDraftFiles = draft => Boolean(draft?.staging || draft?.attachments?.length);
+
+// Start each read immediately, but keep a single completion for the whole
+// draft, in selection order. A failed read must not unlock the others.
+export function stageDraftFiles(previous, destination, load, onError) {
+  const request = Promise.resolve().then(load).catch(error => { onError(error); return []; });
+  const ready = Promise.all([previous?.ready ?? [], request]).then(([first, added]) => mergeAttachments(first, added));
+  return { ...(previous ?? destination), ready };
+}
+
 // File copies and rejected sends can finish after a chat switch. A draft
 // may already include some of those files when the message box reopens.
 export function mergeAttachments(first, second) {

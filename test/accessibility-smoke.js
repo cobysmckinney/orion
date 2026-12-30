@@ -1132,6 +1132,148 @@ async function checkAttachments() {
     await js(`${files}.restore()`);
   }
   await checkRejectedMessages(select, original, other);
+  await checkPendingAttachments(select, original, other);
+}
+
+// Hold the file reads and bridge calls separately. Enter submits the form
+// even with a disabled Send button, so check the actual deliveries too.
+async function checkPendingAttachments(select, original, other) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const chips = "document.querySelectorAll('#composer .attachment-chip').length";
+  const enter = () => js(`${input}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  const drop = () => js(`(() => {
+    ${files}.drop = Promise.withResolvers();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['text'], 'notes.txt'));
+    ${input}.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  })()`);
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  await js("a11yDemo.enableAttachments()");
+  try {
+    await js(`${files}.paste(['cells.png'], 'North\\t12')`);
+    await until(`${input}.value === 'North\\t12' && !document.getElementById('send').disabled`, 'spreadsheet text is ready immediately');
+    assert.equal(await js(`${files}.reads`), 0, 'the accompanying picture is never read');
+    await compose('Read both files');
+    await js(`${files}.read = { first: Promise.withResolvers() }; ${files}.paste(['first', 'second']);
+      ${input}.form.requestSubmit()`);
+    assert.deepEqual(await js(`${files}.sent`), [], 'a same-event submit cannot beat the pending render');
+    await until(`!!${files}.copies.second`, 'the second file is ready to copy');
+    await js(`${files}.copies.second.resolve({ id: 'two', name: 'second' })`);
+    await nextPaint();
+    await enter();
+    assert.deepEqual(await js(`${files}.sent`), [], 'Enter cannot submit just the second file');
+    assert.ok(await js(`document.getElementById('send').disabled && !!document.querySelector('#composer [role=status]')`));
+    await select(other);
+    // The teaching check later in the suite reuses this specialist's draft.
+    const specialistDraft = await js(`${input}.value`);
+    assert.match(specialistDraft, /^Unfinished note/);
+    await send('A different chat');
+    await until(`${files}.sent.length === 1 && ${chips} === 0`, 'the other chat can send');
+    assert.deepEqual(await js(`${files}.sent[0].ids`), []);
+    await compose(specialistDraft);
+    await select(original);
+    await until(`${input}.value === 'Read both files' && document.getElementById('send').disabled`, 'the pending draft survives a round trip');
+    await js(`${files}.read.first.resolve(new ArrayBuffer(1))`);
+    await until(`!!${files}.copies.first`, 'the first file is now copying');
+    await enter();
+    assert.equal(await js(`${files}.sent.length`), 1, 'the bridge is still staging the first file');
+    await js(`${files}.copies.first.resolve({ id: 'one', name: 'first' })`);
+    await until(`${chips} === 2 && !document.getElementById('send').disabled`, 'both files are ready');
+    await enter();
+    await until(`${files}.sent.length === 2 && ${chips} === 0`, 'both files went with one message');
+    assert.deepEqual(await js(`${files}.sent[1]`), { id: chatId, text: 'Read both files', ids: ['one', 'two'] });
+    await send('Unrelated');
+    assert.deepEqual(await js(`${files}.sent[2]`), { id: chatId, text: 'Unrelated', ids: [] });
+
+    await drop();
+    await send('Keep this draft');
+    await js(`${files}.drop.reject(new Error('Cannot copy notes'))`);
+    await until(`${input}.value === 'Keep this draft' && !document.getElementById('send').disabled &&
+      document.getElementById('messages').textContent.includes('Cannot copy notes')`, 'a failed copy leaves the text and explains the failure');
+    assert.equal(await js(`${files}.sent.length`), 3, 'a failure does not auto-send the draft');
+    await drop();
+    await js(`a11yDemo.deliver({ type: 'restore-input', chatId: '${chatId}', text: 'Recovered message' })`);
+    await until(`${input}.value === 'Recovered message' && !document.getElementById('send').disabled`, 'a replacement owns a fresh draft');
+    await js(`${files}.drop.resolve([{ id: 'old', name: 'old.txt' }])`);
+    await until(`${files}.removed.length === 1 && ${chips} === 0`, 'the superseded copy is released');
+    assert.deepEqual(await js(`${files}.removed`), [[chatId, 'old']]);
+    await enter();
+    assert.deepEqual(await js(`${files}.sent.at(-1)`), { id: chatId, text: 'Recovered message', ids: [] });
+    await compose('');
+
+    await js(`orion.chats.list().then(view => {
+      a11yDemo.deliver({ type: 'chats:status', ...view, chats: view.chats.map(item =>
+        item.id === '${chatId}' ? { ...item, conversationId: 'active' } : item) });
+      a11yDemo.deliver({ type: 'state', busy: true, phase: 'Working', chatId: '${chatId}' });
+    })`);
+    await until("!document.getElementById('update-task').hidden", 'a follow-up can be written');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened`, 'the busy chat opened the picker');
+    await compose('Keep the follow-up');
+    await js(`${files}.picker.resolve([]); ${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+    await until(`${input}.value === 'Keep the follow-up' && document.getElementById('update-task').matches('[aria-label="Send follow-up"]:enabled')`,
+      'cancelling the picker keeps the old destination');
+    await click('#attach');
+    await click('#attach-files');
+    await until(`${files}.opened && ${input}.getAttribute('aria-label') === 'Next task'`, 'adding files selects the queue immediately');
+    await send('Queue the notes');
+    await click('.composer-destinations button:first-child');
+    await enter();
+    assert.ok(await js(`document.getElementById('update-task').disabled && !${files}.updates.length && !${files}.queued.length &&
+      ${input}.value === 'Queue the notes'`), 'the pending request cannot be split or redirected to the current task');
+    await js(`${files}.picker.resolve([{ id: 'notes', name: 'notes.txt' }])`);
+    await until(`${chips} === 1 && document.getElementById('update-task').matches('[aria-label="Add to task queue"]:enabled')`, 'ready for the queue');
+    await enter();
+    await until(`${files}.queued.length === 1 && !${input}.value && ${chips} === 0`, 'the queue took the complete request');
+    assert.deepEqual(await js(`${files}.queued`), [{ id: chatId, conversation: 'active', text: 'Queue the notes', ids: ['notes'] }]);
+    assert.deepEqual(await js(`${files}.updates`), []);
+    await checkStagedFollowUps(chatId, drop);
+    await drop();
+    await js("orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))");
+    await until(`!document.querySelector('#composer .attachment-note')`, 'the old conversation no longer owns this composer');
+    await js(`${files}.drop.resolve([{ id: 'stale', name: 'stale.txt' }])`);
+    await until(`${files}.removed.length === 2 && ${chips} === 0`, 'a late queue copy cannot reach a different conversation in the same chat');
+    assert.deepEqual(await js(`${files}.removed.at(-1)`), [chatId, 'stale']);
+  } finally {
+    await js(`${files}.restore(); a11yDemo.deliver({ type: 'state', busy: false, phase: 'Ready', chatId: '${chatId}' });
+      orion.chats.list().then(view => a11yDemo.deliver({ type: 'chats:status', ...view }))`);
+  }
+}
+
+// Unread instructions belong to the stopped task. They must be recoverable
+// even when the new draft is waiting for a picker or a copy and has no text.
+async function checkStagedFollowUps(chatId, drop) {
+  const files = 'a11yDemo.files';
+  const input = "document.getElementById('input')";
+  const restore = '.failed-send-actions button:nth-child(2)';
+  for (const picker of [true, false]) {
+    const text = picker ? 'Return during the picker' : 'Return during the copy';
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'queued', chatId: '${chatId}', text: '${text}' })`);
+    if (picker) {
+      await js(`${files}.picker = Promise.withResolvers(); ${files}.opened = false`);
+      await click('#attach');
+      await click('#attach-files');
+      await until(`${files}.opened`, 'picker is waiting');
+    } else await drop();
+    await until("!!document.querySelector('#composer .attachment-note[role=status]')", 'files are pending');
+    await js(`a11yDemo.deliver({ type: 'follow-up', status: 'cancelled', chatId: '${chatId}' })`);
+    await until(`document.querySelector('.failed-send-text')?.textContent === '${text}' &&
+      !${input}.value && document.querySelector('${restore}').disabled`, 'an unread follow-up stays separate from pending files');
+    if (picker) await js(`${files}.picker.resolve([])`);
+    else {
+      await js(`${files}.drop.resolve([{ id: 'agenda', name: 'agenda.txt' }])`);
+      await until(`!!document.querySelector('.attachment-chip') && !${input}.value`, 'a completed file never picks up the old text');
+      await send('New request');
+      await until(`${files}.queued.length === 2`, 'the new task takes its own file');
+      assert.deepEqual(await js(`${files}.queued[1]`), { id: chatId, conversation: 'active', text: 'New request', ids: ['agenda'] });
+    }
+    await until(`document.querySelector('${restore}')?.disabled === false`, 'the follow-up can be recovered once the new draft is clear');
+    await click(restore);
+    await until(`${input}.value === '${text}' && !document.querySelector('.failed-send, .attachment-chip')`, 'only the original follow-up returns');
+    await compose('');
+  }
 }
 
 // Two sends fail out of order. A retry can span a bot switch and fail
