@@ -7,6 +7,7 @@ import {
 } from "./constants.js";
 import { isPrivateConfigFile, describeProtection, resolveAbsPath } from "./paths.js";
 import { MAX_TEXT_FILE_BYTES, readTextBytes, decodeText, encodeText, isLosslessText, lineCount, lineEndingStyle } from "./binary.js";
+import { nextLineBreak } from "./core/text-lines.js";
 import { runShellTool } from "./shell.js";
 import {
   listFilesTool, fileInfoTool, deletePathTool, movePathTool, copyPathTool, makeDirectoryTool,
@@ -89,8 +90,8 @@ const LINE_BLOCK = 256;
 function indexLines(text) {
   const blocks = [0];
   let totalLines = 1;
-  for (let lf = text.indexOf("\n"); lf !== -1 && lf < text.length - 1; lf = text.indexOf("\n", lf + 1)) {
-    if (totalLines % LINE_BLOCK === 0) blocks.push(lf + 1);
+  for (let next = nextLineBreak(text, 0); next !== -1 && next < text.length; next = nextLineBreak(text, next)) {
+    if (totalLines % LINE_BLOCK === 0) blocks.push(next);
     totalLines++;
   }
   return { text, blocks, totalLines };
@@ -122,19 +123,20 @@ function fileLines(fullPath, stats) {
 }
 
 // Locate the page within its block, then slice the original text once so
-// mixed LF/CRLF terminators can be copied into exact edits.
+// mixed LF, CRLF and CR terminators can be copied into exact edits.
 function selectPage({ text, blocks, totalLines }, startLine, maxLines) {
   const offset = startLine - 1;
   let start = blocks[Math.floor(offset / LINE_BLOCK)];
-  for (let i = 0; i < offset % LINE_BLOCK; i++) start = text.indexOf("\n", start) + 1;
+  for (let i = 0; i < offset % LINE_BLOCK; i++) start = nextLineBreak(text, start);
 
   const count = Math.min(maxLines, totalLines - offset);
+  const limit = Math.min(text.length, start + READ_MAX_CHARS);
   let end = start;
   let consumed = 0;
   while (consumed < count) {
-    const lf = text.indexOf("\n", end);
-    const next = lf < 0 ? text.length : lf + 1;
-    if (next - start > READ_MAX_CHARS) break;
+    const afterBreak = nextLineBreak(text, end, limit);
+    const next = afterBreak === -1 ? text.length : afterBreak;
+    if (next > limit) break;
     end = next;
     consumed++;
   }
@@ -258,14 +260,6 @@ function replaceMatches(text, oldStr, newStr, firstIndex) {
   return result + parts.join("") + text.slice(start);
 }
 
-function matchEol(oldStr, eol) {
-  // Models usually emit "\n"; the workspace files are often CRLF. Accept either
-  // spelling rather than failing an exact-match edit on an invisible difference.
-  const normalized = oldStr.replace(/\r\n/g, "\n");
-  if (eol === "\r\n") return normalized.replace(/\n/g, "\r\n");
-  return normalized;
-}
-
 // An edit_file error returned before any write began is a clean refusal: the
 // file was not touched, so the call is marked not_executed and a linked batch
 // row stays open for a corrected call. A failure during the write is not.
@@ -358,8 +352,10 @@ function prepareEdit(args, plan) {
       return editResult(fullPath, { error: "Stale expected_revision. File changed since read_file; read it again. Nothing changed." });
     }
     const eolStyle = lineEndingStyle(original);
-    const normalizeText = (text) => eolStyle === "mixed" || eolStyle === "none"
-      ? text : matchEol(text, eolStyle === "CRLF" ? "\r\n" : "\n");
+    // Models usually emit LF. Preserve a uniform file's original endings,
+    // and require an exact match for a file with mixed endings.
+    const ending = { LF: "\n", CRLF: "\r\n", CR: "\r" }[eolStyle];
+    const normalizeText = (text) => ending ? text.replace(/\r\n?|\n/g, ending) : text;
     if (oldStr === "") {
       if (args.overwrite !== true || args.expected_revision === undefined) {
         return editResult(fullPath, { error: "File already exists. Whole-file replacement requires overwrite:true and expected_revision from read_file. Use nonempty old_str for an exact edit." });
@@ -375,7 +371,7 @@ function prepareEdit(args, plan) {
     const firstIndex = original.indexOf(normalizedOld);
 
     if (firstIndex === -1) {
-      const generic = eolStyle === "mixed" && original.replace(/\r\n/g, "\n").includes(oldStr.replace(/\r\n/g, "\n"));
+      const generic = eolStyle === "mixed" && original.replace(/\r\n?/g, "\n").includes(oldStr.replace(/\r\n?/g, "\n"));
       return editResult(fullPath, {
         action: "old_str_not_found",
         error: generic
@@ -414,7 +410,8 @@ function prepareEdit(args, plan) {
     plan.write = { target: writePath, bytes: replacementBytes, previous, originalBytes };
 
     const linesBefore = lineCount(original);
-    const linesAfter = linesBefore + occurrences * (lineCount(newStr) - lineCount(normalizedOld));
+    // An edit can join a CR and LF into one break, or split one in two.
+    const linesAfter = lineCount(replacement);
 
     return editResult(fullPath, {
       action: "modified",

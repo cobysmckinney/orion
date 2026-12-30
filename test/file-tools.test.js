@@ -361,7 +361,10 @@ test("search_files shows the match on wide lines and keeps Unicode and line boun
   assert.ok(excerpts[2].startsWith("...") && excerpts[2].endsWith("needle"));
   assert.equal(excerpts[3], "short needle");
   assert.deepEqual(searchFilesTool({ path, pattern: "^$" }).matches.map(match => match.line), [1, 6]);
-  assert.deepEqual(searchFilesTool({ path: file("lone-cr.txt", "needle\r"), pattern: "\\r$" }).matches.map(match => match.text), ["needle\r"]);
+  const lone = file("lone-cr.txt", "needle\r");
+  assert.deepEqual(searchFilesTool({ path: lone, pattern: "\\r$" }).matches, []);
+  assert.deepEqual(searchFilesTool({ path: lone, pattern: "^needle$" }).matches, [{ file: lone, line: 1, text: "needle" }]);
+  assert.deepEqual(searchFilesTool({ path: lone, pattern: "^$" }).matches, [{ file: lone, line: 2, text: "" }]);
 });
 
 test("search_files reads a large file that is named as the path, and says why it cannot search a file", () => {
@@ -630,9 +633,15 @@ test("read_file pages below the result budget with exact next_start, and accepts
 
 test("read_file pages across index blocks with mixed line endings, trailing newlines and empty files", () => {
   const lines = Array.from({ length: 4096 }, (_, i) => i % 3 === 0 ? "\n" : i + " 🚀\r\n");
+  lines[255] = "end of block\r";
+  lines[256] = "new block\r\n";
   for (const tail of ["", "last", "\n"]) {
     const path = file("blocks-" + tail.length + (tail ? tail.charCodeAt(0) : 0) + ".txt", lines.join("") + tail);
     const expected = tail ? [...lines, tail] : lines;
+    for (const start of [256, 257]) {
+      const page = readFileTool({ path, start_line: start, max_lines: 1 });
+      assert.deepEqual([page.content, page.next_start], [lines[start - 1], start + 1]);
+    }
     for (const start of [1, 255, 256, 257, 512, 513, 4096, 4097]) {
       const page = readFileTool({ path, start_line: start, max_lines: 301 });
       assert.equal(page.total_lines, expected.length);
@@ -650,6 +659,61 @@ test("read_file pages across index blocks with mixed line endings, trailing newl
   assert.ok(page.content.isWellFormed());
   assert.equal(page.next_start, 2);
   assert.equal(readFileTool({ path: huge, start_line: 2 }).content, "end");
+});
+
+test("line pages, anchored searches and extraction agree on LF, CRLF and CR", async () => {
+  for (const [style, ending] of [["LF", "\n"], ["CRLF", "\r\n"], ["CR", "\r"]]) {
+    const text = ["first", "middle", "last"].join(ending);
+    const path = file(style + "-lines.txt", text);
+    const document = TOOL_REGISTRY.extract_document({ path });
+    assert.deepEqual(document.items.map(item => item.text), ["first", "middle", "last"]);
+    assert.equal(TOOL_REGISTRY.file_info({ path }).lines, 3);
+    const search = await TOOL_REGISTRY.search_files({ path, pattern: "^middle$" });
+    assert.deepEqual(search.matches, [{ file: path, line: 2, text: "middle" }]);
+    for (const { line, text } of document.items) {
+      const page = readFileTool({ path, start_line: line, max_lines: 1 });
+      assert.equal(page.eol, style);
+      assert.equal(page.total_lines, 3);
+      assert.equal(page.returned_lines, 1);
+      assert.equal(page.content, text + (line === 3 ? "" : ending));
+      assert.equal(page.next_start, line === 3 ? undefined : line + 1);
+    }
+    const middle = readFileTool({ path, start_line: 2, max_lines: 1 });
+    const edit = editFileTool({ path, old_str: middle.content, new_str: "new\nline\n", expected_revision: middle.revision });
+    assert.deepEqual([edit.first_line, edit.lines_before, edit.lines_after, edit.eol], [2, 3, 4, style]);
+    assert.equal(readFileSync(path, "utf8"), ["first", "new", "line", "last"].join(ending));
+  }
+});
+
+test("shortened read_file pages preserve complete CR lines and resume without gaps", () => {
+  const lines = Array.from({ length: 700 }, (_, index) => index + '"'.repeat(40) + "\r");
+  const path = file("bounded-cr.log", lines.join(""));
+  const full = readFileTool({ path });
+  const sent = boundToolResult(full, constants.SENT_RESULT_CHARS);
+  assert.ok(sent.returned_lines > 0 && sent.returned_lines < lines.length);
+  assert.equal(sent.content, lines.slice(0, sent.returned_lines).join(""));
+  assert.equal(sent.next_start, sent.returned_lines + 1);
+  assert.equal(sent.content + readFileTool({ path, start_line: sent.next_start }).content, lines.join(""));
+});
+
+test("a budget boundary between CR and LF does not finish a line", () => {
+  const prefix = "x".repeat(999);
+  const page = boundToolResult({ content: prefix + "\r\n" + prefix, start_line: 1, returned_lines: 2 }, 1_600);
+  assert.equal(page.content, prefix);
+  assert.equal(page.returned_lines, 0);
+  assert.equal(page.next_start, undefined);
+});
+
+test("editing a mixed file preserves exact endings and counts a newly joined CRLF once", () => {
+  const path = file("join-break.txt", "first\rmiddle\nlast");
+  const page = readFileTool({ path, start_line: 2, max_lines: 1 });
+  assert.equal(page.eol, "mixed");
+  assert.equal(page.content, "middle\n");
+  const refused = editFileTool({ path, old_str: "first\nmiddle", new_str: "wrong" });
+  assert.equal(refused.action, "old_str_not_found");
+  const edit = editFileTool({ path, old_str: "middle", new_str: "", expected_revision: page.revision });
+  assert.deepEqual([edit.first_line, edit.lines_before, edit.lines_after, edit.eol], [2, 3, 2, "CRLF"]);
+  assert.equal(readFileSync(path, "utf8"), "first\r\nlast");
 });
 
 test("read_file reuses its line index until the file changes", (t) => {
@@ -1672,6 +1736,8 @@ test("a whole-file approval distinguishes a mixed-ending rewrite from an unchang
   const overwrite = path => overwriteApprovalDetail({ path, overwrite: true, new_str: "one\ntwo\n" }).approval_text;
   assert.match(overwrite(file("mixed-approval.txt", "one\r\ntwo\n")), /changes line endings/i);
   assert.match(overwrite(file("uniform-approval.txt", "one\r\ntwo\r\n")), /same text/);
+  assert.match(overwrite(file("cr-approval.txt", "one\rtwo\r")), /same text/);
+  assert.match(overwrite(file("mixed-cr-approval.txt", "one\rtwo\n")), /changes line endings/i);
 });
 
 test("an edit_file refusal before writing is marked not_executed; a write is not", () => {

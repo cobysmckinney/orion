@@ -1,4 +1,5 @@
 import { MAX_TOOL_RESULT_CHARS } from "./constants.js";
+import { nextLineBreak } from "./core/text-lines.js";
 
 // What a failed call did, in the words dispatch, recovery, the context
 // summary and the task record read (src/task-evidence.js). Build such a
@@ -27,13 +28,15 @@ export function isToolFailure(result) {
 //   items       a list with start (extract_document, list_files)
 // A tool that returns pages in one of these forms needs no code here.
 function shortenLinePage(result, field, length) {
-  let content = result[field].slice(0, length);
-  const lastNewline = content.lastIndexOf("\n");
-  if (lastNewline >= 0) content = content.slice(0, lastNewline + 1);
-  // Avoid exposing half a CRLF terminator in a single overlong line.
-  else if (content.endsWith("\r")) content = content.slice(0, -1);
-  const completeLines = (content.match(/\n/g) || []).length;
-  result[field] = content;
+  const text = result[field];
+  let end = 0, completeLines = 0;
+  for (let next; (next = nextLineBreak(text, end, length)) !== -1;) {
+    end = next;
+    completeLines++;
+  }
+  // A prefix of one overlong line must not expose half a CRLF.
+  if (!end) end = text[length - 1] === "\r" && text[length] === "\n" ? length - 1 : length;
+  result[field] = text.slice(0, end);
   result.returned_lines = completeLines;
   if (completeLines) result.next_start = result.start_line + completeLines;
   else delete result.next_start;
