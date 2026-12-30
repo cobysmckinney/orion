@@ -1158,9 +1158,10 @@ export function createChatManager(options) {
 
   // Why showing another page for this chat's task would interrupt the person,
   // or null (#1540). The task itself may be working: it is the one asking.
+  // Another program may be in front; the page is there when they come back.
   function interruption(chatId) {
     const chat = chats.get(chatId);
-    if (!chat || visibleChatId() !== chatId) return "Another conversation, page or window is in front.";
+    if (!chat || chatId !== activeChatId || !chatInView || !windowVisible) return "The user is looking at something else in Gizmo.";
     if (hasDraft(chat)) return "The user has an unsent message here.";
     if (chat.ui.prompting) return "A question here is waiting for the user.";
     return null;

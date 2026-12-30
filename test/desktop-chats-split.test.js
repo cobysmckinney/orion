@@ -233,10 +233,10 @@ test("another page may open only over the chat in view, with nothing unsent and 
   ui.cancelModal();
   await asked;
   manager.setInView(false);
-  assert.match(manager.interruption(first), /in front/);
+  assert.match(manager.interruption(first), /something else/);
   manager.setInView(true);
   const { id: second } = manager.create();
-  assert.match(manager.interruption(first), /in front/);
+  assert.match(manager.interruption(first), /something else/);
   assert.equal(manager.interruption(second), null);
   assert.ok(manager.interruption("chat-gone"));
   await manager.quitAll();

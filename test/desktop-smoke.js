@@ -5355,6 +5355,24 @@ try {
   await js(`window.orion.chats.close(${JSON.stringify(secondChat)})`);
   await until(`!${chatItem(secondChat)} && document.querySelector('[data-chat-id].selected')?.dataset.chatId === ${JSON.stringify(firstChat)}`);
 
+  // The model's tool shows a setting (#1540) unless the user has something
+  // unsent here. Moving there and back leaves the message box as it was.
+  const { default: opener } = await import('../src/features/gizmo-open.js');
+  const openSetting = setting => opener.handlers.open_gizmo_settings({ setting }, { chatId: firstChat, headless: () => false });
+  const settled = () => js('new Promise(resolve => setTimeout(resolve, 250))');
+  await fill('#input', 'An unsent message');
+  await settled();
+  assert.match(openSetting('text size').reason, /unsent message/);
+  assert.equal(await js("document.getElementById('input').value"), 'An unsent message');
+  await fill('#input', '');
+  await settled();
+  assert.deepEqual(openSetting('text size'), { opened: true, where: 'Settings, General, Text size' });
+  await until("document.querySelector('#settings-panel-general #text-size')?.contains(document.activeElement)");
+  await settled();
+  assert.equal(openSetting('theme').opened, false, 'another page already covers the chat');
+  await clickBot('#place-back');
+  await until("!!document.getElementById('input')");
+
   // A small display can start in compact Settings. Exercise the section
   // picker, then hide the sidebar to give the keyboard tabs room to appear.
   const settingsSize = window.getSize();
@@ -5377,7 +5395,7 @@ try {
     await js(control + '.focus()');
     await key({ key: name }, control);
   };
-  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '6,4');
+  assert.equal(await js("[...document.querySelectorAll('.settings-tabs [role=tablist]')].map(list => list.querySelectorAll('[role=tab]').length).join()"), '6,5');
   await tabKey('general', 'ArrowDown');
   await until("document.activeElement?.id === 'settings-tab-models' && !!document.querySelector('#settings-providers')");
   assert.equal(await js("!!document.querySelector('#settings-tab-bots, #settings-tab-usage, #settings-tab-safety')"), false);
