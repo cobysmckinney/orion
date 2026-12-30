@@ -195,6 +195,43 @@ test("a window saved on a monitor that is gone opens where the system puts it, a
   assert.equal(windowPlacement({ bounds: { x: 100, y: -500, width: 800, height: 600 } }, [primary]).x, undefined);
 });
 
+test("a reachable title bar keeps the window on that display with its whole restored size in view (#1277)", () => {
+  const smaller = { workArea: { x: 0, y: 0, width: 1280, height: 720 } };
+  for (const maximized of [false, true]) {
+    const oversized = { bounds: { x: 100, y: 650, width: 2100, height: 1100 }, maximized };
+    assert.deepEqual(windowPlacement(oversized, [smaller]), { ...smaller.workArea, maximized });
+    const place = (x) => windowPlacement({ bounds: { x, y: 100, width: 800, height: 600 }, maximized }, [primary]);
+    assert.deepEqual(place(1800), { x: 1120, y: 100, width: 800, height: 600, maximized }, "120 pixels of title bar on screen");
+    assert.deepEqual(place(1801), { width: 800, height: 600, maximized }, "119 pixels leaves placement to the system");
+    assert.deepEqual(place(-680), { x: 0, y: 100, width: 800, height: 600, maximized }, "the left edge is also clamped");
+  }
+});
+
+test("mixed-scale displays use the work area with the most title bar, including negative origins", () => {
+  const left = { scaleFactor: 1.5, workArea: { x: -1280, y: 60, width: 1280, height: 720 } };
+  const main = { scaleFactor: 1, ...primary };
+  for (const maximized of [false, true]) {
+    const saved = { bounds: { x: -800, y: 400, width: 960, height: 600 }, maximized };
+    for (const displays of [[main, left], [left, main]]) {
+      assert.deepEqual(windowPlacement(saved, displays), { x: -960, y: 180, width: 960, height: 600, maximized });
+    }
+    const removed = { bounds: { x: 2000, y: 100, width: 1500, height: 900 }, maximized };
+    assert.deepEqual(windowPlacement(removed, [left]), { width: 1280, height: 720, maximized });
+  }
+});
+
+test("a work area smaller than the window minimum keeps the top left accessible", () => {
+  const tiny = { workArea: { x: -450, y: 30, width: 450, height: 400 } };
+  const bounds = { x: -360, y: 80, width: 800, height: 600 };
+  assert.deepEqual(windowPlacement({ bounds }, [tiny]), { x: -450, y: 30, width: 480, height: 480, maximized: false });
+});
+
+test("a title bar needs all 32 pixels of height to keep its place on the display", () => {
+  const place = (y) => windowPlacement({ bounds: { x: 5, y, width: 800, height: 600 } }, [primary]);
+  assert.deepEqual(place(1008), { x: 5, y: 440, width: 800, height: 600, maximized: false });
+  assert.deepEqual(place(1009), { width: 800, height: 600, maximized: false });
+});
+
 function fakeWindow(bounds, maximized = false) {
   const listeners = {};
   return {

@@ -3,15 +3,13 @@
 import { lstat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { discardStagedAttachments, MAX_ATTACHMENT_BYTES, stageAttachmentsFromPaths } from '../attachments.js';
+import { artifactIdentity as identity } from '../artifacts/file-identity.js';
 import { namesDataStream, sameFile } from '../paths.js';
 import { SESSION_ID_PATTERN } from './ids.js';
 
 const changed = () => new Error('The file or conversation changed. Reload the file before trying again.');
 
-// A file edited in another app can have a new identity or contents even
-// when its artifact version and byte count have not changed.
 const inspect = path => lstat(path, { bigint: true }).catch(() => null);
-const identity = info => info?.isFile() ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/') : null;
 
 export async function artifactStamp(path) {
   return identity(await inspect(path));

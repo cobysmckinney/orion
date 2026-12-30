@@ -6,7 +6,7 @@ import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { recordDiagnostic } from "../diagnostics.js";
 import { readLearningConfig, reserveTeamDialogue } from "./state.js";
 import { teamDialogue } from "./team-dialogue.js";
-import { claimTeamChat, currentTeamChat, recordTeamTask, saveTeamChat, teamScope } from "./teamwork.js";
+import { claimTeamChat, currentTeamChat, recordTeamTask, releaseTeamChat, saveTeamChat, teamScope } from "./teamwork.js";
 
 export function teamLearningAllowed(policy = machinePolicy()) {
   if (readLearningConfig().mode === "off") return false;
@@ -23,7 +23,14 @@ async function exchange(job, signal, now) {
     const { dailyLimit } = readLearningConfig();
     if (!eligible() || dailyLimit < 2) return "skipped";
     const claim = await claimTeamChat(job.ids, now(), eligible);
-    if (!claim || !eligible() || !await reserveTeamDialogue(dailyLimit)) return "skipped";
+    if (!claim) return "skipped";
+    let reserved = false;
+    try {
+      reserved = eligible() && await reserveTeamDialogue(dailyLimit);
+    } finally {
+      if (!reserved) await releaseTeamChat(claim);
+    }
+    if (!reserved) return "skipped";
     const callModel = async (...args) => {
       if (!eligible() || !currentTeamChat(claim)) return null;
       const reply = await call(...args);
@@ -95,7 +102,8 @@ export function createTeamChats({ idleMs = 90_000, now = Date.now, changed = () 
     const scope = teamScope();
     if (scope === "off" || (!board && scope !== "all") || !teamLearningAllowed(job.policy)) return;
     const mode = readLearningConfig().mode;
-    const recorded = board ? recordTeamTask(board, () => job.current() && teamLearningAllowed(job.policy))
+    const canRecord = job.canRecord ?? job.current;
+    const recorded = board ? recordTeamTask(board, () => canRecord() && teamLearningAllowed(job.policy))
       .then(saved => { if (saved) changed(); return !!saved; }).catch(() => false) : true;
     if (board || !pending?.ids) pending = { ...job, mode, ids: board?.ids, recorded };
     schedule();
