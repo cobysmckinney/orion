@@ -10,6 +10,17 @@ const peers = invitationPeers([review], [group]);
 const refs = text => referenceRanges(text, botMentions(text, peers).invited);
 const labels = text => refs(text).map(ref => ref.label);
 
+test('only recorded attachments are removed from the prompt, even when the two texts are identical', () => {
+  const text = 'Reminder\n\n📎 Bring form';
+  assert.deepEqual(sentMessageParts(text, []), { prompt: text, attachments: [] });
+  assert.deepEqual(sentMessageParts(text, ['Bring form']), { prompt: 'Reminder', attachments: ['Bring form'] });
+  assert.deepEqual(sentMessageParts(text), { prompt: text, attachments: [] }, 'ambiguous legacy prose stays intact');
+  const literal = 'Review\n\n📎 notes.txt';
+  assert.deepEqual(sentMessageParts(literal, []), { prompt: literal, attachments: [] });
+  assert.deepEqual(sentMessageParts(literal + '\n\n📎 notes.txt', ['notes.txt'], literal),
+    { prompt: literal, attachments: ['notes.txt'] });
+});
+
 test('a typed paperclip preserves prose and mentions before the attachment list', () => {
   const message = '📎 Ask @Review about notes.pdf\n\n📎 Keep this line.\nMore details.';
   const attachments = '\n\n📎 Q4 report.pdf\n📎 @Review notes.txt';

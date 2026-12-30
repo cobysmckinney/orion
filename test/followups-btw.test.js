@@ -54,7 +54,7 @@ test("a resumed history shows what was said and answered, not the host's own mes
   const entries = historyEntries(conversation, { bridge: true });
   assert.deepEqual(entries.filter((entry) => entry.role !== "TOOL HISTORY"), [
     { role: "SYSTEM", text: "Earlier messages in this conversation were summarized to save space." },
-    { role: "HISTORY", text: "List the invoices" },
+    { role: "HISTORY", text: "List the invoices", attachmentNames: [] },
     { role: "ORION", text: "Let me look." },
     { role: "ORION", text: "There are three invoices." },
   ]);
@@ -81,10 +81,11 @@ test("a resumed history shows what was said and answered, not the host's own mes
 });
 
 test("a restored attachment shows the original prompt and filenames without the model's appendix", () => {
-  const prompt = "Review both files";
+  const prompt = "Review both files\n\n📎 This line is part of the prompt";
   const appendix = "\n\nATTACHED FILES (copies saved by Gizmo)\n- internal path\nContents of meeting.txt:\nprivate fixture";
-  const message = { role: "user", content: prompt + appendix, attachments: [{ name: "meeting.txt" }, { name: "notes.pdf" }] };
-  assert.deepEqual(historyEntries([message]), [{ role: "HISTORY", text: prompt + "\n\n📎 meeting.txt\n📎 notes.pdf" }]);
+  const message = { role: "user", content: prompt + appendix, attachments: [{ name: "C:\\private\\meeting.txt" }, { name: "notes.pdf" }] };
+  assert.deepEqual(historyEntries([message]), [{ role: "HISTORY", text: prompt + "\n\n📎 meeting.txt\n📎 notes.pdf",
+    prompt, attachmentNames: ["meeting.txt", "notes.pdf"] }]);
   assert.equal(message.content, prompt + appendix);
   assert.equal(historyEntries([{ role: "user", content: message.content }])[0].text, prompt + appendix, "a typed example has no attachment metadata");
 });

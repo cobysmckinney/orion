@@ -6,6 +6,7 @@ import { createResponseView } from "../ui-helpers.js";
 import { replySummary } from "../reply-records.js";
 import { postedArtifact, postedLabel } from "./host-posts.js";
 import { taskSource, taskSources } from "../task-sources.js";
+import { messageBeforeAttachments } from "../attachment-path.js";
 
 const SUMMARY_NOTE = "Earlier messages in this conversation were summarized to save space.";
 
@@ -38,14 +39,16 @@ const postedAfter = (note, next) => (postedLabel(note) && next?.role === "assist
 const bridgeResponse = message => isHostResultMessage(message) || (message?.role === "user" &&
   typeof message.content === "string" && startsWithMarker(message.content.trimStart(), PROTOCOL_ERROR_PREFIX));
 
-export const attachmentName = file => typeof file.name === "string" ? file.name.replace(/\s+/g, " ").trim().split(/[\\/]/).at(-1).slice(0, 200) : "";
+export const attachmentName = file => typeof file?.name === "string"
+  ? file.name.replace(/[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]+/gu, " ").split(/[\\/]/).at(-1).trim().slice(0, 240).toWellFormed() : "";
 
-// The stored message includes paths and inline file contents for the model.
-// Show the prompt and the filenames just as the composer did on send.
-function userText(content, attachments) {
-  if (!attachments?.length) return content;
-  const prompt = content.split(/\r?\n\r?\nATTACHED FILES \(copies saved by /, 1)[0];
-  return prompt + "\n\n" + attachments.map(file => "📎 " + attachmentName(file)).join("\n");
+// Keep the complete display text for copying and terminal readers. The
+// desktop also needs to distinguish typed paperclips from real attachments.
+export function userMessageView(prompt, attachments) {
+  const attachmentNames = Array.isArray(attachments) ? attachments.map(attachmentName).filter(Boolean) : [];
+  if (!attachmentNames.length) return { text: prompt, attachmentNames };
+  const text = prompt + "\n\n" + attachmentNames.map(name => "📎 " + name).join("\n");
+  return { text, prompt, attachmentNames };
 }
 
 // The entries to show for a restored history, oldest first: { role, text, sources? }.
@@ -91,8 +94,8 @@ export function historyEntries(conversation, { bridge = false, replies = [] } = 
     } else if (isRealUserMessage(message)) {
       receipt = byTime.get(message.sent_at);
       answer = null;
-      const text = userText(content, message.attachments);
-      if (text.trim()) entries.push({ role: "HISTORY", text });
+      const view = userMessageView(messageBeforeAttachments(message), message.attachments);
+      if (view.text.trim()) entries.push({ role: "HISTORY", ...view });
     } else if (message.role === "assistant") {
       for (const call of message.tool_calls ?? []) {
         if (call.function?.name === "read_scheduled_result") calls.set(call.id, call.function.name);
@@ -170,7 +173,7 @@ export function showHistory(ui, conversation, { bridge, replies, preview = false
   if (ui.restoreMessages) ui.restoreMessages(entries);
   else for (const entry of entries) {
     const { role, text, ...options } = entry;
-    ui.message(role, text, entry.sources || entry.receipt || entry.artifactId ? options : undefined);
+    ui.message(role, text, entry.sources || entry.receipt || entry.artifactId || entry.attachmentNames ? options : undefined);
   }
   const notice = resumeSummary({ ...settings, interrupted: interruptedOperations(conversation) });
   if (notice) ui.message("SESSION", notice);

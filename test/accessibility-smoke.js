@@ -618,6 +618,35 @@ async function checkSentReferences() {
   await until("!document.querySelector('#messages .message-user')", 'the sample message is gone');
 }
 
+async function checkPaperclipMessages() {
+  const chatId = await js("document.querySelector('[data-chat-id].selected').dataset.chatId");
+  const input = "document.getElementById('input')";
+  const rows = "document.querySelectorAll('#messages .message-user .message-content')";
+  for (const role of ['YOU', 'HISTORY']) {
+    const entries = [];
+    for (const [prompt, name] of [['Reminder', 'Bring form'], ['Review', 'notes.txt']]) {
+      const text = prompt + '\n\n📎 ' + name;
+      entries.push({ role, id: 901 + entries.length, text, attachmentNames: [] },
+        { role, id: 902 + entries.length, text, prompt, attachmentNames: [name] });
+    }
+    const events = role === 'HISTORY' ? [{ type: 'history', chatId, entries }] : entries.map(entry => ({ type: 'message', chatId, entry }));
+    await js(`${JSON.stringify(events)}.forEach(event => a11yDemo.deliver(event))`);
+    await until(`${rows}.length === 4`, 'matching typed and attached paperclip lines');
+    assert.deepEqual(await js(`[...${rows}].map(row => [...row.querySelectorAll('.reference-chip')].map(item => [item.dataset.kind, item.textContent]))`),
+      [[], [['attachment', 'Bring form']], [], [['attachment', 'notes.txt']]], role);
+    assert.deepEqual(await js(`[...${rows}].map(row => row.lastElementChild.textContent)`),
+      ['📎 Bring form', 'Bring form', '📎 notes.txt', 'notes.txt']);
+    await js(input + '.focus()');
+    for (const expected of ['Review', 'Review\n\n📎 notes.txt', 'Reminder', 'Reminder\n\n📎 Bring form']) {
+      await press('ArrowUp', 38);
+      assert.equal(await js(input + '.value'), expected, role);
+    }
+    await compose('');
+    await js(`a11yDemo.deliver({ type: 'reset', chatId: '${chatId}' })`);
+    await until(`!${rows}.length`, 'the sample paperclip messages are gone');
+  }
+}
+
 // A centered composer has much less space below it at large text sizes.
 // Its menus must fit in the chat, even when the toolbar wraps.
 async function checkWelcomeCounts() {
@@ -2735,6 +2764,7 @@ async function run() {
   await checkNewChat();
   await checkWelcomeCounts();
   await checkSentReferences();
+  await checkPaperclipMessages();
   await checkBotGroups();
   await checkBotPanel();
   await checkBotHistory();

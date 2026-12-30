@@ -19,6 +19,7 @@ import { createResponseView, createThinkingView } from "../ui-helpers.js";
 import { isHostRequestStart } from "../host-requests.js";
 import { createTaskEvidence, denialKey, taskOutcome, isKnowledgeWrite, holdKnowledge, releaseKnowledge, reviewKey, isVerifiable, openActions, describeActions } from "../task-evidence.js";
 import { attachmentRecord, imagePartsFor } from "../attachments.js";
+import { userMessageView } from "./history-view.js";
 import { applyFeatureMessage, featureRequiredGroups, restoreFeatureSessionFields } from "../features/index.js";
 import { isContinuation } from "../built-in-skills.js";
 import { forgetTaskPermissions } from "../approval-scopes.js";
@@ -186,7 +187,8 @@ export function installRootFrame(ctx) {
     noteDirection(ctx, turn, text);
     if (!linkedTaskId || !turn.history.includes(ctx.taskStartMessage)) ctx.taskStartMessage = turn.history.at(-1);
     turn.startMessage = ctx.taskStartMessage;
-    ui.message("YOU", attachments.length ? `${text}\n\n${attachments.map((attachment) => `📎 ${attachment.name}`).join("\n")}` : text);
+    const { text: shown, ...details } = userMessageView(text, attachments);
+    ui.message("YOU", shown, details);
     ui.follow();
     // A received correction restored from a checkpoint is user direction, not
     // a saved model proposal. Apply it only on an explicitly linked turn.
@@ -393,7 +395,7 @@ ${limit} Do not request any tools. Tell the user what was done and found, and wh
     // The follow-up joins the conversation as the user's message; the rest is
     // diagnostic detail.
     ctx.followUp('applied', update.text);
-    ui.message('YOU', update.text);
+    ui.message('YOU', update.text, { attachmentNames: [] });
     ui.activity(`Follow-up applied to task ${update.taskId}. Effects already dispatched are not undone; pending proposals need a fresh reply.`);
     // Stop at the next safe boundary. A model checklist cannot prove
     // which upcoming action starts the selected step.

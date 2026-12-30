@@ -268,7 +268,7 @@ export function createDemoBackend(recording, { now = Date.now, schedule = (fn, m
       run.timer = null;
       let sent = offsetIds(event, run.base);
       if (sent.type === 'finished') chat.actions = run.actions ?? [];
-      if (sent.type === 'message' && sent.entry?.role === 'YOU') sent = { ...sent, entry: { ...sent.entry, text: run.text } };
+      if (sent.type === 'message' && sent.entry?.role === 'YOU') sent = { ...sent, entry: { ...sent.entry, text: run.text, attachmentNames: [] } };
       emit(chat, sent);
       if (sent.type === 'run-start') { chat.status = 'working'; emitStatus(); }
       if (sent.type === 'state' && sent.busy) { chat.phase = sent.phase; }

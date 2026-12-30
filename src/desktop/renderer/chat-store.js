@@ -183,6 +183,10 @@ function addMessage(chat, event, now) {
   if (Array.isArray(source.sources)) {
     entry.sources = source.sources.slice(0, 5).map(sourceDetails).filter(Boolean);
   }
+  if ((entry.role === 'YOU' || entry.role === 'HISTORY') && Array.isArray(source.attachmentNames)) {
+    entry.attachmentNames = source.attachmentNames.filter(name => typeof name === 'string');
+    if (entry.attachmentNames.length && typeof source.prompt === 'string') entry.prompt = source.prompt;
+  }
   if (entry.role === FOLLOW_UP && typeof source.artifactId === 'string' && ARTIFACT_ID.test(source.artifactId)) {
     entry.artifactId = source.artifactId;
   }

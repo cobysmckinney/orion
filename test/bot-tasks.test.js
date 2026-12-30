@@ -465,7 +465,7 @@ test("sources survive bridge replay, exclude model prose and other tools, and st
   const preview = [];
   showHistory({ message: (role, text, options) => preview.push({ role, text, ...options }) },
     [ask, read, reply("Here.")], { bridge: true, preview: true });
-  assert.deepEqual(preview, [{ role: "HISTORY", text: "Where?" }, { role: "ORION", text: "Here.", sources: [source] }]);
+  assert.deepEqual(preview, [{ role: "HISTORY", text: "Where?", attachmentNames: [] }, { role: "ORION", text: "Here.", sources: [source] }]);
   // A correction applied during a run still belongs to the original answer.
   // An ordinary request following a cancelled read must not inherit its link.
   const update = { role: "user", content: "Just the price.", follow_up: true };

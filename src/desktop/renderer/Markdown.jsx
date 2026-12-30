@@ -15,7 +15,7 @@ function referenceRenderer(peers, reply, submitted) {
   // A sent message uses the same complete input as the invitation parser
   // in the composer. Trimming table cells or formatting text cannot create
   // a new invitation. Streaming replies only parse their unfinished lines.
-  const { prompt, attachments } = submitted === null ? { prompt: null } : sentMessageParts(submitted);
+  const { prompt, attachments } = submitted ? sentMessageParts(submitted.text, submitted.attachmentNames, submitted.prompt) : { prompt: null };
   const invitations = prompt === null ? null : botMentions(prompt, peers).invited;
   const sentPaths = new Map();
   function append(parent, reference, raw) {
@@ -160,12 +160,11 @@ function handleClick(event) {
 
 // One streaming view per message: finished blocks render once, and each
 // update only rebuilds the unfinished tail. Model text never becomes HTML.
-export function Markdown({ text, className = '', user = false }) {
+export function Markdown({ text, className = '', submitted = null }) {
   const target = useRef(null);
   const view = useRef(null);
   const peers = useContext(ChatReferences);
   const reply = useContext(ReplyReferences);
-  const submitted = user ? String(text ?? '') : null;
   const references = useMemo(() => peers && referenceRenderer(peers, reply, submitted), [peers, reply, submitted]);
   useLayoutEffect(() => {
     target.current.replaceChildren();

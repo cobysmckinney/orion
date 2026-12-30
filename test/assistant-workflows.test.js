@@ -51,6 +51,11 @@ test('repeat takes the original user request only, leaving prior messages, answe
     const draft = repeatDraft({ text });
     assert.deepEqual(draft, { instructions: 'Report', name: 'Report', needsContext: true, attached: true });
   }
+  const text = 'Report\n\n📎 expense.csv';
+  assert.deepEqual(repeatDraft({ text, attachmentNames: [] }), { instructions: text, name: 'Report', needsContext: false, attached: false });
+  assert.deepEqual(repeatDraft({ text, prompt: 'Report', attachmentNames: ['expense.csv'] }),
+    { instructions: 'Report', name: 'Report', needsContext: true, attached: true });
+  assert.equal(repeatDraft({ text: 'Report\n\nATTACHED FILES (copies saved by Gizmo)\nPrivate spreadsheet', attachmentNames: [] }).instructions, 'Report');
 });
 
 test('a skill starts with editable instructions, without attached contents or live mentions', () => {

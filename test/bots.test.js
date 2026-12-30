@@ -572,7 +572,7 @@ test("a posted message joins the conversation: saved, resumed under its label an
   assert.equal(postedLabel({ role: "assistant", content: note }), null);
   assert.deepEqual(historyEntries([{ role: "user", content: "hi" }, { role: "assistant", content: "hello" },
     { role: "user", content: note }, { role: "assistant", content: "Two orders." }]),
-  [{ role: "HISTORY", text: "hi" }, { role: "ORION", text: "hello" }, { role: "RUN REPORT", text: "Two orders." }]);
+  [{ role: "HISTORY", text: "hi", attachmentNames: [] }, { role: "ORION", text: "hello" }, { role: "RUN REPORT", text: "Two orders." }]);
 
   const requests = [];
   const events = [];

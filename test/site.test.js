@@ -1204,7 +1204,9 @@ test("every demo scenario replays into the renderer's store and finishes", async
     const history = await api.chats.changes(chat.id);
     assert.equal(Boolean(turn.hasActions), history.actions.length > 0, "the replay shows receipts when available");
     assert.deepEqual(history.files, [], "a recording cannot offer a real Undo");
-    assert.equal(chat.entries.find((entry) => entry.role === "YOU").text, scenario.request);
+    const request = chat.entries.find((entry) => entry.role === "YOU");
+    assert.equal(request.text, scenario.request);
+    assert.deepEqual(request.attachmentNames, [], "words typed into the demo are never attachments");
     assert.equal(chat.entries.findLast(entry => isReplyRole(entry.role))?.text, scenario.rounds.at(-1).content,
       `${scenario.id} needs the current scripted answer; run npm run site:record`);
     assert.ok(chat.entries.filter((entry) => entry.role === "STEP").every((step) => step.status === "done"), `${scenario.id} steps done`);

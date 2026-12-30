@@ -106,6 +106,59 @@ test("Up and Down step past a recalled message of several lines; lines the user 
   assert.doesNotMatch(recall, /\\n/, "no line-break check in the box");
 });
 
+test("typed paperclips and actual attachments survive live events, replay, history and Up recall (#1150)", async t => {
+  const { storeAttachmentFromBytes } = await import("../src/attachments.js");
+  const { showHistory } = await import("../src/agent/history-view.js");
+  const events = [];
+  const ui = createDesktopUI(event => events.push(structuredClone(event)));
+  const agent = createAgent(ui, { processHooks: false, executeLlmCall: async () => final("Done."), loadCustomTools: async () => [] });
+  t.after(() => agent.quit());
+  await agent.start();
+  const expected = [];
+  for (const [prompt, name] of [["Reminder", "Bring form"], ["Review", "notes.txt"]]) {
+    const literal = prompt + "\n\n📎 " + name;
+    const file = storeAttachmentFromBytes(name, Buffer.from("Private fixture contents"));
+    await agent.submit(literal);
+    await agent.submit(prompt, { attachments: [file] });
+    expected.push({ text: literal, attachmentNames: [] }, { text: literal, prompt, attachmentNames: [name] });
+  }
+  const saved = agent.sessionSnapshot().messages;
+  assert.ok(saved.some(message => message.attachments?.length && message.content.includes("Private fixture contents")));
+  const live = events.splice(0).filter(event => event.type === "message" && event.entry.role === "YOU");
+  showHistory(ui, saved, {});
+  for (const [role, source] of [["YOU", live], ["HISTORY", events.filter(event => event.type === "history")]]) {
+    assert.doesNotMatch(JSON.stringify(source), /ATTACHED FILES|Private fixture contents/, "the bridge never sends the model appendix");
+    const buffer = createReplayBuffer();
+    for (const event of source) buffer.push(event);
+    const chat = buffer.view().events.reduce((view, event) => applyChatEvent(view, event), createChat("chat-aaaaaaaaaaaa"));
+    const entries = chat.entries.filter(entry => entry.role === role);
+    assert.deepEqual(entries.map(({ id, role, at, ...shown }) => shown), expected);
+    assert.doesNotMatch(JSON.stringify(entries), /ATTACHED FILES|Private fixture contents/);
+    const sent = sentMessages(entries);
+    assert.deepEqual(sent, ["Reminder\n\n📎 Bring form", "Reminder", "Review\n\n📎 notes.txt", "Review"]);
+    let step = { text: "", position: null };
+    for (const text of sent.toReversed()) {
+      step = recallStep({ ...step, key: "ArrowUp", sent });
+      assert.equal(step.text, text);
+    }
+  }
+});
+
+test("separate prompt and filename metadata count toward desktop history and replay limits", () => {
+  const events = [];
+  const ui = createDesktopUI(event => events.push(event));
+  const prompt = "p".repeat(100_000);
+  const entry = { role: "HISTORY", prompt, text: prompt + "\n\n📎 notes.txt", attachmentNames: ["notes.txt"] };
+  ui.restoreMessages([entry, { role: "ORION", text: "a".repeat(56_000) }]);
+  assert.equal(events.length, 2);
+  for (const first of [events[0], { type: "message", entry: { ...entry, role: "YOU" } }]) {
+    const replay = createReplayBuffer({ events: 10, chars: 256_000 });
+    replay.push(first);
+    replay.push(events[1]);
+    assert.deepEqual(replay.view(), { truncated: true, events: [events[1]] });
+  }
+});
+
 // --- #208 Keyboard shortcuts and text size ------------------------------------
 
 test("every shortcut needs Ctrl (Cmd on a Mac); single keys, Alt and IME composition never act", () => {

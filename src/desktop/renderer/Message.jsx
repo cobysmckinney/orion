@@ -143,7 +143,7 @@ export const Message = memo(function Message({ entry, request, onLearnedAction, 
   const error = /ERROR/.test(entry.role);
   if (user) {
     return <article className="message message-user" aria-label="You">
-      <Markdown text={entry.text} user />
+      <Markdown text={entry.text} submitted={entry} />
       <MessageActions text={entry.text} />
     </article>;
   }

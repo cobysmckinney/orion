@@ -13,7 +13,13 @@ export const isTransientEvent = event => TRANSIENT_EVENTS.has(event.type);
 
 // Rough size of an event for the replay budget.
 const receiptSize = item => item.receipt ? JSON.stringify(item.receipt).length : 0;
-const entrySize = entry => entry.text.length + sourceChars(entry.sources) + receiptSize(entry) + 64;
+// Charge both the display text and any separate prompt and filenames
+// against the history batch and replay limits.
+export function messageChars(entry) {
+  return entry.text.length + sourceChars(entry.sources) + receiptSize(entry) +
+    (entry.prompt?.length ?? 0) + (entry.attachmentNames?.length ? JSON.stringify(entry.attachmentNames).length : 0);
+}
+const entrySize = entry => messageChars(entry) + 64;
 function eventSize(event) {
   if (event.type === "history") return event.entries.reduce((sum, row) => sum + entrySize(row), 0);
   if (event.type === "append") return event.text.length;

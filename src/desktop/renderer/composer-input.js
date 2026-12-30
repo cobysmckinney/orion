@@ -122,21 +122,31 @@ export function sendsAsTyped(text, suggestion) {
   return !String(suggestion.usage ?? '').trim().startsWith('<');
 }
 
-// Both live and restored messages append the attachment names as a final
-// paragraph. A paperclip elsewhere in the message is ordinary text.
+// A literal paperclip can look exactly like an attachment. Only older
+// events lack an explicit list. For those, recognize a final paragraph
+// of likely filenames, leaving ambiguous reminders in the prompt.
 const ATTACHMENT_LINES = /\n\n(📎 [^\n]*(?:\n📎 [^\n]*)*)$/u;
-export function sentMessageParts(text) {
+export function sentMessageParts(text, attachmentNames, prompt) {
   const value = String(text ?? '');
+  const plain = { prompt: value, attachments: [] };
+  if (Array.isArray(attachmentNames)) {
+    if (!attachmentNames.length) return plain;
+    if (typeof prompt === 'string') return { prompt, attachments: attachmentNames };
+    const suffix = '\n\n' + attachmentNames.map(name => '📎 ' + name).join('\n');
+    return { prompt: value.endsWith(suffix) ? value.slice(0, -suffix.length) : value, attachments: attachmentNames };
+  }
   const list = ATTACHMENT_LINES.exec(value);
-  if (!list) return { prompt: value, attachments: [] };
-  return { prompt: value.slice(0, list.index), attachments: list[1].split('\n').map(line => line.slice('📎 '.length)) };
+  if (!list) return plain;
+  const attachments = list[1].split('\n').map(line => line.slice('📎 '.length));
+  if (!attachments.every(name => !/[\\/]/.test(name) && /\.[\p{L}\p{N}]{1,16}$/u.test(name))) return plain;
+  return { prompt: value.slice(0, list.index), attachments };
 }
 
 // The user's own messages in a chat, oldest first, for Up-arrow recall.
 export function sentMessages(entries) {
   if (!Array.isArray(entries)) return [];
   return entries.filter(entry => entry?.role === 'YOU' || entry?.role === 'HISTORY')
-    .map(entry => sentMessageParts(entry.text).prompt.trim()).filter(Boolean);
+    .map(entry => sentMessageParts(entry.text, entry.attachmentNames, entry.prompt).prompt.trim()).filter(Boolean);
 }
 
 // Up and Down through the sent messages, in an empty box or while a recalled
