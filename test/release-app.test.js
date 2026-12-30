@@ -41,6 +41,7 @@ test("the source archive contains one application bundle, its launcher, worker e
     "src/cli.js", "src/data-dir.js", "src/data-folder-move.js", "src/debug.js", "src/diagnostics.js", "src/entry-point.js",
     "src/incidents.js", "src/desktop/main.js", "src/update/install-release.js", "src/desktop/transfer-worker.js",
     "src/documents/xlsx-worker.js", "src/search-worker.js",
+    "src/learning/session-search-worker.js", "src/session-cleanup-worker.js",
     "src/desktop/dist/index.html", "src/desktop/dist/assets/index.js", "src/desktop/dist/assets/pcm-capture-worklet.js",
     "src/desktop/preload.cjs", "src/desktop/crashed.html", "src/desktop/icons/orion.ico", "src/desktop/electron-runtime.json",
     "src/apps/key-worker.js", "src/desktop/history-worker.js", "src/desktop/run-summary-worker.js",
@@ -201,6 +202,27 @@ test("bundled search, bot history and transfer run in their own workers", async 
     const [result] = await once(worker, "message");
     assert.match(result.error, /Unknown transfer action/);
   } finally { await worker.terminate(); }
+});
+
+test("installed workers find a saved chat and prune only its redundant automatic copy", async (t) => {
+  const { modules } = await load(APPLICATION);
+  // The bundle can already be using the launcher's settled test folder.
+  process.env.GIZMO_HOME = (await modules["constants.js"]()).CONFIG_DIR;
+  t.after(() => { delete process.env.GIZMO_HOME; });
+  const { makeSessionId, saveSession } = await modules["sessions.js"]();
+  const { createWorkerQueue } = await import("../src/worker-queue.js");
+  const queue = path => createWorkerQueue(pathToFileURL(join(copy, "src", path)),
+    { label: path, timeoutMs: 10_000, scoped: false, idleMs: 1 });
+  const chat = { conversationId: makeSessionId(), messages: [{ role: "user", content: "Compare marigolds" }] };
+  const older = saveSession(chat, { automatic: true });
+  const newer = saveSession(chat);
+  const { result } = await queue("learning/session-search-worker.js")({ query: "marigolds", limit: 1 });
+  assert.equal(result.results.length, 1);
+  assert.ok([older.id, newer.id].includes(result.results[0].session_id));
+  assert.ok(existsSync(older.file));
+  await queue("session-cleanup-worker.js")();
+  assert.ok(!existsSync(older.file));
+  assert.ok(existsSync(newer.file));
 });
 
 test("the installed listing worker pages by size without the checkout", async () => {

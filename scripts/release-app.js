@@ -44,6 +44,8 @@ const ENTRY_POINTS = {
   "desktop/history-worker.js": [],
   "artifacts/preview-worker.js": [],
   "documents/xlsx-worker.js": [],
+  "learning/session-search-worker.js": [],
+  "session-cleanup-worker.js": [],
   "search-worker.js": [],
   "list-files-worker.js": [],
   "document-worker.js": [],
