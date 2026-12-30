@@ -513,10 +513,15 @@ function compare(actual, op, expected) {
   return op === "eq" ? equal : !equal;
 }
 
-// Pure: { exit_code, output } against an expectation.
-export function evaluateExpectation(expect, { exit_code: exitCode, output = "" }) {
+// PowerShell errors are independent of the last native exit code. Only an
+// actual throw has the documented exception code 1 that a check can expect.
+export function evaluateExpectation(expect, { exit_code: exitCode, output = "", had_errors: hadErrors, threw }) {
   const failures = [];
   const metrics = { exit_code: exitCode };
+  if (hadErrors) {
+    metrics.had_errors = true;
+    if (!threw || expect.exit_code !== 1) failures.push("PowerShell reported an error");
+  }
   if (expect.exit_code !== undefined && exitCode !== expect.exit_code) failures.push(`exit code ${exitCode}, expected ${expect.exit_code}`);
   if (expect.match !== undefined && !new RegExp(expect.match, "i").test(output)) failures.push(`output does not match /${expect.match}/`);
   if (expect.json_path !== undefined) {
@@ -580,21 +585,27 @@ foreach ($check in @($params.checks)) {
   $ps = [powershell]::Create()
   $entry = @{}
   try {
-    [void]$ps.AddScript('$global:LASTEXITCODE = 0' + [Environment]::NewLine + $text + [Environment]::NewLine + '$global:EdithCheckEnd = [int]$LASTEXITCODE')
+    [void]$ps.AddScript('$global:LASTEXITCODE = 0; $PSNativeCommandUseErrorActionPreference = $false' + [Environment]::NewLine + $text + [Environment]::NewLine + '$global:EdithCheckEnd = [int]$LASTEXITCODE')
     $async = $ps.BeginInvoke()
     if (-not $async.AsyncWaitHandle.WaitOne([int]$params.timeout_ms)) {
       [void]$ps.BeginStop($null, $null)
       $entry = @{ error = 'Timed out after ' + [int]([int]$params.timeout_ms / 1000) + ' s; the check was stopped.' }
       $ps = $null
     } else {
-      $failed = $false
-      try { $out = @($ps.EndInvoke($async)) } catch { $failed = $true; $out = @([string]$_.Exception.InnerException.Message) }
+      $threw = $false
+      try { $out = @($ps.EndInvoke($async)) } catch { $threw = $true; $out = @([string]$_.Exception.InnerException.Message) }
+      # A native program's stderr can arrive as error records on Windows
+      # PowerShell. Its exit code is checked separately from cmdlet errors.
+      $hadErrors = $threw
+      foreach ($record in $ps.Streams.Error) {
+        if ($record.FullyQualifiedErrorId -notin @('NativeCommandError', 'NativeCommandErrorMessage')) { $hadErrors = $true; break }
+      }
       $output = (($out | Out-String -Width 4096) + ((@($ps.Streams.Error) | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine))
       $end = $ps.Runspace.SessionStateProxy.GetVariable('EdithCheckEnd')
-      if (-not $failed -and $null -eq $end) { $entry = @{ error = 'The command ended with exit before it finished; custom checks report through their output or the exit code of their last native command.' } }
+      if (-not $threw -and $null -eq $end) { $entry = @{ error = 'The command ended with exit before it finished; custom checks report through their output or the exit code of their last native command.' } }
       else {
-        $code = if ($failed) { 1 } else { [int]$end }
-        $entry = @{ exit_code = $code; output = $output.Substring(0, [Math]::Min($output.Length, 100000)) }
+        $code = if ($threw) { 1 } else { [int]$end }
+        $entry = @{ exit_code = $code; had_errors = $hadErrors; threw = $threw; output = $output.Substring(0, [Math]::Min($output.Length, 100000)) }
       }
     }
   } catch { $entry = @{ error = $_.Exception.Message } } finally { if ($ps) { $ps.Dispose() } }
@@ -632,7 +643,11 @@ async function runCustomChecks(checks, { signal, run, remote, parse }) {
     const raw = batch.value?.checks?.[check.name];
     if (!raw) return error(check, "The check produced no result.");
     if (raw.error) return error(check, String(raw.error));
-    return { name: check.name, custom: true, ...evaluateExpectation(byName.get(check.name).expect, { exit_code: Number(raw.exit_code), output: String(raw.output ?? "") }) };
+    if (!Number.isSafeInteger(raw.exit_code) || typeof raw.output !== "string" || typeof raw.had_errors !== "boolean" ||
+        typeof raw.threw !== "boolean" || (raw.threw && (!raw.had_errors || raw.exit_code !== 1))) {
+      return error(check, "The check returned an incomplete or invalid result.");
+    }
+    return { name: check.name, custom: true, ...evaluateExpectation(byName.get(check.name).expect, raw) };
   });
 }
 
