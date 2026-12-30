@@ -1,7 +1,7 @@
 // Run with npm run test:desktop. Uses the actual desktop entrypoint, isolated
 // configuration and a local fake provider; never touches the user's credentials.
 // --setup starts without configuration and goes through first-run setup.
-// --review exercises the cross-bot list, run receipts, Undo and schedule preview.
+// --review exercises startup notices, the cross-bot list, run receipts, Undo and schedule preview.
 // --artifacts runs just the focused Files panel checks after setup.
 // --continuity covers reply details, saved preferences, workflows, plans and queues.
 // --events checks event setup, background detection and a linked alert before the first message.
@@ -1611,6 +1611,107 @@ try {
     assert.equal(after.activeChatId, before.activeChatId);
     assert.equal(after.chats.length, before.chats.length);
     assert.equal(after.chats.find(chat => chat.id === after.activeChatId).sessionId, null);
+  }
+  async function reloadRenderer() {
+    const loaded = new Promise(resolve => window.webContents.once('did-finish-load', resolve));
+    window.webContents.reload();
+    await loaded;
+  }
+  // Reload with a real question pending. Override only the release and
+  // the record of seeing it, in this window.
+  async function checkStartupNotices() {
+    const chat = await selectedChat();
+    await send('Ask a review question about an order');
+    const question = "document.getElementById('prompt')?.textContent.includes('Which day should I check?')";
+    await until(question);
+    const { ipc } = window.webContents;
+    const calls = [];
+    let notes = '- The updated task editor shows upcoming runs.';
+    ipc.handle('orion:tour-status', () => {
+      calls.push('status');
+      return { version: '27.1.2', seenVersion: '27.1.1', notes };
+    });
+    ipc.handle('orion:tour-seen', () => { calls.push('seen'); });
+    try {
+      await reloadRenderer();
+      await until(`!document.querySelector('.splash') && ${question}`);
+      // Let the effect for the restored chat run before clearing its prompt.
+      await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+      assert.deepEqual(calls, [], 'a pending question defers the startup notice');
+      await js(`window.orion.chats.cancel(${JSON.stringify(chat)})`);
+      await until(`!document.getElementById('prompt') && ${idle}`);
+      await waitFor(() => calls.length > 0);
+      assert.deepEqual(calls, ['status']);
+      await clearChat();
+      const card = "document.querySelector('#whats-new li')?.textContent === 'The updated task editor shows upcoming runs.'";
+      await until(card);
+      await key({ key: ',', ctrlKey: true });
+      await until("!!document.getElementById('settings-search')");
+      await clickBot('#place-back');
+      await until(card);
+      assert.deepEqual(calls, ['status'], 'returning to the chat neither checks again nor dismisses the card');
+      await clickBot('.whats-new-dismiss');
+      await until("!document.getElementById('whats-new')");
+      await waitFor(() => calls.includes('seen'));
+      assert.deepEqual(calls, ['status', 'seen']);
+
+      notes = '';
+      calls.length = 0;
+      await reloadRenderer();
+      await waitFor(() => calls.includes('seen'));
+      await until("!!document.getElementById('welcome')");
+      assert.deepEqual(calls, ['status', 'seen'], 'an update without notes or tour steps needs no dismissal');
+      assert.equal(await js("!!document.querySelector('#whats-new, #tour-offer, .tour-layer')"), false);
+    } finally {
+      ipc.removeHandler('orion:tour-status');
+      ipc.removeHandler('orion:tour-seen');
+    }
+  }
+  // The review fixture keeps the real scheduler off. Give just this
+  // renderer an enabled scheduler and a fixed local clock, so the editor
+  // can distinguish an overdue task from a task paused by its owner.
+  async function checkSchedulePreviews() {
+    const { ipc, debugger: devtools } = window.webContents;
+    const [bots, schedule] = await js('Promise.all([window.orion.bots.view(), window.orion.schedule()])');
+    const overdue = schedule.jobs.find(job => job.id === 'f1f1f1f1');
+    const paused = { ...overdue, id: 'f2f2f2f2', name: 'Paused check', schedule: 'every 5m',
+      enabled: false, lastRunAt: overdue.nextRunAt, nextRunAt: null };
+    const scheduler = { ...bots.scheduler, enabled: true };
+    ipc.handle('orion:bots', () => ({ ...bots, scheduler }));
+    ipc.handle('orion:schedule', () => ({ ...schedule, scheduler, jobs: [...schedule.jobs, paused] }));
+    devtools.attach('1.3');
+    try {
+      await devtools.sendCommand('Page.enable');
+      await devtools.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+        source: 'Date.now = () => new Date(2027, 0, 4, 9, 2).getTime();',
+      });
+      await reloadRenderer();
+      await until(idle);
+      await botOptions('main', 'Scheduled tasks');
+      const edit = item => clickBot(`.row[data-task-id="${item.id}"] button[aria-label="Edit ${item.name}"]`);
+      const preview = '.task-dialog .schedule-preview';
+      await edit(overdue);
+      await until(`document.querySelector('${preview} time')?.textContent.includes('Due since')`);
+      assert.equal(await js(`!!document.querySelector('${preview} .schedule-preview-state')`), false);
+      await shot('schedule-overdue');
+      await clickBot('.task-dialog[open] .editor-actions [type=button]');
+      await until("!document.querySelector('.task-dialog[open]')");
+      await edit(paused);
+      await until(`!!document.querySelector('${preview} .schedule-preview-state')`);
+      assert.match(await js(`document.querySelector('${preview} .schedule-preview-state').textContent`), /paused.*resumed it now/);
+      const times = await js(`[...document.querySelectorAll('${preview} time')].map(time => time.dateTime)`);
+      assert.deepEqual(times, await js('[3, 8, 13].map(minute => new Date(2027, 0, 4, 9, minute).toISOString())'));
+      const first = await js(`document.querySelector('${preview} time').textContent`);
+      const clock = await js("new Date(2027, 0, 4, 9, 3).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })");
+      assert.doesNotMatch(first, /Due since/);
+      assert.ok(first.includes(clock), first);
+    } finally {
+      devtools.detach();
+      ipc.removeHandler('orion:bots');
+      ipc.removeHandler('orion:schedule');
+    }
+    await reloadRenderer();
+    await until(idle);
   }
   const statusOf = id => js(`window.orion.chats.list().then(view => view.chats.find(chat => chat.id === ${JSON.stringify(id)})?.status)`);
   // Waits for something in this (the main) process.
@@ -3292,6 +3393,8 @@ try {
     return;
   }
   if (process.argv.includes('--review')) {
+    await checkStartupNotices();
+    await checkSchedulePreviews();
     const { writeRunRecord } = await import('../src/run-records.js');
     const { readJobs } = await import('../src/schedule.js');
     const { saveSession } = await import('../src/sessions.js');
@@ -3536,11 +3639,6 @@ try {
     await click('.row[data-task-id=f1f1f1f1] .report .row-actions button:last-child');
     await until("document.querySelector('.bot-run .report-page')?.textContent.endsWith('Inbox offline.')");
     await click('.row[data-task-id=f1f1f1f1] .bot-run-head');
-    await click('.row[data-task-id=f1f1f1f1] button[aria-label="Edit Morning inbox summary"]');
-    await until("document.querySelector('.task-dialog .schedule-preview time')?.textContent.includes('Due since')");
-    await shot('schedule-overdue');
-    await click('.task-dialog[open] .editor-actions [type=button]');
-    await until("!document.querySelector('.task-dialog[open]')");
     await click('#nav-review');
     await until("document.querySelectorAll('.review-row').length === 3");
     await click('.review-row:nth-child(2) [aria-expanded]');
@@ -3613,7 +3711,7 @@ try {
     await checkThreads();
     assert.deepEqual(errors, []);
     result = 0;
-    console.log('Review, acknowledgement, action history, file restoration and schedule preview passed.');
+    console.log('Startup notices, review, acknowledgement, action history, file restoration and schedule previews passed.');
     return;
   }
   // Slash commands.

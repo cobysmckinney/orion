@@ -284,7 +284,10 @@ export function App() {
   const offerTour = useCallback(() => setTourOffered(true), []);
   // What's new after an update (#736): dismissing it, or finishing its tour, records the release as seen.
   const [whatsNewCard, setWhatsNewCard] = useState(null);
-  useStartupNotice(splashGone && page === 'chat' && Boolean(summary?.ready) && !chat?.prompt && !store.setupRequired, offerTour, setWhatsNewCard);
+  // After a reload the chat can already be ready in main. Its snapshot
+  // tells us whether a question is still waiting for the user.
+  const noticeReady = splashGone && page === 'chat' && summary?.ready && chat?.hydrated && !chat.prompt && !store.setupRequired;
+  useStartupNotice(noticeReady, offerTour, setWhatsNewCard);
   const whatsNew = useMemo(() => (whatsNewCard ? {
     card: whatsNewCard,
     onDismiss: () => { setWhatsNewCard(null); api.tour.markSeen().catch(() => { /* shown again next launch */ }); },

@@ -27,7 +27,7 @@
     "src/desktop/markdown.js": "04c5996e251aebb2d65dcbcb640cbc712818a54b9df188051c40d15bac9b4e9c",
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
-    "src/desktop/renderer/App.jsx": "d241becfff976388d63c34b585f736d248721d01bb4dcdaa7164f68a5740b45a",
+    "src/desktop/renderer/App.jsx": "dfab483b6e992367b1ac83df26f91c1eba14a71732ca16e8e8a21e016d3bf36d",
     "src/desktop/renderer/AppDirectory.jsx": "acb2522975c55714d1f365a9e130dc41acc02f5ed655018318ef340fe08a9e5a",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "cca0a9921c63194001bbc42ae95d385722c16cca8b41757c69ae8b9b4dd55bc7",
@@ -216,7 +216,7 @@
   },
   "outputs": {
     "assets/index.css": "7949b4235baa4a86c5665cb8eeb1cbf15be18fa8091c8a5104f3f077de0b68c3",
-    "assets/index.js": "7a016739e0931e34127e41e99c853d6ec4c5fb0dfd8f9a45943c4cf014a772ae",
+    "assets/index.js": "3f7bab72431cb3d9e2731496e7d5bdace34d46ddd39866cd5f0aa5b24423e5db",
     "assets/orion-mark.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
     "assets/pcm-capture-worklet.js": "fec2c19b61333cafcb3297a65450395f52d5df556fbf8c80caa905d5296e2d23",
     "index.html": "aa4ddf2037fef9f67b5e4e0b74ad21aea0e003b0067a18bd7cce77b5ff088a60"

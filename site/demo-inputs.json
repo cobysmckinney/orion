@@ -36,7 +36,7 @@
     "src/desktop/markdown.js": "04c5996e251aebb2d65dcbcb640cbc712818a54b9df188051c40d15bac9b4e9c",
     "src/desktop/renderer/ActivityDrawer.jsx": "82ac5416c013f73daf5c6af6e06e1e42af00fd7d797a372815cd94213efc8932",
     "src/desktop/renderer/Announcer.jsx": "806e103db8a0ead515e29ef2d325e737fd34b37a438f150de2f6d01f9f2083e7",
-    "src/desktop/renderer/App.jsx": "d241becfff976388d63c34b585f736d248721d01bb4dcdaa7164f68a5740b45a",
+    "src/desktop/renderer/App.jsx": "dfab483b6e992367b1ac83df26f91c1eba14a71732ca16e8e8a21e016d3bf36d",
     "src/desktop/renderer/AppDirectory.jsx": "acb2522975c55714d1f365a9e130dc41acc02f5ed655018318ef340fe08a9e5a",
     "src/desktop/renderer/AppMarks.jsx": "ffce8d8e7f7174a2dca42b88287cab74462b8c93c2fa67f25ef41d92c90b64ef",
     "src/desktop/renderer/ApprovalCard.jsx": "cca0a9921c63194001bbc42ae95d385722c16cca8b41757c69ae8b9b4dd55bc7",
@@ -226,9 +226,9 @@
     "vite": "8.4.0"
   },
   "outputs": {
-    "assets/index-etxuU296.js": "8d41cfaea08100a087baa101d319b237c0da1681ca0107b0062ec5de3cf0c060",
+    "assets/index-Cp_K994Q.js": "813a1122840dbcc9d530f2e8d13cfdc39fe207895101a852e806b60ae2271fe2",
     "assets/index-udyrYPKv.css": "f89c35cb3e49f2e0c1663c5e7949ae4597d148d10eb721a3af9b79b610e2cdaf",
     "assets/orion-mark-BToyNKC3.png": "0fb568500a5dd4428ef9c9ff8ac53a8cabdc0c8536b1a6cf484a63d6f837bcae",
-    "index.html": "7165119bed0a444e3ca0b402fb88c202d55031f3a6b5441ba5d67e57a4ff0b1d"
+    "index.html": "d8f043bb24eed9989e7a50e38faf4e7b788249af9a30c758438596e320305e8d"
   }
 }
