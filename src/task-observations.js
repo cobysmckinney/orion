@@ -12,9 +12,12 @@ const sources = {
   graph_request: "Microsoft 365", app_read: "Connected app", run_shell: "Command output", browser: "Browser page",
 };
 
-function incomplete(result, paged) {
-  return isToolFailure(result) || result?.denied || result?.not_executed || result?.outcome_unknown ||
-    unavailableSource(result) || partialSource(result, paged);
+function incomplete(result, paged, pageFailures) {
+  if (result?.denied || result?.not_executed || result?.outcome_unknown) return true;
+  // The final source checks decide whether an unavailable or clipped
+  // Graph page was recovered. Keep all other signals of incomplete work.
+  if (paged && pageFailures?.has(result)) return partialSource({ ...result, truncated: false }, true);
+  return isToolFailure(result) || unavailableSource(result) || partialSource(result, paged);
 }
 
 function stale(result, start) {
@@ -121,7 +124,7 @@ export function observeTask(start, brief) {
     }
     collection.set(key, { count: items.length, hash: fingerprint(items) });
   }
-  function observe(tool, result) {
+  function observe(tool, result, pageFailures) {
     try {
       const name = tool.name;
       const graph = name === "graph_request";
@@ -132,10 +135,10 @@ export function observeTask(start, brief) {
         problem = "A source returned stale or cached information.";
         return;
       }
-      if (!result || incomplete(result, paged) || incomplete(result?.data, paged) ||
+      if (!result || incomplete(result, paged, pageFailures) || incomplete(result?.data, paged) ||
           (name === "browser" && (result.page_note || partialSource(result.page))) ||
           (name === "app_read" && invalidAppRead(tool.args, result)) ||
-          (graph && result.data?.responses?.some(row => incomplete(row, paged) || incomplete(row?.body, paged)))) {
+          (graph && result.data?.responses?.some(row => incomplete(row, paged, pageFailures) || incomplete(row?.body, paged, pageFailures)))) {
         problem = "A step failed or returned incomplete information.";
         return;
       }

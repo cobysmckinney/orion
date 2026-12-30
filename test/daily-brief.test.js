@@ -18,6 +18,7 @@ const { updateBot } = await import("../src/bots.js");
 const { runJobHere } = await import("../src/scheduler.js");
 const { addApprovalRule } = await import("../src/approvals.js");
 const { lastRun } = await import("../src/run-records.js");
+const { taskHistory } = await import("../src/task-continuity.js");
 const { createAgent } = await import("../src/agent.js");
 const { setBrowserHost } = await import("../src/browser/host.js");
 const { briefingTask } = await import("../src/desktop/renderer/bot-editor.js");
@@ -43,10 +44,10 @@ const run = (job, executeLlmCall, extras = {}) => runJobHere(job.id, {
 const account = { cloud: "Global", username: "fixture@example.invalid", permissions: ["Mail.ReadWrite", "Calendars.ReadWrite"] };
 const connected = () => ({ signedIn: true, account });
 
-function mockGraph(t, respond = () => Response.json({ value: [] })) {
+function mockGraph(t, respond = () => Response.json({ value: [] }), permissions = account.permissions) {
   const session = sharedGraphConnection().session;
-  t.mock.method(session, "status", connected);
-  t.mock.method(session, "accessToken", async () => ({ token: "fixture", account, permissions: account.permissions, cloud: cloudNamed() }));
+  t.mock.method(session, "status", () => ({ signedIn: true, account: { ...account, permissions } }));
+  t.mock.method(session, "accessToken", async () => ({ token: "fixture", account, permissions, cloud: cloudNamed() }));
   return t.mock.method(globalThis, "fetch", async (url, options) => respond(new URL(url), options));
 }
 
@@ -355,6 +356,79 @@ for (const batched of [false, true]) {
     assert.match(complete.notice.message, /the invoice/);
   });
 }
+
+test("a recovered Graph page verifies a quiet brief across direct and batch reads without clearing other failures", async t => {
+  const link = "https://graph.microsoft.com/v1.0/me/messages?%24skip=30";
+  const mail = { value: [{ id: "test-mail-a" }], "@odata.nextLink": link };
+  const success = { value: [{ id: "test-mail-b" }] };
+  const calendar = { value: [] };
+  let attempt, drive, extra, missing, clipped;
+  const transport = mockGraph(t, url => {
+    if (url.pathname.endsWith("/calendarView")) return Response.json(calendar);
+    if (url.pathname.endsWith("/messages") && !url.search) return Response.json(mail);
+    const limited = ++attempt === 1;
+    if (url.pathname.endsWith("/$batch")) return Response.json({ responses: [
+      { id: "calendar", status: 200, body: missing ? { ...calendar, "@odata.nextLink": "/me/calendarView?$skip=1" } : calendar },
+      limited ? { id: "MAIL", status: 429, body: { error: { code: "RateLimit" } } }
+        : { id: "MAIL", status: 200, body: success },
+      ...(drive ? [{ id: "drive", status: drive, body: drive === 200 ? { id: "document" } : { error: { code: "Forbidden" } } }] : []),
+      ...(extra ? [{ id: "unexpected", status: 200, body: {} }] : []),
+    ] });
+    if (limited && clipped) return Response.json({ value: [{ id: "test-mail-b", bodyPreview: "x".repeat(41_000) }] });
+    if (limited) return Response.json({ error: { code: "RateLimit" } }, { status: 429 });
+    return Response.json(success);
+  }, [...account.permissions, "Files.Read"]);
+  const batch = () => callsWith("graph_request", { path: "/$batch", method: "POST", body: { requests: [
+    { id: "mail", method: "GET", url: "/me/messages?$skip=30" },
+    { id: "calendar", method: "GET", url: "/me/calendarView" },
+    ...(drive ? [{ id: "drive", method: "GET", url: "/me/drive/root" }] : []),
+  ] } });
+  const retry = () => callsWith("graph_request", { path: "/me/messages", query: { $skip: 30 } });
+  const job = addJob({ ...starter(), workspace, notificationMode: "attention" });
+  async function check(first, second) {
+    attempt = 0;
+    return run(job, scripted(read("/me/messages"), first(), second(), final("Checked.")));
+  }
+  const recovered = await check(batch, retry);
+  assert.equal(transport.mock.callCount(), 3, recovered.reply);
+  assert.equal(recovered.outcome, "Finished", recovered.reply);
+  assert.equal(recovered.notice, undefined);
+  const previous = taskHistory(job.id);
+  assert.deepEqual(previous.verified.checks.toSorted(), ["Calendar · 0 items", "Mail · 2 items"]);
+  assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status), ["checked", "checked"]);
+  assert.doesNotMatch(JSON.stringify(findJob(job.id).continuity), privatePage);
+  const clean = await run(job, scripted(read("/me/messages"), read("/me/calendarView"), read(link), final("Checked.")));
+  assert.equal(clean.outcome, "Finished");
+  assert.equal(clean.notice, undefined);
+  assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  for (clipped of [true, false]) {
+    attempt = 0;
+    const direct = await run(job, scripted(read("/me/messages"), read("/me/calendarView"), read(link), retry(), final("Checked.")));
+    assert.equal(direct.outcome, "Finished", direct.reply);
+    assert.equal(direct.notice, undefined);
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  }
+  for (const [first, second] of [[() => read(link), batch], [batch, batch], [batch, retry]]) {
+    drive = 200;
+    const again = await check(first, second);
+    assert.equal(again.outcome, "Finished", again.reply);
+    assert.equal(again.notice, undefined);
+    assert.equal(taskHistory(job.id).last.comparison, "No change in verified checks");
+  }
+  const before = taskHistory(job.id).verified;
+  for (const failure of ["wrong page", "drive", "extra", "missing calendar page"]) {
+    drive = failure === "drive" ? 403 : null;
+    extra = failure === "extra";
+    missing = failure === "missing calendar page";
+    const result = await check(batch, failure === "wrong page" ? () => read("/me/messages?$skip=31") : retry);
+    assert.equal(result.outcome, "Partial", failure);
+    assert.ok(result.notice);
+    assert.equal(attempt, 2);
+    assert.deepEqual(lastRun(job.id).sourceChecks.map(c => c.status),
+      [failure === "wrong page" ? "unavailable" : "checked", missing ? "partial" : "checked"]);
+    assert.deepEqual(taskHistory(job.id).verified, before);
+  }
+});
 
 test("a refused continuation keeps the permission recovery action and filters echoed paging details", async t => {
   const next = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=probe/cursor=";
