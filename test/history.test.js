@@ -2,12 +2,12 @@
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fixtureHome, removeTree } from "./helpers/fixture-home.js";
+import { fixtureHome, removeTree, spyOnFs } from "./helpers/fixture-home.js";
 
 const { workspace } = fixtureHome("history", { workspace: true });
 const { SESSION_DIR } = await import("../src/constants.js");
 const sessions = await import("../src/sessions.js");
-const { searchSessions, refreshSessionIndex } = await import("../src/learning/session-index.js");
+const { searchSessions, readSessionExcerpt, refreshSessionIndex, rankSessions } = await import("../src/learning/session-index.js");
 const { installHistoryHandlers } = await import("../src/desktop/history.js");
 const { createLaunchTimings, launchOrigin, LAUNCHED_AT_ENV } = await import("../src/desktop/launch-timings.js");
 const view = await import("../src/unreadable-sessions.js");
@@ -59,6 +59,78 @@ test("recall groups an older save and a new checkpoint and excludes another bot'
   assert.equal(found.results.length, 1);
   assert.ok([older, newer].includes(found.results[0].session_id));
   assert.doesNotMatch(JSON.stringify(found), /Private/);
+});
+
+test("recall opens the latest continuation of the strongest hit, even with one result", () => {
+  const chat = conversation("Fabrikam deadline", "Due Friday.", { conversationId: sessions.makeSessionId() });
+  const original = sessions.saveSession(chat);
+  chat.messages.push({ role: "user", content: "Correction: Monday instead." });
+  sessions.saveSession(chat);
+  chat.messages.push({ role: "assistant", content: "Filing the report by Monday." });
+  const corrected = sessions.saveRecovery(chat, "recovery-deadline", "owner");
+  sessions.saveSession({ ...chat, messages: [...chat.messages, { role: "user", content: "Private" }], botChat: "01020304" });
+  const unrelated = sessions.saveSession(conversation("Fabrikam invoice", "Scheduled next month."));
+  const { index } = refreshSessionIndex();
+  assert.deepEqual(rankSessions(index, "fabrikam").slice(0, 2).map(hit => hit.id), [original.id, unrelated.id],
+    "only the shorter original outscores the other conversation");
+  const found = searchSessions("fabrikam", 1);
+  assert.equal(found.indexed, 4);
+  assert.equal(found.results.length, 1);
+  const [hit] = found.results;
+  assert.equal(hit.session_id, corrected.id);
+  assert.equal(hit.date, corrected.payload.savedAt);
+  const read = readSessionExcerpt(hit.session_id, { query: "fabrikam" });
+  assert.equal(read.messages.at(-1).text, "Filing the report by Monday.");
+  assert.match(read.messages[2].text, /Correction: Monday/);
+});
+
+test("a newer fork does not displace the original reply or its continuation", () => {
+  const chat = conversation("Fabrikam deadline", "Due Friday.", { conversationId: sessions.makeSessionId() });
+  const original = sessions.saveSession(chat);
+  const fork = conversation("Fabrikam deadline", "Due Tuesday, after the customer meeting.", { conversationId: chat.conversationId });
+  fork.messages.push({ role: "user", content: "Make a note of it." });
+  const other = sessions.saveSession(fork);
+  assert.equal(searchSessions("friday", 1).results[0].session_id, original.id);
+  assert.equal(searchSessions("fabrikam", 1).results[0].session_id, original.id);
+  assert.equal(searchSessions("tuesday", 1).results[0].session_id, other.id);
+
+  chat.messages.push({ role: "user", content: "Correction: Monday instead." });
+  const corrected = sessions.saveSession(chat);
+  sessions.saveSession(fork);
+  assert.deepEqual(searchSessions("fabrikam", 10).results.map(hit => hit.session_id), [corrected.id]);
+});
+
+for (const fork of [false, true]) {
+  test(`recall bounds file reads across many ${fork ? "forks" : "checkpoints"}`, t => {
+    const chat = conversation("Fabrikam deadline", "Due Friday.", { conversationId: sessions.makeSessionId() });
+    const saves = [sessions.saveSession(chat)];
+    for (let index = 1; index < 24; index++) {
+      if (fork) chat.messages[1].content = `Changed reply number ${index}.`;
+      chat.messages.push({ role: "user", content: `Follow-up number ${index}` });
+      saves.push(sessions.saveSession(chat));
+    }
+    refreshSessionIndex();
+    const reads = spyOnFs(t, "readFileSync");
+    try {
+      assert.equal(searchSessions("fabrikam", 1).results[0].session_id, saves.at(fork ? 0 : -1).id);
+      const paths = new Set(saves.map(save => save.file));
+      const opened = reads.spy.mock.calls.filter(call => paths.has(call.arguments[0])).length;
+      assert.ok(opened <= (fork ? 5 : 2), `opened ${opened} files with a warm index`);
+    } finally { reads.restore(); }
+  });
+}
+
+test("recall skips a continuation replaced between indexing and opening the result", () => {
+  const chat = conversation("Fabrikam deadline", "Due Friday.", { conversationId: sessions.makeSessionId() });
+  const original = sessions.saveSession(chat);
+  chat.messages.push({ role: "user", content: "Correction: Monday instead." });
+  const latest = sessions.saveRecovery(chat, "recovery-replaced", "owner");
+  const found = searchSessions("fabrikam", 1, undefined, () => {
+    chat.messages.push({ role: "user", content: "Fabrikam changed again." });
+    sessions.saveRecovery(chat, latest.id, "owner");
+  });
+  assert.equal(found.results[0].session_id, original.id);
+  assert.equal(searchSessions("fabrikam", 1).results[0].session_id, latest.id);
 });
 
 test("recall indexes a bounded number of sessions per refresh", () => {

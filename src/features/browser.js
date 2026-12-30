@@ -126,18 +126,11 @@ export async function browserTool(args = {}, context = {}) {
   catch (error) { return notExecuted(error.message); }
   const host = browserHost();
   if (!host) return notExecuted(UNAVAILABLE);
-  // A hand-off waits on the user: like a prompt, it does not use up the
-  // request's time budget (src/agent/request.js).
-  const handoff = call.operation === "show" && call.args.wait === true;
-  const release = handoff ? context.holdDeadline?.() : null;
   // The chat asking is the one the host created this agent for (chatId),
-  // never anything in the call: each chat has its own tabs.
-  try {
-    return await host.run(call.operation, call.args, { signal: context.signal, chat: context.chatId ?? null,
-      ...(call.operation === "dialog" ? { dialogId: dialogApprovals.get(args) } : {}),
-      unattended: context.headless?.() === true, holdDeadline: handoff ? undefined : context.holdDeadline });
-  }
-  finally { release?.(); }
+  // never anything in the call. Only the host knows when a prompt is ready.
+  return host.run(call.operation, call.args, { signal: context.signal, chat: context.chatId ?? null,
+    ...(call.operation === "dialog" ? { dialogId: dialogApprovals.get(args) } : {}),
+    unattended: context.headless?.() === true, holdDeadline: context.holdDeadline });
 }
 
 // What an approval prompt shows: the control and page behind the ids, and
@@ -207,10 +200,33 @@ function sameNames(what, names, expected) {
 sameNames("schema properties", Object.keys(definition.function.parameters.properties).filter((name) => name !== "operation"), BROWSER_FIELDS);
 sameNames("step labels", Object.keys(BROWSER_LABELS), BROWSER_OPERATIONS);
 
+// A timeout here is the end of the requested observation interval. Only
+// an active download asks for another wait even if its byte count is flat.
+function waitState(args, result) {
+  if (args?.operation !== "wait_for") return null;
+  // A download reaching a terminal state satisfies the wait even if the
+  // transfer ended without a file. Only completion makes it usable.
+  if (result.satisfied === true) {
+    return args.download && !result.timed_out && result.download?.state !== "completed" ? "unmet" : null;
+  }
+  return args.download && result.timed_out === true && !result.tab_closed && result.download?.state === "progressing"
+    ? "waiting" : "unmet";
+}
+
 export default {
   name: "browser",
+  wait: { [BROWSER_TOOL_NAME]: waitState },
   // How its steps read, by operation (src/tool-presentation.js).
-  present: { [BROWSER_TOOL_NAME]: { label: (args) => BROWSER_LABELS[args.operation] || "Using browser" } },
+  present: { [BROWSER_TOOL_NAME]: {
+    label: (args) => BROWSER_LABELS[args.operation] || "Using browser",
+    summary: (result, args) => {
+      if (typeof result.satisfied !== "boolean") return "";
+      const state = waitState(args, result);
+      if (state === "waiting") return "still downloading";
+      if (state === "unmet") return args.download ? "download not ready" : "condition not met";
+      return "";
+    },
+  } },
   // The desktop hosts the browser for its own scheduled processes too.
   available: () => insideElectronMain() || readEnv(process.env, "SCHEDULED_CHILD") === "1",
   definitions: [definition],

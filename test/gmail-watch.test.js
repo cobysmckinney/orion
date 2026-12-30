@@ -9,13 +9,15 @@ fixtureHome('gmail-watch', { workspace: true });
 const { CONFIG_DIR, SCHEDULE_PATH } = await import('../src/constants.js');
 const { createAppService } = await import('../src/apps/service.js');
 const { createAppAccounts } = await import('../src/apps/accounts.js');
-const { GOOGLE_APP } = await import('../src/apps/google.js');
+const { GOOGLE_APP, googleAccess } = await import('../src/apps/google.js');
 const { gmailPicker, checkGmail } = await import('../src/apps/gmail-watch.js');
 const { createAppsFeature } = await import('../src/features/apps.js');
-const { findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
+const { addJob, findJob, readJobs, listScheduledTasksTool, setJobEnabled, queueJobRun, updateJob, updateJobs,
   checkScheduleImport, cancelScheduledTaskTool } = await import('../src/schedule.js');
 const { createBot, recentRuns, deleteBot } = await import('../src/bots.js');
 const { runDirectJobHere, startScheduler, removeScheduledJob } = await import('../src/scheduler.js');
+const { LOCK_PATH } = await import('../src/scheduler-lock.js');
+const { diagnosticEvents } = await import('../src/diagnostics.js');
 const { listRunStems } = await import('../src/run-records.js');
 const { reviewList } = await import('../src/desktop/run-review.js');
 const { scheduleView } = await import('../src/desktop/data.js');
@@ -41,14 +43,18 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
   const secrets = new Map();
   const vault = { get: name => secrets.get(name), put: (name, value) => secrets.set(name, value), remove: name => secrets.delete(name) };
   const accounts = createAppAccounts({ vault });
-  const connect = () => accounts.connect('google', { accessToken: secret, granted }, address, { remember, scheduled });
+  const credential = { clientId: 'test.apps.googleusercontent.com', clientSecret: 'test-client-secret', accessToken: secret,
+    refreshToken: '1//test-offline', granted, expiresAt: start + 3600000 };
+  const connect = () => accounts.connect('google', credential, address, { remember, scheduled });
+  const expire = () => accounts.rotate(accounts.current('google'), { ...credential, expiresAt: 0 });
   await connect();
-  const box = { accounts, connect, start, now: start, messages: [message('original', start - minute)], calls: [], notices: [] };
+  const box = { accounts, connect, expire, start, now: start, messages: [message('original', start - minute)], calls: [], notices: [] };
   async function fetchImpl(url, options) {
     const parsed = new URL(url);
     const path = parsed.pathname.split('/');
     box.calls.push({ url: parsed, options });
     await box.beforeResponse?.();
+    if (url === 'https://oauth2.googleapis.com/token') return box.tokenResponse();
     const status = typeof box.failure === 'function' ? box.failure(parsed) : box.failure;
     if (status) return Response.json({ error: { message: 'private failure details' } }, { status });
     if (path.at(-1) === 'messages') {
@@ -59,7 +65,7 @@ async function mailbox({ remember = true, scheduled = true, granted = ['gmail'] 
     return Response.json({ id: threadId, messages: box.messages, ...box.extra });
   }
   const service = () => createAppService({ accounts: createAppAccounts({ vault }), catalog: [GOOGLE_APP],
-    fetchImpl, googleAccess: async previous => box.rotate ? { ...previous, ...box.rotate } : previous });
+    fetchImpl, googleAccess: box.rotate ? async previous => ({ ...previous, ...box.rotate }) : googleAccess });
   box.service = service();
   const now = () => box.now;
   const picker = gmailPicker({ service: box.service, now });
@@ -309,6 +315,67 @@ test('an account change, even a reconnect to the same address, invalidates picks
   assert.doesNotMatch(items[0].summary, /@|https:|private-thread/);
 });
 
+test('a Gmail reply watch keeps its account and original messages through a temporary renewal outage', async () => {
+  const box = await mailbox();
+  const job = await box.create();
+  await box.expire();
+  const account = box.accounts.current('google');
+  const before = box.calls.length;
+  box.tokenResponse = () => new Response('private failure details', { status: 503 });
+  const failed = await box.run(job.id, 5);
+  assert.match(failed.reply, /temporarily unavailable.*try again/i);
+  assert.doesNotMatch(failed.reply, /expired|reconnect|new watch|private|test-offline/i);
+  assert.deepEqual(box.calls.slice(before).map(call => call.options.method), ['POST']);
+  assert.deepEqual(box.accounts.current('google'), account);
+  const saved = findJob(job.id);
+  assert.equal(saved.gmail.closed, null);
+  assert.equal(saved.gmail.checked, job.gmail.checked);
+  assert.deepEqual(saved.gmail.baseline, job.gmail.baseline);
+  assert.deepEqual(saved.gmail.account, job.gmail.account);
+  box.tokenResponse = () => Response.json({ access_token: 'renewed-access', expires_in: 3600 });
+  box.messages.push(message('missed-reply', box.start + minute));
+  setJobEnabled(job.id, true, undefined, box.now);
+  assert.match((await box.run(job.id, 10)).reply, /reply arrived/);
+  assert.equal(findJob(job.id).gmail.closed, 'Reply received');
+  assert.equal(box.accounts.current('google').ref, account.ref);
+  assert.equal((await box.run(job.id, 15)).quiet, true);
+});
+
+for (const [code, status, guidance, wrong] of [
+  ['invalid_client', 401, /Desktop app client.*Settings → Accounts/, /expired|new watch/i],
+  ['disabled_client', 400, /Desktop app client.*Settings → Accounts/, /expired|new watch/i],
+  ['invalid_grant', 400, /sign-in changed or expired.*Settings → Accounts/, /Desktop app client/i],
+]) {
+  test('Gmail renewal explains a rejected sign-in without blaming thread data · ' + code, async () => {
+    const box = await mailbox();
+    const job = await box.create();
+    await box.expire();
+    const before = box.calls.length;
+    box.tokenResponse = () => Response.json({ error: code, error_description: 'private failure details' }, { status });
+    const failed = await box.run(job.id, 5);
+    assert.equal(failed.outcome, 'Partial');
+    const saved = findJob(job.id);
+    assert.equal(saved.enabled, false);
+    assert.equal(saved.gmail.checked, job.gmail.checked);
+    assert.deepEqual(saved.gmail.baseline, job.gmail.baseline);
+    assert.match(saved.gmail.gap, guidance);
+    assert.match(failed.reply, guidance);
+    assert.doesNotMatch(failed.reply, wrong);
+    assert.doesNotMatch(failed.reply, /whole Gmail thread|try again later|private|test-offline|test-client-secret/i);
+    await assert.rejects(box.picker.threads(), guidance);
+    assert.deepEqual(box.calls.slice(before).map(call => call.options.method), ['POST', 'POST']);
+  });
+}
+
+test('a rejected Gmail metadata request does not blame the Google Desktop app client', async () => {
+  const box = await mailbox();
+  const job = await box.create();
+  box.failure = 400;
+  const result = await box.run(job.id, 5);
+  assert.match(result.reply, /whole Gmail thread/);
+  assert.doesNotMatch(result.reply, /client|Settings|private/);
+});
+
 for (const change of ['rules', 'policy', 'disabled', 'grant expired', 'disconnect mid-read', 'revoke at commit']) {
   test(change + ' stops an unattended Gmail watch and preserves the baseline', async () => {
     const box = await mailbox();
@@ -469,6 +536,75 @@ test('the scheduler uses the direct feature, keeps a quiet poll silent and annou
     assert.equal(findJob(job.id).runs, 2);
     assert.equal(findJob(job.id).enabled, false);
   } finally { scheduler.stop(); await scheduler.idle(); }
+});
+
+test('a reply deadline reached during a long prompt is checked once by the same scheduler', async t => {
+  const box = await mailbox();
+  t.mock.timers.enable({ apis: ['Date'], now: box.start });
+  const prompt = addJob({ name: 'Slow task', schedule: 'every 1h', prompt: 'Take your time.' });
+  const watch = await box.create({ until: 2 });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const runs = [], states = [], events = [];
+  const holder = () => JSON.parse(readFileSync(LOCK_PATH, 'utf8'));
+  const scheduler = startScheduler({ intervalMs: 3600000,
+    onRunStateChange: active => states.push(active), onEvent: event => events.push(event),
+    async runJob(job) {
+      runs.push(job.id);
+      if (job.id === prompt.id) {
+        started.resolve();
+        await release.promise;
+        return { outcome: 'Finished', runRecord: 'prompt-record' };
+      }
+      return box.run(job.id, (box.now - box.start) / minute);
+    },
+  });
+  const other = startScheduler({ intervalMs: 3600000, runJob: () => runs.push('wrong owner') });
+  queueJobRun(prompt.id, undefined, box.start);
+  const first = scheduler.tick();
+  try {
+    await started.promise;
+    const lock = holder();
+    assert.ok(lock.lease);
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id]);
+    box.now = watch.gmail.deadline + minute;
+    t.mock.timers.setTime(box.now);
+    await other.tick();
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id, watch.id]);
+    assert.deepEqual(holder(), lock);
+    assert.equal(findJob(prompt.id).last_status, 'running');
+    assert.equal(scheduler.runInFlight, true);
+    assert.deepEqual(states, [true]);
+    assert.equal(findJob(watch.id).gmail.closed, 'Deadline reached');
+    assert.equal(findJob(watch.id).last_status, 'Finished');
+    assert.deepEqual(box.notices, [], 'at exactly a minute late, a reply-only watch stays quiet');
+    const start = events.find(event => event.type === 'started' && event.job.id === watch.id);
+    assert.equal(start.delayMs, minute);
+    assert.match(start.delayText, /1m/);
+    assert.ok(diagnosticEvents().some(event => event.job === watch.id && event.event === 'scheduled_job_started' &&
+      event.duration_ms === minute));
+    await scheduler.tick();
+    assert.deepEqual(runs, [prompt.id, watch.id]);
+    assert.equal(listRunStems(watch.id).length, 1);
+  } finally {
+    release.resolve();
+    await first;
+    scheduler.stop();
+    other.stop();
+    await Promise.all([scheduler.idle(), other.idle()]);
+  }
+  assert.deepEqual(states, [true, false]);
+  assert.equal(findJob(prompt.id).last_status, 'Finished');
+});
+
+test('a reply-only check one millisecond beyond the grace period still reports the missed deadline', async () => {
+  const box = await mailbox();
+  const watch = await box.create({ until: 2 });
+  const result = await box.run(watch.id, 3 + 1 / minute);
+  assert.equal(result.outcome, 'Partial');
+  assert.equal(box.notices.length, 1);
+  assert.match(box.notices[0].message, /deadline passed/);
 });
 
 for (const abandoned of [true, false]) {

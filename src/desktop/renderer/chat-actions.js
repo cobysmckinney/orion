@@ -19,6 +19,8 @@ export const useChatActions = () => useContext(ChatActionsContext);
 // How long the completed conversation notice offers Undo.
 const DONE_NOTICE_MS = 10_000;
 
+const hasUnsent = draft => draft?.text || draft?.attachments?.length || draft?.failedCount;
+
 // storeRef: the chat store, current. layout: useWorkspaceLayout's; pages:
 // usePageRequests'. Only their stable functions are used.
 export function useChatHandlers({ store, storeRef, dispatch, report, setToast, layout, pages, reloadBots, setProviders, showResult }) {
@@ -86,6 +88,10 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
   }, []);
   // End a specialist's session without deleting its messages.
   const closeChat = useCallback(chatId => {
+    if (hasUnsent(savedDraft(chatId))) {
+      setToast('Send or clear this bot’s unsent messages before ending the session.');
+      return;
+    }
     api.chats.close(chatId).catch(error => report(error, chatId));
   }, []);
 
@@ -109,7 +115,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const state = storeRef.current;
     const current = state.list.find(item => item.botId === row.owner);
     const draft = current && savedDraft(current.id);
-    if (draft?.text || draft?.attachments?.length || draft?.failedCount) {
+    if (hasUnsent(draft)) {
       setToast('Send or clear this bot’s draft before switching conversations.');
       return;
     }
@@ -169,7 +175,7 @@ export function useChatHandlers({ store, storeRef, dispatch, report, setToast, l
     const current = state.list.find(item => item.id === chatId);
     if (!current || chatId !== state.selectedChatId) return;
     const draft = savedDraft(chatId);
-    if (current.botId && (draft?.text || draft?.attachments?.length || draft?.failedCount)) {
+    if (current.botId && hasUnsent(draft)) {
       setToast('Send or clear this bot’s draft before starting a new conversation.');
       return;
     }
