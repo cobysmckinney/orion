@@ -146,14 +146,19 @@ export function readHistory(directory, channel, publicKeys, { open = openSigned,
 
 // The releases a channel has had, oldest first: [{ commit, entry, withdrawn }].
 // A release is a published (or first seen live) manifest of another commit
-// than the release before it; entry is its first manifest, with its own
-// releasedAt. Renewals belong to the release they renew. A pause or rollback
-// withdraws the newest release at that time.
+// than the release before it. A fresh publication of a withdrawn commit
+// replaces its entry with the new manifest and date. The signed history
+// keeps both, but identical commits are still one compatibility step.
 export function channelReleases(history) {
   const releases = [];
   for (const entry of history) {
     if (entry.action === "publish" || entry.action === "live") {
-      if (!releases.length || !sameCommit(releases.at(-1).commit, entry.raw.commit)) releases.push({ commit: entry.raw.commit, entry, withdrawn: false });
+      const last = releases.at(-1);
+      if (!last || !sameCommit(last.commit, entry.raw.commit)) {
+        releases.push({ commit: entry.raw.commit, entry, withdrawn: false });
+      } else if (last.withdrawn && entry.action === "publish" && Date.parse(entry.raw.releasedAt) > Date.parse(last.entry.raw.releasedAt)) {
+        releases[releases.length - 1] = { commit: entry.raw.commit, entry, withdrawn: false };
+      }
     } else if ((entry.action === "pause" || entry.action === "rollback") && releases.length) {
       releases.at(-1).withdrawn = true;
     }

@@ -40,7 +40,6 @@ export function frameState() {
     ranTools: false,
     clarifiedAccess: false,
     verificationFollowUp: false,
-    observedSinceMutation: false,
   };
 }
 

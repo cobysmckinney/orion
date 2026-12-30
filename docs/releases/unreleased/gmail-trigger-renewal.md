@@ -1,0 +1,1 @@
+Gmail Inbox rules now keep checking from the last successful check when Google temporarily can’t renew access. Two missed checks can recover automatically and alert you once for new mail. A rejected sign-in pauses the rule right away and explains how to reconnect.

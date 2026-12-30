@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { addJobAsync, checkJobName, checkJobPrompt, findJob, jobWorkspaceMissing, readJobs, resumeSlot, updateJobsAsync } from "./schedule.js";
 import { sameWatch, headerText, InboxUnavailable } from "./reply-watch.js";
+import { AppProblem } from "./apps/request.js";
 import { checkEventOptions, eventLabel, isEventTask, mailSource } from "./event-task.js";
 import { BotComputerChanged, eventSnapshot, verifyTarget } from "./event-sources.js";
 import { MAX_FILES, outputStamp } from "./event-files.js";
@@ -20,6 +21,9 @@ const canRun = () => readTunables().tunables.schedulerEnabled;
 
 function problemFor(source, error) {
   if (error instanceof BotComputerChanged) return error.message;
+  if (source === "gmail" && error instanceof AppProblem && error.reason === "expired") {
+    return "Google access expired or was revoked. Reconnect Google Workspace in Settings → Accounts and create a new trigger.";
+  }
   if (source === "file") return "Check the folder and its permissions. A trigger needs a regular folder with at most 5,000 entries and 1,000 matching files.";
   if (source === "task") return "Check that the original task and its results are still available to this bot.";
   return "Check the saved mailbox, scheduled access and approval rules in Settings. A partial inbox or more than 50 messages in a check needs review.";
@@ -49,14 +53,18 @@ async function baseline(config, botId, deps) {
   delete event.failures;
   const verify = jobs => {
     deps.signal?.throwIfAborted();
-    verifyTarget(event, botId, jobs, deps);
+    const target = verifyTarget(event, botId, jobs, deps);
+    if (event.source === "task") event.label = target.name;
   };
   verify(readJobs());
   let snapshot;
   try { snapshot = await eventSnapshot(event, botId, started, { ...deps, guard: () => deps.signal?.throwIfAborted() }); }
   catch { throw new Error("Couldn’t start watching. " + problemFor(event.source)); }
-  const seen = snapshot.rows.map(row => row.stamp);
-  return { ready: { ...event, seen, ...(snapshot.version !== undefined && { version: snapshot.version }) }, verify };
+  // The final verification under the lock refreshes this same event, even
+  // when the watched task was renamed during the initial check.
+  event.seen = snapshot.rows.map(row => row.stamp);
+  if (snapshot.version !== undefined) event.version = snapshot.version;
+  return { ready: event, verify };
 }
 
 export async function armEventTask(definition, deps = {}) {
@@ -85,8 +93,13 @@ export async function resumeEventTask(job, deps = {}) {
 
 // Only a plain description is sent to the window. Account references,
 // file identities and cursors never enter the bridge or list tools.
-export function eventView(job) {
-  const { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap } = job.event;
+export function eventView(job, jobs) {
+  const { source, action, minutes, sender, filter, condition, checked, lastMatch, gap } = job.event;
+  let label = job.event.label;
+  if (source === "task") {
+    try { label = verifyTarget(job.event, job.ownerBotId ?? null, jobs ?? readJobs()).name; }
+    catch { label = "Original task unavailable"; }
+  }
   return { source, action, minutes, label, sender, filter, condition, checked, lastMatch, gap,
     ...(job.enabled && job.event.failures && { retrying: true }) };
 }
@@ -198,7 +211,8 @@ export async function checkEventTask(job, deps = {}) {
   let committed;
   await updateJobsAsync(jobs => jobs.map(entry => {
     if (!sameTrigger(entry, job) || !canRun()) return entry;
-    try { verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
+    let target;
+    try { target = verifyTarget(job.event, job.ownerBotId ?? null, jobs, deps); }
     catch (error) { batch.gap = problemFor(job.event.source, error); }
     // The source can be available while the task's working folder is not.
     // Leave the cursor and read-only marker intact so a later check can
@@ -207,17 +221,19 @@ export async function checkEventTask(job, deps = {}) {
     // Drop the read-only marker in the same write that claims the batch.
     // A crash after this point can leave an action or notification pending.
     const { event_check, ...claimed } = entry;
+    const event = batch.gap ? { ...job.event, gap: batch.gap } : batch.next;
+    if (event.source === "task" && target) event.label = target.name;
     committed = batch.gap ? { ...claimed, enabled: false, next_run_at: null, watch_revision: randomUUID(),
-      event: { ...job.event, gap: batch.gap } } : { ...(batch.items.length ? claimed : entry), event: batch.next };
+      event } : { ...(batch.items.length ? claimed : entry), event };
     return committed;
   }));
   if (!committed) return QUIET;
   if (batch.gap) return { outcome: "Partial", notify: "Event trigger paused. Check its source in Tasks.",
     reply: "Trigger paused. " + batch.gap + " No action was taken." };
   if (!batch.items.length) return QUIET;
-  const message = describeMatch(job.event, batch.items);
-  const report = matchReport(job.event, batch.items, message);
-  if (job.event.action === "notify") return { outcome: "Finished", notify: message, reply: report };
+  const message = describeMatch(committed.event, batch.items);
+  const report = matchReport(committed.event, batch.items, message);
+  if (committed.event.action === "notify") return { outcome: "Finished", notify: message, reply: report };
   // A pause, a deletion or a new sign-in during agent startup still
   // prevents the first model request and every tool action it could cause.
   function beforeSubmit() {

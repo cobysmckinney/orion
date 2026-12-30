@@ -23,12 +23,12 @@
 // guard, src/update/boot-guard.js), the view says so (fallback), once as a
 // notice, and "Try again" (retryRelease) starts the active release again.
 // Restarting into that release is not offered as an update meanwhile.
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve, win32 } from "node:path";
 import { PACKAGE_ROOT } from "../constants.js";
 import { currentRelease } from "../update/release.js";
-import { activateVersion, checkChannel, installBlocker, lastUpdateResult, pruneVersions, selectChannel, stageVersion, updateBaseUrl } from "../update/updater.js";
-import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, isCompleteVersion, lockStaging, readActive, releaseCommitOf, validCommit, versionPath, versionsDir } from "../update/versions.js";
+import { activateVersion, checkChannel, installBlocker, lastUpdateResult, pruneVersions, reusableModules, selectChannel, stageVersion, updateBaseUrl } from "../update/updater.js";
+import { activePath, activeVersionRoot, CHANNELS, COMPLETE_MARKER, installRoot, isCompleteVersion, lockStaging, readActive, releaseCommitOf, validCommit, versionPath } from "../update/versions.js";
 import { queryUpdateTask, readTaskStatus, startUpdateTask } from "../update/system-task.js";
 import { envelopeChannel, inboxForDesktop, putInboxBlob, putInboxEnvelope, removeOwnInboxFiles } from "../update/update-inbox.js";
 import { clearFallback, fallbackInEffect, markFallbackNoticed } from "../update/boot-guard.js";
@@ -51,14 +51,18 @@ const BUSY = new Set(["checking", "downloading", "installing", "updating"]);
 export const PROGRESS_INTERVAL_MS = 250;
 // The update task: how often its status file is read while it runs, how
 // long Windows has to start it, and the most a run is followed (its own
-// limit is two hours). A run that says it started more than TASK_CLOCK_MS
-// before it was asked for is an earlier one.
+// limit is two hours).
 const TASK_POLL_MS = 2_000;
 const TASK_START_MS = 2 * 60 * 1000;
 const TASK_LIMIT_MS = 130 * 60 * 1000;
-const TASK_CLOCK_MS = 5_000;
 // How often the window looks for a release the task staged on its own.
 const READY_POLL_MS = 60_000;
+
+// The task keeps these fields from its first write through its final one.
+// A missing PID cannot distinguish two starts on the same clock tick.
+function sameTaskRun(a, b) {
+  return Boolean(a && b && a.startedAt === b.startedAt && (a.pid == null || b.pid == null || a.pid === b.pid));
+}
 
 // The update task and its inbox as the desktop uses them (tests replace them).
 function machineUpdateTask(root, platform) {
@@ -268,9 +272,13 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
     const commit = validCommit(latest?.commit);
     if (!commit || isCompleteVersion(versionPath(root, commit))) return [];
     const files = latest.source ? [latest.source] : [];
-    const fingerprint = latest.modules?.fingerprint;
     const build = latest.modules?.builds?.[platformKey];
-    if (build && !(typeof fingerprint === "string" && existsSync(join(versionsDir(root), "modules", fingerprint, COMPLETE_MARKER)))) files.push(build);
+    if (build) {
+      let reuse = null;
+      try { reuse = reusableModules(root, latest.modules.fingerprint); }
+      catch { /* The task may be able to read a lockfile the desktop cannot. */ }
+      if (!reuse) files.push(build);
+    }
     return files;
   }
 
@@ -300,8 +308,12 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
   // (one at a time): it is followed, then the task is started once more.
   async function followTask(signal) {
     const begun = now();
-    let requestedAt = now(), restarted = false, sawEarlier = false;
+    let requestedAt, earlier, restarted = false;
     const start = () => {
+      // Snapshot before asking Windows. A fast run can already be complete
+      // when we first poll, or the file can still describe the previous run.
+      earlier = updateTask.status();
+      requestedAt = now();
       const started = updateTask.start();
       if (!started.started) throw Object.assign(new Error(`Windows did not start the Gizmo Update task: ${started.error}`), { notStarted: true });
     };
@@ -312,18 +324,20 @@ export function createUpdateController({ restart = () => {}, onChange = () => {}
       if (now() - begun > taskLimitMs) throw new Error("The Gizmo Update task did not finish in time.");
       const status = updateTask.status();
       const startedAt = Date.parse(status?.startedAt ?? "");
-      const ours = Number.isFinite(startedAt) && startedAt >= requestedAt - TASK_CLOCK_MS;
-      if (ours && status.state !== "running") return status;
+      const previous = sameTaskRun(earlier, status);
+      const ours = !previous && startedAt >= requestedAt;
+      const finished = status?.state === "done" || status?.state === "failed";
+      if (ours && finished) return status;
       if (status?.state === "running" && (ours || now() - startedAt < taskLimitMs)) {
-        sawEarlier ||= !ours;
+        if (!ours) earlier = status;
         if (status.step && !disposed) setProgress({ phase: "updating", step: status.step, percent: status.percent });
         continue;
       }
-      // An earlier run that ended after the start was asked for ignored it.
-      const endedSince = Date.parse(status?.finishedAt ?? "") >= requestedAt - TASK_CLOCK_MS;
-      if ((sawEarlier || endedSince) && !restarted) {
+      // Only an overlapping run warrants a retry. A result already present
+      // before the request can stay visible until Windows starts our run.
+      const endedSince = previous ? earlier.state === "running" : Date.parse(status?.finishedAt ?? "") >= requestedAt;
+      if (finished && endedSince && !restarted) {
         restarted = true;
-        requestedAt = now();
         start();
         continue;
       }

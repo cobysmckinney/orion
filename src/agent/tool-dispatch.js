@@ -11,7 +11,7 @@ import { MAX_PARALLEL_TOOLS, APPROVALS_PATH } from "../constants.js";
 import { machinePolicy, toolDisabled } from "../machine-policy.js";
 import { isReadOnlyTool, TOOL_DEFINITIONS } from "../tool-definitions.js";
 import { boundToolResult, toolResultData, toolOperationKey, toolResultFingerprint, awaitWithSignal,
-  failedToolState, isToolFailure, toolResultState } from "../tool-results.js";
+  failedToolState, isToolFailure, toolResultState, notExecuted, outcomeUnknown } from "../tool-results.js";
 import { toolResultMessage } from "../protocol.js";
 import { referenceLargeResult } from "../result-store.js";
 import { toolStepSummary } from "../tool-presentation.js";
@@ -24,7 +24,7 @@ import { reportIncident } from "../incidents.js";
 import { toolStarted } from "../watchdog-state.js";
 import { captureUndo, observeCall } from "./reply-record.js";
 import { scopedApproval } from "../approval-scopes.js";
-import { BOOKKEEPING_TOOLS, refusalKeys, MAX_DENIALS } from "../task-evidence.js";
+import { refusalKeys, MAX_DENIALS } from "../task-evidence.js";
 import { workspaceDirectory } from "../workspace.js";
 import { featurePreflight, featureToolLocation, assessFeatureTool, prepareFeatureCall, bindFeatureCall, checkFeatureCall, notifyFeatureEvidence, featureResultImage,
   FEATURE_UNRECORDED_TOOLS, ownToolArgs } from "../features/index.js";
@@ -176,10 +176,6 @@ const userDenial = () => ({ error: "User denied this operation; nothing executed
 const UNRECORDED_TOOLS = new Set([...FEATURE_UNRECORDED_TOOLS, ...TOOL_DEFINITIONS
   .filter((definition) => definition.evidence === false).map((definition) => definition.function.name)]);
 const recordsEvidence = (tool) => !UNRECORDED_TOOLS.has(tool.name);
-// Whether a read-only call looks at something: a read can stand in for the
-// read-back of a change, notes and questions cannot. A read-only subagent
-// (researcher, verifier) counts as a look.
-const observes = (tool) => tool.name === DELEGATE_TOOL_NAME || (recordsEvidence(tool) && !BOOKKEEPING_TOOLS.has(tool.name));
 // A thrown value as an error message: a string, an object or an empty Error
 // is still a failure.
 function thrownMessage(err) {
@@ -562,12 +558,14 @@ export function installToolDispatch(ctx) {
         const featureRefusal = checkFeatureCall(ctx.featureStates, tool, featureClaims.get(tool),
           hookContext({ signal: context.signal, actionId: actionIds.get(tool) ?? null }));
         if (featureRefusal) return featureRefusal;
-        onDispatch();
         // The watchdog names the tool running during a stall (src/watchdog.js).
         const finished = toolStarted(tool.name);
         // Parameters a feature added (a batch_link) are its hooks', not the tool's.
         try {
-          const call = Promise.resolve(handler(ownToolArgs(tool.name, tool.args), context)).finally(finished);
+          const args = ownToolArgs(tool.name, tool.args);
+          // A handler can take effect before it even returns a promise.
+          onDispatch();
+          const call = Promise.resolve(handler(args, context)).finally(finished);
           // A stop or the deadline gives up on the call, not the tool: until
           // it returns, its change counts as running (src/task-evidence.js).
           const actionId = actionIds.get(tool);
@@ -732,7 +730,9 @@ export function installToolDispatch(ctx) {
             : { error: "Cancelled before operation dispatch; nothing executed.", not_executed: true };
         }
         reportIncident("tool_exception", { error: err, phase: tool.name });
-        return { error: thrownMessage(err) };
+        const error = thrownMessage(err);
+        if (!dispatched) return notExecuted(error);
+        return readOnly(turn, tool) ? { error } : outcomeUnknown(error);
       }
     }
 
@@ -780,12 +780,6 @@ export function installToolDispatch(ctx) {
     }
     trackVerification(turn, tool, result);
     recordActivity(turn, tool, result, failed);
-    // A read-only subagent (researcher, verifier) counts as an observation;
-    // one that can make changes counts as a mutation, like any other call.
-    // Keeping notes (update_plan, task_notes, ...) or asking the user looks
-    // at nothing, so it never stands in for reading a change back.
-    if (readOnly(turn, tool)) turn.observedSinceMutation ||= state === "submitted" && observes(tool);
-    else if (!result.blocked_by_verification) turn.observedSinceMutation = false;
     return state;
   }
 

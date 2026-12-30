@@ -173,7 +173,9 @@ test("waking an unloaded tab keeps the original visit and who made it", { skip }
     await stand.settle(2);
     assert.equal((await browser.run("tabs", {}, { chat: "chat-a" })).tabs[0].unloaded, true);
     browser.showChat("chat-a");
+    browser.user.activate(tab);
     await stand.settle(3);
+    assert.equal(browser.view().tabs[0].unloaded, false);
     assert.deepEqual(browser.user.timeline(), timeline);
     assert.deepEqual(browser.user.history({}).filter(entry => entry.here), history);
     browser.user.navigate(tab, "https://orders.example/today");

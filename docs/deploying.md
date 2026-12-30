@@ -118,7 +118,7 @@ Options are environment variables, so a command that sets one starts the script 
 
 The exit code is **0** when Gizmo is installed, updated or already up to date, and **1** when it is not, or when the desktop runtime would not start once installed; the reason is in the output. Nothing is left half installed: a copy is moved into place in one step.
 
-As SYSTEM it installs Gizmo and its runtime under `C:\Program Files\Wingman`, creates the shortcuts for every user, records the version for detection and turns on the [update task](#updates). Each user's data folder is made the first time they open Gizmo. The `gizmo` terminal command, a maintenance tool, is not created for each user.
+As SYSTEM it installs Gizmo and its runtime under `C:\Program Files\Wingman`, creates the shortcuts for every user, records the version for detection and sets up the [update task](#updates). Each user's data folder is made the first time they open Gizmo. The `gizmo` terminal command, a maintenance tool, is not created for each user.
 
 ## Detection rule
 
@@ -137,13 +137,13 @@ The Windows update task and elevated Gizmo updates for machine installations kee
 
 A copy for every user keeps itself up to date with the scheduled update task (`\Wingman\Update`): it runs as SYSTEM every day at 03:00 (within four hours; a missed run runs when the computer is next on) and 15 minutes after anyone signs in, and installs each new release with no prompt for anyone. The newer release is installed beside the running one and starts the next time Gizmo does, so nobody's open window is interrupted; Settings, Updates offers Restart to update. The task checks the release information's signature and every file's SHA-256 exactly as the install script does, keeps the channel the copy follows, and records the version for detection after each run. It needs SYSTEM to reach the [hosts above](#hosts-to-allow); where a proxy lets only signed-in users through, a user's Gizmo downloads the release into the task's inbox (`%ProgramData%\Wingman\inbox`) and the task checks it there. [Installing and updating](installing.md#automatic-updates-under-program-files) describes the task and the inbox in full.
 
-The install script turns the task on whenever it runs as an administrator or as SYSTEM, so a deployment tool's install needs nothing more. To turn it on for a copy that has none yet (installed before 27.1, or updated from 6.4), run the install command again as SYSTEM, or run as an administrator or SYSTEM:
+The install script creates a missing task when run as an administrator or as SYSTEM. Repairs and unattended reinstalls use `--keep-disabled` to leave a disabled task off, even when the copy is already up to date. An older release that ignores this option can turn the task back on during setup. To turn it on explicitly, run this command as an administrator or SYSTEM:
 
 ```
 %SystemRoot%\System32\cmd.exe /d /s /c "set ELECTRON_RUN_AS_NODE=1&& "%ProgramW6432%\Wingman\electron\win32-x64-v44.4.5-8ea7670d94e5\electron.exe" "%ProgramW6432%\Wingman\app\src\main.js" update-task on --runtime-dir "%ProgramW6432%\Wingman\electron""
 ```
 
-`update-task off` (same command) removes the task; computers then need the install command, run again as SYSTEM, to update, or an administrator's approval in Settings, Updates. A task an administrator disabled (`schtasks /change /tn \Wingman\Update /disable`) stays disabled: nothing turns it on again unless an administrator asks. `update-task status` prints the task, its last run and its inbox.
+`update-task off` removes the task. A computer without the task needs the install command, run again as SYSTEM, to update, or an administrator's approval in Settings, Updates. To keep the task in place but disable it, use `schtasks /change /tn \Wingman\Update /disable`. `update-task status` prints the task, its last run and its inbox.
 
 ## Silent uninstall
 

@@ -9,7 +9,7 @@ const { workspace } = agentFixture("bot-roster");
 const { CONFIG_DIR } = await import("../src/constants.js");
 const { createAgent } = await import("../src/agent.js");
 const { createDesktopUI } = await import("../src/desktop/ui.js");
-const { createBotFromDesktop, botActionFromDesktop, botsView, invitedBots } = await import("../src/desktop/bots-data.js");
+const { createBotFromDesktop, botActionFromDesktop, botsView, invitedBots, botChatDirectory } = await import("../src/desktop/bots-data.js");
 const { createBot, findBot, updateBot, deleteBot, writeNotebook } = await import("../src/bots.js");
 const { addJob, updateJobs } = await import("../src/schedule.js");
 const { BOT_TEMPLATES, DEFAULT_MISSION, MAX_SPECIALTY_CHARS, templateSpecialty } = await import("../src/bot-profile.js");
@@ -135,8 +135,14 @@ test("the picker, roster and bot tools agree on duplicate handles and paused mis
   assert.equal(handlers.bot_get({ id: two.id }).handle, "@Mail");
 });
 
-test("a missing managed folder marks a bot unavailable until the folder returns", () => {
+test("a missing managed folder marks a bot unavailable until the folder returns", async () => {
   const bot = createBot({ name: "Scanner", mission: "Check receipts.", computer: { ownFolder: true, ownBrowser: true } });
+  const backup = createBot({ name: "Clerk", mission: "Check receipts." });
+  const options = () => botChatDirectory.invitationOptions("Check receipts.", null);
+  const best = async board => (await board.specialists(new AbortController().signal))[0]?.id;
+  const before = options();
+  const scanner = before.candidates.find(candidate => candidate.id === bot.id);
+  assert.equal(await best(before), bot.id);
   const moved = bot.workspace + "-moved";
   renameSync(bot.workspace, moved);
   try {
@@ -144,9 +150,28 @@ test("a missing managed folder marks a bot unavailable until the folder returns"
     assert.match(feature.context().text, /@Scanner.*unavailable/);
     assert.equal(botsView().bots[0].folderUnavailable, true);
     assert.throws(() => invitedBots("@Scanner", null, [bot.id]), /folder is unavailable/);
+    assert.throws(() => before.approvedMember(scanner), /folder is unavailable/);
+    const missing = options();
+    assert.equal(await best(missing), backup.id);
+    assert.deepEqual(missing.candidates.map(candidate => candidate.id), [backup.id]);
   } finally { renameSync(moved, bot.workspace); }
   assert.equal(handlers.bot_list().bots[0].available, true);
   assert.doesNotMatch(feature.context().text, /unavailable/);
+  const restored = options();
+  assert.ok(restored.candidates.some(candidate => candidate.id === bot.id));
+  assert.equal(await best(restored), bot.id);
+  // The lead and seated guests still cover their own topics in the ranking.
+  assert.equal(await best(botChatDirectory.invitationOptions("Check receipts.", bot.id)), bot.id);
+  assert.equal(await best(invitedBots("@Scanner check receipts.", null, [bot.id])), bot.id);
+});
+
+test("ordinary messages go straight to the lead when no guest is available", () => {
+  const bot = createBot({ name: "Clerk", mission: "Check receipts.", computer: { ownFolder: true, ownBrowser: false } });
+  const moved = bot.workspace + "-moved";
+  renameSync(bot.workspace, moved);
+  try {
+    assert.equal(botChatDirectory.invitationOptions("Check receipts.", null), null);
+  } finally { renameSync(moved, bot.workspace); }
 });
 
 test("old profiles gain template specialties without sharing instructions or overwriting explicit labels", async () => {

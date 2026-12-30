@@ -278,6 +278,23 @@ test("cancelling a file hash closes the file before reporting the cancellation",
   await assert.rejects(hashFile(file), error => error.code === "ENOENT");
 });
 
+test("staging chooses dependencies from the extracted lockfile even when the manifest names a different shared set", async t => {
+  const root = temporaryFolder("gizmo-stage-dependencies-", t);
+  installedCopy(root);
+  const fingerprint = "f".repeat(64);
+  const shared = join(root, "versions", "modules", fingerprint);
+  mkdirSync(join(shared, "node_modules"), { recursive: true });
+  writeFileSync(join(shared, ".complete"), fingerprint);
+  const release = archivedRelease({ "src/main.js": "// new main", "package-lock.json": lockText() },
+    { modules: { fingerprint, builds: {} } });
+  const manifest = parseChannelManifest(release.bytes, "stable");
+  const sourceArchive = join(root, "source.zip");
+  writeFileSync(sourceArchive, release.objects[manifest.source.file]);
+  const staged = await stageVersion(manifest, { root, sourceArchive, retrieve: assert.fail, install: assert.fail });
+  assert.equal(staged.modules, "install_folder");
+  assert.equal(realpathSync(join(staged.directory, "node_modules")), realpathSync(join(root, "node_modules")));
+});
+
 test("staging downloads only changed files, reuses dependencies and prepares the runtime", async (t) => {
   const root = temporaryFolder("orion-update-stage-", t);
   installedCopy(root, { files: { "src/same.js": "// unchanged", "src/old-only.js": "// removed in the release" } });
@@ -1608,11 +1625,11 @@ test("an http:// EDITH_UPDATE_URL is refused for the elevated update", async (t)
 });
 
 // The Gizmo Update task (#729, #739) as the desktop drives it: a stand-in
-// for Task Scheduler and the inbox. start() makes the next status reads say
-// what runs(started) returns for each read.
-function taskStandIn({ query = { exists: true, enabled: true }, runs = null, startError = null } = {}) {
-  const calls = { start: 0, envelopes: [], blobs: [], removed: [] };
-  let reads = [];
+// for Task Scheduler and the inbox. Before start(), the previous run may
+// still be visible. start() sets up the subsequent status reads.
+function taskStandIn({ query = { exists: true, enabled: true }, before = null, runs = null, startError = null } = {}) {
+  const calls = { start: 0, status: 0, envelopes: [], blobs: [], removed: [] };
+  let reads = [before];
   const task = {
     query: () => query,
     start: () => {
@@ -1622,7 +1639,7 @@ function taskStandIn({ query = { exists: true, enabled: true }, runs = null, sta
         { state: "done", result: "updated", startedAt, version: "5.2.0" }]))({ startedAt: new Date().toISOString(), attempt: calls.start });
       return { started: true, error: null };
     },
-    status: () => (reads.length > 1 ? reads.shift() : reads[0] ?? null),
+    status: () => { calls.status++; return reads.length > 1 ? reads.shift() : reads[0] ?? null; },
     inbox: () => "C:\\ProgramData\\Wingman\\inbox",
     putEnvelope: (inbox, channel, bytes) => { calls.envelopes.push({ inbox, channel, bytes: bytes.toString() }); return `envelope-${channel}-1.json`; },
     putBlob: async (inbox, file, options) => { calls.blobs.push({ inbox, file, baseUrl: options.baseUrl }); options.onProgress({ phase: "downloading", received: 1, total: 2 }); return `blob-${file.sha256}-1`; },
@@ -1641,14 +1658,13 @@ async function taskSettled(controller) {
 
 const ADMIN = { platform: "win32", canChange: () => false, machineRuntime: "C:\\Program Files\\Wingman\\electron",
   env: { EDITH_NODE: "C:\\Program Files\\Wingman\\electron\\win32-x64-v1\\electron.exe" } };
-const FINGERPRINT = "f".repeat(64);
-const withArchives = (latest) => ({ ...latest, source: { url: "https://github.com/x/source.zip", size: 10, sha256: "a".repeat(64) },
-  modules: { fingerprint: FINGERPRINT, builds: { "win32-x64": { url: "https://github.com/x/deps.zip", size: 20, sha256: "b".repeat(64) } } } });
+const withArchives = (latest, fingerprint = "f".repeat(64)) => ({ ...latest, source: { url: "https://github.com/x/source.zip", size: 10, sha256: "a".repeat(64) },
+  modules: { fingerprint, builds: { "win32-x64": { url: "https://github.com/x/deps.zip", size: 20, sha256: "b".repeat(64) } } } });
 
 test("where the update task is on, a newer release goes into its inbox and the task installs it, with no administrator prompt", async (t) => {
   const elevations = [], views = [];
   const stand = taskStandIn();
-  const { root, latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+  const { latest, staged, controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
     progressIntervalMs: 0, onChange: (view) => views.push(view),
     downloads: { download: async () => Buffer.from("signed envelope") },
     // The check reads the channel's release envelope through downloads.download.
@@ -1669,14 +1685,49 @@ test("where the update task is on, a newer release goes into its inbox and the t
   assert.ok(views.some((view) => view.phase === "updating" && view.progress?.step === "Downloading the release" && view.progress.percent === 40), "then the task's progress");
   const view = controller.view();
   assert.deepEqual([view.phase, view.available, view.needsAdmin, view.automatic, view.error], ["idle", false, null, "on", ""]);
-  // What the install folder already has is not downloaded again.
-  mkdirSync(join(root, "versions", "modules", FINGERPRINT), { recursive: true });
-  writeFileSync(join(root, "versions", "modules", FINGERPRINT, ".complete"), "");
-  stand.calls.blobs.length = 0;
-  await controller.checkNow();
-  await taskSettled(controller);
-  assert.deepEqual(stand.calls.blobs.map((blob) => blob.file.url), ["https://github.com/x/source.zip"]);
   controller.dispose();
+});
+
+test("the update inbox skips dependencies the task can reuse from the install folder or a shared set", async t => {
+  const { task, calls } = taskStandIn();
+  const { root, latest, controller } = controllerFor(t, { ...ADMIN, updateTask: task, taskPollMs: 1, platformKey: "win32-x64",
+    check: async () => ({ latest: release, available: true }) });
+  t.after(() => controller.dispose());
+  const lock = join(root, "package-lock.json");
+  const modules = join(root, "node_modules");
+  const fingerprint = lockFingerprint(lock);
+  const release = withArchives(latest, fingerprint);
+  const source = release.source.url, deps = release.modules.builds["win32-x64"].url;
+  async function requested() {
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(controller.view().phase, "idle", controller.view().error);
+    return calls.blobs.splice(0).map(({ file }) => file.url);
+  }
+
+  assert.deepEqual(await requested(), [source], "the original installation already has these dependencies");
+  writeFileSync(lock, lockText("2.0.0"));
+  assert.deepEqual(await requested(), [source, deps], "the lockfile differs");
+  unlinkSync(lock);
+  mkdirSync(lock);
+  assert.deepEqual(await requested(), [source, deps], "an unreadable lockfile must not block the task");
+  removeTree(lock);
+  writeFileSync(lock, lockText());
+  const target = join(root, "moved");
+  renameSync(modules, target);
+  assert.deepEqual(await requested(), [source, deps], "the modules are missing");
+  writeFileSync(modules, "not a folder");
+  assert.deepEqual(await requested(), [source, deps], "the install needs a real directory");
+  unlinkSync(modules);
+  symlinkSync(target, modules, process.platform === "win32" ? "junction" : "dir");
+  assert.deepEqual(await requested(), [source, deps], "a link to a real directory is not reusable");
+
+  const shared = join(root, "versions", "modules", fingerprint);
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, ".complete"), "");
+  assert.deepEqual(await requested(), [source], "a complete shared set is reusable");
+  completeRelease(root, latest.commit);
+  assert.deepEqual(await requested(), [], "the release itself is already staged");
 });
 
 test("closing while filling the update inbox never starts the task and cleans up just this attempt's files", async t => {
@@ -1737,6 +1788,76 @@ test("a run of the task already going is followed, then the task is started once
   assert.equal(stand.calls.start, 2);
   assert.deepEqual([controller.view().phase, controller.view().available], ["idle", false]);
   controller.dispose();
+});
+
+test("a recent completed update cannot decide the next update, in either direction", async (t) => {
+  for (const failed of [true, false]) {
+    const before = { state: failed ? "done" : "failed", pid: 41, startedAt: new Date(Date.now() - 3500).toISOString(),
+      finishedAt: new Date(Date.now() - 1000).toISOString(), message: "earlier failure" };
+    const stand = taskStandIn({ before, runs: ({ startedAt }) => [
+      { ...before }, { ...before, updatedAt: startedAt },
+      { state: failed ? "failed" : "done", pid: 42, startedAt, message: "new failure" },
+    ] });
+    const { controller, latest } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, platformKey: "win32-x64",
+      check: async () => ({ latest: withArchives(latest), available: true }) });
+    t.after(() => controller.dispose());
+    const status = stand.task.status;
+    stand.task.status = () => {
+      assert.deepEqual(stand.calls.removed, [null], "the inbox is kept until the new result");
+      return status();
+    };
+    await controller.checkNow();
+    await taskSettled(controller);
+    const view = controller.view();
+    assert.deepEqual([view.phase, view.available, view.error], failed
+      ? ["error", true, "The Gizmo Update task did not install it: new failure"] : ["idle", false, ""]);
+    assert.equal(stand.calls.start, 1, "a task finished before the request needs no retry");
+    assert.equal(stand.calls.status, 4, "read the baseline, skip two stale replies and read the new result");
+    assert.equal(stand.calls.removed.length, 2);
+  }
+});
+
+test("an earlier update started 3.5 seconds ago can finish between polls without hiding the retry's failure", async (t) => {
+  for (const stillRunning of [true, false]) {
+    const before = { state: "running", pid: 41, startedAt: new Date(Date.now() - 3500).toISOString() };
+    const stand = taskStandIn({ before, runs: ({ startedAt, attempt }) => attempt === 1
+      ? [...(stillRunning ? [before] : []), { ...before, state: "done", finishedAt: startedAt }]
+      : [{ ...before, state: "done", finishedAt: startedAt }, { state: "failed", pid: 42, startedAt, message: "retry failed" }] });
+    const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1 });
+    t.after(() => controller.dispose());
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(stand.calls.start, 2);
+    assert.equal(controller.view().error, "The Gizmo Update task did not install it: retry failed");
+    assert.equal(controller.view().needsAdmin, "install-folder");
+  }
+});
+
+test("a fresh update that finished before the first poll counts even on the same clock tick as its predecessor", async (t) => {
+  const instant = Date.now();
+  const before = { state: "failed", pid: 41, startedAt: new Date(instant).toISOString(), message: "old error" };
+  const stand = taskStandIn({ before, runs: () => [{ state: "done", pid: 42, startedAt: before.startedAt }] });
+  const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, now: () => instant });
+  t.after(() => controller.dispose());
+  await controller.checkNow();
+  await taskSettled(controller);
+  assert.deepEqual([stand.calls.start, stand.calls.status, controller.view().phase, controller.view().available], [1, 2, "idle", false]);
+});
+
+test("an unchanged result expires without claiming success or starting the task twice", async (t) => {
+  for (const readable of [true, false]) {
+    let clock = Date.now();
+    const time = new Date(clock - (readable ? 0 : 3500)).toISOString();
+    const stale = { state: "done", pid: 41, startedAt: time, finishedAt: time };
+    const stand = taskStandIn({ before: readable ? stale : null, runs: () => { clock += 1000; return [stale]; } });
+    const { controller } = controllerFor(t, { ...ADMIN, updateTask: stand.task, taskPollMs: 1, taskStartMs: 500, now: () => clock });
+    t.after(() => controller.dispose());
+    await controller.checkNow();
+    await taskSettled(controller);
+    assert.equal(stand.calls.start, 1);
+    assert.equal(controller.view().error, "The Gizmo Update task did not start.");
+    assert.equal(controller.view().available, true);
+  }
 });
 
 test("a damaged selection after checking blocks manual and automatic installation", async t => {

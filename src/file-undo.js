@@ -3,7 +3,7 @@
 // The renderer supplies only its id. Paths and bytes come from local records,
 // never from a restored chat, tool arguments supplied to IPC, or an export.
 import { randomUUID } from "node:crypto";
-import { linkSync, lstatSync, realpathSync } from "node:fs";
+import { linkSync, lstatSync, realpathSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { decideApproval, loadApprovalRules } from "./approvals.js";
 import { botKnowledge } from "./bot-knowledge.js";
@@ -13,7 +13,7 @@ import {
   MAX_UNDO_FILE_BYTES, UNDO_KEEP_MS, belongsTo, readBefore, saveFileChange, updateFileChanges, validActionId, validUndoScope,
 } from "./file-undo-store.js";
 import { toolDisabled } from "./machine-policy.js";
-import { describeDestructivePath, describeProtection } from "./paths.js";
+import { describeDestructivePath, describeProtection, isCaseOnlyRename } from "./paths.js";
 import { runInWorkspace } from "./workspace.js";
 
 class UndoProblem extends Error {}
@@ -77,7 +77,8 @@ export async function rememberFileChange(pending, result, written) {
     const path = move ? realpathSync.native(result.destination) : entry.path;
     const { key, revision } = inspect(path, written);
     if (move) {
-      if (entry.beforeStamp !== key || entry.revision !== revision || lstatSync(entry.originalPath, { throwIfNoEntry: false })) return result;
+      if (entry.beforeStamp !== key || entry.revision !== revision) return result;
+      if (lstatSync(entry.originalPath, { throwIfNoEntry: false }) && !isCaseOnlyRename(path, entry.originalPath)) return result;
     } else if (revision !== result.revision || revision === entry.beforeRevision) return result;
     await saveFileChange({ ...entry, id: randomUUID(), path, afterStamp: key, revision, savedAt: Date.now() }, before);
   } catch { /* Best effort. The file change itself succeeded. */ }
@@ -138,13 +139,17 @@ function checkAllowed({ kind, path, originalPath }) {
   }
 }
 
-// An exclusive hard link cannot overwrite a new occupant of the old name.
-// Only after verifying both names do we remove the current one. Filesystems
-// without hard links lose this convenience, never the file.
 function moveBack({ path, originalPath, originalFolder, afterStamp }) {
-  if (folderStamp(originalPath) !== originalFolder || lstatSync(originalPath, { throwIfNoEntry: false })) {
-    throw new UndoProblem("The original folder changed or the original name is taken. Nothing moved.");
+  if (folderStamp(originalPath) !== originalFolder) throw new UndoProblem("The original folder changed. Nothing moved.");
+  // A spelling change has just one entry. Both names still reach it, so
+  // linking would always fail. Recheck its identity before renaming it.
+  if (lstatSync(originalPath, { throwIfNoEntry: false })) {
+    if (!isCaseOnlyRename(path, originalPath)) throw new UndoProblem("The original name is taken. Nothing moved.");
+    if (stamp(originalPath) !== afterStamp) throw changed();
+    return renameSync(path, originalPath);
   }
+  // An exclusive hard link cannot overwrite a new occupant of the old name.
+  // Only after verifying both names do we remove the current one.
   try { linkSync(path, originalPath); }
   catch { throw new UndoProblem("Could not restore the original name without overwriting another file. Nothing moved."); }
   try {

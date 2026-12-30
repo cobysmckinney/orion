@@ -914,7 +914,7 @@ function Install-Gizmo {
       # the runtime under Program Files, and only those (checked again in the
       # elevated steps against the Program Files Windows names).
       $taskLauncher = Join-Path $directory 'src\main.js'
-      $taskArguments = (@($taskLauncher, 'update-task', 'on', '--runtime-dir', $runtimes) | ForEach-Object { "`"$($_ -replace '(\\+)$', '$1$1')`"" }) -join ' '
+      $taskArguments = (@($taskLauncher, 'update-task', 'on', '--runtime-dir', $runtimes, '--keep-disabled') | ForEach-Object { "`"$($_ -replace '(\\+)$', '$1$1')`"" }) -join ' '
       $lines = @(
         "function Remove-PowerShell7ModulePaths {${function:Remove-PowerShell7ModulePaths}}",
         "function Install-RuntimeArchive {${function:Install-RuntimeArchive}}",
@@ -1005,8 +1005,9 @@ function Install-Gizmo {
         $script:sharedLaunchers = $launchers -eq 'shared'
         if ($script:sharedLaunchers) { Write-StepLine $marks.Ok 'Green' 'Every user' 'Desktop, Start Menu and start at sign-in' }
         if ($launchers -eq 'failed') { Write-Host '    Shared shortcuts or sign-in could not be set up. Run setup from an administrator PowerShell to repair them.' -ForegroundColor Yellow }
-        $taskSaid = "$(Get-Content -LiteralPath $files.Task -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
+        $taskSaid = "$(Get-Content -LiteralPath $files.Task -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -like 'Automatic updates *' } | Select-Object -First 1)".Trim()
         if ($taskSaid.StartsWith('Automatic updates are on')) { Write-StepLine $marks.Ok 'Green' 'Automatic updates' 'Windows installs new releases with the scheduled update task' }
+        elseif ($taskSaid.StartsWith('Automatic updates stay off')) { Write-Host '    Automatic updates stay off because an administrator disabled the Gizmo Update task.' -ForegroundColor DarkGray }
         else { Write-Host '    Automatic updates are not on: turn them on in Settings, Updates.' -ForegroundColor DarkGray }
       }
       $script:detected = "$(Get-Content -LiteralPath $files.Detection -TotalCount 1 -ErrorAction SilentlyContinue)".Trim() -replace '[^\x20-\x7E]', '?'

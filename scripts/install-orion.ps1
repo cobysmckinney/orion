@@ -729,6 +729,12 @@ function Get-LauncherState([string]$Path, [string]$MainJs, [switch]$Terminal) {
   return 'taken'
 }
 
+# The paths in both kinds of .cmd file must survive writing as ASCII.
+# Use the same printable range as desktop shortcut repair.
+function Test-CommandFilePaths([string]$Executable, [string]$MainJs) {
+  return "$Executable$MainJs" -cnotmatch '[^\x20-\x7E]'
+}
+
 # A .lnk needs WScript.Shell, which Constrained Language Mode refuses.
 # src\desktop\app-identity.js writes the same .cmd fallback after updates.
 function New-OrionShortcut([string]$Folder, [string]$Executable, [string]$MainJs, [string]$IconPath) {
@@ -746,6 +752,9 @@ function New-OrionShortcut([string]$Folder, [string]$Executable, [string]$MainJs
     $link.Description = 'Gizmo desktop'
     $link.Save()
   } catch {
+    if (-not (Test-CommandFilePaths $Executable $MainJs)) {
+      Stop-Setup "Could not create a Gizmo shortcut in $Folder." @('A .cmd file cannot hold the characters in the runtime or installation path.')
+    }
     $path = Join-Path $Folder 'Gizmo.cmd'
     if ((Get-LauncherState $path $MainJs) -eq 'taken') { Stop-Setup "Could not create a Gizmo shortcut in $Folder without replacing another program's files." }
     $lines = @('@echo off', 'set ELECTRON_RUN_AS_NODE=', 'cd /d "%USERPROFILE%"', "start `"Gizmo`" `"$Executable`" `"$MainJs`" desktop")
@@ -781,7 +790,7 @@ function New-TerminalCommand([string]$Name, [string]$Executable, [string]$MainJs
   if (-not $path) { return $null }
   $folder = Split-Path -Parent $path
   if (-not (Get-OrionSetting 'BIN_DIR') -and -not (Test-Path -LiteralPath $folder)) { return $null }
-  if ("$Executable$MainJs" -match '[^\x20-\x7E]') { Write-Caution "$Name command" 'not created: a .cmd file cannot hold the characters in these folder names'; return $null }
+  if (-not (Test-CommandFilePaths $Executable $MainJs)) { Write-Caution "$Name command" 'not created: a .cmd file cannot hold the characters in these folder names'; return $null }
   if ((Get-LauncherState $path $MainJs -Terminal) -eq 'taken') {
     Write-Caution "$Name command" "not created: $path is another program's"
     return $null
